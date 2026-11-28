@@ -10,6 +10,14 @@ therefore 153, not 161. Both restatements — the `depth` 0 bullet under
 per the restatement rule in [README.md](README.md). Nothing else changed: the
 decision, the block format it pins (16-byte header, 40-byte entry, fanout 1638),
 and every other assumption, alternative and consequence are as first written.
+**Revised:** 2026-11-05 — cross-reference only: ADR 0025 §8 decided the order
+of a directory's entries, a keyed hash of the name with the hash as `READDIR`'s
+cookie, where `docs/DESIGN.md` §4 had them sorted by name. The question *What
+this does not decide* leaves to phase 3, how a directory locates the block
+holding a name, stays phase 3's, now of the leaf holding a hash. The argument
+under *Why, in one paragraph* rests on the entries being variable-length,
+which is unchanged. The decision, the format it pins and every assumption
+stand.
 **Issue:** #18, blocking phase 2 of #15
 
 ## Context

@@ -36,6 +36,14 @@ conditions on the ETag copied at the seal, which §1's step 2 rests on as it
 rested on `FS.rootETag`. The rule, the Go change and the configurations here
 are unchanged, and `CommitProtocol_UnlockedPruneProbe` checks the rule with
 the store calls off the lock.
+**Revised:** 2026-11-05 — cross-reference only: ADR 0025 §3 answered the
+question *What this does not decide* leaves, whether the redesign keeps a
+retention count. It keeps the K most recent committed roots in `fsinfo` for
+rewind, delays every deletion by a window W after a sweep's mark begins for
+readers, and keeps no count of snapshot objects, which the redesign does not
+have; and ADR 0025 §2 keeps and widens the rule `docs/DESIGN.md` §16's row for
+this ADR says the sweeper inherits: nothing any root `fsinfo` names is
+deleted. The rule, the Go change and the configurations here are unchanged.
 **Issue:** #88
 
 ## Context

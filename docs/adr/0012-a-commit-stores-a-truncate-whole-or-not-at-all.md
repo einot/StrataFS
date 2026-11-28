@@ -22,6 +22,14 @@ that one hold, before it releases the gate, so a `SETATTR` lands in one
 commit whole under Rule D, or not at all. The paragraph gains a sentence
 saying so. Rules C and D, the gate, the mark, the settle pass and §9's tests
 are unchanged.
+**Revised:** 2026-11-05 — cross-reference only: ADR 0025 §6 decided the
+question *What this does not decide* names as "namespace operations answered
+before they are committed, against RFC 1813 §1.6", which became #83. In the
+redesign a procedure that section lists is answered only after a consistency
+point that holds its change, unless the operator opts out with
+`-async-namespace`; the proof of concept, which this ADR constrains, is
+unchanged, and so is the window its *Context* describes. Rules C and D, the
+gate, the mark, the settle pass and §9's tests are unchanged.
 **Issue:** #64
 
 ## Context

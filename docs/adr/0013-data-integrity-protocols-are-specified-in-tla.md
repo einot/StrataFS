@@ -38,6 +38,15 @@ no later ADR argues it for itself. The rule's purpose, that what `main`
 recorded each fix as needed for is never lost, the flip, and the rest of §7
 are unchanged; nor does this let a landed fix join a configuration on
 `main`, the question ADR 0020 Assumption 10 leaves open.
+**Revised:** 2026-11-05 — cross-reference only: ADR 0025 decided the shape of
+the redesign's consistency point and sweeper, which §1 has specified before
+their code in phases 4 and 6. Assumption 12's sentence that `docs/DESIGN.md`
+§8 says "nothing about an upload skipped because its chunk was present"
+describes §8 before that ADR: its rule 1 is now the revive rule, and
+ADR 0025 §11 says what each phase's spec must model, the dedup race included,
+and that FileData's folds are argued again once anything deletes chunks, as §4
+asks. §1's order, the rules of §3 to §11 and every configuration are
+unchanged, and nothing in `docs/tla/` moved.
 **Issue:** #109
 
 ## Context

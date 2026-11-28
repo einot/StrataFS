@@ -162,10 +162,20 @@ decided by the referrer that led you to it.
 Four rules govern every block, and they are the whole of the block layer's
 contract:
 
-- **Storing is idempotent.** A block whose key already exists is not uploaded
-  again. This is deduplication and crash-recovery reuse in one step (section 5,
-  step 3), and it is safe precisely because an existing object under that key
-  necessarily has those contents.
+- **Storing is idempotent.** A block whose key already exists need not be
+  uploaded again, and uploading it again changes nothing but the object's
+  `LastModified`: an existing object under that key necessarily has those
+  contents. This is deduplication and crash-recovery reuse in one step
+  (section 5, step 3). How a mount *learns* that a key exists is a policy, not
+  part of this rule, and a phase-1 measurement on the target cluster decides
+  it (section 14). The default is that a block whose hash the mount holds in a
+  bounded **known set**, because this mount stored it or fetched and verified
+  it, is not uploaded, and every other block is uploaded with an unconditional
+  `PUT` and no `HEAD` before it: on the target LAN a 1 MiB transfer costs about
+  one round trip, so a probe pays only when most chunks are duplicates
+  ([ADR 0025](adr/0025-keep-content-hash-names-sweep-weekly-under-retained-roots-and-a-window-and-answer-synchronous-procedures-after-the-consistency-point.md)
+  section 9). The sweeper of section 8 removes from the known set every hash
+  it deletes.
 - **Fetching verifies.** The body is hashed and compared against the key it was
   asked for. A mismatch is corruption, not staleness: the object can never
   become correct, so it is never cached and never retried as though the failure
@@ -176,7 +186,8 @@ contract:
   stop them sharing storage, which is the property section 8's economics rest
   on.
 - **The block layer never deletes.** Objects are removed only by the sweeper of
-  section 8, which works from a listing rather than through this path.
+  section 8, which works from a listing of the bucket rather than through this
+  path.
 
 The cache is keyed by the full object key, so it preserves the prefix split
 rather than dissolving it: a block stored under `b/` cannot be served to a
@@ -189,7 +200,10 @@ limit counts the memory it actually holds
 ([ADR 0004](adr/0004-chunk-cache-owns-its-bytes.md)).
 
 `fsinfo` is not a block. It is mutable and lives at a fixed key, so none of
-this applies to it.
+this applies to it. Nor is the **sweep marker** (section 8), one mutable
+object the sweeper writes and reads and no file's referrer ever does
+([ADR 0025](adr/0025-keep-content-hash-names-sweep-weekly-under-retained-roots-and-a-window-and-answer-synchronous-procedures-after-the-consistency-point.md)
+section 2).
 
 ## 4. The tree
 
@@ -197,7 +211,8 @@ this applies to it.
 fsinfo  (mutable, key "fsinfo", compare-and-swapped)
   ├── active root inode ────────┐
   ├── snapshot[0..n] root inodes│   each 256 bytes, inline
-  └── superblock fields         │
+  ├── retained[0..K) root inodes│   the K most recent commits (section 8)
+  └── superblock fields         │   change counter, W, salt
                                 ▼
                          inode file  (a regular file)
                                 │
@@ -375,9 +390,29 @@ server would need.
 
 ### Directories
 
-A directory is a file whose blocks are `dirent` blocks: entries sorted by name,
-each `{name_len, inode, type, name}`. A lookup binary-searches the block index,
-so a directory of a million entries costs two or three GETs rather than a scan.
+A directory is a file whose blocks are `dirent` blocks: entries sorted by a
+64-bit **keyed hash of the name**, ties broken by the name, each
+`{name_len, inode, type, name}`. The hash is keyed with a per-filesystem salt
+held in `fsinfo`, so a client cannot craft colliding names, and identical
+directories within one filesystem still hash alike and share blocks. A lookup
+hashes the name and binary-searches the block index, so a directory of a
+million entries costs two or three GETs rather than a scan.
+
+`READDIR` returns entries in hash order, which POSIX allows, and its cookie is
+derived from the entry's hash: the top 56 bits of it, taken as 1 when they are
+all zero, over an 8-bit rank, from 1, among the entries that share those bits.
+No entry's cookie is therefore below 256, which keeps 0, 1 and 2 as
+`vfs.DirEntry.Cookie` reserves them: 0 is the first request's cookie, and `.`
+and `..`, which the backend synthesises, take 1 and 2 and come first. A cookie
+names a position that inserting or removing *other* entries does not move, so
+a client resumes exactly where it left off; the cookie verifier is always
+zero, which RFC 1813 §3.3.16 allows a server whose cookies are always valid;
+and `NFS3ERR_BAD_COOKIE` is never returned for a cookie this server issued.
+The hash function, the first-key index that locates the leaf holding a hash
+and the exact cookie encoding are phase 3's ADR; the direction and the cookie
+semantics are
+[ADR 0025](adr/0025-keep-content-hash-names-sweep-weekly-under-retained-roots-and-a-window-and-answer-synchronous-procedures-after-the-consistency-point.md)
+section 8.
 
 Directory entries are variable-length, so a `dirent` block is as long as the
 entries packed into it and no longer. That works only because a reference
@@ -412,10 +447,14 @@ A consistency point is:
 2. **Hash bottom-up.** Compute hashes leaves first, so each parent is hashed
    only once its children's names are final. This pass is pure computation and
    touches no network.
-3. **Upload.** PUT every new block. Order is irrelevant — they are immutable and
-   nothing references them yet — so this is one wide parallel fan-out. Blocks
-   whose hash already exists are skipped, which is dedup and crash-recovery
-   reuse in the same step.
+3. **Upload.** PUT every new block. Order is irrelevant — they are immutable
+   and nothing references them yet — so this is one wide parallel fan-out. A
+   block whose hash the mount knows to be present (section 3) is not
+   uploaded, which is dedup and crash-recovery reuse in the same step. The
+   seal of step 1 has already handed every hash the point computed, uploaded
+   or not, to a sweep in progress (section 8), and the fan-out and a sweep's
+   delete batch take turns, so no block the point will name is deleted under
+   it.
 4. **Swap.** Once *every* block is durable, compare-and-swap `fsinfo` with
    `If-Match` on the ETag of the `fsinfo` this mount's tree descends from:
    the one its last successful swap returned, or, before any, the one it
@@ -427,7 +466,11 @@ A consistency point is:
 
 Step 4 after step 3 is WAFL's one ordering constraint from §3.6: all blocks of
 the consistency point reach storage before the root does. Violating it is the
-only way to produce a root that names something absent.
+only way to produce a root that names something absent. The new `fsinfo`
+enters the point's root in the retained-root table of section 8, dropping the
+oldest
+([ADR 0025](adr/0025-keep-content-hash-names-sweep-weekly-under-retained-roots-and-a-window-and-answer-synchronous-procedures-after-the-consistency-point.md)
+section 3).
 
 A CAS the store refuses with another mount's `fsinfo` in place means another
 mount advanced the filesystem. The PoC's answer — refuse further writes and
@@ -454,13 +497,42 @@ mount runs at a time, a second request waiting for the first and then
 carrying only what it missed
 ([ADR 0023](adr/0023-a-commit-seals-the-namespace-under-the-lock-and-uploads-outside-it.md)).
 
+A procedure that RFC 1813 §1.6 lists as synchronous — `CREATE`, `MKDIR`,
+`SYMLINK`, `MKNOD`, `REMOVE`, `RMDIR`, `RENAME`, `LINK`, `WRITE` with
+`FILE_SYNC`, and `COMMIT` — is answered only after a consistency point that
+holds its change has succeeded. Its change is made as every change is, in one
+hold of the namespace lock, and it then waits, holding no lock, for a point
+sealed after the change to be applied; the committer runs a point at once
+when anyone is waiting. With one point in flight at a time and a later point
+carrying what the earlier one missed, that is group commit with no new
+mechanism: a waiter waits for at most two points, and every change made during
+one flight is committed together by the next. A point that fails for a store
+error is retried with a bounded backoff while anyone waits, since a reply
+would claim stable storage the change has not reached; a waiter is refused,
+with `ErrIO`, only when this mount can never make its change durable, after
+divergence or a failed final commit. The wait lives in the backend's `Create`,
+`Mkdir`, `Symlink`, `Remove`, `Rmdir` and `Rename`, so the protocol layer does
+not change; `COMMIT` and stable writes already wait, and `SETATTR`, which the
+list leaves out, does not. An operator who prefers the proof of concept's
+latency starts the mount with **`-async-namespace`**, which answers those six
+procedures once their change is in memory, so that a crash before the next
+point loses changes the client was told were complete, and which weakens
+nothing for `COMMIT` or for stable writes; such a mount logs one warning at
+start-up saying so
+([ADR 0025](adr/0025-keep-content-hash-names-sweep-weekly-under-retained-roots-and-a-window-and-answer-synchronous-procedures-after-the-consistency-point.md)
+section 6).
+
 ---
 
 ## 6. Snapshots
 
 Creating one copies the active root inode into the `fsinfo` snapshot table under
 a name. That is 256 bytes and no I/O beyond the consistency point that carries
-it, precisely as §3.4 describes. Deleting one removes its entry.
+it, precisely as §3.4 describes. Deleting one removes its entry; the blocks
+only it reached are unmarked at the next sweep and reclaimed after the window
+of section 8, which is what lets a reader still browsing the snapshot finish.
+The retained roots of section 8 are not snapshots: they have no names, appear
+nowhere under `.snapshot`, and exist for rewind.
 
 Because the paper's snapshots are user-visible through NFS (§2.1), and because
 ours cost the same, the filesystem exposes them the same way:
@@ -521,34 +593,122 @@ There is no single "the" reference to record a bit for, and the hash space is
 far too sparse to index by number.
 
 The equivalent question here is "may this object be deleted?", answered by
-**mark-and-sweep over reachable hashes**:
+**mark-and-sweep over reachable hashes**: a mark from every retained root, a
+full listing of the bucket, and a window before anything is deleted
+([ADR 0025](adr/0025-keep-content-hash-names-sweep-weekly-under-retained-roots-and-a-window-and-answer-synchronous-procedures-after-the-consistency-point.md)
+sections 2 to 5).
 
-- **Mark.** From every root in `fsinfo` — active plus every snapshot — walk the
-  tree and record reachable hashes.
-- **Sweep.** List the bucket; delete objects that were not marked.
+**Retained roots.** `fsinfo` names every root the mark starts from: the active
+root, every named snapshot's root, and the **K most recent committed roots**,
+kept as 256-byte root inodes with their epochs, for **rewind**: a tool can
+make any of them the active root again, so their blocks must stay. K is a
+field of `fsinfo`, 16 by default.
 
-Two properties make this cheap, and they come directly from content addressing:
+**The window.** W, a field of `fsinfo`, 24 hours by default, is how long a
+sweep waits after its mark begins before it deletes anything, and so how stale
+a **reader** may be. A read-only mount, or any process that resolved blocks
+from a root, re-reads `fsinfo` at least every W/2 and finishes each operation
+within W/2 of the read it is based on. Every block such a reader fetches once
+deletes have begun belongs to a root that was active after the mark began, and
+such a root reaches only blocks that were reachable when the mark began, so
+marked, or that a consistency point has introduced since, which rule 1 below
+protects. A reader that cannot refresh keeps serving and meets at worst
+`ErrIO` on a block the sweep has since deleted, never wrong bytes, since
+fetching verifies; a tool that works from one root for longer re-reads
+`fsinfo` and continues, which costs little, since an unchanged subtree has the
+same hash under the new root.
 
-- **Shared subtrees are visited once.** If the mark phase has already seen hash
-  `H`, it never descends into it again — and two snapshots that share a subtree
-  necessarily name it with the *same* hash. Marking *n* snapshots therefore
-  costs the number of unique blocks, not *n* × blocks. WAFL got the analogous
-  saving from its bitmap; we get it from the Merkle structure.
-- **The mark set is exact**, not conservative. There is no ambiguity about
-  whether a reference is live.
+**A sweep** runs in the one writing mount, as a goroutine of it, or apart from
+every mount only when no mount writes the bucket. Its steps:
 
-Safety rules, both non-negotiable:
+1. **Begin.** Write the sweep marker, one mutable object at a key of its own,
+   and take the store's `LastModified` for it as the reference time *t0*:
+   every time the sweeper compares is the store's, never its own clock. Read
+   `fsinfo` with its ETag; in the writing mount it must be the one the mount's
+   last swap gave it, with the root pointer's knowledge known and the mode
+   writable, or the sweep does not begin. From here on the writing mount
+   records in **`referenced`** every hash a consistency point sealed since, or
+   in flight at this instant, references: the hashes it computed for its new
+   blocks, whether it uploads them or finds them present.
+2. **Mark.** Walk from every root `fsinfo` named, recording every hash
+   reached. Shared subtrees are visited once — two roots that share a subtree
+   name it with the *same* hash — so marking many roots costs the change
+   between them, not their sum. The **mark set** may be a superset of what was
+   reached, a Bloom filter whose false positive keeps garbage, and is never a
+   subset. The **visited set** that stops the walk descending twice into one
+   metadata block is exact, since a false positive there would skip a subtree
+   never walked.
+3. **List.** After the mark, list every object under `b/` and `m/`, streaming
+   each page against the mark set. A **candidate** is a listed object that is
+   unmarked and whose `LastModified`, which the listing gives for every
+   object, is not after *t0*.
+4. **Wait.** Delete nothing before *t0* + W, however soon the mark and the
+   listing finish.
+5. **Delete.** A candidate is deleted only if it is also not in `referenced`.
+   Deletes go in batches of the size `-check` probed for the store, with
+   single `DELETE` as the fallback. Before each batch the sweeper reads
+   `fsinfo`'s ETag and stops if another writer has moved it. In the writing
+   mount a batch runs while no consistency point is uploading, and every
+   deleted hash is removed from the known set of section 3.
+6. **End.** Delete the marker.
 
-1. **Never sweep an object created after the mark phase began.** A concurrent
-   writer uploads blocks before the `fsinfo` that references them, so a
-   newly-uploaded block is legitimately unreferenced for a moment. Sweeping only
-   objects older than the mark start closes that window.
-2. **Never sweep a bucket whose roots you cannot all enumerate.** Sweeping is
-   only sound when `fsinfo` names every live root. If subtree hashes have been
-   handed out as capabilities, or another party mounts the same bucket, those
-   references are invisible to the mark phase and the sweeper will delete data
-   that is still in use. Either keep such a bucket append-only, or require every
-   consumer to register a root that the mark phase can see.
+A dry run makes steps 1 to 3 and reports what it would delete; it deletes
+nothing. The sweeper keeps no state the bucket does not hold: a sweep that
+stops or crashes leaves its candidates for the next, which begins again at
+step 1. A sweep may also verify every object's body against its key as it
+lists, which reads the whole bucket and is run on purpose, never by default.
+
+Two properties make this cheap, and they come directly from content
+addressing:
+
+- **Shared subtrees are visited once** (step 2). WAFL got the analogous saving
+  from its bitmap; we get it from the Merkle structure.
+- **The mark set is exact or conservative, never the opposite.** There is no
+  ambiguity about whether a reference is live; a filter may only err towards
+  keeping.
+
+What a mark costs is a `GET` of every inode-file block and every indirect
+block, since a leaf's hash is read from its parent and `dirent` and data
+blocks are leaves: at the envelope of section 15, about 0.4 × 10^6 `GET`s plus
+one or more for every file larger than one chunk, which under cloud-like use
+is most files, so about 10^8 `GET`s and about 14 hours at a planning rate of
+2,000 requests per second that is unmeasured on the target; the listing is
+about 9 minutes more. Sweeps therefore run **weekly** by default, and a sweep
+spans at least W from its marker to its first delete.
+
+Safety rules, all non-negotiable:
+
+1. **Never delete what a consistency point since the mark began has
+   referenced.** A writer uploads blocks before the `fsinfo` that references
+   them, and may reference a block it found present rather than upload it, so
+   a block can be legitimately unreferenced by every root at the mark and
+   live by the time the sweep deletes. Nothing in the store orders one
+   process's `PUT` against another's `DELETE` of a key, so the rule is kept in
+   memory, in the writing mount: the seal records the point's hashes before
+   any upload, the fan-out and a delete batch take turns, and a deleted hash
+   leaves the known set, so a point can neither skip an upload of a block the
+   sweep has deleted nor lose one it uploaded. Apart from the writing mount no
+   point runs, which is the stand-alone sweep's precondition.
+2. **Never delete an object created after the mark began**, by the store's
+   clock: the listing gives every candidate its `LastModified`, and one after
+   *t0* is kept, whatever else holds.
+3. **Never delete before the window has passed.** The first delete waits for
+   *t0* + W, so every reader that refreshes inside W/2 is on a root the mark
+   or rule 1 covers before anything goes.
+4. **Never sweep a bucket whose roots you cannot all enumerate.** Sweeping is
+   only sound when `fsinfo` names every live root. Subtree hashes handed out
+   as capabilities, a reader that holds a root for longer than W/2, and a
+   second writer are invisible to the mark; so keep such a bucket
+   append-only, run no second writer, and require every consumer to refresh
+   inside W/2.
+5. **Fail safe.** Every doubt keeps an object: a filter's false positive, a
+   sweeper's lost state, a stopped sweep. The one exposure the rules only
+   narrow is a second writer's swap landing between the batch's check of
+   `fsinfo` and its deletes, which the single-writer rule already forbids.
+
+Garbage is therefore held for at least W and, with a weekly sweep, for up to
+about eight days: a bucket holds the live set, a week's drops, and whatever a
+stopped sweep left for the next.
 
 ---
 
@@ -578,10 +738,18 @@ one obligation is absolute: **the write verifier must be freshly random on every
 process start**, or a client will assume unacknowledged writes survived when
 they did not.
 
-For workloads that will not tolerate losing uncommitted writes on a crash, an
-optional local journal on SSD is a well-understood addition, but it buys
-durability against process death only — not host loss — and should not be on by
-default.
+The procedures RFC 1813 §1.6 lists as synchronous have no such contract: a
+client told that a `CREATE` or a `RENAME` completed holds nothing it could
+resend. So those procedures wait for a consistency point before they are
+answered (section 5), which is group commit on the point rather than a log. A
+point costs a parallel fan-out and one compare-and-swap, so a durable log in
+the bucket could at best halve the reply latency, and would cost a replay
+protocol and a second-writer rule for its entries. An intent log, or a local
+journal on SSD, is revisited only if the measured latency of group commit on
+the target demands it; `-async-namespace` is the operator's way to take the
+proof of concept's latency, and its window, instead
+([ADR 0025](adr/0025-keep-content-hash-names-sweep-weekly-under-retained-roots-and-a-window-and-answer-synchronous-procedures-after-the-consistency-point.md)
+section 6).
 
 ---
 
@@ -591,9 +759,10 @@ There is none, which is the point of §3.5.
 
 `fsinfo` names a tree whose every block was durable before `fsinfo` moved.
 Whatever was in flight at the moment of the crash is a set of unreferenced
-objects, which the sweeper collects later. On restart the filesystem reads
-`fsinfo` and is immediately consistent. No log replay, no scan, no `fsck`, and
-mount time is independent of filesystem size.
+objects, which the sweeper's listing finds and, once a mark has begun after
+they were written and the window of section 8 has passed, collects. On restart
+the filesystem reads `fsinfo` and is immediately consistent. No log replay, no
+scan, no `fsck`, and mount time is independent of filesystem size.
 
 Partially-uploaded blocks cannot be mistaken for good ones: a block's key is the
 hash of its contents, so a truncated body is simply an object nothing will ever
@@ -612,7 +781,7 @@ block.
 | Directory of 1M files | Whole map re-serialized per change | Two or three blocks touched |
 | Metadata cache | Whole-namespace, invalidated per commit | Per-block, never invalidated |
 | Snapshots | None | Free; user-visible under `.snapshot/` |
-| Garbage collection | None — chunks leak on delete | Mark-and-sweep, exact |
+| Garbage collection | None — chunks leak on delete | Weekly mark-and-sweep from every retained root over a full listing, deleting only after a window |
 | Bucket growth | 440 snapshots from one smoke test | Bounded by live set plus sweep lag |
 | Mount time | Download and parse whole namespace | One GET of `fsinfo` |
 | Memory | Entire namespace resident | Working set only |
@@ -651,9 +820,15 @@ bucket can test whether you store a *particular* file: hash the candidate, look
 for the key. Against a shared or public bucket this is a confirmation-of-file
 attack, and it is inherent to convergent addressing, not a bug in this design.
 
-If that matters, encrypt data blocks with a key held in the metadata tree.
-Dedup then stops working across trust boundaries — which is the honest trade,
-and exactly the trade convergent encryption tries to blur.
+If that matters, name each block by a keyed hash of its plaintext and encrypt
+its body under a filesystem key. Equality of two blocks is then visible only
+to holders of the key: dedup survives within the filesystem and stops at the
+trust boundary — which is the honest trade, and exactly the trade convergent
+encryption tries to blur. That is the direction for issue #17, whose ADR
+decides the functions and where the keys live, under the constraint this
+attack sets, that a key readable from the bucket is no key
+([ADR 0025](adr/0025-keep-content-hash-names-sweep-weekly-under-retained-roots-and-a-window-and-answer-synchronous-procedures-after-the-consistency-point.md)
+section 10).
 
 ---
 
@@ -664,7 +839,10 @@ carry over unchanged — only `blobfs` is replaced.
 
 1. **Block layer.** Typed blocks, hashing, prefix routing, cache — section 3's
    four rules, over opaque bodies. The indirect-block format belongs to phase 2,
-   which is what keeps this phase independent of issue #18.
+   which is what keeps this phase independent of issue #18. This phase also
+   makes the measurement that decides section 3's upload policy, `HEAD`-then-
+   `PUT` against unconditional `PUT` on the target cluster, and gives `-check`
+   the throughput and batch-size probes the sweeper's sizing needs.
    Test: round-trip every block type; verify data blocks never land in metadata;
    verify a body that does not hash to its key is rejected rather than served.
 2. **File trees.** Indirect walking over the span-carrying format of section 4,
@@ -675,18 +853,26 @@ carry over unchanged — only `blobfs` is replaced.
    that emits adversarial sizes, since the tree must not be able to tell them
    apart.
 3. **Inode file and directories.** Inode file as a regular file, `dirent`
-   blocks, binary-searched lookup.
+   blocks in keyed-hash order with hash cookies (section 4), binary-searched
+   lookup, after the phase-3 ADR that fixes the hash function and the
+   first-key index.
    Test: a million-entry directory; verify block touch counts, not just results.
 4. **Consistency points.** `IN_CP` marking, bottom-up hashing, ordered upload,
-   `fsinfo` CAS.
-   Test: kill the process at each step; assert the mount is always consistent
-   and never references a missing block.
+   `fsinfo` CAS with the retained-root table, and group commit for the
+   synchronous procedures with `-async-namespace` (section 5), after the
+   phase-4 ADR and the specs ADR 0013 requires before the code.
+   Test: kill the process at each step; assert the mount is always consistent,
+   never references a missing block, and has answered no synchronous
+   procedure whose change the next mount does not see.
 5. **Snapshots.** Root-inode table, `.snapshot` synthesis in LOOKUP.
    Test: snapshot, modify, confirm the snapshot is unchanged and shares blocks.
-6. **Sweeper.** Mark from all roots, sweep with the age rule, dry-run mode,
-   refusal when live roots cannot all be enumerated.
-   Test: churn, sweep, assert nothing reachable was deleted — the one test that
-   must never be flaky.
+6. **Sweeper.** Mark from every retained root, a full listing, the age rule
+   by the store's clock, the window, the in-memory record of what points have
+   referenced since the mark began, batched deletes of the probed size,
+   dry-run mode, refusal when live roots cannot all be enumerated (section
+   8), after the phase-6 ADR and the sweeper's spec.
+   Test: churn, sweep, assert nothing reachable from any retained root or from
+   a point in flight was deleted — the one test that must never be flaky.
 
 Phases 1–4 give a filesystem strictly better than the PoC. 5 and 6 are the
 features the PoC cannot have at all.
@@ -694,6 +880,28 @@ features the PoC cannot have at all.
 ---
 
 ## 15. Open questions
+
+**The design envelope**, first, which is a bound and not a question: up to
+10^8 files and 1 PiB in one bucket, for cloud-like storage patterns — files
+written whole and read back, rarely rewritten in place, more often larger
+than one chunk than not — with a **weekly** reclaim target. In the owner's
+words: "It's not going to be a universal fit-for-all filesystem. The most use
+cases will be cloud like storage patterns. I think weekly target is fine
+here." The sweeper of section 8 is sized against the high end of that
+envelope. A mark reads about 0.4 × 10^6 inode-file blocks and one or more
+indirect blocks for every file larger than one chunk: about 10^8 `GET`s when
+most files are, about 14 hours at a planning rate of 2,000 requests per
+second that is unmeasured on the target cluster, against about 9 minutes if a
+few huge files held the bytes; the listing is about 1.1 × 10^6 pages, about
+9 minutes more; and the mark set holds about 1.2 × 10^9 hashes, about 1.5 GB
+as a Bloom filter at a 1% false-positive rate. Every figure is derived from
+the envelope and the planning rate, and none is measured; what the real count
+of multi-chunk files is, and what the cluster sustains, are the measurements
+phase 1 owes
+([ADR 0025](adr/0025-keep-content-hash-names-sweep-weekly-under-retained-roots-and-a-window-and-answer-synchronous-procedures-after-the-consistency-point.md)
+section 1).
+
+The questions:
 
 - **Which chunker?** *Narrowed.* The layout question is settled: references
   carry spans, so the tree is indifferent to where boundaries fall
@@ -747,3 +955,4 @@ it is not this one.
 | [0022](adr/0022-a-failed-root-swap-is-settled-by-one-read-of-the-root-pointer.md) | A failed root-pointer swap is settled by one read of the root pointer, never taken for a second writer: a write of the root pointer whose reply did not establish its ETag leaves the mount's knowledge of it in doubt, a machine under `FS.mu`, and the mount writes the root pointer no further until one read shows it naming the attempt (adopted), the snapshot the namespace descends from (its ETag taken), or another writer's (diverged, with that writer named in the log); `classifyRoot` in `internal/blobfs` is the one place that decides it | 5 — step 4's failed CAS, whose `fsinfo` form inherits that divergence needs a positive showing from a read; otherwise `internal/blobfs`, which section 14 replaces |
 | [0023](adr/0023-a-commit-seals-the-namespace-under-the-lock-and-uploads-outside-it.md) | A commit seals the namespace under the lock and runs its store calls outside it: `FS.mu` is held only to encode the namespace and to apply an outcome, the commit gate only until the seal, and `FS.commitMu` serialises commits; a commit's success clears the dirty flag only if nothing changed since the seal, which `FS.changes` counts, so a change made while a commit is in flight is in the next commit; the swap and ADR 0022's verdicts read nothing a change writes | 5 — steps 3 and 4 hold no namespace lock, and a later consistency point supersedes an earlier one; otherwise `internal/blobfs`, which section 14 replaces |
 | [0024](adr/0024-every-namespace-change-is-marked-dirty-and-a-refused-setattr-makes-none.md) | Every change to the namespace is marked dirty in the hold that makes it: `SetAttr` asks `internal/policy` for every attribute it sets before it applies any, in one hold, and applies all of `sa` or none, which `vfs.FS.SetAttr` promises; a `Remove` or `Rmdir` of a directory entry that names no inode changes nothing, as a `Rename` of it does, and only a `Rename` onto it replaces it | none — it constrains `internal/blobfs`, which section 14 replaces, and adds to the `vfs.FS` contract that `SetAttr` applies all of `sa` or none, which the backend replacing `blobfs` implements too |
+| [0025](adr/0025-keep-content-hash-names-sweep-weekly-under-retained-roots-and-a-window-and-answer-synchronous-procedures-after-the-consistency-point.md) | Blocks keep their content-hash names, for an envelope of 10^8 files and 1 PiB of cloud-like use with a weekly reclaim target; every sweep marks in full from every root `fsinfo` names — the active root, the named snapshots and the K most recent commits — lists the bucket in full, deletes nothing before the window W has passed, nothing created after the mark began by the store's clock, and nothing a point since the mark began has referenced, and keeps no state the bucket does not hold; manifests are deferred to #153; a procedure RFC 1813 §1.6 lists as synchronous is answered after a consistency point that holds its change, unless `-async-namespace` opts out, and the proof of concept is unchanged; directories are in keyed-hash order with hash cookies that never take the values `vfs.DirEntry.Cookie` reserves; the upload probe is a measured policy defaulting to an unconditional `PUT` outside a bounded known set; #17's direction is a keyed hash convergent within the filesystem | 3, 4, 5, 6, 8, 9, 10, 11, 13, 14, 15 — group commit and the seal's hand-off of section 5, the retained roots, the window and the sweep of section 8, the envelope of section 15; the formats and the specs are the phase-3, phase-4 and phase-6 ADRs' |
