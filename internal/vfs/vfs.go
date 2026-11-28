@@ -183,12 +183,26 @@ type FS interface {
 	// and applies none of sa. SetAttr applies every attribute sa sets or
 	// none of them: a call that returns an error has changed nothing, and
 	// one that returns nil has applied all of sa.
+	//
+	// A SetAttr that sets a size is for a regular file. Given a directory it
+	// fails with ErrIsDir, and given any other object, a symbolic link
+	// included, with ErrInval, unless it refuses the call for another reason
+	// first.
 	SetAttr(ctx context.Context, c Caller, h Handle, sa SetAttr) (Attr, error)
 	Lookup(ctx context.Context, c Caller, dir Handle, name string) (Handle, Attr, error)
 	Access(ctx context.Context, c Caller, h Handle, want uint32) (uint32, error)
 
+	// Read reads a regular file. Given a directory it fails with ErrIsDir,
+	// and given any other object, a symbolic link included, with ErrInval,
+	// unless it refuses the call for another reason first. ReadLink returns a
+	// symbolic link's target.
 	Read(ctx context.Context, c Caller, h Handle, off uint64, count uint32) (data []byte, eof bool, err error)
 
+	// Write writes a regular file. A Write of at least one byte given a
+	// directory fails with ErrIsDir, and given any other object, a symbolic
+	// link included, with ErrInval, unless it refuses the call for another
+	// reason first, and changes nothing.
+	//
 	// Write may delay its return as backpressure when the implementation is
 	// holding more unwritten data than it is willing to buffer. NFSv3 permits
 	// this: an UNSTABLE write need not reach stable storage before the server

@@ -2,24 +2,68 @@
 
 **Status:** Accepted
 **Date:** 2026-11-28
+**Revised:** 2026-11-28 — the same day, before merge, after test-author's
+commit `fb3422c` and coder's commit `35002e6`, read and not run. No rule
+moved, and no test changes. The rest is record, one change outside this
+ADR, and a second that the session's second brief of that day asked for. By
+the session's brief the owner decided on 2026-11-28 four of the six
+calls this ADR put to the owner, each as recommended, and the session
+decided the other two: that nothing repairs or reports a symlink an earlier
+build changed, and that the `CHANGES` line takes no `BREAKING:`. *Context*,
+which gains decision 5, the section that was *For the owner* and is now
+*Put to the owner, and decided*, and Assumptions 1, 6, 7, 8, 11, 13 and 15
+say so, and §3 to §5, §12 and *Alternatives considered* name the section by
+its new heading. One of the owner's four is that `vfs.FS`'s doc comments
+say the rule. So `internal/vfs/vfs.go` gains §12's three paragraphs, word
+for word, in the doc comments of `SetAttr`, `Read` and `Write`, and nothing
+else in that file changes: no declaration, signature, type or exported
+name. §12, Assumption 13, which is rewritten, *Consequences* and the entry
+under *What this does not decide* say so, and *Context*'s *What this
+constrains*, which said that no non-test code of `internal/vfs` changes, is
+corrected in place. By the session's second brief of that day, the row that
+section 16 of `docs/DESIGN.md` has for this ADR now says that the ADR adds
+this to the `vfs.FS` contract, as the rows for ADR 0007, ADR 0017, ADR 0024
+and ADR 0028 say of theirs. That the row changes in this PR is the
+session's call, and not the owner's (Assumption 13). §1 records what coder
+chose where it left room: line 2 is a statement of its own in `fileAccess`
+(Assumption 22, which is new).
+§9 records the red run the session took, and says more of it for N8 and N9,
+whose lines named the first failure only. It settles the nine points
+test-author's report raised, each as the committed test has it, in what it
+says of N4 to N7 and N9 and in its facts, which gain one, and it names what
+the two new test files use beyond the names given (Assumption 23, which is
+new; Assumption 19, which now says what four test headers say of U3 and
+leaves them). §9's list of what only review can show gains one item, for
+the change to `vfs.go`. §10's pass is made: no function `docs/tla/trace.tsv`
+names changed, so no row and no `Checked against` line moves, nothing under
+`docs/tla/` changes, no `tla.sh full` is due, and `docs/vocabulary.md` does
+not change (Assumption 14, and Assumption 24, which is new and says how far
+the pass went). *Context*, §5, §11, Assumption 2 and *What this does not
+decide* cite the issues the session filed from the proposals made with this
+ADR, #171 to #174, its comment on #100 and its correction on #69. §12's
+`CHANGES` line is revised in two places, and was not yet recorded
+(Assumption 15). §1's rule, rows and table, §2's order, what §3 to §8
+decide, every assertion of every test and what a client sees are unchanged.
 **Issue:** #69
 
 ## Context
 
 **The owner's decisions.** Four, as ADR 0014, ADR 0018 and ADR 0027 record
 them: the first two in the owner's words, the third in the wording the owner
-approved, and the fourth as the session reported it. Nothing here claims any
-approval beyond them.
+approved, and the fourth as the session reported it; and a fifth, which the
+session's brief for the pass of 2026-11-28 gave, with two decisions of the
+session's own beside it. Nothing here claims any approval beyond the five.
 
 1. On 2026-10-10: "Otherwise, follow architect's and your own
    recommendations." So this ADR is Accepted on creation, as ADRs 0015 to
-   0028 were, and its design is the architect's (Assumption 1). *For the
-   owner* lists the judgement calls an owner is most likely to weigh
-   differently, each with its alternatives.
+   0028 were, and its design is the architect's (Assumption 1). *Put to the
+   owner, and decided* lists the judgement calls an owner is most likely to
+   weigh differently, each with its alternatives and with who decided it.
 2. Also on 2026-10-10: "We don't have any clients yet so any breaking changes
    are allowed until release." By the brief, a change a client can see still
    gets a `CHANGES` line, prefixed `BREAKING:` only where a running
-   deployment must act (§12; Assumption 15).
+   deployment must act (§12; Assumption 15). Whether this one is breaking
+   was Assumption 15's judgement, until the session decided it (decision 5).
 3. On 2026-10-22, the rules CLAUDE.md carries under "State machines and
    policies", which ADR 0018 records: a decision about whether a caller may
    do something is a pure policy in `internal/policy`, not an inline
@@ -28,8 +72,26 @@ approval beyond them.
    *Context*, decision 4) and a comment on #69 repeats: an object that is
    neither a regular file nor a directory keeps the `ACCESS` bits it has
    "until #69". This ADR is where that interim ends. §3 keeps the bits, as
-   the architect's recommendation, and *For the owner* puts it to the owner
-   again, since "until #69" decided nothing past this point.
+   the architect's recommendation, and this ADR put it to the owner again,
+   since "until #69" decided nothing past this point. The owner has since
+   decided it (decision 5).
+5. On 2026-11-28, by the session's brief for the pass after coder's commit,
+   which gave each answer as the option this ADR recommended and not in the
+   owner's words: the owner answered four of the six calls this ADR put to
+   the owner, each as recommended. A `READ` of an object that is neither a
+   regular file nor a directory is refused too (§1). `ACCESS` keeps the
+   mode's verdict for such an object (§3), so the interim of decision 4 ends
+   by becoming permanent. `READLINK` asks no policy (§4). And `vfs.FS`'s doc
+   comments state the rule (§12): the brief has §12's paragraphs added to
+   `internal/vfs/vfs.go`, in comment lines only, keeping to the line ADR
+   0026 drew, the contract and not which row decides it, and consistent
+   with the paragraph ADR 0028 added above `Create`. The other two calls the
+   session decided, on the architect's recommendation: nothing repairs or
+   reports a symlink an earlier build changed (§5), and the `CHANGES` line
+   takes no `BREAKING:` (§12; Assumption 15). The brief gives those two as
+   the session's own and not as the owner's. All six were the architect's
+   judgement until then. The brief says nothing of any other assumption
+   here, and each of those stays the architect's.
 
 **The defect.** #69, "SETATTR with a size, and WRITE, accept a symlink's
 handle", as the session gave its text (Assumption 2). "`truncate` (reached
@@ -124,7 +186,8 @@ something other than the target's length, its times, and the file data they
 give it, which a `READ` of its handle returns and which costs chunk
 references in every snapshot. The defect is real and the done-when stands;
 the damage is to the attributes and to storage, not to where the link
-points. The session may want to correct the issue's text (Assumption 2).
+points. The session may want to correct the issue's text (Assumption 2). By
+its brief for the pass of 2026-11-28 it has posted the correction on #69.
 
 **What RFC 1813 says** (*Sources*).
 
@@ -211,11 +274,15 @@ out. §11 settles each.
 **What this constrains.** Three rows of `policy.Unix()`, in
 `internal/policy/policy.go`, and through them what `Read`, `Write` and a
 `SetAttr` that sets a size answer for an object that is not a regular file;
-ADR 0007, ADR 0014, ADR 0024, ADR 0025 and ADR 0027, by cross-reference; and
-the tests of `internal/policy`, `internal/blobfs` and `internal/nfs`. No
-non-test code of `internal/blobfs`, `internal/nfs` or `internal/vfs`
-changes (§2; §12 says what is proposed for `internal/vfs`'s comments), and
-nothing in the bucket or the flags. On the wire, `READ`, `WRITE` and a
+the doc comments of those three methods of `vfs.FS`, in
+`internal/vfs/vfs.go`, which state the rule since the pass of 2026-11-28
+(§12; Assumption 13); ADR 0007, ADR 0014, ADR 0024, ADR 0025 and ADR 0027,
+by cross-reference; and the tests of `internal/policy`, `internal/blobfs`
+and `internal/nfs`. No non-test code of `internal/blobfs` or `internal/nfs`
+changes (§2), no declaration, signature, type or exported name of
+`internal/vfs` does, and nothing in the bucket or the flags. Until that pass
+this paragraph said that no non-test code of `internal/vfs` changes, with
+§12's words proposed and not made. On the wire, `READ`, `WRITE` and a
 `SETATTR` that sets a size answer `NFS3ERR_INVAL` in the cases §1 gives, and
 nothing else changes.
 
@@ -283,6 +350,40 @@ file rows are this ADR's since line 2. And `Request.Advisory`'s, which ADR
 for an object that is neither a regular file nor a directory, whose mode
 `ACCESS` still reports (§3). The package comment's `Spec:` line gains this
 ADR's §1 and §3.
+
+**What coder's commit chose**, recorded against `35002e6` where the
+paragraph above left room (Assumptions 22 and 24):
+
+- Line 2 is a statement of its own in `fileAccess`, the helper behind the
+  three rows: `if !advisory && o.Type != vfs.TypeReg { return vfs.ErrInval }`,
+  on three lines, after the directory's `vfs.ErrIsDir` and before the first
+  call of `Permits`. It is the one change to the file's code. Coming after
+  line 1's return, `o.Type != vfs.TypeReg` is every type that is neither,
+  the values no operation makes included, and names no list of types
+  (Assumption 20).
+- The helper is not split and keeps its signature,
+  `func fileAccess(c vfs.Caller, o Object, want Perm, advisory bool) error`.
+  `Check`'s cases for `OpRead` and for `OpWrite` and `OpTruncate` call it as
+  they did, and are still the only code that reads `Request.Advisory`. No
+  name is added, exported or not.
+- The condition over lines 4 and 5, `!advisory && o.Type == vfs.TypeReg`,
+  is as it was. Past line 2 its second half holds of every request that is
+  not advisory, so it decides nothing that line 2 has not decided. It is
+  kept, so that the two departures still state ADR 0025 §1's own condition
+  and do not rest on line 2 standing above them.
+- The doc comments are the three this section pins, and the `Spec:` line.
+  `fileAccess`'s lists the lines as the `OpRead` row numbers them, with the
+  fifth a read's alone, so that the last line of the `OpWrite` and
+  `OpTruncate` row is its sixth; it gives line 2's reason and what `blobfs`
+  relies on it for, and says which lines an advisory request skips and why.
+  Where it numbered ADR 0025 §1's lines it numbers these, so "Lines 3 and
+  4" is "Lines 4 and 5", and its "(§2)" is "(ADR 0025 §2)". `Check`'s says
+  that the three file rows are this ADR's since their second line and ADR
+  0025 §1's past it. `Request.Advisory`'s says that a file row does not
+  refuse an advisory request for an object that is neither, whose mode
+  `ACCESS` still reports. The `Spec:` line gains this ADR's §1 and §3.
+- No other line of `internal/policy/policy.go` changed, and no other
+  non-test file did, by the session's diff (§10).
 
 For a symlink owned by `501:20`, with every answer the same for `OpRead`,
 `OpWrite` and `OpTruncate`:
@@ -416,7 +517,7 @@ other means, by the client's own rules:
 - Any bit on a device, a socket or a FIFO, for the client's own open of an
   endpoint on its own machine. This server makes none.
 
-**Why keep them** (Assumption 7; *For the owner*, 2).
+**Why keep them** (Assumption 7; *Put to the owner, and decided*, 2).
 
 1. Two bits are in use, READ and MODIFY, each by a client's ordinary
    operation on a symlink, and the server cannot tell which use a client
@@ -444,7 +545,8 @@ and a directory, and S5 gives such an object S1 and nothing more.
 
 `ReadLink` stays as it is: it resolves the handle, answers `vfs.ErrInval`
 for an object that is not a symlink, and returns the target to whoever asks.
-This settles what ADR 0027 left open (Assumption 8; *For the owner*, 3).
+This settles what ADR 0027 left open (Assumption 8; *Put to the owner, and
+decided*, 3).
 
 1. `vfs.FS.ReadLink` takes no `vfs.Caller`, so a policy has no caller to
    judge. Giving it one is a change to the contract every backend
@@ -474,13 +576,16 @@ references. Such a symlink:
   and making it again gives a symlink whose size is its target's length and
   which has no chunk list.
 
-Nothing repairs it and nothing reports it (Assumption 11; *For the owner*,
-4). ADR 0017 §5 and ADR 0024 §3 declined to repair at load what an earlier
-build left, a read-only mount could not commit a repair (ADR 0011 §4), and
-ADR 0007 §6's record, which the owner approved as that section has it,
-counts regular files only. By the owner's words there are no clients yet
-(*Context*, decision 2), and the defect was found by reading, so no such
-symlink is known to exist.
+Nothing repairs it and nothing reports it (Assumption 11; *Put to the
+owner, and decided*, 4). ADR 0017 §5 and ADR 0024 §3 declined to repair at
+load what an earlier build left, a read-only mount could not commit a repair
+(ADR 0011 §4), and ADR 0007 §6's record, which the owner approved as that
+section has it, counts regular files only. By the owner's words there are
+no clients yet (*Context*, decision 2), and the defect was found by reading,
+so no such symlink is known to exist. By the session's brief of 2026-11-28
+the session decided that it stays so (*Context*, decision 5), and filed
+#171, which holds such a link's wrong size and chunk list and that nothing
+reports it.
 
 ### 6. ADR 0007's record, and its filter
 
@@ -641,6 +746,20 @@ helpers and `sa24Other`; `sp24Root`; the `oa` helpers; `bpOpen`; `dg24Named`;
 `uc43Env.mode`, and, for N7 and N8, the names ADR 0024 §7 lists: `rootKey`,
 `rootPointer`, `snapshot`, `inode`, `decodeSnapshot` and `encodeSnapshot`.
 
+The committed file uses these beyond the names above (Assumption 23). Of
+`unlocked_commit_test.go`: `uc43R`, the `wait` of what `uc43Go` returns, and
+the harness's `records` and `inner`, reached through `uc43Env.h`. Of the
+capture `newBTCapture` returns: its methods `logger` and `withMessage`,
+with which N7 gives a mount its logger and finds the record. And of
+`Config`: `ReadOnly`, `Log` and `CommitInterval`, each of which ADR 0011 §7
+lists. Its helper `nrConfig` is `uc43Config` with `CommitInterval` set to an
+hour, and every mount but a remount is made with it. That is allowed, and
+decides nothing: the committer runs in `Run` (ADR 0009 §4), and nowhere
+else as the code stands at `35002e6`, and no test here calls `Run`, which
+is the safety rule ADR 0021 §6 and ADR 0022 §8 give and the header of
+`unlocked_commit_test.go` keeps for this harness. So nothing commits but a
+`Sync` or a stable write that a test makes, whatever the interval.
+
 The callers are `testCaller` (`vfs.Caller{UID: 501, GID: 20}`), who owns the
 root directory and what it makes; `pwMember` (`vfs.Caller{UID: 503, GID:
 20}`), in the group; `sa24Other` (`vfs.Caller{UID: 502, GID: 30}`), neither;
@@ -662,6 +781,15 @@ Facts a test may rely on, beside those of the sections named above:
   what `ReadLink` returns, `DirtyBytes()`, the absence of an `FS.open`
   entry, `FS.dirty` and `FS.changes` are as they were, and a `Sync` on a
   namespace that was clean makes no store call.
+- `GetAttr` and `ReadLink` change nothing either, a time included, so a
+  test may make both between two calls and compare what `GetAttr` reports
+  before and after, its three times with the rest. That a refused call sets
+  no time is §2's. That `ReadLink` sets none is how the code is, pinned as
+  it is and not as a decision that a `READLINK` should leave the access
+  time alone: this server moves an access time on a write, or where a
+  `SETATTR` sets it, and a `Read` leaves it too. An ADR that had a
+  `READLINK` move it would change N4's comparison, and nothing here stands
+  in its way (Assumption 23).
 - A mount made with `uc43Config` has 4096-byte chunks, so its
   `MaxFileSize()` is 2^32, which is `mfsMax`.
 - A read-only mount and a diverged one are made as ADR 0025 §6's A9 makes
@@ -694,14 +822,18 @@ The tests:
     and `{Size: 0, Mode: 0o600}`;
   - `Read(ln, 0, 10)`, `Read(ln, 0, 0)` and `Read(ln, 1000, 10)`.
 
-  After each, everything the facts list is as it was, `ReadLink` returns the
-  target, and the harness recorded no store call. Then `testCaller` creates
-  a file, so that the namespace is dirty, and its `Write(ln, 0, 3 bytes,
-  vfs.FileSync)` returns `(0, 0, vfs.ErrInval)` with no store call recorded
-  and `FS.dirty` still true: a refused stable write syncs nothing. Then
-  `Sync` returns nil, and on a remount `ln` is a symlink of size 14 whose
-  target is unchanged, and `f` reads its 100 bytes. The first wrong answer
-  ends the test.
+  After each, what `GetAttr` reports, its three times and the space used
+  included, what `ReadLink` returns, which is the target, `DirtyBytes()`,
+  the absence of an `FS.open` entry, `FS.dirty` and `FS.changes` are as
+  they were before the first of the calls, and the harness recorded no
+  store call. No `Sync` is made between the calls: N4 reads what a `Sync`
+  would act on, and that a `Sync` of a namespace left so makes no store
+  call is ADR 0023 §11's U6. Then `testCaller` creates a file, so that the
+  namespace is dirty, and its `Write(ln, 0, 3 bytes, vfs.FileSync)` returns
+  `(0, 0, vfs.ErrInval)` with no store call recorded and `FS.dirty` still
+  true: a refused stable write syncs nothing. Then `Sync` returns nil, and
+  on a remount `ln` is a symlink of size 14 whose target is unchanged, and
+  `f` reads its 100 bytes. The first wrong answer ends the test.
 - **N5. The refusal keeps its place among the checks**
   (`TestTheTypeRefusalKeepsItsPlaceAmongTheChecks`; §1, §2). On a writable
   mount `testCaller` makes `ln`, with no `Mode`; `ln700` and `ln000`,
@@ -723,19 +855,27 @@ The tests:
   - *An empty write*, a characterisation: `Write(ln, 0, no bytes,
     vfs.Unstable)` returns `(0, vfs.FileSync, nil)`.
   - *The mount gate before the type.* After a `Sync`, on a read-only mount
-    of the bucket: `Write(ln, …)` and `SetAttr(ln, {Size: 0})` return
-    `vfs.ErrROFS`, a characterisation, and `Read(ln, 0, 10)` returns
-    `vfs.ErrInval`. On a mount diverged as A9 diverges one: the two changes
-    return `vfs.ErrStale`, and the `Read`, `vfs.ErrInval`.
+    of the bucket, made beside the writable one: `Write(ln, …)` and
+    `SetAttr(ln, {Size: 0})` return `vfs.ErrROFS`, a characterisation, and
+    `Read(ln, 0, 10)` returns `vfs.ErrInval`. Then the writable mount is
+    diverged as A9 diverges one, and on it the two changes return
+    `vfs.ErrStale`, and the `Read`, `vfs.ErrInval`. One bucket serves both:
+    a read-only mount writes nothing to its bucket (ADR 0011 §4), so the
+    bucket stays as the writable mount's last commit left it until the test
+    writes the foreign root pointer.
+
+  Before the `Sync`, `ln` is still 14 bytes: none of the calls above it
+  changes a symlink. A wrong answer is reported and the test goes on, except
+  to either of the two over-limit requests, where it ends (ADR 0007 §7).
 - **N6. `ACCESS` still reports a symlink's mode**
   (`TestAccessStillReportsASymlinksMode`; §3), a characterisation that
   passes before the change and after, pinned so that a change which carried
   line 2 into an advisory request fails a test that names the decision. With
-  N5's `ln`, `ln700` and `ln000`, `Access` with every bit asked gives
-  exactly §3's table, for the four callers. `sa24Other`'s `Access` of `ln`,
-  asked one bit at a time, returns that bit for R, M, E and X, and 0 for L
-  and D. On a read-only mount of the bucket every caller is given R and X
-  on `ln`.
+  `ln`, `ln700` and `ln000` made as N5 makes them, on a mount of its own,
+  `Access` with every bit asked gives exactly §3's table, for the four
+  callers. `sa24Other`'s `Access` of `ln`, asked one bit at a time, returns
+  that bit for R, M, E and X, and 0 for L and D. On a read-only mount of the
+  bucket every caller is given R and X on `ln`.
 - **N7. The record counts regular files only**
   (`TestTheMountRecordCountsRegularFilesOnly`; §6; ADR 0007 §6; the issue's
   third done-when), a characterisation that passes before the change and
@@ -747,9 +887,10 @@ The tests:
   sizes. The second doctoring sets `big.bin`'s size to `mfsMax + 1`. A
   mount then logs exactly one such record, at `slog.LevelWarn`, whose
   `count` is 1, whose `largest` is `mfsMax + 1` and whose `max_file_size` is
-  `mfsMax`, each of the kind ADR 0007 §6 gives. A record that counted every
-  inode would have a `count` of 3 and a `largest` of `mfsMax + 9`. No size
-  here builds a chunk list.
+  `mfsMax`, each of the kind ADR 0007 §6 gives, and a `Lookup` of `big.bin`
+  on that mount reports that size. A record that counted every inode would
+  have a `count` of 3 and a `largest` of `mfsMax + 9`. No size here builds a
+  chunk list.
 - **N8. A symlink an earlier build resized**
   (`TestASymlinkAnEarlierBuildResizedIsRefusedAsAnyOther`; §5). `ln` is
   made to `"dir/target.txt"` and committed, and a doctoring sets its size to
@@ -772,6 +913,16 @@ non-test names it uses the procedure numbers `procGetAttr`, `procSetAttr`,
 `procSymlink`. `startServer`'s root directory is owned by `501:20`, which is
 what `dial`'s client sends.
 
+The committed file names these beyond the names above (Assumption 23):
+`ProgramNFS` and `VersionNFS`, the exported constants a wire test passes to
+`rpcClient.call`, which ADR 0028 §8 lists; the `xdr.Writer` it writes a
+call's arguments with, and the methods of the reader `call` returns; and the
+fields of the replies `cgMake`, `nmfsWrite` and `nmfsCreate` return. Of the
+procedure numbers it names `procGetAttr`, `procRead` and `procSymlink`, and
+reaches the others through those helpers. `READLINK`'s it spells out as 5,
+in a constant of its own, `nrProcReadlink`; `procReadlink` is the name the
+code has, and either stands.
+
 The encodings, beside ADR 0007 §5's and ADR 0028 §8's, as
 `internal/nfs/nfs3.go`'s handlers read and write them at `939f2b2`:
 `NFS3ERR_INVAL` is 22, and `NF3LNK` is 5. `READLINK`, procedure 5, takes one
@@ -784,9 +935,11 @@ sends it. `ACCESS` is as ADR 0027 §10 gives it.
 
 - **N9. On the wire** (`TestNFSASymlinksHandleIsRefusedWithNFS3ERRINVAL`;
   §1, §2, §3). The owner, uid 501, makes `ln` in the root with a `SYMLINK`
-  to `"dir/target.txt"`. `GETATTR` of its handle reports type 5 and size 14,
-  and `READLINK` returns the target. Then, from the owner and from a client
-  sending `502:30`:
+  to `"dir/target.txt"`, whose `sattr3` sets gid 20, the owner's own, and
+  nothing else, since `cgMake` always sends a gid; the link is `501:20` and
+  `0o777` with it or without. `GETATTR` of its handle reports type 5 and
+  size 14, and `READLINK` returns the target. Then, from the owner and from
+  a client sending `502:30`:
   - a `WRITE` of 3 bytes at 0, and one at 100, answer 22, with one
     `wcc_data` and nothing after;
   - a `SETATTR` of size 0 answers 22, with one `wcc_data` and nothing after;
@@ -799,7 +952,7 @@ sends it. `ACCESS` is as ADR 0027 §10 gives it.
   `ln` that carries size 0. Whatever it answers, `GETATTR` of the symlink's
   handle still reports type 5 and size 14, and `READLINK` the target. The
   status is not pinned, since the handler drops the refusal (ADR 0007,
-  Assumption 9).
+  Assumption 9). A wrong answer is reported and the test goes on.
 
 **Red run.** Read from the code at `939f2b2` and not run:
 
@@ -820,10 +973,74 @@ sends it. `ACCESS` is as ADR 0027 §10 gives it.
   characterisations pass, and at `939f2b2` none of its calls changes a
   symlink.
 - N6 and N7 pass.
-- N8 fails on its `Read`, which returns 10 zero bytes.
-- N9 fails on its first `WRITE`, which answers `NFS3_OK`.
+- N8 fails first on its `Read`, which returns 10 zero bytes, and then,
+  since it goes on, on what follows from the other two calls being
+  accepted: the `Write`, which returns 3 and nil; the `SetAttr`, which
+  returns nil; the size, which is then 14 and not 100; and `FS.dirty`,
+  which is true. What comes after them passes.
+- N9 fails first on its first `WRITE`, which answers `NFS3_OK`, and then,
+  since it goes on, on every `WRITE`, `SETATTR` and `READ` of either client,
+  each of which answers `NFS3_OK`, and on each look at the link from the
+  owner's `WRITE` at 100 on, the one after the `CREATE` included, since its
+  size is by then no longer 14. Its `ACCESS` answers pass.
 
 After the change every test passes.
+
+**The red run was taken.** By the session's brief for the pass of
+2026-11-28, the run on `939f2b2`'s code "failed exactly the tests ADR 0029
+§9 predicts, on the cases it predicts". Of the cases it names N5's: the type
+before the permission, the size before the other attributes and the two
+`Read`s of the read-only and the diverged mount. And it says that N2, N6
+and N7 passed. Until the pass of 2026-11-28 the lines above for N8 and N9
+named the first failure of each and no more, which test-author's report
+questioned, rightly. What they now say of the later failures is read from
+the committed tests against the code as it was. It is not taken from the
+run's output, which the brief does not give for those two (Assumption 24).
+By the same brief the merge bar passed in coder's worktree with the tests:
+`gofmt -l .` printed nothing, `go vet ./...` was clean and
+`go test -race ./...` passed.
+
+**What test-author's commit settled**, recorded against `fb3422c`, read on
+2026-11-28 (Assumptions 23 and 24). Its report raised nine points where the
+text above left room or it chose, listed the names its files use beyond
+those given, and made one remark. Each is decided in the text it bears on,
+and the committed tests match every one, so no test changes:
+
+1. *The symlink's group in N9.* The `SYMLINK` sets gid 20, the owner's own,
+   and no mode, as committed. Nothing N9 asserts turns on it.
+2. *One bucket or two in N5.* One, as committed: the read-only mount is
+   made beside the writable one, which is then diverged. ADR 0025 §6's A9
+   gives each a setup of its own because it has two subtests.
+3. *The commit interval.* `nrConfig`'s hour is allowed, and decides nothing,
+   since no test calls `Run`.
+4. *A `Sync` after each refused call in N4.* None, as committed. N4's text
+   said "everything the facts list", which reads as asking one, and now
+   lists what the test reads.
+5. *The times in N4's comparisons.* Compared, as committed. The facts now
+   say that neither `GetAttr` nor `ReadLink` sets a time.
+6. *N6's symlinks.* Its own, made as N5 makes them, as committed. Each test
+   has a harness of its own, and "N5's" stood for the three as N5 makes
+   them.
+7. *Assertions beyond the wording.* N5's, that `ln` is still 14 bytes, and
+   N7's, of `big.bin`'s size on its last mount, stand and are in the text
+   now. The third it listed, that `f` reads back its 100 bytes on N4's
+   remount, was in N4's text already.
+8. *More red-run failures than the text named.* N8 and N9 go on after their
+   first failure, and the two lines above now say what follows.
+9. *Which wrong answer ends a test.* N4's first, as its text asks. In N5,
+   N8 and N9 a wrong answer is reported and the test goes on, as committed,
+   except to N5's two over-limit requests, where it ends (ADR 0007 §7). No
+   call that goes on could build a long chunk list in a build without line
+   2: none writes past offset 103, and none sets a size above 14.
+10. *The names.* What the two new files use beyond the names given is now
+    said under each package above. Its report's own list of them left out
+    the capture's `logger` and `withMessage`, which `supervisor`'s review of
+    that dispatch found, by the session's brief.
+
+Its remark was that several test files' headers still name U3 among rows
+left unpinned. They are left, and Assumption 19 now says what each says. The
+two comments this section asks of existing tests, in
+`max_file_size_test.go` and `policy_wiring_test.go`, are as it asks.
 
 **Existing tests** (Assumption 19). Beside N1 to N3, no assertion of an
 existing test changes. Two comments do: the header of
@@ -841,13 +1058,19 @@ and W5; and `TestSymlink`.
 
 **What only review can show:**
 
-- that `internal/policy/policy.go` is the only non-test file changed, and in
-  it only the three file rows, their helper and doc comments;
+- that `internal/policy/policy.go` is the only non-test file coder's commit
+  changed, and in it only the three file rows' helper, the doc comments of
+  `fileAccess`, `Check` and `Request.Advisory`, and the `Spec:` line, which
+  the architect's pass of 2026-11-28 read and found so (§1, §10), and which
+  review still judges;
+- that the architect's own change in that pass, to `internal/vfs/vfs.go`,
+  is of comment lines alone (§12);
 - that line 2 comes after line 1 and before `Permits` is called, and reads
   `Object.Type` and `Advisory` alone;
 - that no line of `internal/blobfs` changed, so that no check of the type
   stands outside the policy, and no function `docs/tla/trace.tsv` names was
-  edited (§10);
+  edited (§10), which that pass found so as far as it went (Assumption 24),
+  and which review still judges;
 - that `AccessBits` is still the only code that sets `Advisory`;
 - that the rows still take no lock, log nothing and allocate nothing when
   they allow (ADR 0014 §5);
@@ -855,6 +1078,12 @@ and W5; and `TestSymlink`.
   holds at coder's commit;
 - how a kernel client behaves, which needs a mount and a human
   (Assumption 17).
+
+That pass also searched the non-test files of `internal` at `35002e6` for
+what sets `Advisory`, and those of `internal/blobfs` for what writes an
+inode's size, chunk list, target and type. It found that `AccessBits` alone
+sets the mark, and that §6's account holds (Assumption 24). Review still
+judges both.
 
 ### 10. The model, the trace and the vocabulary
 
@@ -896,15 +1125,50 @@ merge bar asks no `tla.sh full` of it. Both rest on coder's diff showing
 **The pass after coder's commit**, which the architect makes on the same
 branch, confirms that from the session's `git diff --stat` and by reading
 the file, records here what coder chose where §1 leaves room, settles the
-points test-author's report raises, and records the owner's answers to *For
-the owner*. If the diff does touch `internal/blobfs/fs.go`, which is
-outside coder's brief, the pass is the one the paragraph above describes,
-for whichever of the three rows the diff reaches, and `tla.sh full` is due.
+points test-author's report raises, and records the answers to the six
+calls this ADR put to the owner. If the diff does touch
+`internal/blobfs/fs.go`, which is outside coder's brief, the pass is the
+one the paragraph above describes, for whichever of the three rows the diff
+reaches, and `tla.sh full` is due.
+
+**The pass was made** on 2026-11-28 against `35002e6`, read and not run
+(Assumption 24). No function `docs/tla/trace.tsv` names changed:
+
+- The session's `git diff --stat 939f2b2..35002e6`, over `internal` less
+  its test files, lists one file, `internal/policy/policy.go`, with 42
+  insertions and 19 deletions. `trace.tsv` names five files,
+  `internal/blobfs/fs.go`, `internal/blobfs/commit.go`, and
+  `internal/store`'s `s3.go`, `local.go` and `store.go`, and no symbol of
+  `internal/policy`. So none of the five is touched, by the session's
+  account.
+- Read line by line against a copy of `policy.go` from before the change,
+  the file differs in five places, which are the 42 and the 19: the
+  `Spec:` line, `Request.Advisory`'s doc comment, `Check`'s, `fileAccess`'s,
+  and the three lines of line 2 (§1). The copy has 433 lines, and the file
+  at `35002e6` has 456.
+- In `fs.go` and `commit.go`, every function declaration and every `TLA+:`
+  line is at the same line with the same text in that copy's tree and at
+  `35002e6`, and so is every `TLA+:` line of `internal/store`. The three
+  functions the table above names were read whole at `35002e6`, and take
+  the locks their rows give: `SetAttr` takes `FS.mu` for writing for a call
+  that sets no size and hands one that does to `truncate`; `truncate` takes
+  the commit gate for reading, the file's `openFile.mu` and `FS.mu` for
+  writing; and `bufferWrite` takes `openFile.mu` and, for its tail block,
+  `FS.mu` for writing.
+
+So no row of `trace.tsv` changes, `locks` and `decided` included. The
+module's `Checked against` line, `docs/tla/README.md`'s statement of it and
+`docs/vocabulary.md` V3's stay at `de0a151`. Nothing under `docs/tla/`
+changes in this PR, and CLAUDE.md's merge bar asks no `tla.sh full` of it.
+The pass's own change outside this ADR is to comment lines of
+`internal/vfs/vfs.go` (§12), a file `trace.tsv` does not name.
 
 `docs/vocabulary.md` does not change. V7 lists the three `Op`s already;
 `UnixAllows(r)` is still `policy.Unix().Check(r) == nil`, with the new
 answers; and `EffectAuthorized`, which is stated through it for a call's
-request, reads as it did, and can now hold only of a regular file.
+request, reads as it did, and can now hold only of a regular file. The pass
+read V7 again against `35002e6` and left it: no name was added to
+`internal/policy`.
 
 ### 11. What each ADR left to #69
 
@@ -914,7 +1178,7 @@ request, reads as it did, and can now hold only of a regular file.
 | 0007 §6, §7 | The record's filter, untested, with no route pinned to an inode above the limit that is not a regular file | Tested, by N7, on a route that is not the defect (§6). |
 | 0014 §11, U3 | The three rows for a type that is neither, unpinned | Pinned whole (§1, §9). |
 | 0014 §6, §11 | What `blobfs` relies on in `Unix()`'s type rows, and the tests' safety rule | Each grows by line 2 (§7). |
-| 0014 §11, U6 | `OpSetTimes` by a caller who is neither root nor the owner | Not #69's. It reads `Permits`, which does not change, and stays unpinned for #100. One thing bears on #100: a symlink's default mode gives every caller the write permission U6's allowed half turns on. |
+| 0014 §11, U6 | `OpSetTimes` by a caller who is neither root nor the owner | Not #69's. It reads `Permits`, which does not change, and stays unpinned for #100. One thing bears on #100: a symlink's default mode gives every caller the write permission U6's allowed half turns on. By the session's brief of 2026-11-28 the session has said so in a comment on #100. |
 | 0024 §2 | "a symlink's handle is still accepted with a size" | It is refused, in `truncate`'s pre-check, by `setAttrRequests`' first request (§2). |
 | 0025 §1, Assumption 12 | An object that is neither gets neither departure; U3 pinned as a refusal only, on the assumption that #69 "allows a symlink nothing that is refused today" | The assumption holds: every refusal stays one, and its status is now pinned (§8, N1). |
 | 0025 §3, item 3 | The `ACCESS` bits of such an object "wait on #69" | They stay (§3). |
@@ -949,28 +1213,31 @@ ADR 0018, ADR 0026 and ADR 0028 are not revised (Assumption 16). They list
 change (§7). `docs/DESIGN.md`'s table of ADRs gains this ADR's row, and
 `docs/adr/README.md`'s index does.
 
-**`vfs.FS`'s doc comments are not changed in this pass.** The brief this ADR
-was written from kept `internal/vfs` closed unless the design needed a
-change to the interface, and it needs none: `vfs.ErrInval` exists. But the
-rule is the contract's as much as `blobfs`'s. A backend that replaced
-`blobfs` and reused `internal/policy` would keep it, and one that did not
-would find it only here. So these words are proposed, for the pass after
-coder's commit to add if the session authorises it (*For the owner*, 5;
-Assumption 13), as ADR 0024 and ADR 0028 added theirs. To `SetAttr`'s
-comment:
+**`vfs.FS`'s doc comments say the rule, since the pass of 2026-11-28.** The
+brief this ADR was written from kept `internal/vfs` closed unless the design
+needed a change to the interface, and it needs none: `vfs.ErrInval` exists.
+But the rule is the contract's as much as `blobfs`'s. A backend that
+replaced `blobfs` and reused `internal/policy` would keep it, and one that
+did not would find it only here. So these words were proposed, for the pass
+after coder's commit to add if the session authorised it, as ADR 0024 and
+ADR 0028 added theirs. By the session's brief the owner decided on
+2026-11-28 that the contract says it (*Context*, decision 5; *Put to the
+owner, and decided*, 5), and that pass added the three paragraphs to
+`internal/vfs/vfs.go`, word for word, wrapped to the file's width
+(Assumption 13). To `SetAttr`'s comment, as its last paragraph:
 
 > A SetAttr that sets a size is for a regular file. Given a directory it
 > fails with ErrIsDir, and given any other object, a symbolic link included,
 > with ErrInval, unless it refuses the call for another reason first.
 
-Above `Read`:
+Above `Read`, which had no comment:
 
 > Read reads a regular file. Given a directory it fails with ErrIsDir, and
 > given any other object, a symbolic link included, with ErrInval, unless it
 > refuses the call for another reason first. ReadLink returns a symbolic
 > link's target.
 
-To `Write`'s comment:
+To `Write`'s comment, as its first paragraph:
 
 > Write writes a regular file. A Write of at least one byte given a
 > directory fails with ErrIsDir, and given any other object, a symbolic link
@@ -978,30 +1245,51 @@ To `Write`'s comment:
 > first, and changes nothing.
 
 They state what the contract is and no permission rule, the line ADR 0026
-kept (its Assumption 16).
+kept (its Assumption 16). No declaration, signature, type or exported name
+of `internal/vfs` changes.
 
 One `CHANGES` line, proposed for the session to record, without `BREAKING:`
-(Assumption 15; *For the owner*, 6):
+(Assumption 15; *Put to the owner, and decided*, 6). The session decided on
+2026-11-28 that it takes none (*Context*, decision 5), and at `35002e6` had
+not yet recorded the line. The pass of that day read it against what was
+committed and changed it in two places, and nowhere else. Its first sentence
+ended "as RFC 1813 has all three name a regular file". That is true of
+`READ` and of `WRITE`, and not of a `SETATTR`'s size, which §3.3.2 calls a
+change to "the size of a file" without saying which types of object a size
+may be set on (*Context*); the sentence now claims the RFC for the two. And
+the line said nothing of §2's third way in,
+an UNCHECKED `CREATE` that carries a size, which N9 sends, and whose refusal
+no client sees, since the `create` handler drops it and answers as it did;
+the line gains a sentence for it, read from that handler and from §2, the
+status being one N9 does not pin. The line as it now stands:
 
 > WRITE, READ and a SETATTR that sets a size are refused with NFS3ERR_INVAL
 > on a symbolic link, and on any other object that is neither a regular file
-> nor a directory, as RFC 1813 has all three name a regular file. Before,
-> any caller could send a WRITE or a size change to a symbolic link made
-> with no mode, which gave the link a size other than its target's length
-> and file data of its own, up to the maximum file size, while READLINK went
-> on returning the target; and a READ returned that data, or zeros. A
-> directory is still refused with NFS3ERR_ISDIR, ACCESS still reports a
-> symbolic link's permissions by its mode, and READLINK is unchanged; a link
-> an earlier version left with a wrong size keeps it until it is removed and
-> made again.
+> nor a directory: RFC 1813 has READ and WRITE name a regular file, and a
+> size change is held to the same. Before, any caller could send a WRITE or
+> a size change to a symbolic link made with no mode, which gave the link a
+> size other than its target's length and file data of its own, up to the
+> maximum file size, while READLINK went on returning the target; and a READ
+> returned that data, or zeros. An UNCHECKED CREATE that names an existing
+> symbolic link and carries a size still succeeds where it did, and no
+> longer changes the link's size. A directory is still refused with
+> NFS3ERR_ISDIR, ACCESS still reports a symbolic link's permissions by its
+> mode, and READLINK is unchanged; a link an earlier version left with a
+> wrong size keeps it until it is removed and made again.
 
-## For the owner
+## Put to the owner, and decided
 
-Six judgement calls, each decided above as the architect's recommendation.
-They are the ones with a trade-off a client or an operator can see, for the
-session to put to the owner. A different answer to the first, the second or
-the third would change a row, a table and its tests. The mechanism, a line
-of the three rows read by the mark, stands under every alternative.
+This section was headed *For the owner* until the pass of 2026-11-28. It
+listed six judgement calls, each decided above as the architect's
+recommendation: the ones with a trade-off a client or an operator can see,
+for the session to put to the owner. None is open now. By the session's
+brief the owner decided the first, the second, the third and the fifth on
+2026-11-28, each as recommended, and the session decided the fourth and the
+sixth (*Context*, decision 5). Each item is kept as it was put, with the
+alternatives that were weighed, and ends with who decided it. A different
+answer to the first, the second or the third would have changed a row, a
+table and its tests. The mechanism, a line of the three rows read by the
+mark, stands under every alternative.
 
 1. **A `READ` of a symlink is refused too** (§1), though the issue's
    done-when names only a `WRITE` and a size. *Recommended:* refuse it. RFC
@@ -1013,6 +1301,7 @@ of the three rows read by the mark, stands under every alternative.
    answering a call the protocol does not define with bytes that mean
    nothing; or leave it to an issue of its own, which leaves a third of U3
    unpinned.
+   *Decided* by the owner: a `READ` is refused too.
 2. **`ACCESS` keeps reporting the mode's verdict for an object that is
    neither** (§3), which ends the interim of 2026-11-23 by making it
    permanent. *Recommended:* keep the bits, as Linux's server does.
@@ -1023,26 +1312,37 @@ of the three rows read by the mark, stands under every alternative.
      owner, which restoring a link from an archive does;
    - grant such an object nothing. As read, that also stops `readlink(2)` on
      a macOS client.
+
+   *Decided* by the owner: `ACCESS` keeps the mode's verdict for such an
+   object.
 3. **`READLINK` asks no policy** (§4). *Recommended:* none, as Linux's
    server and POSIX have it. *Alternative:* give `vfs.FS.ReadLink` a caller
    and the policy a row for it, so that a symlink's mode binds a caller that
    does not ask `ACCESS` first. That is a change to the `vfs.FS` contract,
    and it binds nobody who can claim uid 0.
+   *Decided* by the owner: `READLINK` asks no policy.
 4. **A symlink an earlier build changed is neither repaired nor reported**
    (§5). *Recommended:* leave it, and file an issue for detecting such
    links. *Alternatives:* set its size back to its target's length and drop
    its chunk list at load, which decides that a mount repairs what a
    snapshot holds, against ADR 0017 §5, and which a read-only mount cannot
    commit; or count such links in a record at mount, beside ADR 0007 §6's.
+   *Decided* by the session, on the architect's recommendation, and not by
+   the owner: nothing repairs or reports such a link, and the issue is
+   filed, as #171.
 5. **`vfs.FS`'s doc comments say the rule** (§12). *Recommended:* add the
    three paragraphs §12 proposes, in the pass after coder's commit.
    *Alternative:* leave the contract's words as they are, with the rule in
    this ADR and in `docs/DESIGN.md`'s row for it.
+   *Decided* by the owner: the doc comments say it. The pass of 2026-11-28
+   added the three paragraphs (§12; Assumption 13).
 6. **The `CHANGES` line takes no `BREAKING:`** (§12; Assumption 15).
    *Recommended:* none, since no running deployment has to act to keep
    working. *Alternative:* prefix it, on the reading that a deployment
    holding a link an earlier version resized must remove it and make it
    again to have its size right.
+   *Decided* by the session, on the architect's recommendation, and not by
+   the owner: no prefix.
 
 ## Assumptions
 
@@ -1053,13 +1353,21 @@ Each is mine unless it says otherwise.
    that the two calls fail before anything is changed, with an error the
    architect chooses. The rest is mine: that the refusal is a line of the
    policy's rows (Assumption 4), that a `READ` is refused too
-   (Assumption 6), what `ACCESS` reports (Assumption 7), and the calls *For
-   the owner* lists.
+   (Assumption 6), what `ACCESS` reports (Assumption 7), and the calls *Put
+   to the owner, and decided* lists. Those six were mine until 2026-11-28,
+   when by the session's brief the owner decided four of them, each as this
+   ADR has it, and the session the other two (*Context*, decision 5).
 2. **Read, not run, at `939f2b2`.** Every statement about the code was
    checked by reading it there; nothing was run. #69's text and its comment
    are as the session gave them in the brief; neither was read from the
    tracker. What *Context* says the issue gets wrong is a finding against
-   one sentence of its account, not against its ask.
+   one sentence of its account, not against its ask. The pass of 2026-11-28
+   cites what the session has done since, by its brief for that pass: the
+   correction it posted on #69, its comment on #100, and the issues #171 to
+   #174, which it filed from the four proposals of the architect's report on
+   this ADR's first pass. The numbers are the brief's. What each issue is
+   for is taken from those proposals, and the issues as filed were not read
+   (Assumption 24).
 3. **`vfs.ErrInval`.** The issue suggests it. The alternatives were
    `vfs.ErrAcces`, which would tell a caller that another credential might
    do, and which root would get too; `vfs.ErrIsDir`, which is false of a
@@ -1075,18 +1383,25 @@ Each is mine unless it says otherwise.
 5. **The type before the permission** (§1), as every type check of
    `Unix()`. A caller with no permission on a symlink is answered
    `vfs.ErrInval`, where it was answered `vfs.ErrAcces`.
-6. **`Read` is in scope** (§1; *For the owner*, 1). The brief asked that it
-   be considered. The three rows share one helper and one unpinned row, U3,
-   and a rule that refused a symlink a write and answered its read with
-   zeros would be half of one.
-7. **An advisory request is not refused for its type** (§1, §3; *For the
-   owner*, 2). ADR 0027 §6 left this path open in terms. It is taken because
-   two of the bits are in use by a client, as read, and because the
-   alternative needs a rule for what each bit means on a symlink, for which
-   the protocol gives no text. The cost is that `ACCESS` grants MODIFY and
-   EXTEND on an object no `WRITE` can change, and READ on one no `READ`
-   returns, which §3 states so that it is not later taken for a defect.
-8. **`READLINK` asks no policy** (§4; *For the owner*, 3).
+6. **`Read` is in scope** (§1; *Put to the owner, and decided*, 1). The
+   brief asked that it be considered. The three rows share one helper and
+   one unpinned row, U3, and a rule that refused a symlink a write and
+   answered its read with zeros would be half of one. By the session's brief
+   the owner decided on 2026-11-28 that a `READ` is refused too (*Context*,
+   decision 5).
+7. **An advisory request is not refused for its type** (§1, §3; *Put to the
+   owner, and decided*, 2). ADR 0027 §6 left this path open in terms. It is
+   taken because two of the bits are in use by a client, as read, and
+   because the alternative needs a rule for what each bit means on a
+   symlink, for which the protocol gives no text. The cost is that `ACCESS`
+   grants MODIFY and EXTEND on an object no `WRITE` can change, and READ on
+   one no `READ` returns, which §3 states so that it is not later taken for
+   a defect. By the session's brief the owner decided on 2026-11-28 that
+   `ACCESS` keeps the mode's verdict for such an object (*Context*, decision
+   5).
+8. **`READLINK` asks no policy** (§4; *Put to the owner, and decided*, 3).
+   By the session's brief the owner decided so on 2026-11-28 (*Context*,
+   decision 5).
 9. **An empty write still succeeds on any handle** (§2). ADR 0007 §4 and
    ADR 0014 §6 have it return after stage A, before the handle is resolved,
    and `vfs.FS`'s comment allows it. It changes nothing, so the done-when's
@@ -1096,8 +1411,10 @@ Each is mine unless it says otherwise.
     A symlink given an offset or a size past the limit is told the limit,
     not the type. Moving the type first would need the handle resolved
     before stage B, for every call.
-11. **No repair and no report of what an earlier build left** (§5; *For the
-    owner*, 4).
+11. **No repair and no report of what an earlier build left** (§5; *Put to
+    the owner, and decided*, 4). By its brief the session decided so on
+    2026-11-28, and filed #171 (*Context*, decision 5). The decision is the
+    session's and not the owner's, who might still read it the other way.
 12. **N7's route** (§6, §9). ADR 0007's Assumption 13 declined a snapshot
     written by hand, to keep the snapshot's JSON out of the test surface.
     ADR 0024 §7 has since pinned `encodeSnapshot`, `decodeSnapshot` and the
@@ -1105,18 +1422,110 @@ Each is mine unless it says otherwise.
     which that section's `inode` already lists. The other route, a policy
     that allows the defect back in, would break ADR 0014 §11's safety rule
     as §7 reads it.
-13. **`internal/vfs` is not edited in this pass** (§12; *For the owner*, 5).
-    The brief forbade it unless the interface had to change. The words are
+13. **Since the pass of 2026-11-28 `vfs.FS`'s doc comments say the rule,
+    and nothing else in `internal/vfs` changes** (§12; *Put to the owner,
+    and decided*, 5). Until that pass this assumption read that
+    `internal/vfs` is not edited: the brief this ADR was written from
+    forbade it unless the interface had to change, so the words were
     proposed rather than made, as ADR 0024's Assumption 17 has it for its
-    own. They name no status's order beyond "unless it refuses the call for
-    another reason first", the phrase the comment above `Remove` already
-    uses, so that §2's order stays `blobfs`'s.
+    own. By the session's brief the owner decided on 2026-11-28 that the
+    contract says it (*Context*, decision 5), and the brief for the pass
+    allowed the change, to comment lines only. The three paragraphs are
+    §12's, word for word. The brief asked that they keep to the line ADR
+    0026 drew, the contract and not which row decides it, and stay
+    consistent with the paragraph ADR 0028 added above `Create`. The rest
+    is mine:
+
+    - *Where each goes.* `SetAttr`'s is the last paragraph of its comment,
+      after what the comment already says of `ErrFBig` and of applying all
+      of `sa` or none, as ADR 0028's paragraph follows `Create`'s sentence.
+      `Read` had no comment, and has this one. `Write`'s is the first
+      paragraph of its comment, ahead of the two on backpressure and on
+      `MaxFileSize`, because it says what the method is for and they
+      qualify it. `ReadLink` gains no comment of its own: `Read`'s names
+      it.
+    - *No order beyond the phrase.* The paragraphs name no status's order
+      beyond "unless it refuses the call for another reason first", the
+      phrase the comment above `Remove` already uses, so that §2's order
+      stays `blobfs`'s. A backend that looked at a permission before the
+      type would keep the contract as worded. What the words do ask of
+      every backend is that the call fails, and so changes nothing: for
+      `SetAttr` by its comment's own sentence on a call that returns an
+      error, and for `Write` in so many words.
+    - *An empty write is left out*, as §2 and Assumption 9 leave it. The
+      paragraph speaks of a `Write` of at least one byte, and the comment
+      above `Remove` already lets a `Write` of no bytes succeed without
+      looking at its handle.
+    - *No rule about who may act.* The paragraphs turn on what the handle
+      names and never on who calls, which is why §7 reads the policy rule
+      as not strictly reaching the refusal. So ADR 0025's Assumption 17,
+      ADR 0026's Assumption 16 and ADR 0027's Assumption 20 stand:
+      `vfs.FS`'s doc comments still state no permission rule. They say
+      nothing of what `ACCESS` reports for such an object (§3) or of
+      `ReadLink` asking no policy (§4), which are the policy's and
+      `blobfs`'s to keep, and nothing of `Commit` (*What this does not
+      decide*).
+    - *Beside ADR 0028's paragraph.* That one says what a creation does
+      with an owner or group, and these what three calls do with a handle.
+      Neither bears on the other.
+    - *What the tests pin of them*, for `blobfs`, by reading the tests
+      named. Given a directory: ADR 0025 §6's A8 for the three calls, ADR
+      0014 §11's W4 for a `Read` and a `Write`, and ADR 0024 §7's S3 for a
+      size set beside a mode. Given a symlink: N4, N5, N8 and N9, and N5
+      for "another reason first". Given an object that is neither and is no
+      symlink: no test through the FS, since no operation of this server
+      makes one; N1 pins the row for every type.
+    - *`docs/DESIGN.md`'s row says it too.* The brief for the pass allowed
+      changes to this ADR, to `docs/vocabulary.md` and to
+      `internal/vfs/vfs.go`, and to nothing else. So the pass left the row
+      that section 16 has for this ADR as it was, and put it to the
+      session. The row said that the ADR constrains three rows of
+      `internal/policy`'s Unix rules, "which the backend replacing `blobfs`
+      (section 14) reuses". It did not say, as the rows for ADR 0007, ADR
+      0017, ADR 0024 and ADR 0028 say of theirs, that the ADR adds to the
+      `vfs.FS` contract, which since the pass it does. By its second brief
+      of that day the session had the row changed, to the words the pass's
+      report proposed, adjusted only as the table's conventions need. One
+      thing was adjusted: the report had the two statuses bare, as the
+      comments in `vfs.go` have them, and the row writes them
+      `vfs.ErrIsDir` and `vfs.ErrInval`, as the table writes a status. The
+      row keeps what it said, and now adds that the ADR "adds to the
+      `vfs.FS` contract that `Read`, `Write` and a `SetAttr` that sets a
+      size are for a regular file, failing with `vfs.ErrIsDir` given a
+      directory and with `vfs.ErrInval` given any other object, which that
+      backend implements too". The words are mine, in the form of ADR
+      0024's and ADR 0028's rows. They are shorter than the contract: that
+      the `Write` is one of at least one byte, and that a call may refuse
+      for another reason first, are the comments' and §12's to say, and the
+      row does not repeat them. That the row changes in this PR is the
+      session's call, and nothing here claims the owner's for it. Nothing
+      else in `docs/DESIGN.md` changes. That file is neither under
+      `docs/tla/` nor named by `trace.tsv`, so §10's conclusion stands. Of
+      it section 16 was read whole, with the last lines of section 15 above
+      it.
+    - *No test, no `CHANGES` line of its own, no other ADR.* The brief
+      asks for no test. A doc comment is nothing a client or an operator
+      can observe, and §12's line is for the rule. A search of `docs/adr`
+      for what the ADRs say of these three methods' comments found nothing
+      the paragraphs make untrue, so no ADR gains a cross-reference.
+    - *Read, not run.* `internal/vfs/vfs.go` was read whole before the
+      change. Nothing was run, and that the file is still gofmt-clean is by
+      reading, for the session's merge bar to show.
 14. **No TLA+, and no trace pass** (§10), provided coder edits
-    `internal/policy/policy.go` alone.
-15. **Not breaking, and one `CHANGES` line** (§12; *For the owner*, 6). No
-    flag, bucket or mount has to change. Every answer that changes is a
-    refusal of a call the protocol does not define, which no kernel client
-    was found to send.
+    `internal/policy/policy.go` alone. Coder's commit `35002e6` edits that
+    file alone, by the session's stat and as read on 2026-11-28, so none is
+    due (§10; Assumption 24).
+15. **Not breaking, and one `CHANGES` line** (§12; *Put to the owner, and
+    decided*, 6). No flag, bucket or mount has to change. Every answer that
+    changes is a refusal of a call the protocol does not define, which no
+    kernel client was found to send. By its brief the session decided on
+    2026-11-28 that the line takes no `BREAKING:` (*Context*, decision 5).
+    The decision is the session's and not the owner's, who might still read
+    it the other way. The pass of that day changed the line in two places
+    (§12). The claim it narrowed was mine and was wider than what *Sources*
+    quote of RFC 1813 §3.3.2, and the `CREATE` it added was left out by
+    oversight. Neither changes this judgement: the `CREATE` succeeds where
+    it did.
 16. **Which ADRs are revised** (§12): the five of which a part is replaced
     or a statement about the code stops being true. An ADR that only lists
     #69 among what it leaves is not revised, as ADR 0028's Assumption 18 has
@@ -1137,12 +1546,138 @@ Each is mine unless it says otherwise.
     exhaustive test beside them would pin the same rows twice. The comments
     that change are those of the files whose assertions change, and the two
     running tallies the earlier ADRs kept. Other test files say that they do
-    not rely on U3, which stays true of them, and are left.
+    not rely on U3, which stays true of them, and are left. That sentence
+    said less than the files do, as test-author's report found, and the
+    pass of 2026-11-28 read them. Four headers in `internal/blobfs` name U3.
+    `owner_access_test.go` lists "U3 where Permits allows" among what it
+    does not cover. `access_test.go` lists the same among what it does not
+    rely on, as what "ADR 0027 section 10 leaves unpinned". `sticky_test.go`
+    lists it among "the rows ADR 0014 section 11 leaves unpinned", beside
+    U5, which ADR 0027 pinned. And `create_group_test.go` has "rows U3 and
+    U6, which stay unpinned". Each says what its file does not ask, which
+    stays true of it. The first three speak of a named ADR's list as it
+    stood, and the fourth's "stay unpinned" was true when ADR 0028 was
+    written and is no longer true of U3. They are still left. The tally
+    that is kept current is `policy_wiring_test.go`'s, with ADR 0014 §11's
+    own, and no test is written from a header that calls a row unpinned.
+    Bringing the four up to date is a change of comments that this ADR does
+    not ask for.
 20. **What "neither" covers** (§1): every `Type` but `vfs.TypeReg` and
     `vfs.TypeDir`, the values no operation makes included, as ADR 0014 §5
     reads a non-directory and ADR 0025's A1 reads its grid.
 21. **The names** (§9): the test files, the prefix `nr`, N1 to N9, the
     target `"dir/target.txt"` and the sizes, which no requirement gives.
+22. **Coder's choices at `35002e6` are accepted** (§1). A statement of its
+    own for line 2, the helper kept whole and the wording of the comments
+    are forms §1 left open, or pinned in substance alone. One I weighed: the
+    condition over lines 4 and 5 keeps `o.Type == vfs.TypeReg`, though past
+    line 2 that holds of every request that reaches it unmarked. Dropping
+    it would save one comparison and have the owner's override rest on a
+    line above it. Kept, a change that moved or removed line 2 could not
+    hand a symlink's owner the override, and the code reads as ADR 0025
+    §1's lines do. I leave it. No test tells the two forms apart, since
+    line 2 answers first, so it is review's to keep if it is to be kept.
+    That line 2 is `o.Type != vfs.TypeReg` after line 1, and not a list of
+    types, is what Assumption 20 needs.
+23. **The points of the tests** (§9). Each was open in the text or
+    test-author's to choose, and each is settled as the committed test has
+    it.
+
+    - *N9's gid.* The helper §9 names for the `SYMLINK`, `cgMake`, takes a
+      gid and always sends one. The owner's own is the one value that
+      leaves the link what a `SYMLINK` with no gid makes, whatever a
+      creation does with a gid, so N9 rests on nothing of ADR 0028's.
+    - *One bucket in N5.* Nothing in §2's order needs two, and a mount made
+      with `Config.ReadOnly` writes nothing to its bucket (ADR 0011 §4).
+      The writable mount is used again after the read-only one is made,
+      which A9's read-only subtest does not do; the rule against using a
+      mount again is ADR 0024 §7's, for a mount whose snapshot was changed
+      by hand, and N5 changes none.
+    - *The hour.* `Config.CommitInterval` is among the names ADR 0011 §7
+      gives a test, and ADR 0009 §1 says what a positive value means.
+      `mfsNew` sets the same hour, for ADR 0007 §7's reason. Here it
+      decides nothing: `Run` alone calls `committer`, as read at `35002e6`,
+      and no test in the file calls `Run`.
+    - *No `Sync` between N4's calls.* "Everything the facts list" could be
+      read to ask one after each call, and I meant what can be read without
+      a call that changes anything. As read at `35002e6`, `Sync`'s first
+      pass makes a store call only for an `FS.open` entry that holds a
+      dirty buffer or a pending trim, and `Sync` returns before any other
+      where `FS.dirty` is false. N4 reads `FS.dirty`, `DirtyBytes()` and
+      the link's `FS.open` entry after each call, and its last `Sync` and
+      remount show what was stored. Forty more calls would show nothing
+      those do not.
+    - *The times.* N4 compares them because §2 has a refused call set no
+      time. The comparison also rests on `GetAttr` and `ReadLink` setting
+      none, which the text did not say and which holds as read: each holds
+      `FS.mu` for reading and writes nothing, and the access time is
+      written only where an inode is made, where a `SETATTR` sets it, and
+      in `bufferWrite`'s tail block. It is pinned as it is. I did not look
+      up what POSIX asks of `readlink()`, and nothing here decides it.
+    - *N6's symlinks, the added assertions and the red run* need no reason
+      beyond §9's.
+    - *The names.* Every name the two files use beyond §9's lists is from a
+      test file, from an ADR §9 already points at, or exported. I read the
+      two files against the lists, and test-author's own list of them in
+      its report, and found none that the code lacks. `procReadlink`, which
+      test-author did not use for want of a test that confirms the name,
+      is the name `internal/nfs/wire.go` has.
+24. **The pass after the two commits was read, not run, and how far it
+    went** (§1, §9, §10, §12). Nothing was run by me, and I cannot run git.
+
+    - *The commits.* That the branch holds `ccb62af`, `fb3422c` and
+      `35002e6`, that the worktree is clean at the last, and the stat, are
+      the session's brief. The worktree's `HEAD` names `symlink-handles`,
+      whose ref file reads `35002e6`.
+    - *Coder's commit.* I read `internal/policy/policy.go` whole in the
+      worktree, 456 lines, and whole in the main checkout, 433 lines, and
+      compared the two line by line. The main checkout's `HEAD` names
+      `main`, whose ref file reads `939f2b2`. That its working tree is
+      that commit's text is not proven, and rests on the counts: the two
+      files differ by 42 lines added and 19 removed, which is the stat, and
+      433 is what ADR 0027's Assumption 25 counted at `729360f`.
+    - *The traced files.* In `internal/blobfs/fs.go` I read lines 1 to 1000
+      and 1340 to the end, which hold everything on the path of this defect
+      and leave out `Rename`'s body, `ReadDir`, `getOpen`, `loadChunk` and
+      `putChunk`. I read `inode.go` whole, and in `commit.go` `Sync` and
+      `committer`. Over `fs.go`, `commit.go` and `internal/store` I
+      compared, between the two checkouts, every function declaration of
+      the first two and every `TLA+:` line of all three, by search. That
+      nothing else in them differs is the session's stat, not a reading of
+      mine. A `git diff 939f2b2 35002e6` of the five files `trace.tsv`
+      names would confirm it, and is the session's to run if it wants more
+      than this.
+    - *Searches* of the non-test files of `internal`, at `35002e6`: for
+      what reads or sets `Advisory`; in `internal/blobfs`, for every write
+      of an inode's `Size`, `Chunks`, `Target` and `Type`, for the callers
+      of `getOpen`, and for what writes an access time. And of every Go
+      file, for the callers of `committer` and of `Run`.
+    - *The tests.* I read `internal/blobfs/symlink_handle_test.go`,
+      `internal/nfs/symlink_handle_test.go` and
+      `internal/policy/owner_access_test.go` whole; in
+      `internal/policy/access_test.go` the header and X4; in
+      `internal/policy/policy_test.go` the header, `unixCases()` to the
+      `OpChmod` rows, the converted advisory row, `p5Cases()`'s four rows
+      and P13's branch, the last three by search; the two comments §9 asks
+      of `max_file_size_test.go` and `policy_wiring_test.go`; the harness
+      in `unlocked_commit_test.go`, `btCapture` in `budget_test.go`,
+      `sa24Diff`, A9's test and the four headers Assumption 19 quotes. In
+      `internal/nfs` I read the `setattr`, `readlink`, `read`, `write` and
+      `create` handlers and the procedure numbers.
+    - *The reports.* test-author's nine points are as the session's brief
+      gives them. Its list of names, and the four proposals of my report on
+      this ADR's first pass, which the brief cites as A to D without their
+      subjects, I read from the session's transcripts of those two
+      dispatches. That the red run was as §9 has it, that the merge bar
+      passed and what `supervisor` found are the brief's.
+    - *Nothing was fetched.* The pass makes no new claim about anything
+      outside this repository. Where it narrows the `CHANGES` line's claim
+      on RFC 1813, it does so to what *Sources* already quote.
+    - *The rest.* `docs/tla/trace.tsv` and `CHANGES` whole, `docs/DESIGN.md`
+      section 16, `docs/vocabulary.md` V7, of ADR 0027 and ADR 0028 the
+      passes this one follows in form, and the parts of ADR 0009, ADR 0011,
+      ADR 0021, ADR 0022, ADR 0023, ADR 0024 and ADR 0025 that §9 and
+      Assumption 23 cite for the harness and for A9.
 
 ## Alternatives considered
 
@@ -1159,13 +1694,13 @@ Each is mine unless it says otherwise.
   nothing, which as read stops `readlink(2)` on a macOS client (§3).
 - **Refusing an advisory `OpWrite` and `OpTruncate`, and not `OpRead`.** As
   read, a macOS client would refuse to set a symlink's times or mode
-  (*For the owner*, 2).
+  (*Put to the owner, and decided*, 2).
 - **A third `ACCESS` table**, for an object that is neither, with requests
   of its own. It needs an `Op` for reading a link, which no call asks
   (§4), and a reading of what MODIFY means on a symlink.
 - **`vfs.ErrAcces`, `vfs.ErrIsDir`, `vfs.ErrBadType` or `vfs.ErrNotSupp`**
   (Assumption 3).
-- **Leaving `Read` as it is** (*For the owner*, 1).
+- **Leaving `Read` as it is** (*Put to the owner, and decided*, 1).
 - **Refusing an empty write of a symlink.** It would move the type check
   ahead of the one return `Write` makes without resolving its handle
   (Assumption 9).
@@ -1191,7 +1726,11 @@ Each is mine unless it says otherwise.
   and both values of the mark. Of ADR 0014 §11's six, only U6 is left.
 - `blobfs` relies on one more refusal of the installed policy.
 - ADR 0007 §6's filter is tested.
-- One line in one file changes, and nothing under `docs/tla/`.
+- One statement in one file of code changes, three lines of `fileAccess`,
+  and nothing under `docs/tla/`.
+- `vfs.FS` says the rule, since the pass of 2026-11-28: a backend that
+  replaces `blobfs` refuses the three calls too, whether or not it reuses
+  `internal/policy`.
 - Hard to change later: the status, once a client's handling rests on it;
   and what `ACCESS` grants on a symlink, once clients' behaviour rests on
   that.
@@ -1203,7 +1742,8 @@ Each is mine unless it says otherwise.
 - What `COMMIT` answers for a handle that is not a regular file. `Commit`
   takes no caller and asks no policy, and commits whatever its handle
   names. RFC 1813 §3.3.21 has its handle name a regular file, and its
-  ERRORS list no status for one that does not.
+  ERRORS list no status for one that does not. The session has filed #173
+  for it.
 - What a `Create` that is not exclusive answers for a name that exists and
   is not a regular file. It returns a symlink's handle, as before; only the
   size that follows is refused (§2). The question beside it, whether such a
@@ -1212,13 +1752,19 @@ Each is mine unless it says otherwise.
 - Whether a symlink's mode should be settable. `OpChmod` allows its owner to
   set it, and a creation stores the mode asked for, where Linux's server
   ignores a mode set on a symlink. Since §3 it is the mode a macOS client is
-  told for `readlink(2)`.
+  told for `readlink(2)`, while `READLINK` enforces none (§4). The session
+  has filed #174 for it.
 - How long a symlink's target may be. `Symlink` refuses an empty target and
   no other, so over NFS a target can be as long as an RPC record, though
-  RFC 1813 §3.3.10 lists NFS3ERR_NAMETOOLONG among `SYMLINK`'s errors.
-- A repair or a report of what an earlier build left (§5).
-- What `vfs.FS`'s doc comments say, until the session authorises §12's
-  words.
+  RFC 1813 §3.3.10 lists NFS3ERR_NAMETOOLONG among `SYMLINK`'s errors. The
+  session has filed #172 for it.
+- A repair or a report of what an earlier build left (§5). The session has
+  filed #171 for it.
+- What `vfs.FS`'s doc comments say (Assumption 13). Decided since: by the
+  session's brief the owner decided on 2026-11-28 that they say the rule
+  (*Context*, decision 5), and the doc comments of `SetAttr`, `Read` and
+  `Write` do. What `vfs.FS`'s doc comments say of permission rules is as
+  ADR 0026 left it (its Assumption 16): they state none.
 - Root squash and the AUTH_SYS trust boundary (#6, #90, #95).
 - A test against a kernel client (Assumption 17).
 
@@ -1345,4 +1891,5 @@ primary source for it.
   function. (*Context*; §3; Assumption 17)
 
 Nothing else was fetched. Everything else here is read from this
-repository's own code and documents, cited by symbol and section.
+repository's own code and documents, cited by symbol and section. The pass
+of 2026-11-28, after coder's commit, fetched nothing (Assumption 24).
