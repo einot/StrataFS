@@ -2,6 +2,27 @@
 
 **Status:** Accepted
 **Date:** 2026-11-29
+**Revised:** 2026-11-29 — the same day, before merge, after test-author's
+commit `4da2e76`, coder's commit `d155970`, the session's red run and
+`reviewer`'s report, read and not run. No rule moved, and nothing the code
+must do changes. §11's red run said G5 passes against a backend that ignores
+`Guard`; as test-author's report foresaw, the session's run failed G5's
+`writable` subtest, whose two contrast calls such a backend applies, and §11
+now records the run as observed. `reviewer` found that no test pins §2's
+step 2, the guard compared in `truncate`'s pre-check (Assumption 6), so §11
+gains G7: a size change whose guard already fails returns while a `Sync`
+holds the commit gate. §11 says what G7's red run shows, including of the
+case `reviewer` named (Assumption 15, which is new). §10's pass is made:
+`docs/tla/trace.tsv`'s rows for `FS.SetAttr` and `FS.truncate` were read
+against `d155970` and hold, each `decided` gaining `ADR 0030 section 2`; the
+row for `FS.createEntry`, which coder's commit also edits, holds unchanged;
+and the module's `Checked against` line, `docs/tla/README.md`'s statement of
+it and `docs/vocabulary.md` V3's now read `d155970` (Assumption 12, which is
+rewritten, and Assumption 14, which is new and says how far the pass went).
+The module changed in one line of its header comment, so TLC's outcome
+cannot differ, and CLAUDE.md's merge bar asks the session for
+`tla.sh full` on the PR. §12's `CHANGES` line was read against `d155970` and
+stands.
 **Issue:** #99
 
 ## Context
@@ -426,6 +447,58 @@ among those the hold makes before the change; and to move the module's
 module's actions do not change, so TLC's outcome cannot differ from the run
 that calibrated its rows (Assumption 12).
 
+**The pass after coder's commit** was made on 2026-11-29 against `d155970`,
+read and not run (Assumption 14). It found what the paragraph above
+expected:
+
+- `FS.SetAttr` is declared on `*FS` in `internal/blobfs/fs.go` and keeps its
+  `TLA+: docs/tla/CommitProtocol.tla Mutate` line. It calls `mutable()` and
+  hands a call that sets a size to `truncate`. Otherwise it takes `FS.mu` for
+  writing by `Lock` with a deferred `Unlock`, and in that hold resolves the
+  handle, calls `setAttrRequests`, then `checkGuard`, and only then
+  `applySetAttr` and, if anything was applied, `markDirty`. Every return
+  before `applySetAttr` leaves the inode as it was. So the row's `locks`,
+  `FS.mu (write)`, stands, and its `decided` gains `ADR 0030 section 2`.
+- `FS.truncate` keeps its `TLA+:` line. It refuses a size above
+  `maxFileSize`; holding `FS.mu` for reading, it resolves, calls
+  `setAttrRequests` and then `checkGuard`, and on each refusal releases
+  `FS.mu` and returns, before the gate. It then takes the commit gate for
+  reading, `getOpen`, the file's `openFile.mu` and `FS.mu` for writing, each
+  released by `defer`, and in that hold resolves, calls `setAttrRequests`
+  and `checkGuard` again, before the loop over the dirty chunks, its first
+  change. So the row's `locks`, `commitGate (read), openFile.mu, FS.mu
+  (write)`, stands, and its `decided` gains `ADR 0030 section 2`.
+- `FS.createEntry`, which coder's commit also edits, keeps its `TLA+:` line.
+  Its new refusal of a guard follows `mutable()`, `validName` and the check
+  of `Create`'s size, and comes before it takes `FS.mu`; it changes nothing
+  and returns. Like the size check before it, which the row's `decided` has
+  never named, it is a refusal before the action and no step of `Mutate`
+  (ADR 0028 §9). From the lock on, the function is as ADR 0028's pass read
+  it. So the row stands whole, `locks` and `decided` included.
+- `checkGuard` is new. It has no row and gains none: a comparison that
+  changes nothing, called only in the holds of `SetAttr` and `truncate`
+  above, with no `TLA+:` line, as `setAttrRequests` has none.
+- `FS.markDirty`'s row stands: the function is untouched, and `SetAttr`'s and
+  `truncate`'s calls of it are in their holds of `FS.mu` for writing, as
+  before.
+- Each of the fourteen functions of `fs.go` that the trace names still
+  carries its `TLA+:` line directly above its declaration. The eleven other
+  than the three above lie outside coder's change, by the session's account
+  of it, and were not read again (Assumption 14).
+
+So `trace.tsv` changes in two `decided` fields and nowhere else. The
+module's `Checked against` line, `docs/tla/README.md`'s statement of it and
+`docs/vocabulary.md` V3's moved from `de0a151` to `d155970`. The module
+changed in that one line of its header comment and nowhere else, and gained
+no `Revised:` line, as it gained none for ADR 0028's pass or for the
+earlier passes that ADR 0028 names. No configuration, no row of `docs/tla/manifest.tsv` and no
+property changes, so TLC's outcome cannot differ from the run that
+calibrated the forty-five rows. CLAUDE.md's merge bar therefore asks the
+session for `bash scripts/tla.sh full` on the PR, unpiped, with
+`git status --porcelain` the same before and after it and a last line that
+reads `tla.sh: 45 of 45 passed`, if the manifest still has 45 rows when it
+runs.
+
 ### 11. The test surface
 
 Every name is spelled as in Go. test-author cannot read the non-test files
@@ -442,11 +515,13 @@ G6 run on ADR 0023 §11's harness as ADR 0024 §7 uses it: `sa24Setup`,
 `sa24SetAttr`, `sa24GetAttr`, `sa24Read`, `sa24Diff`, `sa24Unapplied`, the
 `sa24U32`/`sa24U64`/`sa24Time` helpers, `sa24Other`, `testCaller`, `sp24Root`,
 `uc43Setup`, `uc43Go`, `uc43Bound`, and the harness's record of store calls
-through `uc43Env.h.records()`. G4 runs on `commit_window_test.go`'s harness,
-exactly as `TestARefusedSetAttrWithASizeDoesNotWaitForTheCommitGate`
+through `uc43Env.h.records()`. G4 and G7 run on `commit_window_test.go`'s
+harness, exactly as `TestARefusedSetAttrWithASizeDoesNotWaitForTheCommitGate`
 (`setattr_atomic_test.go`) uses it. Nothing sleeps or polls except G4's one
 wait of `cwSettleGrace`, as `TestCommitWindowTruncateDuringSettleIsWholeOrAbsent`
-waits; nothing runs in parallel; `FS.perm` is not written.
+waits; G7's wait of up to `btHangBound` is a bound on a call that must
+return, as that test's is, and ends when it does; nothing runs in parallel;
+`FS.perm` is not written.
 
 Facts a test may rely on, beside those of ADR 0024 §7 and ADR 0029 §9:
 
@@ -566,6 +641,36 @@ object's making or later.
   and after all of them `FS.dirty` and `FS.changes` are what they were before
   the first. On a read-only mount, `Create(root, "c", sa, false)` returns
   `vfs.ErrROFS`.
+- **G7. A guard that already fails does not wait for the commit gate**
+  (`TestAGuardThatAlreadyFailsDoesNotWaitForTheCommitGate`; §2, step 2;
+  Assumption 6; ADR 0024 §2, step 2; ADR 0012 §2). Added on `reviewer`'s
+  finding that no other test pins step 2: G2 and G5 make their size changes
+  with no gate held, and G4's guard matches at the pre-check. Built as G4 is,
+  up to and including the `Sync` entering hold 2, where it holds the commit
+  gate for writing. Then, with `stale` as above:
+  1. `before` is `bpGetAttr` of B, and `ct0` its ctime. If `before.Size` is
+     not 100, or `stale` is `Equal` to `ct0`, the setup fails;
+  2. start, with `bpGo`, `testCaller`'s `SetAttr` of B with
+     `{Size: 10, Guard: &stale}`, and wait until it returns or `btHangBound`
+     passes. If it has not returned, fail, and go on: its guard already
+     fails at the pre-check, which refuses it holding nothing, and it must
+     not wait for the gate;
+  3. if it returned: `sc.finished()` is false, and if it is true the test
+     fails, since the call then did not run while the gate was held; and
+     `sa24Diff(before, bpGetAttr of B)` is empty;
+  4. open hold 2; the `Sync` returns nil; the guarded call, waited for with
+     `call.wait`, returned an error for which `errors.Is(err, vfs.ErrNotSync)`;
+     and `sa24Diff(before, bpGetAttr of B)` is empty, so B is 100 bytes and
+     its ctime `Equal` to `ct0`;
+  5. a further `Sync` of the first mount returns nil, and a fresh mount
+     (`wsRemountLookup`) finds B at 100 bytes, its seeded bytes.
+
+  Nothing in the test changes B, and `stale` matches no ctime, so a correct
+  implementation passes whatever the scheduling. Step 2's failure is reported
+  on its own, apart from what the call returns: a backend that compared the
+  guard only in the exclusive hold would wait for the gate and then return
+  `vfs.ErrNotSync` having applied nothing, and must fail step 2 and nothing
+  else.
 
 **`internal/nfs`**, in one new file, `internal/nfs/setattr_guard_test.go`
 (package `nfs`), with helpers prefixed `sgw`. It drives the server over TCP
@@ -599,18 +704,62 @@ seconds and nanoseconds. Another reads a `GETATTR`'s ctime, the last two
   - and, for contrast, from the owner, the size 0 of `f.bin`: 10002, with
     `f.bin` still 100 bytes.
 
-**Red run.** On this ADR's commit, with `internal/blobfs` and `internal/nfs` as
-at `41d18bb`, which ignore `Guard`:
+**Red run.** The session took it on `935decf`, this ADR's commit, with
+test-author's `4da2e76` on top, so with the non-test files of
+`internal/blobfs` and `internal/nfs` as at `77d0a42`, the commit the branch
+stands on, which ignore `Guard`. As the session reported it:
 
-- G2 fails on its first call, which is applied;
-- G4 fails at step 4, where the guarded call returns nil and B is 10 bytes;
-- G6 fails on its first creation, which succeeds;
-- W2 fails on its first `SETATTR`, which the handler answers 10002;
-- G1, G3, G5 and W1 pass: a match is applied, an empty call changes nothing,
-  every other refusal is unchanged, and the handler's own comparison answers
-  W1's mismatch.
+- G2, G4, G6 and W2 failed, and so did G5's `writable` subtest;
+- G1, G3 and W1 passed, and so did G5's `read-only` and `diverged`
+  subtests.
 
-After coder's change all pass.
+The session reported which tests and subtests failed, not where. Where each
+must fail, by this ADR's reading: G2 on its first call, which is applied; G4
+at step 4, where the guarded call returns nil and B is 10 bytes; G6 on its
+first creation, which succeeds; W2 on its first `SETATTR`, which the handler
+answers 10002; and G5's `writable` subtest at its two contrast calls,
+`testCaller`'s `{Size: 0}` and `{Mode: 0o600}` of `f`, which such a backend
+applies where `vfs.ErrNotSync` is wanted, while every other call of G5 is
+refused for its own reason, as before. G1, G3 and W1 pass, since a match is
+applied, an empty call changes nothing and the handler's own comparison
+answers W1's mismatch; so do G5's other two subtests, since a read-only or
+diverged mount refuses every change before any guard. This section first
+said that G5 passes, overlooking its contrast calls; test-author's report
+pointed them out, and the run bore it out.
+
+After coder's change, at `d155970`, all of G1 to G6, W1 and W2 pass, by the
+session's merge bar on that tree.
+
+**G7's red run** is taken as the first was, with G7's file in place of
+`4da2e76`'s: on `935decf` with `internal/blobfs/setattr_guard_test.go` as
+test-author's commit for G7 leaves it, which builds there, since G7 uses no
+name but `vfs.SetAttr.Guard` and the existing test helpers. Only G7 is
+run, since the file's G2, G4, G5 and G6 fail there too:
+`go test -race -run '^TestAGuardThatAlreadyFailsDoesNotWaitForTheCommitGate$' ./internal/blobfs/`,
+which takes at least `btHangBound`, ten seconds. Against `blobfs` at
+`77d0a42` it must fail at:
+
+- step 2, the call not returning within `btHangBound`: the pre-check
+  compares no guard, so it passes, since `testCaller` owns B, and the call
+  waits for the gate;
+- step 4, the call returning nil and B at 10 bytes with a new ctime, since
+  once hold 2 is opened the exclusive hold applies the size;
+- step 5, the fresh mount finding B at 10 bytes.
+
+At `d155970` it must pass.
+
+**What that red run shows of `reviewer`'s case**, `d155970` with the
+pre-check's `checkGuard` removed and the exclusive hold's kept. That case
+was not run, since making it means editing `fs.go`, which is coder's alone.
+The argument is a reading (Assumption 15). By the session's account of
+coder's commit, `d155970`'s `truncate` differs from `77d0a42`'s by the two
+calls of `checkGuard` and their comments; so with the first call removed,
+everything `truncate` runs before it waits for the commit gate is
+`77d0a42`'s. The red run's failure at step 2 is therefore that case's
+failure, on the same code. Past the gate the two differ: that case compares
+the guard in the exclusive hold and returns `vfs.ErrNotSync` having applied
+nothing, so steps 4 and 5 pass, and G7 fails at step 2 alone. That is why
+step 2's failure stands apart from what the call returns.
 
 **What only review can show.** That no ctime is written outside a hold of
 `FS.mu` for writing (§2), on which the guarantee rests; that the handler makes
@@ -674,13 +823,48 @@ first release anyway (*Context*, decision 2).
     request with an `Op` of its own, or an exemption would be recorded.
 11. **#100's shape is not decided here** (§9). The claim is only that a
     separate `Guard` field, read after every request, does not constrain it.
-12. **The trace pass's outcome is predicted, not made** (§10). This ADR's
-    commit touches nothing under `docs/tla/`; the pass is made against
-    coder's commit, and may find otherwise.
+12. **The trace pass's outcome was predicted, then made** (§10). This ADR's
+    first commit touched nothing under `docs/tla/` and predicted the pass.
+    The pass, made against `d155970`, found what it predicted for the rows
+    of `FS.SetAttr` and `FS.truncate`, and found besides that coder's commit
+    edits `FS.createEntry`, whose row the prediction did not name and which
+    stands unchanged. How far the pass went is Assumption 14.
 13. **Test values.** The mismatching guards of G2 (one nanosecond either
     side, one second before, the epoch, the zero time), the sizes 10, 0 and
     200, and `cwSettleGrace` as G4's wait are chosen to cover the comparison's
     edges with the harness's existing constants; none is a requirement.
+14. **How far the pass went** (§10). It was made on 2026-11-29, reading the
+    main checkout on the branch `issue99-guarded-setattr` at `d155970` with
+    a clean tree; nothing was run. `FS.SetAttr`, `FS.truncate`,
+    `FS.createEntry` and `checkGuard` were read whole. For the other eleven
+    functions of `fs.go` the trace names, only that each still carries its
+    `TLA+:` line above its declaration was checked. That coder's commit
+    changes no other function the trace names, in `fs.go` or in the four
+    other files it names, rests on the session's account of it: it changes
+    `internal/blobfs/fs.go` (`checkGuard`, `SetAttr`, `truncate`,
+    `createEntry`) and `internal/nfs/nfs3.go`, and this ADR's own commit
+    changes `internal/vfs/vfs.go` alone outside `docs/`. That nothing
+    between `de0a151` and `77d0a42` changes a function the trace names rests
+    on the passes made since, ADR 0029 §10's the last, each of which found
+    so, and on `77d0a42` itself, #178, changing none, which was not checked.
+    The session can confirm the branch's part with
+    `git diff --stat 77d0a42 d155970 -- internal ':(exclude)*_test.go'`,
+    which should list exactly `internal/blobfs/fs.go`, `internal/nfs/nfs3.go`
+    and `internal/vfs/vfs.go`; any other file the trace names would reopen
+    the pass.
+15. **G7, and what its red run shows** (§11). G7's place, after `reviewer`'s
+    finding, is the architect's: §2's step 2 is decided by Assumption 6, a
+    judgement call and no requirement of the issue, and the test pins it as
+    `TestARefusedSetAttrWithASizeDoesNotWaitForTheCommitGate` pins ADR 0024
+    §2's step 2 for a refusal of the policy. Its values are judgement calls:
+    `stale` and the size 10 as in G5 and G4, and `btHangBound` as that
+    test's bound. That its red run stands for `reviewer`'s case, the
+    pre-check's comparison removed and the exclusive hold's kept, is an
+    argument from reading, not a run: it rests on `d155970`'s `truncate`
+    differing from `77d0a42`'s only by the two calls of `checkGuard`, by
+    the session's account and by this ADR's reading of `truncate` at
+    `41d18bb` (*Context*). A run of that case would need an edit of
+    `fs.go`, which is coder's, and is not asked for.
 
 ## Put to the owner
 
