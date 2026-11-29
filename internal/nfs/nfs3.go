@@ -144,19 +144,13 @@ func (s *Server) setattr(ctx context.Context, c vfs.Caller, r *xdr.Reader, w *xd
 		return sunrpc.ErrGarbageArgs
 	}
 	// guard: the client may ask us to apply the change only if ctime is
-	// unchanged, which makes a retried SETATTR safe.
-	var guard *vfs.Attr
+	// unchanged, which makes a retried SETATTR safe. SetAttr compares it in
+	// the step that applies the change, after every other check, and answers
+	// ErrNotSync like any other refusal; a comparison here would race with
+	// that change (ADR 0030 §6).
 	if r.Bool() {
-		guardCtime := getTime(r)
-		cur, gerr := s.fs.GetAttr(ctx, h)
-		if gerr == nil {
-			guard = &cur
-			if !cur.CTime.Equal(guardCtime) {
-				w.Uint32(uint32(vfs.ErrNotSync))
-				putWccData(w, wccFrom(guard), guard)
-				return nil
-			}
-		}
+		t := getTime(r)
+		sa.Guard = &t
 	}
 	if r.Err() != nil {
 		return sunrpc.ErrGarbageArgs

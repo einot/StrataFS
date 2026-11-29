@@ -91,7 +91,8 @@ type Attr struct {
 	CTime  time.Time
 }
 
-// SetAttr carries an NFSv3 sattr3: every field is optional.
+// SetAttr carries an NFSv3 sattr3, every field of which is optional, and
+// SETATTR's guard, which a sattr3 does not carry.
 type SetAttr struct {
 	Mode  *uint32
 	UID   *uint32
@@ -99,6 +100,12 @@ type SetAttr struct {
 	Size  *uint64
 	ATime *time.Time
 	MTime *time.Time
+
+	// Guard is SETATTR's sattrguard3 (RFC 1813 §3.3.2): when it is set,
+	// FS.SetAttr applies the call only if the object's ctime is *Guard. Nil
+	// means no guard. Only FS.SetAttr takes one; Create, Mkdir and Symlink
+	// refuse it.
+	Guard *time.Time
 }
 
 // DirEntry is one entry returned by ReadDir.
@@ -188,6 +195,18 @@ type FS interface {
 	// fails with ErrIsDir, and given any other object, a symbolic link
 	// included, with ErrInval, unless it refuses the call for another reason
 	// first.
+	//
+	// A SetAttr with sa.Guard set applies sa only if the object's ctime is
+	// *sa.Guard, as time.Time.Equal compares them. It reads the CTime that
+	// GetAttr would report in the same step that applies sa, so no change to
+	// the object can come between the comparison and the change. If the two
+	// differ it fails with ErrNotSync. That error comes after every other
+	// refusal: a call that the mount, a size above MaxFileSize, the handle,
+	// the object's type or the caller's permission refuses fails with that
+	// refusal's error, whatever sa.Guard holds. A SetAttr that cannot read
+	// the object's ctime fails and applies nothing; it never applies sa
+	// unguarded. A guard that matches, on a call that sets nothing else,
+	// changes nothing.
 	SetAttr(ctx context.Context, c Caller, h Handle, sa SetAttr) (Attr, error)
 	Lookup(ctx context.Context, c Caller, dir Handle, name string) (Handle, Attr, error)
 	Access(ctx context.Context, c Caller, h Handle, want uint32) (uint32, error)
@@ -224,6 +243,11 @@ type FS interface {
 
 	// Create fails with ErrFBig, before it creates or changes anything and
 	// whether or not name exists, if sa.Size is set and above MaxFileSize.
+	//
+	// Create, Mkdir and Symlink fail with ErrInval if sa.Guard is set, which
+	// only SetAttr takes, and create and change nothing. Of the other
+	// refusals, only a mount that takes no changes, a name that is not valid,
+	// Create's size above MaxFileSize and Symlink's empty target come first.
 	//
 	// Create, Mkdir and Symlink each leave unapplied an owner or group that
 	// sa sets and c may not give to the object they make, and do not fail for
