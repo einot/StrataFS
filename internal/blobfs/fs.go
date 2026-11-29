@@ -517,6 +517,18 @@ func (f *FS) setAttrRequests(c vfs.Caller, n *inode, sa vfs.SetAttr) error {
 	return nil
 }
 
+// checkGuard answers vfs.ErrNotSync if sa.Guard is set and n's ctime is not
+// *sa.Guard, and nil otherwise. It is a precondition, not a policy: its
+// verdict reads nothing of the caller or the mount (ADR 0030 §8). Caller must
+// hold mu, and must call it after setAttrRequests has allowed every request
+// and before applying anything, in the hold that applies sa (ADR 0030 §2, §3).
+func checkGuard(n *inode, sa vfs.SetAttr) error {
+	if sa.Guard != nil && !n.ctime().Equal(*sa.Guard) {
+		return vfs.ErrNotSync
+	}
+	return nil
+}
+
 // applySetAttr applies every attribute of sa but the size to n, and reports
 // whether it applied any. A given mtime is applied after the size change's
 // touchM, so it wins over it (ADR 0024 §2). Caller must hold mu for writing,
@@ -602,6 +614,11 @@ func (f *FS) GetAttr(ctx context.Context, h vfs.Handle) (vfs.Attr, error) {
 // all of sa in one hold of mu for writing (ADR 0024 §2). A call that sets
 // nothing marks nothing (ADR 0024 §1).
 //
+// A set sa.Guard is compared with the inode's ctime in that same hold, after
+// every request is allowed and before anything is applied, so no change can
+// land between the comparison and the change; a mismatch returns
+// vfs.ErrNotSync having applied and marked nothing (ADR 0030 §2).
+//
 // TLA+: docs/tla/CommitProtocol.tla Mutate
 func (f *FS) SetAttr(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.SetAttr) (vfs.Attr, error) {
 	if err := f.mutable(); err != nil {
@@ -622,6 +639,9 @@ func (f *FS) SetAttr(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.Set
 		return vfs.Attr{}, err
 	}
 	if err := f.setAttrRequests(c, n, sa); err != nil {
+		return vfs.Attr{}, err
+	}
+	if err := checkGuard(n, sa); err != nil {
 		return vfs.Attr{}, err
 	}
 	if applySetAttr(n, sa, time.Now()) {
@@ -766,6 +786,10 @@ func (f *FS) allocInode(t vfs.FileType, mode, uid, gid uint32, parent uint64) *i
 // changing anything; each id is applied only on the policy's nil, and a
 // refusal is not returned (ADR 0028 §2, §3).
 //
+// A set sa.Guard, which only SetAttr takes, is refused with vfs.ErrInval
+// before mu is taken, after the mount, the name and Create's size are checked,
+// so the call creates and changes nothing (ADR 0030 §2, §7).
+//
 // TLA+: docs/tla/CommitProtocol.tla Mutate
 func (f *FS) createEntry(ctx context.Context, c vfs.Caller, dir vfs.Handle, name string, t vfs.FileType, sa vfs.SetAttr, target string, excl bool) (vfs.Handle, vfs.Attr, error) {
 	if err := f.mutable(); err != nil {
@@ -781,6 +805,12 @@ func (f *FS) createEntry(ctx context.Context, c vfs.Caller, dir vfs.Handle, name
 	// symlinks have no chunk list (ADR 0007 §3, §4, Assumption 9).
 	if t == vfs.TypeReg && sa.Size != nil && *sa.Size > f.maxFileSize {
 		return nil, vfs.Attr{}, vfs.ErrFBig
+	}
+	// A guard means nothing to a creation; accepting and ignoring one would be
+	// a guard silently skipped. It reads the argument alone, so it comes before
+	// the directory is resolved or name looked up (ADR 0030 §7).
+	if sa.Guard != nil {
+		return nil, vfs.Attr{}, vfs.ErrInval
 	}
 
 	f.mu.Lock()
@@ -1773,6 +1803,12 @@ func (f *FS) syncFileAndNamespace(ctx context.Context, id uint64) error {
 // and then again in the hold that makes the change, since the first permit
 // does not carry over (ADR 0018 §5). A refusal at either applies nothing.
 //
+// A set sa.Guard is compared with the inode's ctime at both, after every
+// request is allowed: at the pre-check, so a guard that already fails takes no
+// gate, and again in the hold that makes the change, before any size change,
+// since a match does not carry over either. A mismatch returns vfs.ErrNotSync
+// having dropped, trimmed, released and marked nothing (ADR 0030 §2, §5).
+//
 // The size change drops or extends chunks as needed. It holds of.mu and then
 // mu for writing across the whole change, and so never fetches: a cut into a
 // stored chunk it cannot shorten becomes a pending trim (ADR 0006 §3). It
@@ -1814,6 +1850,10 @@ func (f *FS) truncate(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.Se
 		f.mu.RUnlock()
 		return vfs.Attr{}, err
 	}
+	if err := checkGuard(n, sa); err != nil {
+		f.mu.RUnlock()
+		return vfs.Attr{}, err
+	}
 	id := n.ID
 	f.mu.RUnlock()
 
@@ -1841,6 +1881,12 @@ func (f *FS) truncate(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.Se
 	// so every request is made again in the hold that applies the change, and
 	// a refusal here applies nothing (ADR 0024 §2, step 4; ADR 0018 §5).
 	if err := f.setAttrRequests(c, n, sa); err != nil {
+		return vfs.Attr{}, err
+	}
+	// The comparison that counts, against the inode as it now stands: this
+	// hold applies the change, so no other write of the ctime can come between
+	// (ADR 0030 §2, step 4).
+	if err := checkGuard(n, sa); err != nil {
 		return vfs.Attr{}, err
 	}
 
