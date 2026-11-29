@@ -22,15 +22,18 @@ package blobfs
 //   - G4, TestTheGuardIsComparedInTheHoldThatAppliesASize (section 2, step 4;
 //     the issue's done-when);
 //   - G5, TestTheGuardIsComparedAfterEveryOtherCheck (section 3);
-//   - G6, TestACreationRefusesAGuard (section 7).
+//   - G6, TestACreationRefusesAGuard (section 7);
+//   - G7, TestAGuardThatAlreadyFailsDoesNotWaitForTheCommitGate (section 2,
+//     step 2; Assumption 6).
 //
 // The safety rules are ADR 0023 section 11's, as ADR 0024 section 7 and ADR
 // 0030 section 11 give them: every bucket is under the test's t.TempDir(); in
 // G1 to G3, G5 and G6 every New and every FS call runs in uc43Go and is waited
-// for under uc43Bound; G4's calls run in bpGo under btHangBound, and its one
-// fixed wait is cwSettleGrace, as TestCommitWindowTruncateDuringSettleIsWholeOrAbsent
-// waits; every hold is opened by a cleanup; nothing else sleeps or polls, and
-// nothing is parallel. FS.dirty and FS.changes are read only through sa24Read,
+// for under uc43Bound; G4's and G7's calls run in bpGo under btHangBound; G4's
+// one fixed wait is cwSettleGrace, as TestCommitWindowTruncateDuringSettleIsWholeOrAbsent
+// waits, and G7's wait of up to btHangBound bounds a call that must return,
+// and ends when it does; every hold is opened by a cleanup; nothing else
+// sleeps or polls, and nothing is parallel. FS.dirty and FS.changes are read only through sa24Read,
 // and no FS field is written: FS.perm is left as it is.
 
 import (
@@ -743,4 +746,135 @@ func TestACreationRefusesAGuard(t *testing.T) {
 		t.Errorf("%s = %v, want vfs.ErrROFS: a mount that takes no changes comes before the guard's refusal (ADR "+
 			"0030 section 7; %s)", what, r.err, where)
 	}
+}
+
+// TestAGuardThatAlreadyFailsDoesNotWaitForTheCommitGate is G7 of ADR 0030
+// section 11 (section 2, step 2; Assumption 6; ADR 0024 section 2, step 2; ADR
+// 0012 section 2).
+//
+// Built as G4 is, up to and including the Sync entering hold 2, where it holds
+// the commit gate for writing. Then, with stale time.Unix(1, 0):
+//
+//  1. before is bpGetAttr of B, and ct0 its ctime; the setup fails unless
+//     before.Size is 100 and stale is not Equal to ct0;
+//  2. testCaller's SetAttr of B with {Size 10, Guard &stale} is started with
+//     bpGo, and waited for until it returns or btHangBound passes. If it has
+//     not returned, the test fails and goes on: its guard already fails at the
+//     pre-check, which refuses it holding nothing, so it must not wait for the
+//     gate;
+//  3. if it returned: the Sync has not returned, since otherwise the call did
+//     not run while the gate was held; and sa24Diff(before, bpGetAttr of B) is
+//     empty;
+//  4. hold 2 is opened; the Sync returns nil; the guarded call returned an
+//     error for which errors.Is(err, vfs.ErrNotSync); and sa24Diff(before,
+//     bpGetAttr of B) is empty, so B is 100 bytes and its ctime Equal to ct0;
+//  5. a further Sync returns nil, and a fresh mount finds B at 100 bytes, its
+//     seeded bytes.
+//
+// Nothing in the test changes B, and stale matches no ctime, so a correct
+// implementation passes whatever the scheduling. Step 2's failure stands apart
+// from what the call returns: a backend that compared the guard only in the
+// exclusive hold would wait for the gate and then return vfs.ErrNotSync having
+// applied nothing, and must fail step 2 alone.
+func TestAGuardThatAlreadyFailsDoesNotWaitForTheCommitGate(t *testing.T) {
+	st := bpLocal(t)
+	aData := bpSeedFile(t, st, cwA, 2*bpCS)
+	bData := bpSeedFile(t, st, sa24B, 100)
+	bps := &bpStore{Store: st}
+	fs := bpNew(t, bps, -1, quietLog())
+	a, aAttr := bpLookup(t, fs, cwA)
+	b, bAttr := bpLookup(t, fs, sa24B)
+	if bAttr.Size != uint64(len(bData)) || bAttr.UID != testCaller.UID {
+		t.Fatalf("setup: %s has size %d and uid %d, want %d and %d", sa24B, bAttr.Size, bAttr.UID, len(bData),
+			testCaller.UID)
+	}
+	m := &cwMount{st: st, bps: bps, fs: fs, a: a, aID: aAttr.FileID, aData: aData}
+	m.createHeld(t)
+
+	sc := m.holdSync(t)
+	m.truncateA(t, cwCut, "while a Sync is held in its first pass")
+
+	gate2 := newBTGate(t)
+	put2 := &bpHook{key: cwKey(aData[bpCS:cwCut]), entered: make(chan struct{}), gate: gate2.ch}
+	bps.setPut(put2)
+
+	m.gate.open()
+	select {
+	case <-put2.entered:
+	case <-sc.done:
+		t.Fatalf("setup: the Sync ended, returning %v (panic: %v), without uploading a.bin's shortened chunk 1, so "+
+			"the test cannot hold it in its settle pass (ADR 0012 §9 item 5)", sc.val, sc.pval)
+	case <-time.After(btHangBound):
+		t.Fatalf("setup: the Sync neither entered the Put of a.bin's shortened chunk 1 nor returned within %v "+
+			"after hold 1 was opened (ADR 0012 §9 item 5)", btHangBound)
+	}
+
+	stale := time.Unix(1, 0)
+
+	// Step 1.
+	before := bpGetAttr(t, fs, b, "GetAttr of "+sa24B+" before the guarded call")
+	ct0 := before.CTime
+	if before.Size != uint64(len(bData)) || stale.Equal(ct0) {
+		t.Fatalf("setup: %s has size %d and ctime %s, want size %d and a ctime not Equal to the stale guard %s",
+			sa24B, before.Size, ct0.Format(time.RFC3339Nano), len(bData), stale.Format(time.RFC3339Nano))
+	}
+
+	// Step 2.
+	sa := vfs.SetAttr{Size: sa24U64(10), Guard: sa24Time(stale)}
+	what := fmt.Sprintf("testCaller's SetAttr %s of %s", gd30Describe(sa), sa24B)
+	call := bpGo(func() error {
+		_, err := fs.SetAttr(context.Background(), testCaller, b, sa)
+		return err
+	})
+	returned := true
+	select {
+	case <-call.done:
+	case <-time.After(btHangBound):
+		returned = false
+		t.Errorf("%s has not returned after %v while a Sync holds the commit gate for writing in its settle pass's "+
+			"upload: its guard already fails at the pre-check, which refuses it holding nothing, so it must not wait "+
+			"for the gate (ADR 0030 section 2, step 2, and Assumption 6; ADR 0024 section 2, step 2; ADR 0012 "+
+			"section 2)", what, btHangBound)
+	}
+
+	// Step 3.
+	if returned {
+		if sc.finished() {
+			t.Errorf("the Sync had returned (%v) before hold 2 was opened, so %s did not run while the gate was held",
+				sc.val, what)
+		}
+		mid := bpGetAttr(t, fs, b, "GetAttr of "+sa24B+" while the Sync is held, after "+what)
+		if d := sa24Diff(before, mid); d != "" {
+			t.Errorf("after %s, while the Sync is held, GetAttr of %s reports %s; want every attribute as it was, "+
+				"the ctime included: a refused SetAttr changes nothing (ADR 0030 section 5)", what, sa24B, d)
+		}
+	}
+
+	// Step 4.
+	gate2.open()
+	if err := sc.wait(t, "the Sync, after hold 2 was opened"); err != nil {
+		t.Errorf("the Sync, after hold 2 was opened, = %v, want nil against a healthy writable store", err)
+	}
+	if err := call.wait(t, what+", once hold 2 was opened"); !errors.Is(err, vfs.ErrNotSync) {
+		t.Errorf("%s = %v, want an error for which errors.Is(err, vfs.ErrNotSync): the guard is not %s's ctime %s, "+
+			"and the policy allows the size, since testCaller owns it (ADR 0030 section 2)", what, err, sa24B,
+			ct0.Format(time.RFC3339Nano))
+	}
+	got := bpGetAttr(t, fs, b, "GetAttr of "+sa24B+" after the guarded call returned")
+	if d := sa24Diff(before, got); d != "" {
+		t.Errorf("after %s and the Sync, GetAttr of %s reports %s; want every attribute as it was, size %d and "+
+			"ctime %s: a SetAttr refused for its guard changes nothing (ADR 0030 section 5)", what, sa24B, d,
+			len(bData), ct0.Format(time.RFC3339Nano))
+	}
+
+	// Step 5.
+	if err := bpSync(t, fs, "a further Sync"); err != nil {
+		t.Fatalf("a further Sync = %v, want nil against a healthy writable store", err)
+	}
+	fs2, h2, attr := wsRemountLookup(t, st, sa24B)
+	if attr.Size != uint64(len(bData)) {
+		t.Errorf("a fresh mount finds %s with size %d, want %d: a SetAttr refused for its guard changes nothing "+
+			"(ADR 0030 section 5)", sa24B, attr.Size, len(bData))
+	}
+	bpWantFile(t, fs2, h2, bData, sa24B+" on a fresh mount, after the guarded call was refused")
 }
