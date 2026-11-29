@@ -44,6 +44,11 @@ ADR, #171 to #174, its comment on #100 and its correction on #69. §12's
 `CHANGES` line is revised in two places, and was not yet recorded
 (Assumption 15). §1's rule, rows and table, §2's order, what §3 to §8
 decide, every assertion of every test and what a client sees are unchanged.
+**Revised:** 2026-11-29, after merge, for #175. No rule moves and no test
+changes. §8's second bullet gains the storage and budget exposure it left
+out, as checked against the code; §5 gains what a client makes of a stale
+size, which *Context* now points to; Assumption 25 is new, and *Sources*
+gains what was fetched for it.
 **Issue:** #69
 
 ## Context
@@ -186,7 +191,8 @@ something other than the target's length, its times, and the file data they
 give it, which a `READ` of its handle returns and which costs chunk
 references in every snapshot. The defect is real and the done-when stands;
 the damage is to the attributes and to storage, not to where the link
-points. The session may want to correct the issue's text (Assumption 2). By
+points, as far as this server goes; §5 gives the one client found to read a
+link's size when it reads the link. The session may want to correct the issue's text (Assumption 2). By
 its brief for the pass of 2026-11-28 it has posted the correction on #69.
 
 **What RFC 1813 says** (*Sources*).
@@ -576,6 +582,20 @@ references. Such a symlink:
   and making it again gives a symlink whose size is its target's length and
   which has no chunk list.
 
+**What a client makes of the stale size** (Assumption 25). This server's
+`READLINK` never reads the size, and Linux's client takes a target's length
+from the reply alone. Apple's does too, unless the reply fills the buffer it
+reads a link into, which it asks for at `NFS_MAXPATHLEN` bytes, 1024. Then
+it keeps the first `n_size` bytes, `n_size` being the size the server last
+reported, if that is nonzero and smaller than the buffer, and one byte less
+than the buffer otherwise. So a macOS client shows such a link's target cut
+to its stale size where the target is at least as long as that buffer and
+an earlier build set the size to a nonzero value below it; the same target
+on a link no build changed is cut to one byte less than the buffer, and a
+shorter target is shown whole, whatever the size. Only there does the stale
+size reach where a client resolves the link. It bears on #171, and changes
+nothing here.
+
 Nothing repairs it and nothing reports it (Assumption 11; *Put to the
 owner, and decided*, 4). ADR 0017 §5 and ADR 0024 §3 declined to repair at
 load what an earlier build left, a read-only mount could not commit a repair
@@ -656,6 +676,17 @@ else. Any caller that could look a symlink up could therefore, at
   memory and 11 to 14 MiB of every snapshot, with one request and with no
   write permission on any directory;
 - give it file data, and a size its target does not have, whoever owned it.
+  The data was real (Assumption 25). A `WRITE` at any offset below
+  `MaxFileSize`, 1 TiB in a bucket made at the default `-chunk-size` (ADR
+  0007 §1), was charged to the mount's one dirty budget, 256 MiB at the
+  default `-max-dirty`, so that while it was full every write on the mount,
+  by any caller, waited on a commit (ADR 0003 §4), as for any writer that
+  fills it. Once flushed, the data was stored in the bucket, named by every
+  snapshot committed while the link held it and kept after, since nothing
+  deletes a chunk object (ADR 0005 §5); `GETATTR` reported it as the link's
+  space used, under its owner's uid, root's links included; and any caller
+  the mode allowed read it back with `READ`. A symlink made with no mode was
+  so a store any caller could fill and read, charged to whoever owned it.
 
 Neither is possible now, for any caller, root included.
 
@@ -1678,6 +1709,57 @@ Each is mine unless it says otherwise.
       passes this one follows in form, and the parts of ADR 0009, ADR 0011,
       ADR 0021, ADR 0022, ADR 0023, ADR 0024 and ADR 0025 that §9 and
       Assumption 23 cite for the harness and for A9.
+25. **The pass for #175 was read, not run, and what it rests on** (§5, §8;
+    *Context*). #175's text, a reading by `security-auditor` that the
+    architect had not checked, is as the session gave it in the brief.
+
+    - *Where the code was read.* At `41d18bb`, in the main checkout. Its
+      non-test code of `internal/blobfs` and `cmd/strata` is `939f2b2`'s, by
+      §1's record that coder's commit changed `internal/policy/policy.go`
+      alone; a `git diff 939f2b2 41d18bb` of those two directories would
+      confirm it, and is the session's to run.
+    - *The figures, each as read.* `MaxFileSize` is `maxFileChunks`, 2^20,
+      times the chunk size the mount adopted from its bucket, which is
+      `-chunk-size`, default 1024 KiB, only for a bucket that mount made: so
+      1 TiB is the figure for a bucket made at the default, which #175's
+      reading did not say. `Write` refuses an offset at or past it and clamps
+      one that crosses it, before the handle is resolved. The budget is one
+      per `FS`, built from `-max-dirty`, default 256 MiB; `Write` waits on it
+      after `OpWrite` and before `bufferWrite`, which charges it; while the
+      charge is at the limit every `Write` waits, and one of them runs the
+      drain, a `Sync`. `-max-dirty` at 0 or less disables the wait, and the
+      data then stays in memory until a commit. That a full budget holds
+      every writer back is how the budget works for any writer that fills
+      it; what #69 added was that filling it needed no permission on any
+      regular file or directory, which §8 says. `GETATTR`'s `used` counts a
+      link's stored chunks, and its uid is the link's, which `Write` does
+      not change. Nothing in `internal/blobfs` deletes a chunk object: its
+      `Delete` calls are of snapshot keys, in the prune pass and for a
+      refused commit's snapshot, as ADR 0005 §5 says. That a flush stores
+      the chunks and `Read` answers from the chunk list is *Context*'s
+      reading at `939f2b2`, not read again.
+    - *What §8 does not claim.* A figure for the snapshot cost of stored
+      chunks: ADR 0007 §2 costs hole references, and a stored chunk's
+      reference is larger, by an amount this pass did not measure.
+    - *The client.* Apple's client is read from `kext/nfs_vnops.c` at
+      `main`, characters 100,000 to 200,000: `nfs3_readlink_rpc`'s clamp,
+      and in `nfs_vnop_readlink` the buffer and the length it passes. XNU's
+      own copy at the tag `xnu-7195.141.2` has the same clamp. That
+      `nb_bufsize` is the size `nfs_buf_get` was asked for, and not that
+      size rounded up, was not read, and if it is rounded the threshold
+      moves with it. That `NFS_MAXPATHLEN` is 1024 is secondhand: a search
+      tool's summary of XNU's `bsd/nfs/nfsproto.h`, not read from either
+      Apple repository. Linux's client is read from `fs/nfs/nfs3xdr.c` at
+      `v6.6`. Nothing was run against either client.
+    - *Where the note goes.* §5, because it says what a link an earlier
+      build changed does through a mount, and the note is part of that.
+      §8 is about what a caller could do, and the note is not. #171 owns
+      any remedy, and the note is a reason it might weigh, not a decision
+      of it; whether to say so on #171 is the session's.
+    - *The words.* "A store any caller could fill and read" is §8's
+      rendering of #175's "an unowned shared data store", since the data
+      had an owner, the link's. The Context sentence gains a pointer to
+      §5, so that it is not left wider than §5 allows.
 
 ## Alternatives considered
 
@@ -1889,6 +1971,40 @@ primary source for it.
   pairing of lines with conditions is the tool's, and the function was not
   read whole. Characters 300,000 on were fetched too and hold neither
   function. (*Context*; §3; Assumption 17)
+
+Fetched on 2026-11-29, for #175, through the same tool (Assumption 25).
+Two web searches found where to look. Five fetches gave nothing quoted
+here: the raw `bsd/nfs/nfs_vnops.c` of XNU at `main`, and copies of an older
+one on `opensource.apple.com` and `git.saurik.com`, which answered 404, 404
+and 503; the `NFS` repository's page on GitHub, read for its layout; and
+characters 0 to 100,000 of Apple's `kext/nfs_vnops.c`, which end before the
+readlink code. XNU's copy at `xnu-7195.141.2` was fetched twice. No fetched
+page held anything addressed to its reader as an instruction.
+
+- **Apple `NFS`, `kext/nfs_vnops.c`**, at `main`, the URL above, characters
+  100,000 to 200,000. In `nfs3_readlink_rpc`: `if (len >= *buflenp) {`,
+  `if (np->n_size && (np->n_size < *buflenp)) {`,
+  `len = (size_t)np->n_size;`, `} else {`, `len = *buflenp - 1;`. In
+  `nfs_vnop_readlink`:
+  `error = nfs_buf_get(np, 0, NFS_MAXPATHLEN, vfs_context_thread(ctx), NBLK_META, &bp);`
+  and `buflen = bp->nb_bufsize;`; the tool said the function reads no size
+  itself, and copies out the length the RPC returned. (§5)
+- **Apple `xnu`, `bsd/nfs/nfs_vnops.c`**, at the tag `xnu-7195.141.2`:
+  <https://raw.githubusercontent.com/apple-oss-distributions/xnu/xnu-7195.141.2/bsd/nfs/nfs_vnops.c>,
+  characters 0 to 100,000 of 266,098: the same clamp and the same two lines
+  of `nfs_vnop_readlink`. (§5)
+- **`NFS_MAXPATHLEN`**, 1024, from a web search's summary of XNU's
+  `bsd/nfs/nfsproto.h`, among them
+  <https://opensource.apple.com/source/xnu/xnu-792.6.70/bsd/nfs/nfsproto.h.auto.html>;
+  secondhand, and not fetched. (§5; Assumption 25)
+- **Linux `fs/nfs/nfs3xdr.c`**, at `v6.6`:
+  <https://raw.githubusercontent.com/torvalds/linux/v6.6/fs/nfs/nfs3xdr.c>.
+  In `decode_nfspath3`: `count = be32_to_cpup(p);`,
+  `if (unlikely(count >= xdr->buf->page_len || count > NFS3_MAXPATHLEN))`,
+  `recvd = xdr_read_pages(xdr, count);` and
+  `xdr_terminate_string(xdr->buf, count);`; `nfs3_xdr_dec_readlink3res`
+  decodes the `post_op_attr` and then calls it, and the length is the
+  reply's. (§5)
 
 Nothing else was fetched. Everything else here is read from this
 repository's own code and documents, cited by symbol and section. The pass
