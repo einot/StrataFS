@@ -161,6 +161,14 @@ read to match. §5, §6 and §11 each gain a sentence saying so. U6 is not
 advisory request's answers, the stages, §6's request lists and every other
 test this ADR pins are unchanged, and the text of the replaced parts stays
 as the record.
+**Revised:** 2026-11-29 — cross-reference only, for ADR 0030, which decides
+#99 and adds to one part of this ADR: §6's stage E, whose list of errors
+gains `ErrNotSync`, which `SetAttr` answers there, after every request, for
+a guard that does not match the object's ctime, compared in each hold in
+which stages C and D run. §6 gains a sentence saying so. The guard is a
+precondition and not a policy (ADR 0030 §8), so no row, no `Op` and no
+request changes; the stages, their order, §6's request lists and every test
+this ADR pins are unchanged.
 **Issue:** #114
 
 ## Context
@@ -680,7 +688,9 @@ This is for the PR that wires the policy. It changes no behaviour.
     ran in, which is for writing in the methods that change the namespace and
     for reading in `Lookup` and `ReadDir`. Errors: `ErrNoEnt`, `ErrExist`,
     `ErrNotEmpty`, `ErrIsDir`, `ErrNotDir`, `ErrInval`, and `ReadDir`'s
-    `ErrBadCookie`.
+    `ErrBadCookie`. Since ADR 0030 §3 also `SetAttr`'s `ErrNotSync`, for a
+    guard that does not match the object's ctime, in each hold in which its
+    stages C and D run.
 
   `Read`, `Lookup`, `ReadDir` and `Access` have no stage A. `Read`'s step 2
   runs C and D again. `truncate` resolves its handle a second time, under its

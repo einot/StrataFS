@@ -59,6 +59,14 @@ with a size; since ADR 0029 §1 it is refused with `vfs.ErrInval`, by the
 so a refused call takes no gate and applies nothing, as §2 has it for every
 refusal. §2 gains a sentence saying so. The rule, the requests, their
 order, the holds and every test this ADR pins are unchanged.
+**Revised:** 2026-11-29 — cross-reference only, for ADR 0030, which decides
+#99. §2's *The order of errors* said that `SetAttr` has no stage E; since
+ADR 0030 §2 and §3 its stage E is the guard, compared after every request,
+in the no-size path's one hold and in both of `truncate`'s, the pre-check
+and the exclusive hold, and refused with `vfs.ErrNotSync`, which applies
+nothing, as §2 has it for every refusal. §2 gains a sentence saying so. The
+rule, the requests, their order, the holds and every test this ADR pins are
+unchanged.
 **Issue:** #143, #144
 
 ## Context
@@ -364,7 +372,10 @@ for nothing.
 `vfs.ErrStale`; then the requests in the order above, so for `Unix()` a
 size's `vfs.ErrIsDir` or `vfs.ErrAcces` comes before a mode's or an owner's
 `vfs.ErrPerm`. `SetAttr` has no stage E. A refusal is the policy's bare
-`vfs.Status`, unwrapped, and is not logged (ADR 0018 §5).
+`vfs.Status`, unwrapped, and is not logged (ADR 0018 §5). Since ADR 0030 §2
+and §3 it has one: a guard that does not match the object's ctime is refused
+with `vfs.ErrNotSync` after every request, in the hold that applies the
+change and, for a call with a size, in the pre-check too.
 
 **What a refused call leaves.** Nothing changed: not the attributes, the
 size, the times, the chunk list, any dirty buffer or pending trim, the
