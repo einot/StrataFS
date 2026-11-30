@@ -187,7 +187,15 @@ const (
 	setToClientTime = 2
 )
 
+// errTimeHow is getSattr's error for a time_how outside the enumeration.
+var errTimeHow = errors.New("nfs: time_how out of range")
+
 // getSattr decodes a sattr3, in which every field is individually optional.
+// Each time_how arm maps to a vfs.SetTime of the same How, and no clock is
+// read here: the filesystem reads it for SET_TO_SERVER_TIME in the step that
+// applies the change. A time_how outside the enumeration is an error, so the
+// caller answers GARBAGE_ARGS, since RFC 4506 makes it undecodable and what
+// follows it cannot be read without guessing (ADR 0031 §8).
 func getSattr(r *xdr.Reader) (vfs.SetAttr, error) {
 	var sa vfs.SetAttr
 
@@ -208,27 +216,32 @@ func getSattr(r *xdr.Reader) (vfs.SetAttr, error) {
 		sa.Size = &v
 	}
 
-	switch r.Uint32() {
-	case setToServerTime:
-		now := time.Now()
-		sa.ATime = &now
-	case setToClientTime:
-		t := getTime(r)
-		sa.ATime = &t
+	var err error
+	if sa.ATime, err = getSetTime(r); err != nil {
+		return vfs.SetAttr{}, err
 	}
-	switch r.Uint32() {
-	case setToServerTime:
-		now := time.Now()
-		sa.MTime = &now
-	case setToClientTime:
-		t := getTime(r)
-		sa.MTime = &t
+	if sa.MTime, err = getSetTime(r); err != nil {
+		return vfs.SetAttr{}, err
 	}
 
 	if r.Err() != nil {
 		return vfs.SetAttr{}, r.Err()
 	}
 	return sa, nil
+}
+
+// getSetTime decodes a set_atime or set_mtime union: a time_how, then an
+// nfstime3 for SET_TO_CLIENT_TIME alone (ADR 0031 §8).
+func getSetTime(r *xdr.Reader) (vfs.SetTime, error) {
+	switch r.Uint32() {
+	case dontChange:
+		return vfs.SetTime{}, nil
+	case setToServerTime:
+		return vfs.SetTime{How: vfs.SetToServerTime}, nil
+	case setToClientTime:
+		return vfs.SetTime{How: vfs.SetToClientTime, Time: getTime(r)}, nil
+	}
+	return vfs.SetTime{}, errTimeHow
 }
 
 func getTime(r *xdr.Reader) time.Time {
