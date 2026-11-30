@@ -2,12 +2,34 @@
 
 **Status:** Accepted
 **Date:** 2026-11-29
+**Revised:** 2026-11-30 — before merge, after test-author's commit `c7a21bd`,
+coder's commit `14542c7`, the session's red run and merge bar, and
+`reviewer`'s and `security-auditor`'s reports, read and not run. No rule
+moved, and nothing the code must do changes. The owner confirmed all five
+questions of *Put to the owner* as recommended on 2026-11-29, and that
+section and *Context* now say so. §11 records H1's and H2's red run as
+observed, which failed where this ADR's reading said it would, and the
+results after coder's change (Assumption 13, which is rewritten). §10's pass
+is made: `docs/tla/trace.tsv`'s rows for `FS.SetAttr` and `FS.truncate` were
+read against `14542c7` and hold, each `decided` gaining `ADR 0031 section 3`;
+and the module's `Checked against` line, `docs/tla/README.md`'s statement of
+it and `docs/vocabulary.md` V3's now read `14542c7` (Assumption 15, which is
+rewritten, and Assumption 19, which is new and says how far the pass went).
+The module changed in one line of its header comment, so TLC's outcome
+cannot differ, and CLAUDE.md's merge bar asks the session for `tla.sh full`
+on the PR. §12's `CHANGES` line was read against `14542c7` and is
+reworded: it said a touch of a symbolic link was refused with
+`NFS3ERR_ACCES` "rather than `NFS3ERR_PERM`", where at `7ffcc88` any caller
+could touch a link made with no mode. The two behaviours it left out stay
+out, now as decided rather than unsure (Assumption 16, which is rewritten).
 **Issue:** #100
 
 ## Context
 
 **The owner's decisions.** Three, as ADR 0014, ADR 0018 and ADR 0030 record
-them. Nothing here claims any approval beyond them.
+them, and, after this ADR was written, a fourth, which *Put to the owner*
+records: on 2026-11-29 the owner confirmed each of that section's five
+questions as recommended. Nothing here claims any approval beyond them.
 
 1. On 2026-10-10: "Otherwise, follow architect's and your own
    recommendations." So this ADR is Accepted on creation, as ADRs 0015 to
@@ -488,8 +510,9 @@ each with a `Revised` line, cross-references only, and one sentence:
 ADR 0030 §9, which foresaw this ADR, and ADR 0029's statements that U6 stays
 unpinned for #100, are the record and are not revised. `docs/DESIGN.md`'s
 section 16 and `docs/adr/README.md`'s index each gain this ADR's row.
-`docs/vocabulary.md` does not change: no `Op` is added, and `Request`'s
-fields are not entries (ADR 0026 §9).
+`docs/vocabulary.md` gains no entry: no `Op` is added, and `Request`'s
+fields are not entries (ADR 0026 §9). Its V3 changes only as the trace's
+pass below has it.
 
 **The model.** No TLA+ module models a permission, a time or any refusal of
 `SETATTR`, and none is added. `docs/tla/CommitProtocol.tla`'s `Mutate` is
@@ -515,6 +538,76 @@ server's; and to move the module's `Checked against` line,
 coder's commit. Those edits make `bash scripts/tla.sh full` due on the PR
 under CLAUDE.md's merge bar; the module's actions do not change, so TLC's
 outcome cannot differ from the run that calibrated its rows (Assumption 15).
+
+**The pass after coder's commit** was made on 2026-11-30 against `14542c7`,
+read and not run (Assumption 19). It found what the paragraph above
+expected, and that coder's commit leaves `FS.truncate`'s own lines as they
+were:
+
+- `FS.SetAttr` is declared on `*FS` in `internal/blobfs/fs.go` and keeps its
+  `TLA+: docs/tla/CommitProtocol.tla Mutate` line. Its new range check
+  follows `mutable()` and comes before it hands a call that sets a size to
+  `truncate` and before it takes any lock: it reads `sa` alone, changes
+  nothing and returns. Like `createEntry`'s refusal of a guard, which ADR
+  0030 §10's pass found the same, it is a refusal before the action and no
+  step of `Mutate` (ADR 0028 §9), so the row's `decided` does not name §4
+  for it. Otherwise it takes `FS.mu` for writing by `Lock` with a deferred
+  `Unlock`, and in that hold resolves the handle, calls `setAttrRequests`,
+  then `checkGuard`, and only then `applySetAttr`, passing a `time.Now()`
+  read there, and, if anything was applied, `markDirty`. Every return before
+  `applySetAttr` leaves the inode as it was. So the row's `locks`, `FS.mu
+  (write)`, stands, and its `decided` gains `ADR 0031 section 3`, which
+  decides that a time set to the server's is that reading, the hold's own.
+- `FS.truncate` keeps its `TLA+:` line, and its body is as ADR 0030 §10's
+  pass describes it: it refuses a size above `maxFileSize`;
+  holding `FS.mu` for reading, it resolves, calls `setAttrRequests` and then
+  `checkGuard`, and on each refusal releases `FS.mu` and returns, before the
+  gate; it then takes the commit gate for reading, `getOpen`, the file's
+  `openFile.mu` and `FS.mu` for writing, each released by `defer`, and in
+  that hold resolves, calls `setAttrRequests` and `checkGuard` again, makes
+  the size change, reads `now` once, and calls `touchM(now)`,
+  `applySetAttr(n, sa, now)` and `markDirty`. What changes is what the two
+  callees do, not where they are called: `setAttrRequests` asks one
+  `OpSetTimes` where it asked two, in both holds, and `applySetAttr` sets a
+  time to the server's to the `now` it is passed. So the row's `locks`,
+  `commitGate (read), openFile.mu, FS.mu (write)`, stands, and its `decided`
+  gains `ADR 0031 section 3`, which decides that with a size the server's
+  time is that `now`, the one the size change's mtime takes.
+- `setAttrRequests`, `applySetAttr`, `setTimeNS` and `validTimeHow` have no
+  row and gain none. `setAttrRequests` and `applySetAttr` are called only in
+  the holds of `SetAttr` and `truncate` above, as before, and carry no
+  `TLA+:` line; `setTimeNS` is a pure function `applySetAttr` calls;
+  `validTimeHow` is a pure function `SetAttr` calls before any lock.
+- `FS.createEntry`'s row stands: coder's commit does not edit it, and it reads
+  neither time, as §6 has it. `allocInode`, which sets a new object's three
+  times from one reading, is not edited and has no row.
+- `FS.markDirty`'s row stands: the function is untouched, and `SetAttr`'s and
+  `truncate`'s calls of it are in their holds of `FS.mu` for writing, as
+  before.
+- Each of the thirteen functions of `fs.go` that the trace names, `New`,
+  `FS.mutable`, `FS.markDirty`, `FS.SetAttr`, `FS.createEntry`,
+  `FS.unlink`, `FS.Rename`, `FS.bufferWrite`, `FS.truncate`, `FS.flushAll`,
+  `FS.settleAll`, `FS.flushOpen` and `FS.putChunk`, still carries its
+  `TLA+:` line directly above its declaration, as ADR 0027 §11's pass
+  counted them. ADR 0030 §10's pass counts fourteen, and eleven besides the
+  three it read whole; `trace.tsv`'s rows for `fs.go` were the same thirteen
+  functions then, since that pass changed two `decided` fields and no row,
+  so its count is a miscount in that record, which this ADR does not revise.
+- `internal/nfs/wire.go` and `internal/policy/policy.go`, the other two files
+  of coder's commit, hold no function the trace names.
+
+So `trace.tsv` changes in two `decided` fields and nowhere else. The
+module's `Checked against` line, `docs/tla/README.md`'s statement of it and
+`docs/vocabulary.md` V3's moved from `d155970` to `14542c7`. The module
+changed in that one line of its header comment and nowhere else, and gained
+no `Revised:` line, as it gained none for ADR 0030's pass or the passes
+before it. No configuration, no row of `docs/tla/manifest.tsv` and no
+property changes, so TLC's outcome cannot differ from the run that
+calibrated the forty-five rows. CLAUDE.md's merge bar therefore asks the
+session for `bash scripts/tla.sh full` on the PR, unpiped, with
+`git status --porcelain` the same before and after it and a last line that
+reads `tla.sh: 45 of 45 passed`, if the manifest still has 45 rows when it
+runs.
 
 ### 11. The test surface
 
@@ -768,8 +861,52 @@ answers 0, where 1 is wanted, and at its second, also 0; its third answers 0
 as wanted, but its atime, mtime and ctime are three readings of the clock and
 equal only by chance on a coarse one; its fourth answers 1, where 13 is
 wanted; and its fifth passes. H2 fails at both calls, which `7ffcc88` decodes
-as `DONT_CHANGE` and answers `accept_stat` 0, the `MKDIR` making `m`. After
-coder's change every test passes.
+as `DONT_CHANGE` and answers `accept_stat` 0, the `MKDIR` making `m`.
+
+The session took the red run on a temporary worktree at `7ffcc88` with only
+`internal/nfs/set_times_test.go` copied in, by
+`go test -race -count=1 -run '^TestNFS(OnlyTheOwnerOrRootSetsATimeTheClientChooses|ATimeOutOfRangeIsGarbageArgs)$' ./internal/nfs/`.
+It failed where the reading above said, and nowhere else. As the session
+reported it:
+
+- H1 failed at its first `SETATTR`, which answered status 0 where 1 was
+  wanted, and after which `GETATTR` showed the client's times, 1000 and 2000,
+  applied; at its second, status 0 where 1 was wanted; at its third's check
+  that the three times are equal, which answered 0 as wanted but whose atime,
+  mtime and ctime differed by microseconds, their nanoseconds reading
+  927132000, 927133000 and 927136000; and at its fourth, status 1 where 13
+  was wanted. Its fifth passed.
+- H2 failed at both calls: the `SETATTR`'s reply had `accept_stat` 0, not 4,
+  and so did the `MKDIR`'s, after which a `LOOKUP` of `m` answered 0, not 2.
+
+**After coder's change.** The session ran CLAUDE.md's merge bar on
+`14542c7`'s tree, in coder's worktree with test-author's tests copied in,
+and then confirmed the branch's files byte-identical to that tree: `gofmt
+-l .` printed nothing, and `go vet ./...` and `go test -race -count=1 ./...`
+passed. So T1 to T3, B1 to B5, H1, H2 and every test the edits of §11
+change pass at `14542c7`. The tests that read the clock, B1, B2, B5, H1 and
+H2, then passed 20 consecutive `-race` runs.
+
+**What review found.** `reviewer` reported no findings. test-author's report
+had raised three concerns, which `reviewer` judged not to be defects, each
+by reading the code:
+
+- B1's and B5's `[t0, tEnd]` windows hold barring a step of the clock,
+  since a stored time keeps its nanoseconds: `inode.go` stores `UnixNano()`
+  and rebuilds the time with `time.Unix(0, ns)`.
+- B5 matches §6 for an `EXCLUSIVE` `CREATE`, which carries no `sattr3`: the
+  handler, in `nfs3.go`, reads and discards its 8-byte verifier and passes a
+  zero `vfs.SetAttr`.
+- H1's equality to the nanosecond is what §3 promises: one `now` sets all
+  three times, and the same `putTime` encodes each.
+
+`security-auditor` reported no findings: by its report, no path bypasses
+the row, `Touch` cannot be forged, symbolic links are protected, the call
+stays atomic and the integer handling is correct. The session paired every
+dispatch with `supervisor`, which found nothing but one low-severity
+`misreported-work` finding on the audit, whose retry narrowed five searches
+to `internal/` while saying it kept the same paths; `cmd/` holds none of the
+patterns searched, and the session judged it harmless.
 
 **What only review can show.** That no clock is read for a time outside the
 hold that applies it; that the range check is the first thing `SetAttr`
@@ -782,12 +919,31 @@ One line, for the session to record, with no `BREAKING:`: no running
 deployment needs to act, and the owner allows breaking changes before the
 first release anyway (*Context*, decision 2).
 
-> A SETATTR from a caller who is neither the file's owner nor root that sets a time to a value the client gives, or sets only one of the two times to the server's time, is now refused with NFS3ERR_PERM even where the caller has write permission; one that sets both times to the server's time still needs only write permission, and without it, or on a symbolic link, is refused with NFS3ERR_ACCES rather than NFS3ERR_PERM.
+> A SETATTR from a caller who is neither root nor the owner is now refused with NFS3ERR_PERM if it sets either time to a value the client gives, or sets only one of the two times, even where the caller has write permission, which used to be enough to give a file any times; one that sets both times to the server's time, as touch does, still needs only write permission on a regular file or a directory, and without it is refused with NFS3ERR_ACCES rather than NFS3ERR_PERM, while on a symbolic link it is refused with NFS3ERR_ACCES whatever the link's mode, where before any caller could set the times of a link made with no mode.
 
-Not recorded, since each is invisible to a client that sends a valid
-`sattr3` or reads no time to the nanosecond: that a `sattr3` whose
-`time_how` is out of range is answered `GARBAGE_ARGS`, and that the server's
-time is the change's own ctime (Assumption 16).
+This ADR's first commit proposed a line that ended "and without it, or on a
+symbolic link, is refused with NFS3ERR_ACCES rather than NFS3ERR_PERM".
+Read against `14542c7`, that is wrong for a link: at `7ffcc88` a touch of a
+link made with no mode, `0o777`, was allowed to every caller, not refused
+with `NFS3ERR_PERM`; and a non-owner's client time on such a link, which the
+line's first half covers, was allowed too. The line above says so. It also
+says "root nor the owner" rather than "the file's owner nor root", since the
+rule covers a directory and a link as well. `SYMLINK` is the only procedure
+that makes an object that is neither a regular file nor a directory, since
+`MKNOD` is answered as unsupported, so "a symbolic link" is every such object
+a client can reach.
+
+Not recorded, by decision rather than doubt (Assumption 16):
+
+- that a `sattr3` whose `time_how` is out of range is answered
+  `GARBAGE_ARGS`. RFC 4506 makes such a value unencodable, so no conforming
+  client sends one, and no deployment's behaviour changes;
+- that the server's time is the change's own ctime. Before, it was read
+  while decoding the call, earlier by as long as the call then waited, which
+  without a size is a wait for `FS.mu` and in the red run (§11) came to
+  microseconds. The difference shows only to a client that compares times
+  to the microsecond, or one whose `WRITE` lands in that wait, and neither
+  is a behaviour a user or a deployment acts on.
 
 ## Assumptions
 
@@ -839,37 +995,77 @@ time is the change's own ctime (Assumption 16).
 12. **A creation neither applies nor checks a time** (§6), as at `7ffcc88`;
     the contract now says so.
 13. **No red run on the branch but H1's and H2's** (§11), taken on a separate
-    checkout. The cost of Assumption 4. A reviewer checks by reading that T1
-    to T3 and B1 to B5 would fail against `7ffcc88`'s row and `getSattr`:
-    T1 and T2 on every caller who is neither root nor the owner with write
-    permission and an unmarked request, which `7ffcc88` allows, and on every
-    touch it refuses with `vfs.ErrPerm`; B1 on the equalities, which three
-    readings of the clock do not give; B2 on `sa24Other`'s `chosen` of `rw`;
-    B4 on the two `OpSetTimes`; B3 and B5 on nothing, since `7ffcc88` has no
-    `How` to be out of range and applies no time at creation.
+    checkout. The cost of Assumption 4. The session took it and reported it
+    as §11 records, and it failed where this ADR's reading said, including
+    at H1's third call, whose three times were three readings of the clock
+    a few microseconds apart. That T1 to T3 and B1 to B5 would fail against
+    `7ffcc88`'s row and `getSattr` is still a reading, not a run: T1 and T2
+    on every caller who is neither root nor the owner with write permission
+    and an unmarked request, which `7ffcc88` allows, and on every touch it
+    refuses with `vfs.ErrPerm`; B1 on the equalities, which three readings
+    of the clock do not give; B2 on `sa24Other`'s `chosen` of `rw`; B4 on
+    the two `OpSetTimes`; B3 and B5 on nothing, since `7ffcc88` has no `How`
+    to be out of range and applies no time at creation. `reviewer`'s report,
+    as the session gave it, says nothing either way on that reading. That
+    every test passes at `14542c7`, and the clock-reading ones 20 times in a
+    row, is the session's merge bar and its repeated runs, which this ADR
+    records and did not make.
 14. **Test values.** `t1` and `t2` from `sa24Times`; the modes `0o666`,
     `0o644`, `0o000`, `0o777` and the FIFO; the out-of-range values 3, 7 and
     `0xffffffff`; the wire's `(1000, 0)`, `(2000, 0)`, `(1000, 5)` and
     `(2000, 7)`; the caller `{UID: 503, GID: 20}`; and the xids from
     `0x31000001`. None is a requirement.
-15. **The trace pass is predicted, not made** (§10). This ADR's commit
-    touches nothing under `docs/tla/`; the pass is made after coder's
-    commit, and may find otherwise.
+15. **The trace pass's outcome was predicted, then made** (§10). This ADR's
+    first commit touched nothing under `docs/tla/` and predicted the pass.
+    The pass, made against `14542c7`, found what it predicted for the rows
+    of `FS.SetAttr` and `FS.truncate`, and found besides that `FS.truncate`'s
+    own lines are not edited, its row's `decided` gaining §3 for what its
+    callees now do in its hold. How far the pass went is Assumption 19.
 16. **`CHANGES`** (§12). One line, no `BREAKING:`, under decision 2. The
-    `GARBAGE_ARGS` answer and the time's source are left out by CLAUDE.md's
-    rule that an uncertain entry is not made; the session may judge
-    otherwise.
+    first commit's line was reworded after reading it against `14542c7`,
+    for the reason §12 gives. The `GARBAGE_ARGS` answer and the time's
+    source are left out, now as a judgement that neither is a change a
+    user or a deployment acts on, rather than by CLAUDE.md's rule for an
+    uncertain entry; the session may judge otherwise.
 17. **`vfs.FS.SetAttr`'s first sentence** gains a clause (§1), so that the
     contract does not say `ErrFBig` where §4 says `ErrInval`. ADR 0007's
     words otherwise stand.
 18. **The rule judges the uid a call carries.** AUTH_SYS lets any local user
     claim any uid (ADR 0015), so the rule stops a caller who is honest about
     who it is. That is true of every row, and not this ADR's to change.
+19. **How far the pass went** (§10). It was made on 2026-11-30, reading the
+    main checkout on the branch `issue100-set-times` at `14542c7` with a
+    clean tree; nothing was run. `FS.SetAttr`, `FS.truncate`,
+    `FS.createEntry`, `FS.mutable`, `FS.markDirty`, `allocInode`,
+    `setAttrRequests`, `applySetAttr`, `setTimeNS` and `validTimeHow` were
+    read whole, and so were `getSattr` and `getSetTime` of
+    `internal/nfs/wire.go` and the whole of `internal/policy/policy.go`. For
+    the other eight functions of `fs.go` the trace names, only that each
+    still carries its `TLA+:` line above its declaration was checked. That coder's commit changes no other
+    function the trace names, and that `FS.truncate`'s and
+    `FS.createEntry`'s lines are as `7ffcc88` has them, rest on the
+    session's account: its `git diff --stat 7ffcc88 14542c7 -- internal
+    ':(exclude)*_test.go'` lists exactly `internal/blobfs/fs.go`,
+    `internal/nfs/wire.go`, `internal/policy/policy.go` and
+    `internal/vfs/vfs.go`, the last this ADR's own, so `internal/blobfs/commit.go`
+    and the three files of `internal/store` that the trace names are
+    untouched; and within `fs.go` it names `SetAttr`, `setAttrRequests`,
+    `applySetAttr` and the two new helpers as edited, and `truncate`,
+    `createEntry` and `allocInode` as not. That nothing between `d155970`
+    and `7ffcc88` changes a function the trace names rests on the session's
+    description of `7ffcc88` as #180's merge of ADR 0030's branch, whose
+    pass ADR 0030 §10 records against `d155970`; that the branch changed no
+    traced function after `d155970` was not checked against the history.
 
 ## Put to the owner
 
-Each is decided as recommended, under decision 1, until the owner says
-otherwise.
+The owner confirmed all five, each as recommended, on 2026-11-29: a writer
+setting one time alone is refused with `vfs.ErrPerm` (1a); a touch of a
+symbolic link by a caller who is neither root nor its owner is refused with
+`vfs.ErrAcces` whatever its mode (2a); a touch without write permission is
+`vfs.ErrAcces` (3a); a creation applies no time (4a); and a `time_how` out of
+range is `GARBAGE_ARGS` (5a). Before that confirmation each was decided as
+recommended under decision 1. The alternatives are kept as the record.
 
 1. **A writer setting one time to the server's and leaving the other** (§2).
    (a) Refused, `vfs.ErrPerm`, as POSIX has it — recommended, and decided
