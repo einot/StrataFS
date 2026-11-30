@@ -144,11 +144,12 @@ name the verdicts those branches take (ADR 0022 §3), and are no events.
 
 ## V3. Commit protocol
 
-`docs/tla/CommitProtocol.tla`, checked against `14542c7`, coder's commit for
-ADR 0031's rule on who sets a time, for every action (ADR 0023 Assumption 23;
-ADR 0024 §5, Assumption 29; ADR 0014 Assumption 49; ADR 0026 §9, Assumption
-25; ADR 0027 §11, Assumption 25; ADR 0028 §9, Assumption 19; ADR 0029 §10,
-Assumption 24; ADR 0030 §10, Assumption 14; ADR 0031 §10, Assumption 19). Its
+`docs/tla/CommitProtocol.tla`, checked against `4bc9378`, coder's commit for
+ADR 0032's second check of a write's permission, for every action (ADR 0023
+Assumption 23; ADR 0024 §5, Assumption 29; ADR 0014 Assumption 49; ADR 0026
+§9, Assumption 25; ADR 0027 §11, Assumption 25; ADR 0028 §9, Assumption 19;
+ADR 0029 §10, Assumption 24; ADR 0030 §10, Assumption 14; ADR 0031 §10,
+Assumption 19; ADR 0032 §9, Assumption 16). Its
 Go sites exist: `Sync`, `loadOrInit`, `initEmpty`, `decodeSnapshot`,
 `classifyRoot`, `resolveRoot`, `fallbackAllowed`, `schedulePrune` and
 `pruneSnapshots` in `internal/blobfs/commit.go`; `New`,

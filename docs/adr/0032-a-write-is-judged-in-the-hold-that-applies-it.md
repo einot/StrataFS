@@ -2,12 +2,37 @@
 
 **Status:** Accepted
 **Date:** 2026-11-30
+**Revised:** 2026-11-30 — before merge, after test-author's commit `83e131b`,
+coder's commit `4bc9378`, the session's red run and merge bar, and
+`reviewer`'s and `security-auditor`'s reports, read and not run. No rule
+moved, and nothing the code must do changes. The owner confirmed all three
+questions of *Put to the owner* as recommended on 2026-11-30, and that
+section and *Context* now say so. §11 records E1 to E4's red run as
+observed, which failed where this ADR's reading said it would, the results
+after coder's change, and what review found. `reviewer` found two things to
+close in this pass. No test pinned §3's order between the fetch's error and
+the second request (Assumption 6), so §11 gains E5, which has no red run
+(Assumption 15, which is new), and §3 says what the fetch's error is. And
+§9's pass had not been made. It is made now: `docs/tla/trace.tsv`'s row for
+`FS.bufferWrite` was read against `4bc9378` and holds, its `decided` gaining
+`ADR 0032 section 2`, and `FS.truncate`'s row holds unchanged; the module's
+`Checked against` line, `docs/tla/README.md`'s statement of it and
+`docs/vocabulary.md` V3's now read `4bc9378` (Assumption 10, which is
+rewritten, and Assumption 16, which is new). The module changed in one line
+of its header comment, so TLC's outcome cannot differ, and CLAUDE.md's merge
+bar asks the session for `tla.sh full` on the PR. §12's `CHANGES` line was
+read against `4bc9378` and is reworded: it named a change of mode or owner
+and two of the three waits, where a change of group takes permission away
+too and the write also waits for an upload of its own file (Assumption 13,
+which is rewritten). Assumption 4's second fact was confirmed by `reviewer`.
 **Issue:** #101
 
 ## Context
 
 **The owner's decisions.** Three, as ADR 0014, ADR 0018 and ADR 0031 record
-them. Nothing here claims any approval beyond them.
+them, and, after this ADR was written, a fourth, which *Put to the owner*
+records: on 2026-11-30 the owner confirmed each of that section's three
+questions as recommended. Nothing here claims any approval beyond them.
 
 1. On 2026-10-10: "Otherwise, follow architect's and your own
    recommendations." So this ADR is Accepted on creation, as ADRs 0015 to
@@ -284,6 +309,18 @@ stage D:
 A handle whose inode has gone by step 3 is not an error, as ADR 0003 §4 has
 it. A stable write's sync error, after a write that landed, is as before.
 
+**The fetch's error** is `loadChunk`'s, which neither `bufferWrite` nor
+`Write` changes, read at `4bc9378`: for an error the store's `Get` returns
+other than `store.ErrNotFound`, an error that wraps it, naming the chunk, so
+`errors.Is` finds the store's error and `==` does not; for a chunk the
+bucket does not hold, `vfs.ErrIO`, bare; and for one that fails
+verification, an error that wraps `vfs.ErrIO`. Coder's commit does not edit
+`loadChunk`, by the session's account of it (Assumption 16), and
+`TestBackpressureAccountingTable`'s case "a write whose chunk fetch fails"
+pins the first with `errors.Is`. It comes before *Stage D again* only
+because step 2 returns it before step 3's hold is taken; §11's E5 pins that
+order.
+
 ### 4. `truncate`, and so every `SetAttr` with a size, needs nothing moved
 
 Read at `6435924`, `truncate` asks every request of ADR 0024 §2's list, and
@@ -388,8 +425,9 @@ write's change conjoins `UnixAllows` with the change in one step, as ADR 0018
 under `FS.mu` for writing, and no module models a permission or a refusal; a
 write refused in step 3 is no step of `Mutate`, as a call the policy refuses
 is not (ADR 0028 §9). No action, `Fixes` member, configuration, property or
-row of `docs/tla/manifest.tsv` changes, and nothing under `docs/tla/` changes
-with this ADR's commit, which has no commit of coder's to read.
+row of `docs/tla/manifest.tsv` changes, and nothing under `docs/tla/` changed
+with this ADR's first commit, which had no commit of coder's to read; what
+changes with the pass after it is below.
 
 **The trace.** `docs/tla/trace.tsv` names `FS.bufferWrite` (row 17, `Mutate`,
 `openFile.mu, then FS.mu (write)`, decided by ADR 0003 section 3 and ADR 0024
@@ -406,6 +444,69 @@ hold; to find `FS.truncate`'s row standing, since coder's commit does not edit
 coder's commit. Those edits make `bash scripts/tla.sh full` due on the PR
 under CLAUDE.md's merge bar; the module's actions do not change, so TLC's
 outcome cannot differ from the run that calibrated its rows (Assumption 10).
+
+**The pass after coder's commit** was made on 2026-11-30 against `4bc9378`,
+read and not run (Assumption 16). It found what the paragraph above
+expected:
+
+- `FS.bufferWrite` is declared on `*FS` in `internal/blobfs/fs.go` with §2's
+  signature, and keeps its `TLA+: docs/tla/CommitProtocol.tla Mutate` line
+  directly above its declaration. It takes the file's `openFile.mu` first,
+  by `Lock` with a deferred `Unlock`, and holds it until it returns. Inside
+  it: `FS.mu` for reading, for the resolve and the copy of the chunk list,
+  released before the walk; the staging walk, holding `openFile.mu` alone,
+  whose fetches go through `loadChunk` with no `FS.mu` held, and whose first
+  failure with nothing walked returns before `FS.mu` is taken again; then
+  `FS.mu` for writing, by `Lock`, with an `Unlock` on each of its three
+  exits. In that hold it resolves again; for a gone inode it swaps
+  `of.bytes` to 0, resets `of.dirty`, releases that charge and returns,
+  asking nothing; otherwise it calls `checkPerm(policy.OpWrite, c, n)` and
+  returns a refusal having changed nothing; and on a permit it stores the
+  staged buffers, deletes their pending trims, adds their capacity to the
+  budget and then to `of.bytes`, extends `n.Size`, reads `time.Now()`, and
+  calls `touchM`, `touchA` and `markDirty`. After that hold's `Unlock` come
+  the in-place copies, holding `openFile.mu` alone, with no store call and
+  no lock taken. So `Mutate`'s change, the size, the times and `markDirty`,
+  is made in one hold of `FS.mu` for writing taken inside `openFile.mu`,
+  and the row's `locks`, `openFile.mu, then FS.mu (write)`, stands. The read
+  hold for the chunk list is not the action's, and the row did not name it
+  before either. The in-place copies after the hold add nothing to `locks`:
+  no other call sees a file's buffers without its `openFile.mu` (§2), and
+  the module has no bytes. The row's `decided` gains `ADR 0032 section 2`,
+  which decides that the hold carrying `Mutate` also carries the write's
+  verdict and every change another call can observe.
+- `FS.truncate` keeps its `TLA+:` line, and its body is as ADR 0031 §10's
+  pass describes it: the size limit; the pre-check holding `FS.mu` for
+  reading, with `resolve`, `setAttrRequests` and `checkGuard`; then the
+  commit gate for reading, `getOpen`, `openFile.mu` and `FS.mu` for
+  writing, each released by `defer`, and in that hold the three again, then
+  every change, `touchM(now)`, `applySetAttr(n, sa, now)` and `markDirty`.
+  So its row stands whole, `decided` included: this ADR decides nothing in
+  it (§4).
+- `FS.markDirty`'s row stands: the function sets `dirty` and advances
+  `changes`, its caller holding `FS.mu` for writing, and `bufferWrite`'s
+  call of it is in its hold of `FS.mu` for writing, as before.
+- `Write`, which calls `bufferWrite` with `c` after the budget's wait, has
+  no row and gains none; it performs no action itself. `stagedChunk` and
+  `inPlaceCopy` are types, and `FS.perm`'s new paragraph is a doc comment.
+- Each of the thirteen functions of `fs.go` that the trace names, `New`,
+  `FS.mutable`, `FS.markDirty`, `FS.SetAttr`, `FS.createEntry`,
+  `FS.unlink`, `FS.Rename`, `FS.bufferWrite`, `FS.truncate`, `FS.flushAll`,
+  `FS.settleAll`, `FS.flushOpen` and `FS.putChunk`, still carries its
+  `TLA+:` line on the line directly above its declaration; there are
+  thirteen such lines in the file and no others.
+
+So `trace.tsv` changes in one `decided` field and nowhere else. The module's
+`Checked against` line, `docs/tla/README.md`'s statement of it and
+`docs/vocabulary.md` V3's moved from `14542c7` to `4bc9378`. The module
+changed in that one line of its header comment and nowhere else, and gained
+no `Revised:` line, as it gained none for the passes of ADR 0030 and ADR
+0031. No action, configuration, property or row of `docs/tla/manifest.tsv`
+changes, so TLC's outcome cannot differ from the run that calibrated the
+forty-five rows. CLAUDE.md's merge bar therefore asks the session for
+`bash scripts/tla.sh full` on the PR, unpiped, with `git status --porcelain`
+the same before and after it and a last line that reads
+`tla.sh: 45 of 45 passed`, if the manifest still has 45 rows when it runs.
 
 ### 10. Cross-references
 
@@ -454,8 +555,8 @@ on the branch.
 the only polling is `bpWaitParked`'s and `btEventually`'s, as their tests use
 them; nothing runs in parallel; every call that could hang runs in `bpGo` or
 `uc43Go` and is waited for under `btHangBound` or `uc43Bound`. `FS.perm` is
-written only by E1 and E2, once, right after `New` returns and before any
-other call on the FS (ADR 0014 §11, W1), and every call made under a policy
+written only by E1, E2 and E5, once per FS, right after `New` returns and
+before any other call on that FS (ADR 0014 §11, W1), and every call made under a policy
 that allows more than `Unix()` is a `Write`, `Read`, `GetAttr` or `SetAttr` of
 a regular file, or a `Create`, `Lookup` or `Remove` in a directory (ADR 0014
 §11's safety rule).
@@ -472,7 +573,12 @@ Facts a test may rely on, beside ADR 0024 §7's, ADR 0003 §4's and ADR 0006
   wait and before it applies anything; a fresh mount's cache is empty;
 - `Unix()` lets a regular file's owner and root write it whatever its mode
   (ADR 0025), and anyone else by the mode's class bits; `vfs.ErrNXIO` is a
-  status no row of `Unix()` returns.
+  status no row of `Unix()` returns;
+- since E5 was added: a chunk fetch whose store `Get` fails with an error
+  other than `store.ErrNotFound` makes `Write`, when no byte before that
+  chunk was taken, return a count of 0 and an error for which `errors.Is`
+  finds the store's error; whether it is that error itself is not pinned,
+  and is not (§3, *The fetch's error*).
 
 The tests:
 
@@ -587,6 +693,48 @@ The tests:
   pending trim; and after a `bpMustSync`, `bpWantRemount` reads `seed`. A
   backend that asked again only before its fetch, in step 1's hold, passes
   E3 and fails E4.
+- **E5. A write whose first fetch fails returns the store's error and asks
+  once** (`TestAWriteWhoseFirstFetchFailsReturnsTheStoresErrorAndAsksOnce`;
+  §2, step 2; §3, the order of errors and *The fetch's error*; Assumption
+  6). Added on `reviewer`'s finding that only step 2's early return puts the
+  fetch's error ahead of *Stage D again*, and that nothing in E1 to E4 or
+  the existing suite would fail if it did not. In the same file, with a
+  helper `we32FetchFails(t *testing.T, refuseAt int)` that runs one subtest.
+  Each subtest is built as E1's second part is, on its own bucket and mount:
+  `uc43Setup(t)` gives `e`, used only for `sa24Read`; `cwSeed` commits
+  `w.bin`, 1000 bytes `seed`, mode `0o644`, so the file is `F`; `bpNew`
+  mounts it afresh behind a `bpStore`, limit 0; `FS.perm` is set to an
+  `sp24Recorder` refusing nothing, inside `bpGo` straight after `bpNew` and
+  before any other call; `bpLookup` finds `w.bin`, its `FileID` `id`;
+  `injected` is a new `errors.New` value; and a `bpHook` with `key`
+  `cwKey(seed)`, `err` `injected` and no gate is armed with `setGet`. Then
+  `before` is `bpGetAttr` of `w.bin`, `f0` is `sa24Read`, `g0` is
+  `callsOf` of the hook, the recorder is reset to the subtest's `refuseAt`,
+  and `bpWrite` makes `testCaller`'s `Write` of 50 bytes at 100,
+  `vfs.Unstable`, the one chunk index the file has, covered in part; the
+  requests are taken and the recorder is reset to -1 at once.
+  - **allowed**: `refuseAt` -1;
+  - **second refused**: `refuseAt` 1, standing for a caller who lost
+    permission while it waited, since a second request, if asked, is refused
+    with `vfs.ErrNXIO`.
+
+  After each: the call returned a count of 0 and an error `err` for which
+  `errors.Is(err, injected)` holds and `errors.Is(err, vfs.ErrNXIO)` does
+  not; the recorder holds exactly `[OpWrite on F]`, with `Caller`
+  `testCaller`, as `pwWantW2Requests` checks; `callsOf` of the hook is at
+  least `g0 + 1`, so the `Write` reached its fetch, and otherwise the test
+  says its setup did not hold; `sa24Diff(before, bpGetAttr)` is empty, size
+  1000; `sa24Read` equals `f0` in `dirty` and `changes`; `DirtyBytes()` is
+  0; `bpOpen` of `id` is nil, or its `bpSnapshot` has no buffer, `bytes` 0
+  and no pending trim, since §3 lets a failed call leave the `FS.open` entry
+  `getOpen` made and this ADR does not pin whether it does; and
+  `bpCheckAccounting` holds. Then the hook is disarmed with `setGet(nil)`,
+  `bpWantFile` reads `seed`, `bpMustSync` commits, and `bpWantRemount` reads
+  `seed`. A backend that asked the second request before handling the
+  fetch's error fails both subtests on the requests, and the second on the
+  error too, which is then `vfs.ErrNXIO`; so does one that asked a third
+  request before the walk (*Put to the owner*, 3b), which in the second
+  subtest also fetches nothing.
 
 **Existing tests.** None changes. In particular:
 
@@ -618,6 +766,75 @@ By this ADR's reading it must fail:
 
 After coder's change all four must pass, and so must every existing test.
 
+The session took that run on the branch at this ADR's commit, `3ae0999`,
+with test-author's file in place, so with `blobfs` as at `6435924`, by the
+command above. It failed where the reading above said, and nowhere else. As
+the session reported it:
+
+- E1 failed at its first two `Write`s: the `UNSTABLE` and the `FILE_SYNC`
+  write each asked one `OpWrite` where two were wanted;
+- E2 failed in all five cases: each `Write` returned its count and nil, and
+  the file changed;
+- E3's refused subtest failed and its control passed;
+- E4's chmod and chown subtests failed and its control passed.
+
+**After coder's change.** The session ran CLAUDE.md's merge bar on
+`4bc9378`'s tree, in coder's worktree with test-author's file copied in,
+and then confirmed the branch's files byte-identical to that tree:
+`gofmt -l .` printed nothing, and `go vet ./...` and
+`go test -race -count=1 ./...` passed. So E1 to E4 and every existing test
+pass at `4bc9378`. E1 to E4 then passed 20 consecutive `-race` runs.
+
+**What review found.** `security-auditor` reported no findings. By its
+report, putting the charge in the same hold of `FS.mu` for writing as the
+resolve that finds the inode closes a window `6435924` had, in which
+`dropOpen` could come between the charge and the inode check; and `Diverge`
+only narrows, so §6's placement opens nothing. The first is recorded as the
+auditor's reading; this ADR's own claim is §10's, that site 1's property
+holds, and it makes none about `6435924`.
+`reviewer` found Assumption 4's second fact true of the code: only
+`bufferWrite` puts a buffer in `of.dirty`, made by `make([]byte, 0, cs)`,
+and `truncate`'s shrink reslices it, keeping its capacity. It judged
+test-author's departures from its brief harmless: E2 resets the recorder
+before its reads; E1 compares `vfs.ErrFBig`, `vfs.ErrBadHandle` and
+`vfs.ErrStale` with `errors.Is`; E1's removed-file case counts only the
+`OpWrite` requests; its calls that make no request are `UNSTABLE`; E1 sets
+the second FS's `FS.perm` inside `bpGo` right after `bpNew`; and E3 checks
+`t.bin`'s mode after it is created. It reported two findings, both of low
+severity, and both closed by this revision, E5 once test-author has written
+it:
+
+1. `test-coverage`, in `internal/blobfs/write_effect_test.go`: no test pins
+   that a fetch failure with nothing written returns the store's error
+   without asking the second `OpWrite`; only step 2's early return enforces
+   §3's order there, so a later change that moved the verdict ahead of the
+   walk's error handling, or asked before returning the fetch's error, would
+   answer a caller who lost permission with `vfs.ErrAcces` instead of the
+   store's error, or ask the policy once more, and nothing would fail.
+   Closed by E5 above, which this revision specifies and test-author
+   writes.
+2. `spec-drift`, in `docs/tla/trace.tsv`'s row for `FS.bufferWrite`: §9's
+   pass after coder's commit had not been made. Closed by §9's *The pass
+   after coder's commit*.
+
+The session paired every dispatch with `supervisor`. Of the pairings it had
+finished when this revision was written, none reported a finding; the
+audit's was still running, and its outcome is the session's to report, not
+this ADR's.
+
+**E5's run.** E5 has no red run. At `6435924`, `bufferWrite` asked no
+policy and returned the first fetch's error before anything else, so E5
+passes there in both subtests; at `4bc9378` it returns that error in step
+2, before step 3's hold is taken, and passes too (Assumption 15). It guards
+the order against a later change, as `reviewer`'s finding describes, and
+not against any code that has been on a branch. The session takes it, after
+test-author's commit, by
+`go test -race -count=1 -run '^TestAWriteWhoseFirstFetchFailsReturnsTheStoresErrorAndAsksOnce$' ./internal/blobfs/`,
+on the branch, where it must pass; the same command on a checkout of
+`3ae0999` with the new file copied in, which builds there since E5 uses no
+name that `6435924`'s code lacks, must pass as well, and is the evidence
+that it has no red run. Then the merge bar, again.
+
 **What only review can show.** That nothing in `of.dirty`, `of.pendingTrim`,
 `of.bytes`, the budget or the inode changes before step 3's verdict; that
 step 4 copies only into buffers that were in `of.dirty` before the call took
@@ -630,7 +847,20 @@ One line, for the session to record, with no `BREAKING:`: no running
 deployment needs to act, and the owner allows breaking changes before the
 first release anyway (*Context*, decision 2).
 
-> A WRITE that has to wait, for buffer space or for a chunk of the file to be fetched, is judged by the file's permissions as they stand when it is applied, so one whose caller loses write permission meanwhile, by a change of the file's mode or owner, is refused with NFS3ERR_ACCES and changes nothing, where before it was applied after the change had returned.
+> A WRITE is judged by the file's permissions as they stand when it is applied, so one whose caller loses write permission, by a change of the file's mode, owner or group, while it waits for buffer space, for an upload of the file or for a chunk of it to be fetched, is refused with NFS3ERR_ACCES and changes nothing, where before it was applied after that change had returned.
+
+This ADR's first commit proposed a line that began "A WRITE that has to
+wait, for buffer space or for a chunk of the file to be fetched" and named
+"a change of the file's mode or owner". Read against `4bc9378`, both are
+short of what the code does. `bufferWrite` also waits for the file's
+`openFile.mu`, which a flush of the file holds across its uploads, and a
+`SETATTR` can land in that wait as in the other two (§2, step 1). And a
+change of group takes write permission from a caller who had it by the
+group's bits, as §7's contract says. The line above names both. It leaves
+out, by judgement (Assumption 13), that coder's commit reads the write's
+time in the hold that applies it, where by the session's account of the
+commit it was read before that hold: later by at most the wait for
+`FS.mu`, a difference ADR 0031 §12 judged no user or deployment acts on.
 
 ## Assumptions
 
@@ -641,6 +871,10 @@ first release anyway (*Context*, decision 2).
    `6435924` in the main checkout, on the branch
    `issue101-check-at-effect` with a clean tree. No test was run. The issue's
    text is as the session pasted it; its line numbers were from `8377902`.
+   The revision read `Write`, `bufferWrite`, `loadChunk`, `markDirty`,
+   `truncate` and `FS.perm`'s comment at `4bc9378`, and the test files named
+   in §11; every run and review it records is the session's, as the session
+   reported it, and none was made or read by the architect.
 3. **The effect is the first change another call can observe** (§1). The
    issue says "the effect" without defining it. For a call that changes
    nothing, it is the view the call answers from. This is also how §2 reads
@@ -655,15 +889,20 @@ first release anyway (*Context*, decision 2).
    file's buffers holds its `openFile.mu`, and every buffer in `of.dirty` has
    a capacity of at least the chunk size, since every one is made with that
    capacity and none is regrown, so a write within one index never needs more
-   and step 4 changes no capacity.
+   and step 4 changes no capacity. `reviewer` confirmed the second fact at
+   `4bc9378`: only `bufferWrite` puts a buffer in `of.dirty`, made by
+   `make([]byte, 0, cs)`, and `truncate`'s shrink reslices, keeping the
+   capacity.
 5. **Two requests, not three** (§2). Not asked for. A third, before the walk,
    would only save the fetches of a caller who lost permission while it
-   waited.
+   waited. The owner confirmed this on 2026-11-30 (*Put to the owner*, 3a).
 6. **A fetch error with nothing to write comes before the second request**
    (§2, step 2; §3). As at `6435924`, such a call returns the fetch's error
    and changes nothing, so it needs no verdict. The other order would answer a
    caller who lost permission and whose fetch failed with `ErrAcces` rather
-   than the store's error; either changes nothing.
+   than the store's error; either changes nothing. It stays a judgement call,
+   but since this ADR's revision E5 pins it, so a change to it is a change of
+   this ADR, not a refactor.
 7. **A gone inode still succeeds, asking nothing** (§2, step 3). ADR 0003 §4's
    rule, kept: there is no object to ask about and nothing changes.
 8. **The mount gate is not repeated** (§6). Not asked for by the issue, whose
@@ -672,29 +911,78 @@ first release anyway (*Context*, decision 2).
    put to the owner.
 9. **No TLA+ for `EffectAuthorized`** (§9). ADR 0013 §1 gives permission
    rules to tests and review; FileData is not written.
-10. **The trace pass's outcome is predicted, not made** (§9). This ADR's
-    commit touches nothing under `docs/tla/`. The pass is made after coder's
-    commit, and this ADR is revised to record it.
+10. **The trace pass's outcome was predicted, then made** (§9). This ADR's
+    first commit touched nothing under `docs/tla/` and predicted the pass.
+    The pass, made against `4bc9378`, found what it predicted: the row for
+    `FS.bufferWrite` stands in its `locks` and gains §2 in its `decided`,
+    `FS.truncate`'s row stands whole, and the three statements of the
+    module's `Checked against` commit move to `4bc9378`. How far the pass
+    went is Assumption 16.
 11. **The `vfs` wording** (§7). "the step that applies the write" follows ADR
     0030 §1's and ADR 0031 §1's "the step that applies sa". The `SetAttr`
     sentence states what ADR 0024 §2 already does; it is added so that the two
     methods' contracts read alike.
 12. **Test values.** The modes `0o666`, `0o644`, `0o646` and `0o444`; the
-    offsets, lengths and sizes of E1 to E4; `sa24Other` as the writer who
+    offsets, lengths and sizes of E1 to E5; `sa24Other` as the writer who
     loses permission; `vfs.ErrNXIO` as the recorder's refusal, as W2 and S7
-    use it. None is a requirement.
+    use it; and E5's recorder refusing index 1 as its stand-in for a caller
+    who lost permission. None is a requirement.
 13. **`CHANGES`** (§12). The behaviour is visible to a client: a `WRITE`
     that used to succeed after a `SETATTR` had taken its permission away is
     now `NFS3ERR_ACCES`. No running deployment acts on it, so no
-    `BREAKING:`.
+    `BREAKING:`. The first commit's line was reworded after reading it
+    against `4bc9378`, for the reasons §12 gives. Leaving out the time the
+    write's mtime is read is a judgement that no user or deployment acts on
+    it, as ADR 0031 Assumption 16 judged of a time read in a hold, rather
+    than CLAUDE.md's rule for an uncertain entry; the session may judge
+    otherwise.
 14. **The RFC is read through a summarising tool** (*Sources*): one sentence
     of RFC 1813 §4.4 was returned quoted, and the rest summarised. No
     decision rests on it alone.
+15. **E5, and why it has no red run** (§11). E5's place, after `reviewer`'s
+    finding, is the architect's: it pins Assumption 6, a judgement call, as
+    ADR 0030's G7 pinned that ADR's Assumption 6. Its two subtests are
+    chosen so that each way of breaking the order fails: asking the second
+    request before handling the fetch's error adds a request in both, and
+    in the second subtest also replaces the store's error with the
+    recorder's refusal. A third subtest, a real change of mode while the
+    fetch is held, as in E4, with the fetch then failing, was judged
+    redundant: the recorder's refusal at index 1 stands for any refusal at
+    the second request, whatever made it, and `Unix()`'s rows are pinned by
+    `internal/policy`'s tests. That E5 passes at `6435924` and at `4bc9378`
+    is a reading of both, not a run: at `6435924` by *Context*'s account of
+    `bufferWrite` there, and at `4bc9378` by §9's pass. The session's run of
+    E5 against `3ae0999`'s tree is what would show it; §11 asks for it. Its
+    failure under the two mutations named is likewise a reading; a run of
+    either would need an edit of `fs.go`, which is coder's, and is not asked
+    for.
+16. **How far the pass went** (§9). It was made on 2026-11-30, reading the
+    main checkout on the branch `issue101-check-at-effect` at `4bc9378` with
+    a clean tree; nothing was run. `FS.bufferWrite`, `Write`, `FS.truncate`,
+    `FS.markDirty` and `loadChunk` were read whole, and so were the two new
+    types and `FS.perm`'s doc comment. For the other ten functions of `fs.go`
+    the trace names, only that each still carries its `TLA+:` line directly
+    above its declaration was checked, by a search of the file that found
+    thirteen such lines. That coder's commit edits nothing in `fs.go` but
+    `Write`, `bufferWrite`, `FS.perm`'s doc comment and the two new types,
+    and no file but `fs.go`, rests on the session's account of it; the
+    session can confirm it with
+    `git diff --stat 6435924 4bc9378 -- internal ':(exclude)*_test.go'`,
+    which should list exactly `internal/blobfs/fs.go` and
+    `internal/vfs/vfs.go`, the latter this ADR's own doc comments, and with
+    `git diff 6435924 4bc9378 -- internal/blobfs/fs.go`, whose hunks should
+    fall within `FS.perm`'s comment, `Write`, `bufferWrite` and the two new
+    types. Any other function the trace names among them would reopen the
+    pass.
 
 ## Put to the owner
 
-Each is decided here as recommended, under decision 1, pending the owner's
-word.
+The owner confirmed all three, each as recommended, on 2026-11-30: a
+write's verdict sits in `bufferWrite`'s hold of `FS.mu` for writing, after
+every fetch (1a); the mount gate is not repeated at the effect (2a); and no
+third request is asked before the fetch (3a). Before that confirmation each
+was decided as recommended under decision 1. The alternatives are kept as
+the record.
 
 1. **Where a write's verdict sits** (§2). (a) In `bufferWrite`'s hold of
    `FS.mu` for writing, after every fetch, with copies into new buffers made
