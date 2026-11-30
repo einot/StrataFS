@@ -72,6 +72,60 @@ func sa24U32(v uint32) *uint32        { return &v }
 func sa24U64(v uint64) *uint64        { return &v }
 func sa24Time(v time.Time) *time.Time { return &v }
 
+// sa24At is a time the client chooses, t (ADR 0031 section 1).
+func sa24At(t time.Time) vfs.SetTime {
+	return vfs.SetTime{How: vfs.SetToClientTime, Time: t}
+}
+
+// sa24Now is a time set to the server's clock (ADR 0031 section 1).
+func sa24Now() vfs.SetTime {
+	return vfs.SetTime{How: vfs.SetToServerTime}
+}
+
+// sa24DescribeTime spells one SetTime, or returns "" for a DontChange with a
+// zero Time, which sets nothing and says nothing (ADR 0031 section 1).
+func sa24DescribeTime(name string, st vfs.SetTime) string {
+	switch st.How {
+	case vfs.DontChange:
+		if st.Time.IsZero() {
+			return ""
+		}
+		return name + " unchanged (Time " + st.Time.Format(time.RFC3339Nano) + ")"
+	case vfs.SetToServerTime:
+		if st.Time.IsZero() {
+			return name + " the server's"
+		}
+		return name + " the server's (Time " + st.Time.Format(time.RFC3339Nano) + ")"
+	case vfs.SetToClientTime:
+		return name + " " + st.Time.Format(time.RFC3339Nano)
+	}
+	return fmt.Sprintf("%s out of range (How %d)", name, uint32(st.How))
+}
+
+// sa24UnappliedTime describes how got, the attribute's time, fails to hold
+// what st sets, given ctime, the attributes' own CTime, or returns "". A
+// client time must be Equal to its Time, a server time to ctime, and an
+// out-of-range How is always unapplied (ADR 0031 sections 1 and 3).
+func sa24UnappliedTime(name string, got, ctime time.Time, st vfs.SetTime) string {
+	switch st.How {
+	case vfs.DontChange:
+		return ""
+	case vfs.SetToServerTime:
+		if !got.Equal(ctime) {
+			return fmt.Sprintf("%s %s, want the server's, Equal to the CTime %s", name, got.Format(time.RFC3339Nano),
+				ctime.Format(time.RFC3339Nano))
+		}
+		return ""
+	case vfs.SetToClientTime:
+		if !got.Equal(st.Time) {
+			return fmt.Sprintf("%s %s, want %s", name, got.Format(time.RFC3339Nano), st.Time.Format(time.RFC3339Nano))
+		}
+		return ""
+	}
+	return fmt.Sprintf("%s %s, but its How %d is out of range and cannot be applied", name,
+		got.Format(time.RFC3339Nano), uint32(st.How))
+}
+
 // sa24Times returns t1 and t2: two distinct times in the past, a second apart,
 // each a whole second so that no store of times can round them.
 func sa24Times() (time.Time, time.Time) {
@@ -94,11 +148,11 @@ func sa24Describe(sa vfs.SetAttr) string {
 	if sa.GID != nil {
 		parts = append(parts, fmt.Sprintf("GID %d", *sa.GID))
 	}
-	if sa.ATime != nil {
-		parts = append(parts, "ATime "+sa.ATime.Format(time.RFC3339Nano))
+	if s := sa24DescribeTime("ATime", sa.ATime); s != "" {
+		parts = append(parts, s)
 	}
-	if sa.MTime != nil {
-		parts = append(parts, "MTime "+sa.MTime.Format(time.RFC3339Nano))
+	if s := sa24DescribeTime("MTime", sa.MTime); s != "" {
+		parts = append(parts, s)
 	}
 	return "{" + strings.Join(parts, ", ") + "}"
 }
@@ -159,13 +213,11 @@ func sa24Unapplied(got vfs.Attr, sa vfs.SetAttr) string {
 	if sa.GID != nil && got.GID != *sa.GID {
 		d = append(d, fmt.Sprintf("GID %d, want %d", got.GID, *sa.GID))
 	}
-	if sa.ATime != nil && !got.ATime.Equal(*sa.ATime) {
-		d = append(d, fmt.Sprintf("ATime %s, want %s", got.ATime.Format(time.RFC3339Nano),
-			sa.ATime.Format(time.RFC3339Nano)))
+	if s := sa24UnappliedTime("ATime", got.ATime, got.CTime, sa.ATime); s != "" {
+		d = append(d, s)
 	}
-	if sa.MTime != nil && !got.MTime.Equal(*sa.MTime) {
-		d = append(d, fmt.Sprintf("MTime %s, want %s", got.MTime.Format(time.RFC3339Nano),
-			sa.MTime.Format(time.RFC3339Nano)))
+	if s := sa24UnappliedTime("MTime", got.MTime, got.CTime, sa.MTime); s != "" {
+		d = append(d, s)
 	}
 	return strings.Join(d, "; ")
 }
@@ -410,8 +462,8 @@ func TestARefusedSetAttrAppliesNothing(t *testing.T) {
 		}
 
 		t1, t2 := sa24Times()
-		sa := vfs.SetAttr{Mode: sa24U32(0o600), UID: sa24U32(501), GID: sa24U32(20), ATime: sa24Time(t1),
-			MTime: sa24Time(t2)}
+		sa := vfs.SetAttr{Mode: sa24U32(0o600), UID: sa24U32(501), GID: sa24U32(20), ATime: sa24At(t1),
+			MTime: sa24At(t2)}
 		what = fmt.Sprintf(`testCaller's SetAttr %s of "f.txt", the control`, sa24Describe(sa))
 		r = sa24SetAttr(e, s.fs, testCaller, s.h, sa, what, where)
 		if r.err != nil {
@@ -519,7 +571,7 @@ func TestARefusedSetAttrWithASizeAppliesNothing(t *testing.T) {
 
 		t1, t2 := sa24Times()
 		sa := vfs.SetAttr{Size: sa24U64(10), Mode: sa24U32(0o600), UID: sa24U32(501), GID: sa24U32(20),
-			ATime: sa24Time(t1), MTime: sa24Time(t2)}
+			ATime: sa24At(t1), MTime: sa24At(t2)}
 		what := fmt.Sprintf(`testCaller's SetAttr %s of "f.bin", the control`, sa24Describe(sa))
 		r := sa24SetAttr(e, s.fs, testCaller, s.h, sa, what, where)
 		if r.err != nil {

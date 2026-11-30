@@ -10,7 +10,8 @@
 // docs/adr/0025-a-files-owner-may-read-and-write-it-whatever-its-mode.md §1, §2, §3;
 // docs/adr/0026-in-a-sticky-directory-only-an-owner-removes-or-renames-an-entry.md §1, §2;
 // docs/adr/0027-access-grants-only-what-the-operations-allow.md §1, §2, §3;
-// docs/adr/0029-only-a-regular-file-is-read-written-or-given-a-size.md §1, §3
+// docs/adr/0029-only-a-regular-file-is-read-written-or-given-a-size.md §1, §3;
+// docs/adr/0031-only-the-owner-or-root-sets-a-time-the-client-chooses.md §2
 package policy
 
 import "strata/internal/vfs"
@@ -139,6 +140,13 @@ type Request struct {
 	// row answers it as it answers the same request without the mark. It is
 	// false on every request a call makes (ADR 0027 §2, §3).
 	Advisory bool
+
+	// Touch marks an OpSetTimes whose call sets both times, the access time
+	// and the modification time, to the server's current time. It is false for
+	// every other OpSetTimes: one that sets either time to a value the caller
+	// gives, and one that sets only one time. Only the OpSetTimes row reads it
+	// (ADR 0031 §2).
+	Touch bool
 }
 
 // Policy decides a Request: nil allows it, and any other error refuses it.
@@ -223,6 +231,14 @@ func Unix() Policy {
 // directory and is neither root nor an owner. A request that sets neither
 // Entry nor Replaced is answered as before those fields existed. OpAddEntry's
 // row is still ADR 0014 §5's.
+//
+// The OpSetTimes row is ADR 0031 §2's, the first line that holds deciding:
+// nil for root or the owner, whatever the request and the object; vfs.ErrPerm
+// for anyone else unless the request is marked Touch, since a time the caller
+// chooses, or one time set alone, wants ownership that no mode gives;
+// vfs.ErrAcces for a touch of an object that is neither a regular file nor a
+// directory, whose write permission nothing else honours; nil for a touch
+// with write permission by Permits; and vfs.ErrAcces otherwise.
 func (unixRules) Check(r Request) error {
 	c, o := r.Caller, r.Object
 	switch r.Op {
@@ -253,10 +269,7 @@ func (unixRules) Check(r Request) error {
 		}
 		return nil
 	case OpSetTimes:
-		if !rootOrOwner(c, o) && !Permits(c, o, PermWrite) {
-			return vfs.ErrPerm
-		}
-		return nil
+		return setTimes(c, o, r.Touch)
 	case OpLookup:
 		return dirAccess(c, o, PermExec)
 	case OpReadDir:
@@ -370,6 +383,35 @@ func stickyTakeOut(c vfs.Caller, dir Object, entry *Object) error {
 		return nil
 	}
 	return vfs.ErrPerm
+}
+
+// setTimes is the OpSetTimes row (ADR 0031 §2). The first line that holds
+// decides:
+//
+//  1. nil, if c is root or o's owner, whatever touch and o's type and mode;
+//  2. vfs.ErrPerm, if touch is false: a time the caller chooses, or one time
+//     set alone, wants ownership, which no mode gives (POSIX futimens);
+//  3. vfs.ErrAcces, if o is neither a regular file nor a directory, since
+//     nothing else honours write permission on such an object (ADR 0031 §5);
+//  4. nil, if Permits(c, o, PermWrite);
+//  5. vfs.ErrAcces otherwise.
+//
+// Line 2 comes before line 3 so that a client time's answer does not depend
+// on the type.
+func setTimes(c vfs.Caller, o Object, touch bool) error {
+	if rootOrOwner(c, o) {
+		return nil
+	}
+	if !touch {
+		return vfs.ErrPerm
+	}
+	if o.Type != vfs.TypeReg && o.Type != vfs.TypeDir {
+		return vfs.ErrAcces
+	}
+	if Permits(c, o, PermWrite) {
+		return nil
+	}
+	return vfs.ErrAcces
 }
 
 // rootOrOwner reports whether c is root or owns o.

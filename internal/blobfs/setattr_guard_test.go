@@ -126,7 +126,7 @@ func TestASetAttrWhoseGuardMatchesIsApplied(t *testing.T) {
 		{"a mode", vfs.SetAttr{Mode: sa24U32(0o600)}},
 		{"a size", vfs.SetAttr{Size: sa24U64(10)}},
 		{"a size and a mode", vfs.SetAttr{Size: sa24U64(10), Mode: sa24U32(0o600)}},
-		{"the times", vfs.SetAttr{ATime: sa24Time(t1), MTime: sa24Time(t2)}},
+		{"the times", vfs.SetAttr{ATime: sa24At(t1), MTime: sa24At(t2)}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -182,7 +182,7 @@ func TestASetAttrWhoseGuardDiffersAppliesNothing(t *testing.T) {
 		{Mode: sa24U32(0o600)},
 		{UID: sa24U32(501)},
 		{GID: sa24U32(20)},
-		{ATime: sa24Time(t1), MTime: sa24Time(t2)},
+		{ATime: sa24At(t1), MTime: sa24At(t2)},
 		{Size: sa24U64(10)},
 		{Size: sa24U64(0)},
 		{Size: sa24U64(200)},
@@ -540,8 +540,10 @@ func gd30Run(e *uc43Env, fs *FS, calls []gd30Call, objs []gd30Named, stale time.
 //   - testCaller's {UID 0} of f: vfs.ErrPerm;
 //   - testCaller's {Size 0} of d: vfs.ErrIsDir;
 //   - testCaller's {Size 0} of ln: vfs.ErrInval;
-//   - sa24Other's {ATime t1} of f: an error that is not vfs.ErrNotSync, its
-//     own status being ADR 0014 section 11's U6, unpinned;
+//   - sa24Other's {ATime t1}, a client time, of f: vfs.ErrPerm, since ADR 0031
+//     section 2 pinned U6;
+//   - sa24Other's {ATime the server's, MTime the server's} of f: vfs.ErrAcces,
+//     since f's mode 0o644 gives it no write permission (ADR 0031 section 2);
 //   - and, for contrast, testCaller's {Size 0} and {Mode 0o600} of f:
 //     vfs.ErrNotSync.
 //
@@ -579,9 +581,12 @@ func TestTheGuardIsComparedAfterEveryOtherCheck(t *testing.T) {
 				"a directory takes no size, which is refused at stage D"},
 			{"testCaller", tc, "ln", o.ln, vfs.SetAttr{Size: sa24U64(0)}, vfs.ErrInval, "vfs.ErrInval",
 				"a symbolic link takes no size, which is refused at stage D"},
-			{other, sa24Other, "f", o.f, vfs.SetAttr{ATime: sa24Time(t1)}, nil, "",
-				"a caller who is neither the owner nor has write permission may not set a time, refused at stage " +
-					"D with a status ADR 0014 section 11's U6 leaves unpinned"},
+			{other, sa24Other, "f", o.f, vfs.SetAttr{ATime: sa24At(t1)}, vfs.ErrPerm, "vfs.ErrPerm",
+				"only root or the owner may set a time the client chooses, refused at stage D (ADR 0031 section 2)"},
+			{other, sa24Other, "f", o.f, vfs.SetAttr{ATime: sa24Now(), MTime: sa24Now()}, vfs.ErrAcces,
+				"vfs.ErrAcces", "a caller who is neither root nor the owner may set both times to the server's only " +
+					"with write permission, which f's mode 0o644 does not give it, refused at stage D (ADR 0031 " +
+					"section 2)"},
 		}, objs, stale, where)
 
 		const notSync = "every other check passes, so the guard that does not match is the refusal (ADR 0030 " +

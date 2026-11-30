@@ -49,6 +49,14 @@ changes. §8's second bullet gains the storage and budget exposure it left
 out, as checked against the code; §5 gains what a client makes of a stale
 size, which *Context* now points to; Assumption 25 is new, and *Sources*
 gains what was fetched for it.
+**Revised:** 2026-11-29 — cross-reference only, for ADR 0031, which decides
+#100 and replaces two cells of §2's table, in the row of a `SetAttr` with a
+size: stage D, whose "other attributes' `ErrPerm`" since ADR 0031 §2 and §4
+include the times' `ErrAcces` for a call that sets both to the server's time
+where the caller may not, a symbolic link among them; and stage B, which
+since ADR 0031 §4 begins with `ErrInval` for a time out of range. §2 gains a sentence
+saying so. The three file rows, every other cell and every test this ADR
+pins are unchanged.
 **Issue:** #69
 
 ## Context
@@ -442,6 +450,10 @@ So the rule arrives through the requests they make:
 | `Write` | `ErrROFS`, or a diverged mount's `ErrStale` | `ErrFBig` | `ErrBadHandle`, `ErrStale` | `ErrIsDir`, `ErrInval`, `ErrAcces` |
 | `SetAttr` with a size | the same | `ErrFBig` | the same | for the size, `ErrIsDir`, `ErrInval`, `ErrAcces`; then the other attributes' `ErrPerm` |
 | `Read` | none | none | `ErrBadHandle`, `ErrStale` | `ErrIsDir`, `ErrInval`, `ErrAcces` |
+
+Since ADR 0031 §4, a `SetAttr`'s stage B begins with `ErrInval` for a time
+whose `How` is out of range, and its other attributes' errors at stage D
+include the times' `ErrAcces`.
 
 So, of a symlink's handle:
 

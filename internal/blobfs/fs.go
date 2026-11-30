@@ -475,7 +475,10 @@ func (f *FS) checkPerm(op policy.Op, c vfs.Caller, n *inode) error {
 }
 
 // setAttrRequests asks f.perm about every attribute sa sets, in ADR 0024 §2's
-// order, and returns the first refusal unchanged, asking nothing after it.
+// order as ADR 0031 §4 amends it, and returns the first refusal unchanged,
+// asking nothing after it. The times are one OpSetTimes, last, since whether
+// one time may be set depends on what the call does with the other; it is
+// marked Touch exactly when both are set to the server's time.
 // Every request reads n as it stands, since nothing is applied until all of
 // them are allowed. Caller must hold mu for reading or writing.
 func (f *FS) setAttrRequests(c vfs.Caller, n *inode, sa vfs.SetAttr) error {
@@ -504,13 +507,9 @@ func (f *FS) setAttrRequests(c vfs.Caller, n *inode, sa vfs.SetAttr) error {
 			return err
 		}
 	}
-	if sa.ATime != nil {
-		if err := ask(policy.Request{Op: policy.OpSetTimes}); err != nil {
-			return err
-		}
-	}
-	if sa.MTime != nil {
-		if err := ask(policy.Request{Op: policy.OpSetTimes}); err != nil {
+	if sa.ATime.How != vfs.DontChange || sa.MTime.How != vfs.DontChange {
+		touch := sa.ATime.How == vfs.SetToServerTime && sa.MTime.How == vfs.SetToServerTime
+		if err := ask(policy.Request{Op: policy.OpSetTimes, Touch: touch}); err != nil {
 			return err
 		}
 	}
@@ -531,8 +530,10 @@ func checkGuard(n *inode, sa vfs.SetAttr) error {
 
 // applySetAttr applies every attribute of sa but the size to n, and reports
 // whether it applied any. A given mtime is applied after the size change's
-// touchM, so it wins over it (ADR 0024 §2). Caller must hold mu for writing,
-// and must have had every request allowed in the same hold.
+// touchM, so it wins over it (ADR 0024 §2). A time set to the server's is
+// now, the hold's one reading of the clock, which also gives the ctime, so it
+// is never earlier than the change itself (ADR 0031 §3). Caller must hold mu
+// for writing, and must have had every request allowed in the same hold.
 func applySetAttr(n *inode, sa vfs.SetAttr, now time.Time) bool {
 	applied := false
 	if sa.Mode != nil {
@@ -550,17 +551,39 @@ func applySetAttr(n *inode, sa vfs.SetAttr, now time.Time) bool {
 		n.touchC(now)
 		applied = true
 	}
-	if sa.ATime != nil {
-		n.ATimeNS = sa.ATime.UnixNano()
+	if ns, ok := setTimeNS(sa.ATime, now); ok {
+		n.ATimeNS = ns
 		n.touchC(now)
 		applied = true
 	}
-	if sa.MTime != nil {
-		n.MTimeNS = sa.MTime.UnixNano()
+	if ns, ok := setTimeNS(sa.MTime, now); ok {
+		n.MTimeNS = ns
 		n.touchC(now)
 		applied = true
 	}
 	return applied
+}
+
+// setTimeNS returns the time st sets, in nanoseconds since the epoch, and
+// whether it sets one: its Time for SetToClientTime, now for SetToServerTime,
+// and nothing for DontChange. SetAttr has refused any other How before this.
+func setTimeNS(st vfs.SetTime, now time.Time) (int64, bool) {
+	switch st.How {
+	case vfs.SetToClientTime:
+		return st.Time.UnixNano(), true
+	case vfs.SetToServerTime:
+		return now.UnixNano(), true
+	}
+	return 0, false
+}
+
+// validTimeHow reports whether how is one of vfs.TimeHow's three values.
+func validTimeHow(how vfs.TimeHow) bool {
+	switch how {
+	case vfs.DontChange, vfs.SetToServerTime, vfs.SetToClientTime:
+		return true
+	}
+	return false
 }
 
 // mutable reports whether the mount accepts changes at all, from the mode
@@ -619,10 +642,20 @@ func (f *FS) GetAttr(ctx context.Context, h vfs.Handle) (vfs.Attr, error) {
 // land between the comparison and the change; a mismatch returns
 // vfs.ErrNotSync having applied and marked nothing (ADR 0030 §2).
 //
+// A time whose How is out of range fails with vfs.ErrInval right after the
+// mount's own refusal: before the size limit, any lock, the resolve, every
+// request and the guard, since it reads the argument alone (ADR 0031 §4). A
+// time set to the server's is the clock as read in the hold that applies sa,
+// the same reading as the ctime that hold gives, and is read nowhere else
+// (ADR 0031 §3).
+//
 // TLA+: docs/tla/CommitProtocol.tla Mutate
 func (f *FS) SetAttr(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.SetAttr) (vfs.Attr, error) {
 	if err := f.mutable(); err != nil {
 		return vfs.Attr{}, err
+	}
+	if !validTimeHow(sa.ATime.How) || !validTimeHow(sa.MTime.How) {
+		return vfs.Attr{}, vfs.ErrInval
 	}
 
 	// A size change touches file data and therefore needs the commit gate and

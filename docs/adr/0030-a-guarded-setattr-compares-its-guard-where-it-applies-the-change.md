@@ -23,6 +23,13 @@ The module changed in one line of its header comment, so TLC's outcome
 cannot differ, and CLAUDE.md's merge bar asks the session for
 `tla.sh full` on the PR. §12's `CHANGES` line was read against `d155970` and
 stands.
+**Revised:** 2026-11-29, after merge — cross-reference only, for ADR 0031,
+which decides #100 and replaces two cells of each row of §3's table: stage B,
+which since ADR 0031 §4 begins with `ErrInval` for a time whose `How` is out
+of range, before the size limit; and stage D's "the time's refusal", which
+since ADR 0031 §2 is `ErrPerm` or `ErrAcces`. §3 gains a sentence saying so.
+The guard, its place at stage E and every test this ADR pins are unchanged,
+but for G5's row for `sa24Other`'s time, which ADR 0031 §11 pins.
 **Issue:** #99
 
 ## Context
@@ -265,6 +272,9 @@ do a size above `MaxFileSize` (`vfs.ErrFBig`), a malformed or stale handle,
 a size on a directory (`vfs.ErrIsDir`) or on any other object that is not a
 regular file (`vfs.ErrInval`), and every permission's refusal. At `41d18bb`
 each of these answered `NFS3ERR_NOT_SYNC` when the guard did not match.
+Since ADR 0031 §4 each row's stage B begins with `ErrInval` for a time whose
+`How` is out of range, and the time's refusal at stage D is `ErrPerm` or
+`ErrAcces` by ADR 0031 §2.
 
 **Why after the policy** (Assumption 7; *Put to the owner*, 1).
 
