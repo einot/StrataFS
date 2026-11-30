@@ -45,8 +45,19 @@ package policy_test
 // ask it by name, A2's four symlink rows and X6's advisory symlink row among
 // them, now pinned as vfs.ErrInval and vfs.ErrAcces; P13's loop over Advisory
 // asks it of every such request; and owner_access_test.go's A1 (N1) and
-// access_test.go's X4 (N2) ask it exhaustively. Of ADR 0014 §11's six rows,
-// only U6 stays unpinned, and no test here relies on it.
+// access_test.go's X4 (N2) ask it exhaustively.
+//
+// Since ADR 0031 §11
+// (docs/adr/0031-only-the-owner-or-root-sets-a-time-the-client-chooses.md), U6
+// is pinned whole, so none of ADR 0014 §11's six rows stays unpinned, and no
+// case here is pinned as a refusal only. The OpSetTimes row is ADR 0031 §2's:
+// nil for root or the owner; vfs.ErrPerm for any other caller's request not
+// marked Request.Touch; vfs.ErrAcces for a marked one of an object that is
+// neither a regular file nor a directory; nil for a marked one with write
+// permission by the mode; and vfs.ErrAcces otherwise. T2's rows in unixCases()
+// below ask it by name, T3's loop in TestUnreadFieldsChangeNothing asks that
+// only OpSetTimes reads Touch, and set_times_test.go's T1 asks it
+// exhaustively.
 //
 // The oracles here, oracleInGroup and oraclePermits, are written from §5's
 // rules alone. Every refusal Unix() gives is compared with == against the bare
@@ -222,6 +233,13 @@ func opName(op policy.Op) string {
 // (ADR 0027 §2).
 func acAdvisory(r policy.Request) policy.Request {
 	r.Advisory = true
+	return r
+}
+
+// st31Touch returns r with Request.Touch set: an OpSetTimes whose call sets
+// both times to the server's (ADR 0031 §2).
+func st31Touch(r policy.Request) policy.Request {
+	r.Touch = true
 	return r
 }
 
@@ -416,29 +434,22 @@ func TestPermitsJudgesByExactlyOneClass(t *testing.T) {
 }
 
 // unixCase is one request to Unix().Check and its pinned answer: nil to
-// allow, the bare vfs.Status to refuse, or, when refusedOnly is set, only that
-// it is refused (U6's refusal, §11), with rule saying which row pins the
-// refusal. Since ADR 0029 §9 no other case is pinned as a refusal only: the
-// rows that pinned U3's refusing half, and X6's advisory symlink row, that way
-// are pinned by their status.
+// allow, or the bare vfs.Status to refuse. No case is pinned as a refusal
+// only: since ADR 0029 §9 the rows that pinned U3's refusing half, and X6's
+// advisory symlink row, that way are pinned by their status, and since ADR
+// 0031 §11 so are U6's.
 type unixCase struct {
-	name        string
-	req         policy.Request
-	want        error
-	refusedOnly bool
-	rule        string
+	name string
+	req  policy.Request
+	want error
 }
-
-// oaU6Rule is the rule of a case U6 pins as a refusal only.
-const oaU6Rule = "neither root nor the owner, and no write permission (ADR 0014 §5's OpSetTimes row; §11 U6 pins " +
-	"only that it is refused)"
 
 // unixCases is P4's table: for each pinned row of §5's Unix table, at least one
 // allowing and one refusing request for each check in the row. Since ADR 0025
 // §6 it also holds A2's rows: U1 and U2, pinned for a regular file as allowed
 // by ADR 0025 §1's lines 3 and 4, asked in the OpRead row and in the OpWrite
 // and OpTruncate row; and, as first written, U3's refusing half, asked of
-// symlinks as refusedOnly. Since ADR 0026 §8 it also holds K2's rows, which
+// symlinks as refusals only. Since ADR 0026 §8 it also holds K2's rows, which
 // pin U4: OpRemoveEntry and OpRename requests that set Request.Entry or
 // Request.Replaced, in directories with and without 0o1000 set, answered by
 // ADR 0026 §1's rows. Since ADR 0027 §10 it also holds X6's rows: OpExecute,
@@ -449,22 +460,21 @@ const oaU6Rule = "neither root nor the owner, and no write permission (ADR 0014 
 // neither a regular file nor a directory, is vfs.ErrInval, for every caller,
 // root included, whatever the mode (ADR 0029 §1, line 2); and the same request
 // marked is nil or vfs.ErrAcces by the mode. ADR 0025 §6's four symlink rows,
-// once refusedOnly, are pinned as vfs.ErrInval, and X6's advisory OpRead by the
-// owner of a symlink 0o000, once refusedOnly, as vfs.ErrAcces. It avoids every
-// row that stays unpinned (§11; ADR 0025 §6; ADR 0026 §8; ADR 0027 §10; ADR
-// 0029 §9):
-//
-// U5 is AccessBits', pinned since ADR 0027 by access_test.go's X1, not these;
-// U6: no OpSetTimes asks for a caller who is neither root nor the owner but
-// may write, and where such a caller may not write the case is refusedOnly.
+// once pinned as refusals only, are pinned as vfs.ErrInval, and X6's advisory
+// OpRead by the owner of a symlink 0o000, once pinned as a refusal only, as
+// vfs.ErrAcces. Since ADR 0031 §11 it also holds T2's rows, which pin U6
+// whole: OpSetTimes, unmarked and marked Request.Touch, by root, the owner and
+// every other class of caller, of regular files, directories, symlinks, a FIFO
+// and a FileType(0), answered by ADR 0031 §2's row, each pinned by its status.
+// No case here is pinned as a refusal only, and no row of ADR 0014 §11 stays
+// unpinned (§11; ADR 0025 §6; ADR 0026 §8; ADR 0027 §10; ADR 0029 §9; ADR
+// 0031 §11). U5 is AccessBits', pinned since ADR 0027 by access_test.go's X1,
+// not these.
 func unixCases() []unixCase {
 	reg, dir, lnk := vfs.TypeReg, vfs.TypeDir, vfs.TypeLnk
 	var cs []unixCase
 	add := func(name string, r policy.Request, want error) {
 		cs = append(cs, unixCase{name: name, req: r, want: want})
-	}
-	refused := func(name string, r policy.Request) {
-		cs = append(cs, unixCase{name: name, req: r, refusedOnly: true, rule: oaU6Rule})
 	}
 
 	// OpRead: ErrIsDir if Object is a directory; ErrAcces unless
@@ -584,16 +594,48 @@ func unixCases() []unixCase {
 	add("OpChgrp: a primary-group member, to its own group", mkChgrp(callerGroup(), mkObj(reg, 0o777), fileGID), vfs.ErrPerm)
 	add("OpChgrp: other, to its own group", mkChgrp(callerOther(), mkObj(reg, 0o777), callerOther().GID), vfs.ErrPerm)
 
-	// OpSetTimes: ErrPerm unless root, the owner, or Permits(Caller, Object,
-	// PermWrite). A caller who is neither root nor the owner is U6: its
-	// allowing case is unpinned and not asked, and its refusal is pinned only
-	// as a refusal.
-	add("OpSetTimes: root, of 0o000", mkReq(policy.OpSetTimes, callerRoot(), mkObj(reg, 0)), nil)
-	add("OpSetTimes: the owner, of 0o000", mkReq(policy.OpSetTimes, callerOwner(), mkObj(reg, 0)), nil)
-	add("OpSetTimes: the owner, of a directory 0o000", mkReq(policy.OpSetTimes, callerOwner(), mkObj(dir, 0)), nil)
-	refused("OpSetTimes: a primary-group member, of 0o757", mkReq(policy.OpSetTimes, callerGroup(), mkObj(reg, 0o757)))
-	refused("OpSetTimes: a supplementary-group member, of 0o000", mkReq(policy.OpSetTimes, callerSupp(), mkObj(reg, 0)))
-	refused("OpSetTimes: other, of 0o775", mkReq(policy.OpSetTimes, callerOther(), mkObj(reg, 0o775)))
+	// ADR 0031 §11, T2: the OpSetTimes row of ADR 0031 §2, the first line that
+	// holds deciding. (1) nil if root or the owner, whatever Touch, the type
+	// and the mode; (2) ErrPerm if Request.Touch is false; (3) ErrAcces if
+	// Object is neither a regular file nor a directory; (4) nil if
+	// Permits(Caller, Object, PermWrite); (5) ErrAcces. A "touch" request is
+	// one marked Touch, by st31Touch: a call that sets both times to the
+	// server's. U6, pinned since ADR 0031 §11.
+	st, lnkMode := policy.OpSetTimes, uint32(0o777)
+	t2 := " (ADR 0031 §2)"
+	add("OpSetTimes: root, of 0o000"+t2, mkReq(st, callerRoot(), mkObj(reg, 0)), nil)
+	add("OpSetTimes: root, of a symlink 0o000"+t2, mkReq(st, callerRoot(), mkObj(lnk, 0)), nil)
+	add("OpSetTimes: the owner, of 0o000"+t2, mkReq(st, callerOwner(), mkObj(reg, 0)), nil)
+	add("OpSetTimes: the owner, of a directory 0o000"+t2, mkReq(st, callerOwner(), mkObj(dir, 0)), nil)
+	add("OpSetTimes: the owner, of a symlink 0o777"+t2, mkReq(st, callerOwner(), mkObj(lnk, lnkMode)), nil)
+	add("touch OpSetTimes: the owner, of a symlink 0o000"+t2, st31Touch(mkReq(st, callerOwner(), mkObj(lnk, 0))), nil)
+	add("touch OpSetTimes: a primary-group member, of 0o020"+t2,
+		st31Touch(mkReq(st, callerGroup(), mkObj(reg, 0o020))), nil)
+	add("touch OpSetTimes: a supplementary-group member, of a directory 0o020"+t2,
+		st31Touch(mkReq(st, callerSupp(), mkObj(dir, 0o020))), nil)
+	add("touch OpSetTimes: other, of 0o002"+t2, st31Touch(mkReq(st, callerOther(), mkObj(reg, 0o002))), nil)
+	add("OpSetTimes: a primary-group member, of 0o757"+t2, mkReq(st, callerGroup(), mkObj(reg, 0o757)), vfs.ErrPerm)
+	add("OpSetTimes: a primary-group member, of 0o777"+t2, mkReq(st, callerGroup(), mkObj(reg, 0o777)), vfs.ErrPerm)
+	add("OpSetTimes: a supplementary-group member, of 0o000"+t2, mkReq(st, callerSupp(), mkObj(reg, 0)), vfs.ErrPerm)
+	add("OpSetTimes: other, of 0o775"+t2, mkReq(st, callerOther(), mkObj(reg, 0o775)), vfs.ErrPerm)
+	add("OpSetTimes: other, of 0o666"+t2, mkReq(st, callerOther(), mkObj(reg, 0o666)), vfs.ErrPerm)
+	add("OpSetTimes: other, of a directory 0o777"+t2, mkReq(st, callerOther(), mkObj(dir, 0o777)), vfs.ErrPerm)
+	add("OpSetTimes: other, of a symlink 0o777"+t2, mkReq(st, callerOther(), mkObj(lnk, lnkMode)), vfs.ErrPerm)
+	add("touch OpSetTimes: a primary-group member, of 0o757"+t2,
+		st31Touch(mkReq(st, callerGroup(), mkObj(reg, 0o757))), vfs.ErrAcces)
+	add("touch OpSetTimes: a primary-group member, of 0o707"+t2,
+		st31Touch(mkReq(st, callerGroup(), mkObj(reg, 0o707))), vfs.ErrAcces)
+	add("touch OpSetTimes: a primary-group member, of a symlink 0o777"+t2,
+		st31Touch(mkReq(st, callerGroup(), mkObj(lnk, lnkMode))), vfs.ErrAcces)
+	add("touch OpSetTimes: a supplementary-group member, of 0o000"+t2,
+		st31Touch(mkReq(st, callerSupp(), mkObj(reg, 0))), vfs.ErrAcces)
+	add("touch OpSetTimes: other, of 0o775"+t2, st31Touch(mkReq(st, callerOther(), mkObj(reg, 0o775))), vfs.ErrAcces)
+	add("touch OpSetTimes: other, of a symlink 0o777"+t2,
+		st31Touch(mkReq(st, callerOther(), mkObj(lnk, lnkMode))), vfs.ErrAcces)
+	add("touch OpSetTimes: other, of a FIFO 0o666"+t2,
+		st31Touch(mkReq(st, callerOther(), mkObj(vfs.TypeFifo, 0o666))), vfs.ErrAcces)
+	add("touch OpSetTimes: other, of a FileType(0) 0o777"+t2,
+		st31Touch(mkReq(st, callerOther(), mkObj(vfs.FileType(0), 0o777))), vfs.ErrAcces)
 
 	// OpLookup: ErrNotDir unless Object is a directory; ErrAcces unless
 	// Permits(Caller, Object, PermExec).
@@ -875,15 +917,11 @@ func unknownOps() []policy.Op {
 }
 
 // checkUnix asserts one unixCase's pinned answer. A refusal must be the bare
-// vfs.Status, compared with == (§5: never wrapped). A case pinned as a
-// refusal only names its own rule, tc.rule, when it is allowed.
+// vfs.Status, compared with == (§5: never wrapped). No case is pinned as a
+// refusal only: since ADR 0031 §11, U6's cases too are pinned by their status.
 func checkUnix(t *testing.T, what string, tc unixCase, err error) {
 	t.Helper()
 	switch {
-	case tc.refusedOnly:
-		if err == nil {
-			t.Errorf("%s: %s: Check(%+v) = nil, want a refusal: %s", what, tc.name, tc.req, tc.rule)
-		}
 	case tc.want == nil:
 		if err != nil {
 			t.Errorf("%s: %s: Check(%+v) = %v, want nil (ADR 0014 §5's Unix table, §11 P4)", what, tc.name, tc.req, err)
@@ -897,10 +935,11 @@ func checkUnix(t *testing.T, what string, tc unixCase, err error) {
 }
 
 // TestUnixPinnedRows covers P4 (ADR 0014 §11): every pinned row of §5's Unix
-// table, allowing and refusing, with err == the vfs.Status itself, and, for
-// the refusals U6 pins as refusals only, err non-nil. Since ADR 0025 §6 its
-// table also holds A2's rows, which pin U1 and U2 for a regular file as
-// allowed; and since ADR 0029 §9, N3's, which pin U3 whole.
+// table, allowing and refusing, with err == the vfs.Status itself. Since ADR
+// 0025 §6 its table also holds A2's rows, which pin U1 and U2 for a regular
+// file as allowed; since ADR 0029 §9, N3's, which pin U3 whole; and since ADR
+// 0031 §11, T2's, which pin U6 whole, by status. No case is pinned as a
+// refusal only.
 func TestUnixPinnedRows(t *testing.T) {
 	u := policy.Unix()
 	for _, tc := range unixCases() {
@@ -921,7 +960,9 @@ func TestUnixChecksTypeBeforePermission(t *testing.T) {
 
 // TestUnixRefusesAnUnknownOp covers P6 (ADR 0014 §11): Op(0), and every Op
 // from 14 to 255, give vfs.ErrServerFault, for every caller, root included
-// (§5). Since ADR 0027 §2, 13 is OpExecute, which X5 asks.
+// (§5). Since ADR 0027 §2, 13 is OpExecute, which X5 asks. Since ADR 0031
+// §11, T3, each is asked with Request.Touch false and true, and still fails
+// closed: only the OpSetTimes row reads Touch (ADR 0031 §2).
 func TestUnixRefusesAnUnknownOp(t *testing.T) {
 	u := policy.Unix()
 	objs := []policy.Object{
@@ -935,10 +976,12 @@ func TestUnixRefusesAnUnknownOp(t *testing.T) {
 	for _, op := range unknownOps() {
 		for _, nc := range p2Callers() {
 			for _, o := range objs {
-				r := policy.Request{Op: op, Caller: nc.c, Object: o, Dst: mkObj(vfs.TypeDir, 0o777), UID: fileUID, GID: fileGID}
-				if err := u.Check(r); err != vfs.ErrServerFault {
-					l.errorf("Unix().Check(%s, by %s, of %+v) = %v, want the bare vfs.ErrServerFault: any other Op, 0 included, fails closed for every caller, root included (ADR 0014 §5, §11 P6)",
-						opName(op), nc.name, o, err)
+				for _, touch := range []bool{false, true} {
+					r := policy.Request{Op: op, Caller: nc.c, Object: o, Dst: mkObj(vfs.TypeDir, 0o777), UID: fileUID, GID: fileGID, Touch: touch}
+					if err := u.Check(r); err != vfs.ErrServerFault {
+						l.errorf("Unix().Check(%s, by %s, of %+v, Touch %v) = %v, want the bare vfs.ErrServerFault: any other Op, 0 included, fails closed for every caller, root included, whatever Touch holds (ADR 0014 §5, §11 P6; ADR 0031 §11, T3)",
+							opName(op), nc.name, o, touch, err)
+					}
 				}
 			}
 		}
@@ -976,8 +1019,8 @@ type refusal struct{ why string }
 func (r *refusal) Error() string { return r.why }
 
 // sampleRequest is a request with every field set, Entry and Replaced (ADR
-// 0026 §2) included, each pointing to an Object of its own, and Advisory (ADR
-// 0027 §2) set.
+// 0026 §2) included, each pointing to an Object of its own, Advisory (ADR
+// 0027 §2) set, and Touch (ADR 0031 §2) set.
 func sampleRequest() policy.Request {
 	return policy.Request{
 		Op:       policy.OpRename,
@@ -989,6 +1032,7 @@ func sampleRequest() policy.Request {
 		Entry:    &policy.Object{Type: vfs.TypeReg, Mode: 0o640, UID: 4321, GID: 8765},
 		Replaced: &policy.Object{Type: vfs.TypeLnk, Mode: 0o777, UID: 2468, GID: 1357},
 		Advisory: true,
+		Touch:    true,
 	}
 }
 
@@ -1175,13 +1219,13 @@ func stkSameObject(a, b *policy.Object) bool {
 }
 
 // sameRequest reports whether a and b have the same fields, comparing GIDs by
-// content, Entry and Replaced by what they point to, and Advisory (ADR 0027
-// §2).
+// content, Entry and Replaced by what they point to, Advisory (ADR 0027 §2),
+// and Touch (ADR 0031 §2).
 func sameRequest(a, b policy.Request) bool {
 	return a.Op == b.Op && a.Caller.UID == b.Caller.UID && a.Caller.GID == b.Caller.GID &&
 		slices.Equal(a.Caller.GIDs, b.Caller.GIDs) && a.Object == b.Object && a.Dst == b.Dst &&
 		a.UID == b.UID && a.GID == b.GID && stkSameObject(a.Entry, b.Entry) &&
-		stkSameObject(a.Replaced, b.Replaced) && a.Advisory == b.Advisory
+		stkSameObject(a.Replaced, b.Replaced) && a.Advisory == b.Advisory && a.Touch == b.Touch
 }
 
 // TestFuncCallsItsFunctionOnce covers P8 (ADR 0014 §11): Func(f).Check(r)
@@ -1404,7 +1448,10 @@ func TestNoCallModifiesCallerGIDs(t *testing.T) {
 // (ADR 0027 §2). Since ADR 0029 §9, N3, the same loop asks those three of an
 // object that is neither a regular file nor a directory too: the request
 // unmarked is vfs.ErrInval, whatever the marked one is (ADR 0029 §1, line 2,
-// and §3).
+// and §3). Since ADR 0031 §11, T3, it also holds a loop that flips
+// Request.Touch on every P4 and P5 request: the answer is the same unless the
+// Op is OpSetTimes, and for OpSetTimes a request allowed unmarked is allowed
+// marked (ADR 0031 §2: a touch asks for less than a client time).
 func TestUnreadFieldsChangeNothing(t *testing.T) {
 	u := policy.Unix()
 	dsts := []policy.Object{
@@ -1497,6 +1544,31 @@ func TestUnreadFieldsChangeNothing(t *testing.T) {
 		}
 		if unmarked != nil && marked == nil {
 			t.Errorf("%s: unmarked, Unix().Check = %v, but marked Advisory it = nil: a request refused unmarked is refused marked, since an advisory request only narrows (ADR 0027 §2, the first law; §10 X7)", tc.name, unmarked)
+		}
+	}
+
+	// ADR 0031 §11, T3: Touch, flipped. No row but OpSetTimes reads it; and for
+	// OpSetTimes, a request allowed unmarked is allowed marked, since ADR 0031
+	// §2's row allows an unmarked request only by its line 1, root or the
+	// owner, which allows a marked one too.
+	for _, tc := range cases {
+		base := u.Check(tc.req)
+		r := tc.req
+		r.Touch = !r.Touch
+		err := u.Check(r)
+		op := tc.req.Op
+		if op != policy.OpSetTimes {
+			if err != base {
+				t.Errorf("%s: with Touch %v, Unix().Check = %v, want %v as with it %v: %s does not read Touch (ADR 0031 §2, §11 T3)", tc.name, r.Touch, err, base, tc.req.Touch, opName(op))
+			}
+			continue
+		}
+		marked, unmarked := err, base
+		if tc.req.Touch {
+			marked, unmarked = base, err
+		}
+		if unmarked == nil && marked != nil {
+			t.Errorf("%s: unmarked, Unix().Check = nil, but marked Touch it = %v: an OpSetTimes allowed unmarked is allowed marked (ADR 0031 §2, §11 T3)", tc.name, marked)
 		}
 	}
 }

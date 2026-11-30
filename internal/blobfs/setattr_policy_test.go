@@ -10,8 +10,12 @@ package blobfs
 //
 // ADR 0024 section 2: SetAttr asks f.perm for every attribute sa sets, in the
 // order OpTruncate (a size), OpChmod (a mode), OpChown with UID *sa.UID,
-// OpChgrp with GID *sa.GID, OpSetTimes (an atime), OpSetTimes (an mtime);
-// returns the first refusal unchanged and makes no request after it; makes
+// OpChgrp with GID *sa.GID, and, since ADR 0031 section 4
+// (docs/adr/0031-only-the-owner-or-root-sets-a-time-the-client-chooses.md), one
+// OpSetTimes if either time's How is not vfs.DontChange, with Request.Touch
+// true exactly when both are vfs.SetToServerTime, in place of the two
+// OpSetTimes, one per time, that ADR 0024 first had; returns the first refusal
+// unchanged and makes no request after it; makes
 // every request before it applies any attribute, each with Object built from
 // the inode's Type, Mode, UID and GID as they stood when the call began; and,
 // for a call with a size, makes the list twice, the second time, in the hold
@@ -138,18 +142,20 @@ func sp24Describe(reqs []policy.Request) string {
 	parts := make([]string, len(reqs))
 	for i, r := range reqs {
 		parts[i] = fmt.Sprintf("%s{Caller uid %d gid %d gids %v, Object {Type %d, Mode %#o, UID %d, GID %d}, UID %d, "+
-			"GID %d}", sp24OpName(r.Op), r.Caller.UID, r.Caller.GID, r.Caller.GIDs, r.Object.Type, r.Object.Mode,
-			r.Object.UID, r.Object.GID, r.UID, r.GID)
+			"GID %d, Touch %v}", sp24OpName(r.Op), r.Caller.UID, r.Caller.GID, r.Caller.GIDs, r.Object.Type,
+			r.Object.Mode, r.Object.UID, r.Object.GID, r.UID, r.GID, r.Touch)
 	}
 	return "[" + strings.Join(parts, ", ") + "]"
 }
 
-// sp24Want is one request S4 expects: its Op, and the UID of an OpChown or the
-// GID of an OpChgrp.
+// sp24Want is one request S4 expects: its Op, the UID of an OpChown or the
+// GID of an OpChgrp, and, compared on every request, Request.Touch, which only
+// a touch's OpSetTimes sets (ADR 0031 sections 2 and 4).
 type sp24Want struct {
-	op  policy.Op
-	uid uint32
-	gid uint32
+	op    policy.Op
+	uid   uint32
+	gid   uint32
+	touch bool
 }
 
 // sp24WantRequests requires got to be exactly want, in order, each made by
@@ -166,6 +172,8 @@ func sp24WantRequests(t *testing.T, what string, got []policy.Request, want []sp
 		case w.op == policy.OpChown && g.UID != w.uid:
 			ok = false
 		case w.op == policy.OpChgrp && g.GID != w.gid:
+			ok = false
+		case g.Touch != w.touch:
 			ok = false
 		case g.Caller.UID != caller.UID || g.Caller.GID != caller.GID || len(g.Caller.GIDs) != len(caller.GIDs):
 			ok = false
@@ -184,6 +192,11 @@ func sp24WantRequests(t *testing.T, what string, got []policy.Request, want []sp
 			s += fmt.Sprintf(" with UID %d", w.uid)
 		case policy.OpChgrp:
 			s += fmt.Sprintf(" with GID %d", w.gid)
+		}
+		if w.touch {
+			s += " with Touch true"
+		} else {
+			s += " with Touch false"
 		}
 		ws = append(ws, s)
 	}
@@ -247,9 +260,13 @@ func sp24File(e *uc43Env, fs *FS, root vfs.Handle, name string, data []byte, whe
 //     {TypeReg, 0o644, 501, 20}; GetAttr reports every attribute as before;
 //     FS.dirty is false;
 //   - (ii) refusing nothing returns nil, having asked exactly OpChmod, OpChown
-//     with UID 7, OpChgrp with GID 8, OpSetTimes, OpSetTimes, every one with
+//     with UID 7, OpChgrp with GID 8, and one OpSetTimes, not marked Touch,
+//     since t1 and t2 are client times (ADR 0031 section 4), every one with
 //     that same Object, which shows that nothing was applied before the last
 //     request was made; GetAttr reports 0o600, 7, 8, t1 and t2.
+//
+// Every request, in (i) to (iv), is also required to carry Request.Touch
+// false: none of them is a touch's OpSetTimes (ADR 0031 section 4).
 //
 // Then testCaller creates f.bin and writes 100 bytes; Sync; FS.changes is
 // read, c1, and the harness's record marked. Root's SetAttr of f.bin with
@@ -279,8 +296,8 @@ func TestSetAttrAsksThePolicyForEveryAttributeBeforeApplyingAny(t *testing.T) {
 	// f.txt, without a size.
 	txt, before := sp24File(e, fs, root, "f.txt", nil, where)
 	t1, t2 := sa24Times()
-	sa := vfs.SetAttr{Mode: sa24U32(0o600), UID: sa24U32(7), GID: sa24U32(8), ATime: sa24Time(t1),
-		MTime: sa24Time(t2)}
+	sa := vfs.SetAttr{Mode: sa24U32(0o600), UID: sa24U32(7), GID: sa24U32(8), ATime: sa24At(t1),
+		MTime: sa24At(t2)}
 
 	what := fmt.Sprintf(`(i) root's SetAttr %s of "f.txt", the policy refusing its request at index 2`,
 		sa24Describe(sa))
@@ -312,9 +329,10 @@ func TestSetAttrAsksThePolicyForEveryAttributeBeforeApplyingAny(t *testing.T) {
 			"2; %s)", what, d, where)
 	}
 	sp24WantRequests(t, what, rec.taken(), []sp24Want{{op: policy.OpChmod}, {op: policy.OpChown, uid: 7},
-		{op: policy.OpChgrp, gid: 8}, {op: policy.OpSetTimes}, {op: policy.OpSetTimes}}, sp24Root, obj,
-		"every request is made before any attribute is applied, so every one, the two OpSetTimes included, sees "+
-			"the inode as it stood when the call began (ADR 0024 section 2)", where)
+		{op: policy.OpChgrp, gid: 8}, {op: policy.OpSetTimes}}, sp24Root, obj,
+		"every request is made before any attribute is applied, so every one, the one OpSetTimes included, sees "+
+			"the inode as it stood when the call began; and the two client times are asked as one OpSetTimes, not "+
+			"marked Touch (ADR 0024 section 2; ADR 0031 section 4)", where)
 	if got := sa24GetAttr(e, fs, txt, `GetAttr of "f.txt" after `+what, where); sa24Unapplied(got, sa) != "" {
 		t.Errorf("after %s, GetAttr of %q reports %s (ADR 0024 section 2; %s)", what, "f.txt",
 			sa24Unapplied(got, sa), where)
@@ -416,7 +434,7 @@ func TestEverySetAttrCheckIsBehindThePolicy(t *testing.T) {
 
 	t1, t2 := sa24Times()
 	sa := vfs.SetAttr{Size: sa24U64(5), Mode: sa24U32(0o600), UID: sa24U32(502), GID: sa24U32(30),
-		ATime: sa24Time(t1), MTime: sa24Time(t2)}
+		ATime: sa24At(t1), MTime: sa24At(t2)}
 	what := fmt.Sprintf(`vfs.Caller{UID: 502, GID: 30}'s SetAttr %s of "f.bin", with an allow-all policy`,
 		sa24Describe(sa))
 	r := sa24SetAttr(e, fs, sa24Other, h, sa, what, where)
