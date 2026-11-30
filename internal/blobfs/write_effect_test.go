@@ -32,23 +32,23 @@ package blobfs
 //   - E3, TestAChmodWhileAWriteWaitsForTheBudgetRefusesIt: the issue's case, a
 //     chmod that lands while the Write waits on the budget;
 //   - E4, TestALostPermissionWhileAWriteFetchesRefusesIt: a chmod or a chown
-//     that lands while the Write is held in its chunk fetch.
+//     that lands while the Write is held in its chunk fetch;
+//   - E5, TestAWriteWhoseFirstFetchFailsReturnsTheStoresErrorAndAsksOnce: a
+//     Write whose first chunk fetch fails returns the store's error, asks only
+//     stage D's request and changes nothing, allowed or refused at the second.
 //
 // Not covered, on purpose: section 4 (truncate, unchanged and pinned by ADR
 // 0024's S4 and S7), section 5 (Read, unchanged) and section 6 (the mount
-// gate, not repeated); a store fetch failure with nothing writable returning
-// the fetch's error without asking the second request (section 2, step 2;
-// Assumption 6), which section 11 lists no test for; DATA_SYNC, which section
-// 11 does not name; and what section 11 says only review can show: that
-// nothing changes before step 3's verdict, that step 4 copies only into
-// buffers already in of.dirty, that step 3's hold makes no store call, and the
-// lock order.
+// gate, not repeated); DATA_SYNC, which section 11 does not name; and what
+// section 11 says only review can show: that nothing changes before step 3's
+// verdict, that step 4 copies only into buffers already in of.dirty, that step
+// 3's hold makes no store call, and the lock order.
 //
 // The safety rules followed (ADR 0032 section 11; ADR 0014 section 11; ADR
 // 0023 section 11; ADR 0011 section 7):
-//   - FS.perm is written only in E1 and E2, once each per FS, right after New
-//     returns and before any other call on that FS: through sp24Mount, and in
-//     E1's second part inside bpGo straight after bpNew;
+//   - FS.perm is written only in E1, E2 and E5, once each per FS, right after
+//     New returns and before any other call on that FS: through sp24Mount, and
+//     in E1's second part and in E5 inside bpGo straight after bpNew;
 //   - every call made under a recorder, which allows more than Unix(), is a
 //     Write, Read, GetAttr or SetAttr of a regular file, or a Create, Lookup or
 //     Remove in a directory; E3 and E4 keep Unix();
@@ -57,7 +57,8 @@ package blobfs
 //     could hang runs in bpGo or uc43Go and is waited for under btHangBound or
 //     uc43Bound;
 //   - FS.dirty and FS.changes are read only holding FS.mu for reading, through
-//     sa24Read, and the openFile only through bpMustOpen and bpSnapshot.
+//     sa24Read, and the openFile only through bpMustOpen, bpOpen and
+//     bpSnapshot.
 
 import (
 	"bytes"
@@ -612,4 +613,106 @@ func we32LoseWhileFetching(t *testing.T, mode uint32, writer, changer vfs.Caller
 	}
 	bpMustSync(t, fs, "the Sync after "+what+" ("+where+")")
 	bpWantRemount(t, st, "t.bin", seed, "t.bin after "+what+" and a Sync ("+where+")")
+}
+
+// TestAWriteWhoseFirstFetchFailsReturnsTheStoresErrorAndAsksOnce is E5 of ADR
+// 0032 section 11, and pins section 2, step 2, section 3's order of errors and
+// "The fetch's error", and Assumption 6: a Write whose first chunk fetch fails,
+// with no byte before it taken, returns the fetch's error and changes nothing,
+// and asks the policy only stage D's OpWrite, never the one in the hold that
+// would apply the write. So a caller who lost permission while it waited gets
+// the store's error, not the policy's refusal.
+//
+// Each subtest is built as E1's second part is, on its own bucket and mount:
+// cwSeed commits w.bin, 1000 bytes seed, mode 0o644, so the file is F; bpNew
+// mounts it afresh behind a bpStore, limit 0; FS.perm is set to an
+// sp24Recorder inside bpGo straight after bpNew; and a Get of w.bin's one
+// chunk fails with an injected error. testCaller's Write of 50 bytes at 100,
+// UNSTABLE, is made with the recorder refusing:
+//   - allowed: nothing;
+//   - second refused: the request at index 1, standing for a caller who lost
+//     permission while it waited, since a second request, if asked, is
+//     refused with vfs.ErrNXIO.
+//
+// After each: a count of 0 and an error that errors.Is finds the injected
+// error in and not vfs.ErrNXIO; exactly [OpWrite on F]; the Get was made;
+// GetAttr as before, size 1000; FS.dirty and FS.changes as before;
+// DirtyBytes() 0; no FS.open entry, or one with no buffer, no charge and no
+// pending trim; and bpCheckAccounting holds. Then, the hook disarmed, w.bin
+// reads seed, a Sync commits, and a fresh mount reads seed.
+func TestAWriteWhoseFirstFetchFailsReturnsTheStoresErrorAndAsksOnce(t *testing.T) {
+	t.Run("allowed", func(t *testing.T) { we32FetchFails(t, -1) })
+	t.Run("second refused", func(t *testing.T) { we32FetchFails(t, 1) })
+}
+
+// we32FetchFails is one subtest of E5: refuseAt is the index of the request
+// the recorder refuses during the Write, -1 for none.
+func we32FetchFails(t *testing.T, refuseAt int) {
+	const where = "E5, ADR 0032 section 2, step 2, section 3 and section 11"
+	e := uc43Setup(t)
+	st := bpLocal(t)
+	seed := cwSeed(t, st, "w.bin", 1000, 0o644)
+	bps := &bpStore{Store: st}
+	fs := bpNew(t, bps, 0, quietLog())
+	rec := &sp24Recorder{refuseAt: -1}
+	bpGo(func() struct{} {
+		fs.perm = policy.Func(rec.check)
+		return struct{}{}
+	}).wait(t, "replacing FS.perm right after New returned ("+where+")")
+	h, attr := bpLookup(t, fs, "w.bin")
+	id := attr.FileID
+	injected := errors.New("write effect test: injected failure of w.bin's chunk Get")
+	get := &bpHook{key: cwKey(seed), err: injected}
+	bps.setGet(get)
+
+	before := bpGetAttr(t, fs, h, `GetAttr of "w.bin" before the Write (`+where+`)`)
+	f0 := sa24Read(e, fs, "reading FS.dirty and FS.changes before the Write", where)
+	g0 := bps.callsOf(get)
+
+	what := `testCaller's Write of 50 bytes at 100 of "w.bin", UNSTABLE, on a fresh mount whose Get of its ` +
+		`chunk fails, ` + pwRefusing(refuseAt)
+	rec.reset(refuseAt)
+	r := bpWrite(t, fs, what, h, 100, pwBytes(50, 120), vfs.Unstable)
+	reqs := rec.taken()
+	rec.reset(-1)
+
+	if r.n != 0 || !errors.Is(r.err, injected) || errors.Is(r.err, vfs.ErrNXIO) {
+		t.Errorf("%s = (%d, %s, %s), want (0, _, an error wrapping the injected Get error and not vfs.ErrNXIO): a "+
+			"fetch that fails with nothing taken returns the fetch's error before the hold that would ask again "+
+			"(ADR 0032 section 2, step 2; section 3, the order of errors and \"The fetch's error\"; Assumption 6; %s)",
+			what, r.n, bpHow(r.how), pwStatus(r.err), where)
+	}
+	pwWantW2Requests(t, what, reqs, []pwWant{{op: policy.OpWrite, obj: we32F}}, testCaller, "the pre-check asks "+
+		"once at stage D, and the fetch's error returns before the hold that would ask again (ADR 0032 section 2, "+
+		"step 2; Assumption 6)", where)
+	if g := bps.callsOf(get); g < g0+1 {
+		t.Errorf("setup did not hold: during %s the hook on w.bin's chunk Get was called %d times, want at least %d: "+
+			"the Write never reached its fetch (ADR 0032 section 11, the facts; %s)", what, g, g0+1, where)
+	}
+	after := bpGetAttr(t, fs, h, `GetAttr of "w.bin" after `+what)
+	if d := sa24Diff(before, after); d != "" || after.Size != 1000 {
+		t.Errorf("after %s, GetAttr of \"w.bin\" reports size %d and differs from before the call in [%s]; want "+
+			"every attribute as it was, size 1000: a write whose fetch fails changes no size and no time (ADR 0032 "+
+			"section 3; %s)", what, after.Size, d, where)
+	}
+	f := sa24Read(e, fs, "reading FS.dirty and FS.changes after "+what, where)
+	if f.dirty != f0.dirty || f.changes != f0.changes {
+		t.Errorf("after %s, FS.dirty is %v and FS.changes %d; want %v and %d, as they were: a write whose fetch fails "+
+			"changes nothing (ADR 0032 section 3; %s)", what, f.dirty, f.changes, f0.dirty, f0.changes, where)
+	}
+	bpWantDirty(t, fs, "after "+what+", which adds no charge (ADR 0032 section 3; "+where+")", 0)
+	if of := bpOpen(t, fs, id, `FS.open of "w.bin" after `+what); of != nil {
+		s := bpSnapshot(t, of, `the openFile of "w.bin" after `+what)
+		if len(s.caps) != 0 || s.bytes != 0 || s.pending != 0 {
+			t.Errorf("after %s, the openFile of \"w.bin\" has buffers at %v, charge %d and %d pending trims; want "+
+				"none, 0 and 0: a write whose fetch fails leaves no buffer and no charge (ADR 0032 section 3; %s)",
+				what, s.indices(), s.bytes, s.pending, where)
+		}
+	}
+	bpCheckAccounting(t, fs, "after "+what+" ("+where+")")
+
+	bps.setGet(nil)
+	bpWantFile(t, fs, h, seed, `"w.bin" after `+what+`, which writes no byte (ADR 0032 section 3; `+where+`)`)
+	bpMustSync(t, fs, "the Sync after "+what+" ("+where+")")
+	bpWantRemount(t, st, "w.bin", seed, `"w.bin" after `+what+` and a Sync (`+where+`)`)
 }
