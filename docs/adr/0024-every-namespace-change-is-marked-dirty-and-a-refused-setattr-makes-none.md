@@ -67,6 +67,16 @@ and the exclusive hold, and refused with `vfs.ErrNotSync`, which applies
 nothing, as §2 has it for every refusal. §2 gains a sentence saying so. The
 rule, the requests, their order, the holds and every test this ADR pins are
 unchanged.
+**Revised:** 2026-11-29 — cross-reference only, for ADR 0031, which decides
+#100 and replaces two parts of §2: items 5 and 6 of its list of requests,
+which since ADR 0031 §4 are one `OpSetTimes`, asked if `sa` sets either
+time and marked `Touch` exactly when it sets both to the server's; and *The
+applies, and the times*, where since ADR 0031 §3 a time is set to the value
+given or, for the server's time, to the hold's one `now`, so that it equals
+the ctime the call gives. S4 (ii) of §7 wants one `OpSetTimes` in place of
+two (ADR 0031 §11). §2 gains a sentence saying so. The rule, every other
+request, their order, the holds and every other test this ADR pins are
+unchanged, and the text of the replaced parts stays as the record.
 **Issue:** #143, #144
 
 ## Context
@@ -360,7 +370,9 @@ with `touchC`; `UID` with `touchC`; `GID` with `touchC`; `ATime`, set to the
 value given, with `touchC`; `MTime`, set to the value given, with `touchC`.
 One `time.Now()` serves the hold. So an `MTime` the call sets wins over the
 mtime the size change sets, as it did, and a call that sets a size and no
-`MTime` leaves the size change's mtime.
+`MTime` leaves the size change's mtime. Since ADR 0031 §3 and §4, items 5
+and 6 above are one `OpSetTimes`, marked `Touch` when `sa` sets both times
+to the server's, and a time set to the server's is set to that one `now`.
 
 **The empty call** (Assumption 9). A `SetAttr` that sets no attribute runs
 stages A and C, makes no request, applies nothing, calls no `markDirty`, and

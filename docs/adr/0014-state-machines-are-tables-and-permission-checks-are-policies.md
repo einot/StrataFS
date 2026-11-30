@@ -169,6 +169,20 @@ which stages C and D run. §6 gains a sentence saying so. The guard is a
 precondition and not a policy (ADR 0030 §8), so no row, no `Op` and no
 request changes; the stages, their order, §6's request lists and every test
 this ADR pins are unchanged.
+**Revised:** 2026-11-29 — cross-reference only, for ADR 0031, which decides
+#100 and replaces three parts of this ADR: §5's bullet for the `OpSetTimes`
+row, which since ADR 0031 §2 allows root and the owner, refuses anyone else
+with `vfs.ErrPerm` unless the request is marked with `Request`'s new field
+`Touch`, and refuses a marked one with `vfs.ErrAcces` unless `Object` is a
+regular file or a directory and `Permits(Caller, Object, PermWrite)`; §6's
+bullet for the requests `SetAttr` makes, whose two `OpSetTimes` are since
+ADR 0031 §4 one, marked `Touch` when the call sets both times to the
+server's, with a time out of range refused at stage B; and §11's U6, which
+ADR 0031 §2 and §11 pin whole, so that P4 pins no refusal as a refusal only
+and P13 gains `Touch`. §5, §6 and §11 each gain a sentence saying so.
+`Permits`, `AccessBits`, every other row, the `Op` list, the stages and
+every other test this ADR pins are unchanged, and the text of the replaced
+parts stays as the record.
 **Issue:** #114
 
 ## Context
@@ -616,6 +630,11 @@ Every rule below is normative:
   also refuse, with `vfs.ErrInval`, after the directory's `vfs.ErrIsDir` and
   before any permission is looked at, a request that is not advisory whose
   `Object` is neither a regular file nor a directory.
+  Since ADR 0031 §2 `Request` has one more field, `Touch`, which only the
+  `OpSetTimes` row reads, and that row is that ADR's: nil for root or the
+  owner; else `vfs.ErrPerm` unless `Touch`; else `vfs.ErrAcces` unless
+  `Object` is a regular file or a directory and
+  `Permits(Caller, Object, PermWrite)`.
 - `Unix` is a function, not an exported variable, so there is no package-level
   authority anyone can reassign. It returns a value that holds no state, and
   two calls decide alike. `policy` exports no variable at all.
@@ -724,7 +743,11 @@ This is for the PR that wires the policy. It changes no behaviour.
       request is made before any attribute is applied, each with `Object`
       from the inode as it stands at the call, and for a call with a size
       the list is made twice, once under a read hold before the commit gate
-      and once in the exclusive hold that applies the change.
+      and once in the exclusive hold that applies the change. Since ADR
+      0031 §4 the two `OpSetTimes` are one, asked if `sa` sets either time
+      and marked `Touch` exactly when it sets both to the server's time,
+      and a time whose `How` is out of range is refused with `ErrInval` at
+      stage B, before the size limit.
   - `Lookup`: `OpLookup` on the directory.
   - `ReadDir`: `OpReadDir` on the directory.
   - `Create`, `Mkdir`, `Symlink`:
@@ -1239,7 +1262,13 @@ whole, by that ADR's §1 and its N1 to N3: a request that is not advisory is
 refused with `vfs.ErrInval`, an advisory one is answered by the mode, and
 the safety rule below reads a regular file as the type that `Read`, `Write`
 and a `SetAttr` that sets a size need; of the six rows only U6 stays
-unpinned, and it is #100's.
+unpinned, and it is #100's. Since ADR 0031, U6 is pinned whole, by that
+ADR's §2 and §11: a caller who is neither root nor the owner is refused
+with `vfs.ErrPerm` unless the request is marked `Touch`, and a marked
+request is allowed with write permission on a regular file or a directory
+and otherwise refused with `vfs.ErrAcces`. No row of the six stays
+unpinned, P4 pins no refusal as a refusal only, and P13 gains `Touch`,
+which only `OpSetTimes` reads.
 
 **`blobfs`, for the PR that does §7** (package `blobfs`, in one new file,
 `internal/blobfs/mount_mode_test.go`; Assumption 42). The harness is

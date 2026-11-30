@@ -91,15 +91,42 @@ type Attr struct {
 	CTime  time.Time
 }
 
+// TimeHow says what a SetAttr does with one of an object's times. It is RFC
+// 1813's time_how (§2.5), whose three values it shares; any other value is
+// out of range.
+type TimeHow uint32
+
+const (
+	// DontChange leaves the time as it is. It is SetTime's zero value.
+	DontChange TimeHow = 0
+
+	// SetToServerTime sets the time to the server's clock, as read in the
+	// step that applies the call.
+	SetToServerTime TimeHow = 1
+
+	// SetToClientTime sets the time to SetTime.Time, a value the caller
+	// chose.
+	SetToClientTime TimeHow = 2
+)
+
+// SetTime is one time a SetAttr may set: RFC 1813's set_atime or set_mtime
+// (§2.5). Its zero value sets nothing. Time is the value to set; it is read
+// only when How is SetToClientTime, and ignored otherwise.
+type SetTime struct {
+	How  TimeHow
+	Time time.Time
+}
+
 // SetAttr carries an NFSv3 sattr3, every field of which is optional, and
-// SETATTR's guard, which a sattr3 does not carry.
+// SETATTR's guard, which a sattr3 does not carry. ATime and MTime are the
+// object's access and modification times, each set as its How says.
 type SetAttr struct {
 	Mode  *uint32
 	UID   *uint32
 	GID   *uint32
 	Size  *uint64
-	ATime *time.Time
-	MTime *time.Time
+	ATime SetTime
+	MTime SetTime
 
 	// Guard is SETATTR's sattrguard3 (RFC 1813 §3.3.2): when it is set,
 	// FS.SetAttr applies the call only if the object's ctime is *Guard. Nil
@@ -187,14 +214,32 @@ type FS interface {
 
 	// SetAttr changes the attributes sa sets. If sa.Size is above
 	// MaxFileSize it fails with ErrFBig, whatever the file's current size,
-	// and applies none of sa. SetAttr applies every attribute sa sets or
-	// none of them: a call that returns an error has changed nothing, and
-	// one that returns nil has applied all of sa.
+	// and applies none of sa, unless a mount that takes no changes or a time
+	// whose How is out of range refuses the call first, as said below.
+	// SetAttr applies every attribute sa sets or none of them: a call that
+	// returns an error has changed nothing, and one that returns nil has
+	// applied all of sa.
 	//
 	// A SetAttr that sets a size is for a regular file. Given a directory it
 	// fails with ErrIsDir, and given any other object, a symbolic link
 	// included, with ErrInval, unless it refuses the call for another reason
 	// first.
+	//
+	// A SetAttr sets a time whose How is SetToClientTime to its Time, and one
+	// whose How is SetToServerTime to the ctime the same call gives the
+	// object, which is the server's clock as read in the step that applies
+	// sa. If sa.ATime.How or sa.MTime.How is out of range it fails with
+	// ErrInval and applies none of sa; only a mount that takes no changes
+	// refuses the call first.
+	//
+	// The object's owner and root may set either time to any value. Any other
+	// caller may set the times only by setting both of them to the server's
+	// time, and only where the object's mode gives it write permission and
+	// the object is a regular file or a directory. Unless SetAttr refuses the
+	// call for another reason first, a call by such a caller fails with
+	// ErrPerm if it sets either time with SetToClientTime, or sets one time
+	// and leaves the other as it is, whatever the mode; and with ErrAcces if
+	// it sets both to the server's time where it may not.
 	//
 	// A SetAttr with sa.Guard set applies sa only if the object's ctime is
 	// *sa.Guard, as time.Time.Equal compares them. It reads the CTime that
@@ -256,6 +301,11 @@ type FS interface {
 	// that group, and otherwise c.GID. A call that would make an object fails
 	// if c may not add name to dir. SetAttr differs: given an owner or group
 	// that c may not set, it fails and applies none of sa.
+	//
+	// Create, Mkdir and Symlink do not apply sa.ATime or sa.MTime, and do not
+	// fail for anything either holds: the object a call makes has an access,
+	// modification and change time all equal to the server's clock at its
+	// making.
 	Create(ctx context.Context, c Caller, dir Handle, name string, sa SetAttr, excl bool) (Handle, Attr, error)
 	Mkdir(ctx context.Context, c Caller, dir Handle, name string, sa SetAttr) (Handle, Attr, error)
 	Symlink(ctx context.Context, c Caller, dir Handle, name, target string, sa SetAttr) (Handle, Attr, error)

@@ -113,3 +113,4 @@ URL, and what was taken from it.
 | [0028](0028-a-group-asked-for-at-creation-is-applied-only-for-root-or-a-member.md) | A group asked for at creation is applied only for root or a member of it, and is otherwise left unapplied | Accepted |
 | [0029](0029-only-a-regular-file-is-read-written-or-given-a-size.md) | Only a regular file is read, written or given a size: a symbolic link's handle is refused, and ACCESS still reports its mode | Accepted |
 | [0030](0030-a-guarded-setattr-compares-its-guard-where-it-applies-the-change.md) | A guarded SETATTR compares its guard in the hold that applies the change, after every other check | Accepted |
+| [0031](0031-only-the-owner-or-root-sets-a-time-the-client-chooses.md) | Only the owner or root sets a time the client chooses; write permission sets both times to the server's own | Accepted |
