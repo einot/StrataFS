@@ -114,3 +114,4 @@ URL, and what was taken from it.
 | [0029](0029-only-a-regular-file-is-read-written-or-given-a-size.md) | Only a regular file is read, written or given a size: a symbolic link's handle is refused, and ACCESS still reports its mode | Accepted |
 | [0030](0030-a-guarded-setattr-compares-its-guard-where-it-applies-the-change.md) | A guarded SETATTR compares its guard in the hold that applies the change, after every other check | Accepted |
 | [0031](0031-only-the-owner-or-root-sets-a-time-the-client-chooses.md) | Only the owner or root sets a time the client chooses; write permission sets both times to the server's own | Accepted |
+| [0032](0032-a-write-is-judged-in-the-hold-that-applies-it.md) | A write is judged in the hold that applies it: Write asks the policy again there, after every wait, and a refusal there changes nothing | Accepted |

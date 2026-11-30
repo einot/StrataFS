@@ -609,8 +609,11 @@ from its first access to the charge or to `of.bytes` until its last, and a
   says that every change a call makes to a file's bytes or size is one that
   `UnixAllows` allows, for that call's caller, against the file's attributes
   at the instant the change is made. Whether FileData states it, and how its
-  configurations use it, is that spec's business. Under #101 it fails today
-  (ADR 0014 §10).
+  configurations use it, is that spec's business. It failed under #101 (ADR
+  0014 §10). Since ADR 0032 the code is meant to hold it: `Write` asks the
+  policy again in `bufferWrite`'s hold of `FS.mu` for writing, which is the
+  instant its change is made for every other call, and `truncate` in the
+  hold that makes its change (ADR 0032 §2, §4, §9). No spec states it yet.
 - Commit-protocol decisions, such as deleting a snapshot or writing the root
   unconditionally, are named by their ADRs, under rule 4.
 - `Prunable` = `prunable(keys, current, keep)`, a plain function in

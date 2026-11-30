@@ -254,6 +254,18 @@
   §4 adds above the commit gate in the order §3 gives, where it does not
   notice cancellation either. The budget, §3's order below that lock, §4's
   waiting rules and its failure contract are unchanged.
+- **Revised:** 2026-11-30 — cross-reference only, for ADR 0032, which decides
+  #101 and replaces where site 1 of §2 charges: since ADR 0032 §2 `Write`
+  asks the policy again in `bufferWrite`'s hold of `FS.mu` for writing, and
+  the call's charge is added in that hold, after the resolve there finds the
+  inode and the policy allows the write, so a write refused there, or whose
+  inode has gone by then, charges nothing, and site 2 has no charge of that
+  call's own to release. §2 gains a sentence saying so. The property site 1's
+  placement protects, that no charge lands on buffers nothing will flush,
+  holds; §4's wait, its *Paths that never wait*, the chunk list read after
+  the wait, what a write whose inode goes away returns, the five sites'
+  other rules and every test this ADR pins are unchanged, and the text of
+  the replaced part stays as the record.
 - **Issue:** #4 — *Buffered writes are unbounded: add backpressure*
 - **Affects:** `internal/blobfs`, `cmd/strata`, doc comment on `vfs.FS.Write`
 
@@ -419,7 +431,11 @@ whatever the capacity.
    at most once — each iteration either runs to the next chunk boundary or
    exhausts the data, so the indices it visits strictly increase — and
    therefore no index can be double-counted. An index that was already dirty at
-   full capacity contributes zero.
+   full capacity contributes zero. Since ADR 0032 §2 the charge is added in
+   `bufferWrite`'s hold of `FS.mu` for writing, once that hold's resolve has
+   found the inode and the policy has allowed the write, so a write refused
+   there, or whose inode has gone, charges nothing, and a `Write` refused
+   where it lands changes `DirtyBytes()` by 0.
 2. **`bufferWrite`'s tail block** (`fs.go:1169-1179`), holding `openFile.mu`
    and `FS.mu`, where it re-resolves the handle (`fs.go:1171`): if the inode
    has gone (unlinked, or a generation mismatch) nothing will ever flush this
