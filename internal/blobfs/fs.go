@@ -109,6 +109,11 @@ type FS struct {
 	// §7). New sets it to policy.Unix() and nothing else writes it, so it is
 	// read without a lock; a test may replace it after New returns and before
 	// first use (ADR 0014 §6, Assumption 22).
+	//
+	// Write asks it twice: at stage D, before the budget's wait, so a caller
+	// it refuses never waits, and again in bufferWrite's hold of mu for
+	// writing, after every wait, where that answer is the one that counts (ADR
+	// 0032 §2). truncate likewise asks twice (ADR 0024 §2).
 	perm policy.Policy
 
 	// commitMu serialises commits: Sync holds it from after its first pass until
@@ -1618,6 +1623,17 @@ func (f *FS) readSpan(out []byte, off, end, idx uint64) (within uint64, dst []by
 	return lo - base, out[lo-off : hi-off]
 }
 
+// Write buffers data at off in the file h names and, for a stable write, makes
+// it durable before it returns.
+//
+// It asks f.perm for OpWrite twice (ADR 0032 §2, §3). The first request, at
+// stage D, comes before the budget's wait, so a caller it refuses never waits,
+// runs no drain and opens no buffer (ADR 0003 §4). Its permit does not carry
+// over: the wait, the file's of.mu and any chunk fetch all lie between it and
+// the write, and a SETATTR can land in any of them. bufferWrite therefore asks
+// again in the hold of mu for writing that applies the write, and that answer
+// is the one that counts; a refusal there changes nothing and is returned as
+// (0, 0, err) before any sync.
 func (f *FS) Write(ctx context.Context, c vfs.Caller, h vfs.Handle, off uint64, data []byte, how vfs.Stability) (uint32, vfs.Stability, error) {
 	if err := f.mutable(); err != nil {
 		return 0, 0, err
@@ -1667,7 +1683,7 @@ func (f *FS) Write(ctx context.Context, c vfs.Caller, h vfs.Handle, off uint64, 
 	// reentrant. Another write may slip in before the flush and be made
 	// durable along with this one; that costs nothing, since the promise is
 	// only that this write's bytes are stable before the reply.
-	written, err := f.bufferWrite(ctx, h, f.getOpen(id), off, data)
+	written, err := f.bufferWrite(ctx, c, h, f.getOpen(id), off, data)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -1688,19 +1704,45 @@ func (f *FS) Write(ctx context.Context, c vfs.Caller, h vfs.Handle, off uint64, 
 }
 
 // bufferWrite copies data into the file's dirty chunks and extends the file to
-// cover it, returning how many bytes it took. An index it fills that has a
-// pending trim starts from the chunk's first to bytes only, and loses its
-// trim when the buffer is stored (ADR 0006 §4). It holds of.mu throughout,
-// fetches included, and releases it by defer, so that a panic underneath (a
-// store fetch, the cache) cannot leave the lock held: every later flush, and
-// so every Sync, would hang behind it.
+// cover it, returning how many bytes it took, once f.perm allows c the write
+// against the file as it stands in the hold that applies it (ADR 0032 §2, §3).
+// It holds of.mu throughout, fetches included, and releases it by defer, so
+// that a panic underneath (a store fetch, the cache) cannot leave the lock
+// held: every later flush, and so every Sync, would hang behind it.
+//
+// It runs in four steps. First, holding mu for reading, it copies the chunk
+// list, which must be read under of.mu, after the budget's wait (ADR 0003 §4).
+// Second, holding of.mu alone, it walks the indices the write touches: one
+// already in of.dirty is only remembered, and for one that is not it builds a
+// private buffer, fetching the stored chunk unless the write covers it whole
+// or it lies past the list, cut to its pending trim (ADR 0006 §4), and copies
+// the write's bytes into it. A fetch that fails ends the walk; with nothing
+// before it, the call returns the error having changed nothing. Third,
+// holding mu for writing, it resolves the handle again and asks OpWrite; that
+// answer is the one that counts. A refusal returns (0, err) with the private
+// buffers dropped and nothing in of.dirty, of.pendingTrim, of.bytes, the
+// budget or the inode changed. A permit stores the private buffers, dropping
+// their trims so no index is in both maps (ADR 0006 §2, I1), charges their
+// capacity to the budget and then to of.bytes (ADR 0003 §2, site 1), and
+// extends the size, the times and the dirty mark, all in that one hold. An
+// inode gone by then asks nothing: the write succeeds, and the file's whole
+// charge is released with its buffers (ADR 0003 §2, site 2; §4). Fourth,
+// after a permit, holding of.mu alone, it copies the write's bytes into the
+// buffers that were already dirty. Every buffer read or change holds of.mu,
+// which this call holds from before the first step to after the last, so no
+// other call sees the write between the third step and the fourth; the
+// fourth makes no store call, takes no lock and cannot fail, and since every
+// buffer in of.dirty has a capacity of at least the chunk size it changes no
+// capacity, and so no charge. Copying there, not in the hold, keeps that
+// exclusive hold independent of the write's length, and needs no undo for a
+// refusal.
 //
 // Its caller must first clamp data as Write does, so that off + len(data) is
 // at most maxFileSize: off + written is computed unchecked below (ADR 0007
 // §4, #66).
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
-func (f *FS) bufferWrite(ctx context.Context, h vfs.Handle, of *openFile, off uint64, data []byte) (int, error) {
+func (f *FS) bufferWrite(ctx context.Context, c vfs.Caller, h vfs.Handle, of *openFile, off uint64, data []byte) (int, error) {
 	of.mu.Lock()
 	defer of.mu.Unlock()
 
@@ -1728,93 +1770,141 @@ func (f *FS) bufferWrite(ctx context.Context, h vfs.Handle, of *openFile, off ui
 		// would only upload chunks nothing references.
 		written = len(data)
 	}
-	// charge is the capacity this call adds to of.dirty, as the difference of
-	// cap before and after each index, which stays exact whatever capacity a
-	// buffer has: an index new to of.dirty adds its buffer's, and an index
-	// already dirty at full capacity adds nothing (ADR 0003 §2, site 1).
-	// Indices only increase, so none counts twice.
-	var charge int64
+
+	// The staging walk. Nothing it does is visible to another call: a new
+	// buffer stays in staged until the verdict, and an index already dirty is
+	// only remembered in inPlace, since a copy into it could not be taken
+	// back if the verdict refused the write (ADR 0032 §2, step 2). Indices
+	// only increase, so none appears twice.
+	var staged []stagedChunk
+	var inPlace []inPlaceCopy
 	for written < len(data) {
 		pos := off + uint64(written)
 		idx := pos / cs
 		within := int(pos % cs)
-
-		chunk, ok := of.dirty[idx]
-		oldCap := cap(chunk) // zero for an absent index
-		if !ok {
-			// Load the existing chunk only when this write does not cover it
-			// completely; a full-chunk overwrite needs no read.
-			fullOverwrite := within == 0 && len(data)-written >= int(cs)
-			if fullOverwrite || idx >= uint64(len(refs)) {
-				chunk = make([]byte, 0, cs)
-			} else {
-				loaded, err := f.loadChunk(ctx, refs[idx])
-				if err != nil {
-					// The index stays as it was, pending trim included
-					// (ADR 0006 §4).
-					if written > 0 {
-						break // report the partial write rather than losing it
-					}
-					return 0, err
-				}
-				// A pending trim means only the chunk's first to bytes are
-				// the file's; the rest must read as zeros unless this write
-				// puts something there (ADR 0006 §1, §4). Cut by reslicing
-				// and copy out: loadChunk may have returned the cache's own
-				// slice, which must not be written or appended to (ADR 0004
-				// §3).
-				if t, ok := of.pendingTrim[idx]; ok && uint64(t.to) < uint64(len(loaded)) {
-					loaded = loaded[:t.to]
-				}
-				chunk = append(make([]byte, 0, cs), loaded...)
-			}
-		}
-
 		nw := int(cs) - within
 		if nw > len(data)-written {
 			nw = len(data) - written
 		}
+		src := data[written : written+nw]
+
+		if _, ok := of.dirty[idx]; ok {
+			inPlace = append(inPlace, inPlaceCopy{idx: idx, within: within, src: src})
+			written += nw
+			continue
+		}
+
+		// Load the existing chunk only when this write does not cover it
+		// completely; a full-chunk overwrite needs no read.
+		var chunk []byte
+		fullOverwrite := within == 0 && len(data)-written >= int(cs)
+		if fullOverwrite || idx >= uint64(len(refs)) {
+			chunk = make([]byte, 0, cs)
+		} else {
+			loaded, err := f.loadChunk(ctx, refs[idx])
+			if err != nil {
+				// The index stays as it was, pending trim included
+				// (ADR 0006 §4).
+				if written > 0 {
+					break // report the partial write rather than losing it
+				}
+				return 0, err
+			}
+			// A pending trim means only the chunk's first to bytes are the
+			// file's; the rest must read as zeros unless this write puts
+			// something there (ADR 0006 §1, §4). Cut by reslicing and copy
+			// out: loadChunk may have returned the cache's own slice, which
+			// must not be written or appended to (ADR 0004 §3).
+			if t, ok := of.pendingTrim[idx]; ok && uint64(t.to) < uint64(len(loaded)) {
+				loaded = loaded[:t.to]
+			}
+			chunk = append(make([]byte, 0, cs), loaded...)
+		}
 		if need := within + nw; need > len(chunk) {
 			chunk = append(chunk, make([]byte, need-len(chunk))...)
 		}
-		copy(chunk[within:within+nw], data[written:written+nw])
-		of.dirty[idx] = chunk
+		copy(chunk[within:within+nw], src)
+		staged = append(staged, stagedChunk{idx: idx, buf: chunk})
+		written += nw
+	}
+
+	// The verdict, in the hold that applies the write: every change another
+	// call can see is made here or nowhere (ADR 0032 §2, step 3).
+	f.mu.Lock()
+	n, err = f.resolve(h)
+	if err != nil {
+		// Unlinked while this write buffered: nothing will flush the file's
+		// buffers, so drop them and return its whole charge (ADR 0003 §2,
+		// site 2). This write charged nothing and stored nothing, so its
+		// staged buffers simply go. That changes nothing in the namespace, so
+		// it marks nothing (ADR 0024 §1), and with no object it asks nothing.
+		released := of.bytes.Swap(0)
+		of.dirty = make(map[uint64][]byte)
+		f.budget.release(released)
+		f.mu.Unlock()
+		return written, nil
+	}
+	if err := f.checkPerm(policy.OpWrite, c, n); err != nil {
+		f.mu.Unlock()
+		return 0, err
+	}
+	// charge is the capacity this call adds to of.dirty: the staged buffers'
+	// own, since an index already dirty keeps its buffer's capacity (ADR 0003
+	// §2, site 1). It is added in the hold that found the inode, so site 2
+	// cannot come between and leave it on buffers nothing will flush; the
+	// budget first, then of.bytes.
+	var charge int64
+	for _, s := range staged {
+		of.dirty[s.idx] = s.buf
 		// The buffer now holds everything the index is, so its trim, applied
 		// above or covered by a whole-chunk write, goes in the same hold of
 		// of.mu, keeping an index out of both maps at once (ADR 0006 §2 I1,
 		// §4). delete on a nil map is a no-op.
-		delete(of.pendingTrim, idx)
-		charge += int64(cap(chunk) - oldCap)
-		written += nw
+		delete(of.pendingTrim, s.idx)
+		charge += int64(cap(s.buf))
 	}
-	// Charged once, including after a partial write's break, and before the
-	// check below: charged after it, a write racing an unlink would land its
-	// charge on buffers that check had already discarded, and leak it.
 	if charge > 0 {
 		f.budget.add(charge)
 		of.bytes.Add(charge)
 	}
-
-	now := time.Now()
-	f.mu.Lock()
-	if n2, err := f.resolve(h); err == nil {
-		if endOff := off + uint64(written); endOff > n2.Size {
-			n2.Size = endOff
-		}
-		n2.touchM(now)
-		n2.touchA(now)
-		f.markDirty()
-	} else {
-		// Unlinked while this write buffered: nothing will flush these
-		// buffers, so drop them and return the file's whole charge, this
-		// write's included (ADR 0003 §2, site 2). That changes nothing in the
-		// namespace, so it marks nothing (ADR 0024 §1).
-		released := of.bytes.Swap(0)
-		of.dirty = make(map[uint64][]byte)
-		f.budget.release(released)
+	if endOff := off + uint64(written); endOff > n.Size {
+		n.Size = endOff
 	}
+	now := time.Now()
+	n.touchM(now)
+	n.touchA(now)
+	f.markDirty()
 	f.mu.Unlock()
+
+	// The in-place copies, still under of.mu, so no other call sees the
+	// buffers between the verdict and here (ADR 0032 §2, step 4). Each buffer
+	// already has a capacity of at least the chunk size and within+len(src)
+	// is at most that, so append only lengthens it, never reallocates, and
+	// the charge stands.
+	for _, p := range inPlace {
+		chunk := of.dirty[p.idx]
+		if need := p.within + len(p.src); need > len(chunk) {
+			chunk = append(chunk, make([]byte, need-len(chunk))...)
+		}
+		copy(chunk[p.within:], p.src)
+		of.dirty[p.idx] = chunk
+	}
 	return written, nil
+}
+
+// stagedChunk is a buffer bufferWrite built for an index absent from
+// of.dirty, private to the call until its verdict stores it at idx.
+type stagedChunk struct {
+	idx uint64
+	buf []byte
+}
+
+// inPlaceCopy is bufferWrite's record of an index already in of.dirty that
+// the write touches: src goes into that buffer at within, after a permit.
+type inPlaceCopy struct {
+	idx    uint64
+	within int
+	src    []byte
 }
 
 // syncFileAndNamespace makes one file's data and the namespace durable, which

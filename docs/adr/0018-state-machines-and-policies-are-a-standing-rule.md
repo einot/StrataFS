@@ -19,6 +19,15 @@ made "from `commitLocked` under the same hold" describes the code before it:
 `resolveRoot` now takes `FS.mu` for writing after its read, holding no lock
 across the read, and fires in that hold. The rules, the register and the
 link are unchanged.
+**Revised:** 2026-11-30 — cross-reference only, for ADR 0032, which decides
+#101. §5's statement that `Write`'s change spans two holds, so that the ADR
+of a transition tied to it must say which hold carries the verdict,
+describes the code before that ADR: since ADR 0032 §2 `Write` asks the
+policy again in `bufferWrite`'s hold of `FS.mu` for writing, after every
+wait, and makes there every change another call can see, so that hold is
+the one a transition tied to its change would use. §5 gains a sentence
+saying so. The rules, the register, the link and the definition of a
+security-relevant transition are unchanged.
 **Issue:** #114
 
 ## Context
@@ -389,7 +398,9 @@ when an owner asks its policy (Assumption 11).
     it says which hold carries the verdict, the `Fire` and the side effects,
     or exempts it. Whether every check moves to where its change lands is
     #101's question; this settles it only for a security-relevant
-    transition.
+    transition. Since ADR 0032 §2 `Write` asks again, and makes every change
+    another call can see, in one hold of `FS.mu` for writing in
+    `bufferWrite`, after every wait, which is the hold such a transition uses.
 - **On a refusal**, the owner fires nothing, makes none of the side effects
   tied to the transition, and returns the policy's error unchanged: for
   `Unix()`'s rows, the bare `vfs.Status` (ADR 0014 §5).

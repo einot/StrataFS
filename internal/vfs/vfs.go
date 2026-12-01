@@ -218,7 +218,8 @@ type FS interface {
 	// whose How is out of range refuses the call first, as said below.
 	// SetAttr applies every attribute sa sets or none of them: a call that
 	// returns an error has changed nothing, and one that returns nil has
-	// applied all of sa.
+	// applied all of sa. Whether c may make each change is judged against the
+	// object as it stands in the step that applies sa.
 	//
 	// A SetAttr that sets a size is for a regular file. Given a directory it
 	// fails with ErrIsDir, and given any other object, a symbolic link
@@ -266,6 +267,15 @@ type FS interface {
 	// directory fails with ErrIsDir, and given any other object, a symbolic
 	// link included, with ErrInval, unless it refuses the call for another
 	// reason first, and changes nothing.
+	//
+	// Write judges whether c may write the file against the file as it stands
+	// in the step that applies the write, not only as it stood when the call
+	// began. A Write that waits, for buffer space or for the file's stored
+	// contents, and meanwhile loses permission to write the file, by a change
+	// to its mode, owner or group, fails as a call made after that change
+	// would, with ErrAcces where its mode excludes c, and writes no byte and
+	// changes neither the file's size nor its times. A Write that c may not
+	// make when it begins fails without waiting.
 	//
 	// Write may delay its return as backpressure when the implementation is
 	// holding more unwritten data than it is willing to buffer. NFSv3 permits

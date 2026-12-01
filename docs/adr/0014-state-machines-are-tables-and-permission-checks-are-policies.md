@@ -183,6 +183,18 @@ and P13 gains `Touch`. §5, §6 and §11 each gain a sentence saying so.
 `Permits`, `AccessBits`, every other row, the `Op` list, the stages and
 every other test this ADR pins are unchanged, and the text of the replaced
 parts stays as the record.
+**Revised:** 2026-11-30 — cross-reference only, for ADR 0032, which decides
+#101 and replaces two parts of this ADR: §6's bullet for the request `Write`
+makes, "`OpWrite` on the file, once, before the budget's wait", which since
+ADR 0032 §2 is asked twice, the second time in `bufferWrite`'s hold of
+`FS.mu` for writing, after every wait the call makes, and that second answer
+is the one that counts; and §10's "Under #101 it fails today" of
+`EffectAuthorized`, which since ADR 0032 §9 the code is meant to hold. §6
+and §10 each gain a sentence saying so. ADR 0032 §4 confirms that
+`truncate`'s second asking, which ADR 0024 §2 added, needs nothing moved.
+The stages, their order, every other request, every row and every test this
+ADR pins are unchanged, and the text of the replaced parts stays as the
+record.
 **Issue:** #114
 
 ## Context
@@ -732,7 +744,9 @@ This is for the PR that wires the policy. It changes no behaviour.
   - `Read`: `OpRead` on the file in step 1, and again in step 2 when the file
     has an `FS.open` entry.
   - `Write`: `OpWrite` on the file, once, before the budget's wait, as now.
-    Whether it is repeated where the write lands is #101's question.
+    Whether it is repeated where the write lands is #101's question. Since
+    ADR 0032 §2 it is asked again in `bufferWrite`'s hold of `FS.mu` for
+    writing, after every wait, and that second answer is the one that counts.
   - `SetAttr`:
     - first `OpTruncate`, in `truncate`, for `sa.Size`;
     - then, holding `FS.mu` for writing, and in this order: `OpChmod` for
@@ -1119,7 +1133,8 @@ var mountModes = fsm.NewTable("mode",
     change is made.
     - Whether FileData states it, and how its configurations use it, is that
       spec's business.
-    - Under #101 it fails today.
+    - Under #101 it fails today. Since ADR 0032 §9 the code is meant to hold
+      it, `Write` asking the policy in the hold that makes its change.
 
 ### 11. The test surface
 
