@@ -2,6 +2,16 @@
 
 **Status:** Accepted
 **Date:** 2026-10-18
+**Revised:** 2026-12-06 — cross-reference only, for ADR 0033, which decides
+#82, the full shutdown design *What this does not decide* left to it, and
+replaces part of the interim §2 and §3, as that section expected. `run` now
+makes its server and starts `Run` before the deferred final commit, which
+nothing between `New` and the `defer` can skip; `finalCommit`'s `endServing`
+is ADR 0033's `stopServing`, which drains the server for up to 10 s and
+waits for `Run`, and its `sync` is `FS.Close`. `finalCommit`,
+`shutdownTimeout`, §1, and the tests S1 to S6 and C1 to C4 are unchanged.
+§2 and *What this does not decide* each gain a sentence pointing to
+ADR 0033.
 **Issue:** #92
 
 ## Context
@@ -110,6 +120,9 @@ Nothing on the wire changes, and no flag or format.
 - The "clean shutdown" record is logged, as now, only when the final result is
   nil.
 - The exit status stays 1 for any error.
+- Since ADR 0033 §6, `run` also makes its RPC server and starts `Run` before
+  the `defer`, `endServing` drains the server and waits for `Run`, and the
+  final commit is `FS.Close`.
 
 ### 3. `finalCommit`
 
@@ -268,7 +281,8 @@ Each is mine unless it says otherwise.
   connections, calls answered after the final commit, and the committer's
   final `Sync`, which can still be cut off after `run` returns.
   When `run`'s own commit has succeeded, that `Sync` holds only what it left
-  out: changes made while `run`'s commit ran, or after it.
+  out: changes made while `run`'s commit ran, or after it. ADR 0033 decides
+  it.
 - Bounding connections, and idle timeouts, which are a follow-up.
 - The lifecycle machines.
 - ENOBUFS and ENOMEM, and the network errors that Linux's accept(2) says to

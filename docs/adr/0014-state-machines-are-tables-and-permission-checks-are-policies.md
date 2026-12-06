@@ -195,6 +195,17 @@ and §10 each gain a sentence saying so. ADR 0032 §4 confirms that
 The stages, their order, every other request, every row and every test this
 ADR pins are unchanged, and the text of the replaced parts stays as the
 record.
+**Revised:** 2026-12-06 — cross-reference only, for ADR 0033, the lifecycle
+ADR §8 names, which decides #82 and completes #114. It replaces three parts
+of §7: the table `mountModes` gains `mountClosed` and `mountClose`, with
+edges from `Writable`, `ReadOnly` and `Diverged` to `Closed`, so `ReadOnly`
+and `Diverged` each have one edge out, which widens nothing; `mutable()`
+maps `mountClosed` to `vfs.ErrJukebox`, which §7's rule that a state added
+later is refused until its ADR maps it asks for; and `FS.Close` fires on the
+mode as well as `resolveRoot`, holding `FS.mu` for writing. §11's M2 and M9
+are rewritten by ADR 0033 §10 to match. §7 and §8 each gain a sentence
+pointing to ADR 0033. Every other test this ADR pins is unchanged, and the
+text of the replaced parts stays as the record.
 **Issue:** #114
 
 ## Context
@@ -990,6 +1001,8 @@ var mountModes = fsm.NewTable("mode",
 
     So it is nil exactly when the mode is `Writable` (vocabulary V1), and a
     state added later is refused until its ADR maps it (Assumption 24).
+    ADR 0033 §5 adds `mountClosed`, which it maps to `vfs.ErrJukebox`, with
+    edges to it from the other three states.
   - `commitLocked` refuses at its top, as now, when `f.mode.State()` is
     `mountDiverged`, storing nothing (M7). On `store.ErrPrecondition` it
     calls `f.mode.Fire(mountDiverge)`. A `Fire` that fails is logged at
@@ -1083,7 +1096,10 @@ var mountModes = fsm.NewTable("mode",
 - **The server, connection and process lifecycle**:
   - machines with the names V5 reserves, plus `mountClosed` and `mountClose`
     on the mount mode;
-  - all decided by the lifecycle ADR (#82, and the rest of #92).
+  - all decided by the lifecycle ADR (#82, and the rest of #92). That is
+    ADR 0033: `serverPhases` and `connPhases` in `internal/sunrpc`, and
+    `mountClose` on the mount mode; the process's order in `run` holds no
+    state and takes no machine (its §4, §5, §7).
 - **Link counts** take the lighter form:
   - one function through which `unlink` and `Rename` make every link-count
     change; it applies the change and says whether the inode has left the

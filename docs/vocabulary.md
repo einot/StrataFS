@@ -21,10 +21,9 @@ Every entry has a status (ADR 0013 §5):
   ADR 0013, which introduces it, unless its entry names another ADR.
 
 A status given to a group, a list or a section holds for every entry in it.
-The lifecycle ADR, for #82, is not yet written; its entries hold the names it
-will use. `docs/tla/NfsDurability.tla`'s shutdown slice, which ADR 0013 §8
-has come before that ADR's code, uses them first (V5), and the ADR may still
-change them before the branch that carries both merges.
+The lifecycle ADR is ADR 0033, for #82. Its entries are reserved by it until
+its code is on the branch; `docs/tla/NfsDurability.tla`'s shutdown slice,
+which ADR 0013 §8 has come before that code, uses them (V5).
 The load-race ADR is ADR 0020, and the ADR for #5 is ADR 0022. The operators
 of the standard modules, listed at the end, are not entries: they are the
 names rule 1 rules out.
@@ -85,9 +84,9 @@ the `Machine` of an `fsm.IllegalError`. Field `FS.mode`, an
 | `Writable` | state | `mountWritable` | `"Writable"` | accepts changes | exists, with ADR 0014 §7's conversion (the note below) |
 | `ReadOnly` | state | `mountReadOnly` | `"ReadOnly"` | `Config.ReadOnly`; no edge leaves it | exists, with ADR 0014 §7's conversion (the note below) |
 | `Diverged` | state | `mountDiverged` | `"Diverged"` | lost a swap; terminal | exists, with ADR 0014 §7's conversion (the note below) |
-| `Closed` | state | `mountClosed` | `"Closed"` | final commit done: the mount takes no change and makes no commit after it. In NfsDurability, which has one mount, the variable is `mode` | reserved, the lifecycle ADR |
+| `Closed` | state | `mountClosed` | `"Closed"` | final commit done: the mount takes no change and makes no commit after it. In NfsDurability, which has one mount, the variable is `mode`. `mutable()` answers `vfs.ErrJukebox` (ADR 0033 §5) | reserved, ADR 0033 |
 | `Diverge` | event | `mountDiverge` | `Diverge(m)` | `Writable` to `Diverged` | exists, with ADR 0014 §7's conversion (the note below) |
-| `Close` | event | `mountClose` | `Close(m)`; in NfsDurability `Close`, which `FinalCommit` conjoins with `CloseAfterFinal` | its edges are the lifecycle ADR's; NfsDurability models one, `Writable` to `Closed` | reserved, the lifecycle ADR |
+| `Close` | event | `mountClose` | `Close(m)`; in NfsDurability `Close`, which `FinalCommit` conjoins with `CloseAfterFinal` | `Writable`, `ReadOnly` and `Diverged` to `Closed`, fired by `FS.Close` (ADR 0033 §5); NfsDurability models one, `Writable` to `Closed` | reserved, ADR 0033 |
 | `Mutable` | predicate | `(*FS).mutable` | `Mutable(m)` | nil exactly when `Writable` | exists, `internal/blobfs/fs.go` |
 
 Before the conversion, at `043927f`, the mode was `FS.readOnly` and
@@ -523,10 +522,10 @@ which are in `internal/blobfs/commit.go`.
 `docs/tla/NfsDurability.tla`. Its first slice, shutdown (#82), is checked
 against `37be4f6`, the code before #82's fix, and was written before the
 lifecycle ADR, as ADR 0013 §8 has a change of behaviour go spec first.
-Every entry is reserved: by the lifecycle ADR where it has a Go name or is
-a `Fixes` member, and by ADR 0013 where only the spec uses it; but
-`FreshVerifier`, which exists. The Go names below are the spec's proposal,
-which the lifecycle ADR settles. Entries marked *later slice* are reserved
+Every entry is reserved: by ADR 0033, the lifecycle ADR, where it has a Go
+name or is a `Fixes` member, and by ADR 0013 where only the spec uses it;
+but `FreshVerifier`, which exists. ADR 0033 §4 and §5 pin the Go names
+below. Entries marked *later slice* are reserved
 for the slices that follow, #83's ADR for the synchronous procedures and
 the slice for #44, and the shutdown slice does not use them. V5 named the
 two machines' TLA+ variables `server` and `conn[c]` until this slice, which
@@ -535,7 +534,8 @@ the Go field that will hold it (rule 3).
 
 **Server machine.** Go: types `serverPhase` and `serverEvent`, table
 `serverPhases`, named `"serverState"`, field `Server.serverState` in
-`internal/sunrpc`. TLA+ `serverState`.
+`internal/sunrpc`, an `*fsm.Machine` that `Server.lifeMu` guards. TLA+
+`serverState`.
 
 | Name | Kind | Go | TLA+ | Meaning |
 |---|---|---|---|---|
@@ -546,8 +546,9 @@ the Go field that will hold it (rule 3).
 | `Halt` | event | `serverHalt` | `Halt`, which `DrainCalls` and `DrainTimeout` conjoin | `Draining` to `Stopped` |
 
 **Connection machine.** Go: types `connPhase` and `connEvent`, table
-`connPhases`, named `"connState"`, field `connState` of the value
-`serveConn` keeps for each connection. TLA+ `connState[c]`.
+`connPhases`, named `"connState"`, field `rpcConn.connState`, an
+`*fsm.Machine` that `rpcConn.writeMu` guards, in the `rpcConn` `serveConn`
+keeps for each connection. TLA+ `connState[c]`.
 
 | Name | Kind | Go | TLA+ | Meaning |
 |---|---|---|---|---|
@@ -634,12 +635,12 @@ effect after the final one. *Later slice:* `StableWritesDurable`,
 | Member | What the fix does | Status |
 |---|---|---|
 | `FreshVerifier` | `New` fills `FS.writeVerf` from `crypto/rand` on every start (`docs/DESIGN.md` §9) | exists; later slice |
-| `StopAdmission` | a record is admitted only while the server is `Serving`, decided in one hold of the lock `StopDispatch` holds; a refused one is never executed or answered, and shutdown ends every blocked read | reserved, the lifecycle ADR |
-| `CallCtxAtBound` | calls run under a context of their own, cancelled when the drain ends, not when shutdown begins | reserved, the lifecycle ADR |
-| `DrainFirst` | the final commit waits for the drain to end: every connection closed, or the bound | reserved, the lifecycle ADR |
-| `CloseAtBound` | at the drain's bound every connection is closed, so a call still running is never answered | reserved, the lifecycle ADR |
-| `OneFinalCommit` | Run's committer stops without a commit of its own, and the final commit waits until it has stopped | reserved, the lifecycle ADR |
-| `CloseAfterFinal` | the final commit and the mount mode's `Close` are made in one hold of `FS.commitMu`, and `Sync` refuses a `Closed` mount, so no commit follows the final one | reserved, the lifecycle ADR |
+| `StopAdmission` | a record is admitted only while the server is `Serving`, decided in one hold of the lock `StopDispatch` holds; a refused one is never executed or answered, and shutdown ends every blocked read | reserved, ADR 0033 |
+| `CallCtxAtBound` | calls run under a context of their own, cancelled when the drain ends, not when shutdown begins | reserved, ADR 0033 |
+| `DrainFirst` | the final commit waits for the drain to end: every connection closed, or the bound | reserved, ADR 0033 |
+| `CloseAtBound` | at the drain's bound every connection is closed, so a call still running is never answered | reserved, ADR 0033 |
+| `OneFinalCommit` | Run's committer stops without a commit of its own, and the final commit waits until it has stopped | reserved, ADR 0033 |
+| `CloseAfterFinal` | the final commit and the mount mode's `Close` are made in one hold of `FS.commitMu`, and `Sync` refuses a `Closed` mount, so no commit follows the final one | reserved, ADR 0033 |
 
 **Checked against rule 1.** The bare names this slice added are `Halt`,
 `StopRead`, `Hangup`, `Admit`, `Refuse`, `Apply`, `OwnCommit`,
@@ -653,7 +654,9 @@ word, all of which are upper case. The variables are lowerCamel. The Go
 names, `serverPhase`, `serverEvent`, `serverPhases`, `serverState`,
 `serverServing`, `serverDraining`, `serverStopped`, `serverStopDispatch`,
 `serverHalt`, `connPhase`, `connEvent`, `connPhases`, `connState`,
-`connOpen`, `connDraining`, `connClosed`, `connStopRead` and `connHangup`,
+`connOpen`, `connDraining`, `connClosed`, `connStopRead`, `connHangup`,
+and ADR 0033's `rpcConn`, `lifeMu`, `writeMu`, `admit`, `stopServing` and
+`drainTimeout`,
 are lowerCamel and none is a Go keyword or predeclared identifier. Events
 and actions are unique within the module: the connection's events are
 `StopRead` and `Hangup`, so that neither is V1's `Close`, which the module

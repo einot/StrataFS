@@ -44,8 +44,11 @@ This file says what the directory holds, how to read it and how to run it.
   `Revised` line of that date): what a clean shutdown does to the calls
   strata is serving and to the commits around them, for #82. It is checked
   against `37be4f6`, the code before the fix, and its `Fixes` members are
-  the fix the lifecycle ADR is to decide, each reserved for that ADR until
-  its code exists (`docs/vocabulary.md`, V5).
+  the fix ADR 0033, the lifecycle ADR, decides, each reserved for that ADR
+  until its code exists (`docs/vocabulary.md`, V5). Its eleven rows were
+  calibrated from the session's runs of 2026-12-06, every one at tier smoke,
+  since the largest, `NfsDurability_TwoConns`, finds 32,652 distinct states
+  in about a second.
 - **Its 11 configurations**, `NfsDurability.cfg` and `NfsDurability_*.cfg`:
   two MustHold and nine MustFail. `NfsDurability` and
   `NfsDurability_TwoConns` hold the whole fix and list every property.
@@ -478,6 +481,16 @@ Those are the lines TLC 1.7.4, which `tools.tsv` pins, prints for the two
 outcomes, as the calibration of this directory's first eighteen rows
 recorded them. A new pin that prints others changes this rule and the runner
 with it.
+
+The pinned jar's banner names itself `TLC2 Version 2.19 of 08 August 2024`,
+and its platform line has read `Eclipse Adoptium 21.0.12.1 x86_64` on the
+session's Apple Silicon machine. That `x86_64` is TLC's own label, not the
+process's architecture: on 2026-12-06 the session found the `java` the
+runner started, at the `java` row's `default`, to be an arm64 Mach-O
+executable that reports `os.arch = aarch64`, whose `release` file gives
+`OS_ARCH="aarch64"`, run from a shell that is not translated
+(`sysctl.proc_translated` is 0). This is the session's report; nothing here
+ran it.
 
 ### `tools.tsv`
 

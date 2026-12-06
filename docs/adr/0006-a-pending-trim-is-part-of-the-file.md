@@ -34,6 +34,12 @@ holding `FS.mu` across its store calls still holds up a truncate; since that
 ADR a truncate waits for the commit gate only through the settle pass and
 the encode, and for `FS.mu` with no store call under it. The bullet stays as
 the record, and the decision and everything else are unchanged.
+**Revised:** 2026-12-06 — cross-reference only: ADR 0033 decided #82. The
+bullet on the commit window under *What this does not decide* describes a
+clean shutdown that keeps dispatching calls while its final `Sync`s run;
+since that ADR no record read after shutdown begins is executed, and the one
+final commit follows the drain. The bullet gains one sentence saying so, and
+the decision and everything else are unchanged.
 **Issue:** #40, #56
 
 ## Context
@@ -462,7 +468,9 @@ required, except where it says otherwise.
   procedures that are synchronous. The options are a gate that orders a commit
   against the files' `openFile.mu`, a committed trim length (a format version;
   *Alternatives considered*), stopping dispatch before the final `Sync`, or
-  accepting it. ADR 0012 decides it.
+  accepting it. ADR 0012 decides it. Since ADR 0033 the shutdown route is
+  closed too: a clean shutdown executes no record read after it begins, and
+  makes its one final commit after the calls it admitted.
 - **#42, #43 and #55.** `getOpen` can recreate an entry for an inode that has
   already gone, but `truncate` resolves the handle again under both locks
   before it touches the map, so such an entry never gets a trim (#42). A commit

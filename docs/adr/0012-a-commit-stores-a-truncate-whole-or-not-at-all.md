@@ -22,6 +22,13 @@ that one hold, before it releases the gate, so a `SETATTR` lands in one
 commit whole under Rule D, or not at all. The paragraph gains a sentence
 saying so. Rules C and D, the gate, the mark, the settle pass and §9's tests
 are unchanged.
+**Revised:** 2026-12-06 — cross-reference only: ADR 0033 decided #82, the
+shutdown dispatch race that *What this does not decide* left to an issue. A
+clean shutdown now executes no record read after it begins, waits for the
+calls it admitted, and makes one final commit after them, which `Run`'s
+committer no longer duplicates. That bullet gains a sentence saying so; the
+table row and *Context* on the shutdown `Sync`s stay as the record of the
+code at `48aa23a`, and the decision and everything else are unchanged.
 **Issue:** #64
 
 ## Context
@@ -655,7 +662,7 @@ architect's recommendation, and say so: Assumptions 1 to 6.
 
 - **The shutdown dispatch race:** `serveConn` dispatches calls during a clean
   shutdown, and one answered after the last commit is lost. An issue is
-  recommended.
+  recommended. It became #82, which ADR 0033 decides.
 - **Namespace operations answered before they are committed,** against
   RFC 1813 §1.6, which lists `CREATE`, `MKDIR`, `REMOVE`, `RENAME` and others
   as synchronous. An issue is recommended.
