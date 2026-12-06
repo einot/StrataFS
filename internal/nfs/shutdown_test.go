@@ -157,6 +157,39 @@ func e1ReadRecord(conn net.Conn, within time.Duration) ([]byte, error) {
 	}
 }
 
+// e1ReadUntilClosed reads complete reply records from conn with e1ReadRecord
+// until a read fails, within one deadline of within from now, as
+// internal/sunrpc's sdReadUntilClosed does. End of file, a partial record and
+// then an error, and a reset all count as closed, and are returned as end; a
+// read that only reaches the deadline fails the test. It reads at most
+// e1MaxRecords records, so it cannot spin.
+func e1ReadUntilClosed(t *testing.T, conn net.Conn, within time.Duration, what string) (records [][]byte, end error) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for len(records) < e1MaxRecords {
+		left := time.Until(deadline)
+		if left <= 0 {
+			t.Errorf("%s: still open after %v with %d complete record(s) read, want it closed", what, within,
+				len(records))
+			return records, nil
+		}
+		rec, err := e1ReadRecord(conn, left)
+		if err != nil {
+			var nerr net.Error
+			if errors.As(err, &nerr) && nerr.Timeout() {
+				t.Errorf("%s: still open after %v (read: %v), want end of file or an error other than the read's "+
+					"deadline", what, within, err)
+			}
+			return records, err
+		}
+		records = append(records, rec)
+	}
+	return records, nil
+}
+
+// e1MaxRecords caps e1ReadUntilClosed's loop.
+const e1MaxRecords = 4
+
 // e1ExpectClosed asserts that conn reads end of file, or an error other than
 // its read deadline, within the given time, and that no byte arrives first.
 func e1ExpectClosed(t *testing.T, conn net.Conn, within time.Duration, why string) {
@@ -193,10 +226,14 @@ func e1Do[T any](t *testing.T, what string, fn func() T) T {
 	}
 }
 
-// TestShutdownAnswersNoCallAfterTheFinalCommit is ADR 0033 §10, E1 (#82's
-// fourth done-when; §1, §2, §4, §5): a CREATE admitted before Shutdown is
-// answered NFS3_OK and is in the final commit; a CREATE sent after shutdown
-// began is never executed or answered, and is not in the bucket.
+// TestShutdownAnswersNoCallAfterTheFinalCommit is ADR 0033 §10, E1 (revised
+// after the review of eaad27e; #82's fourth done-when; §1, §2, §4, §5;
+// Assumption 11): a CREATE admitted before Shutdown is in the final commit,
+// and its reply, if it arrives, is NFS3_OK; a CREATE sent after shutdown began
+// is never executed or answered, and is not in the bucket. Its record is
+// still unread when the server closes the connection, so the close may reset
+// it and drop the first reply, which Assumption 11 accepts and this test only
+// logs.
 func TestShutdownAnswersNoCallAfterTheFinalCommit(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "bucket")
 	st, err := store.NewLocal(dir)
@@ -278,17 +315,28 @@ func TestShutdownAnswersNoCallAfterTheFinalCommit(t *testing.T) {
 
 	h.open()
 
-	rec, err := e1ReadRecord(connA, e1Bound)
-	if err != nil {
-		t.Fatalf("reading the reply to the CREATE of %q: %v; want it answered, since it was admitted before "+
-			"shutdown began (ADR 0033 §1, §2; §10, E1)", "a", err)
+	recs, end := e1ReadUntilClosed(t, connA, e1Bound, "the first connection, which drains the CREATE of \"a\" "+
+		"and then closes (ADR 0033 §1, §4; §10, E1)")
+	for i, rec := range recs {
+		if len(rec) >= 4 && binary.BigEndian.Uint32(rec[:4]) == xidB {
+			t.Errorf("record %d answers xid %d, the CREATE of %q sent after shutdown began, want no record for "+
+				"it: a record read after shutdown begins is never answered (ADR 0033 §1; §10, E1; NfsDurability's "+
+				"LateDispatch)", i, xidB, "b")
+		}
 	}
-	if st := testReplyStatus(t, rec, xidA); st != uint32(vfs.OK) {
-		t.Errorf("the CREATE of %q answered status %d, want NFS3_OK (ADR 0033 §10, E1)", "a", st)
+	if len(recs) > 1 {
+		t.Errorf("the first connection gave %d complete records before it ended, want at most one, the reply to "+
+			"the CREATE of %q: no record answers the CREATE of %q (ADR 0033 §1, §4; §10, E1)", len(recs), "a", "b")
 	}
-	e1ExpectClosed(t, connA, e1Bound, "the CREATE of \"b\", sent after shutdown began, is never answered, and "+
-		"the connection closes once its admitted call is answered (ADR 0033 §1; §10, E1; NfsDurability's "+
-		"LateDispatch)")
+	if len(recs) >= 1 {
+		if st := testReplyStatus(t, recs[0], xidA); st != uint32(vfs.OK) {
+			t.Errorf("the CREATE of %q answered status %d, want NFS3_OK (ADR 0033 §10, E1)", "a", st)
+		}
+		t.Logf("E1: the reply to the CREATE of %q arrived whole; the connection then ended with %v", "a", end)
+	} else {
+		t.Logf("E1: the connection ended with %v before any complete record; the close reset it and dropped the "+
+			"reply to the CREATE of %q, which ADR 0033 Assumption 11 accepts", end, "a")
+	}
 
 	select {
 	case r := <-shut:
@@ -337,8 +385,9 @@ func TestShutdownAnswersNoCallAfterTheFinalCommit(t *testing.T) {
 		})
 	}
 	if err := lookupErr("a"); err != nil {
-		t.Errorf("Lookup of %q after the restart = %v, want success: a change that was answered is in the final "+
-			"commit (ADR 0033 §10, E1; NfsDurability's AnsweredAfterFinal)", "a", err)
+		t.Errorf("Lookup of %q after the restart = %v, want success, whether or not its reply arrived: its change "+
+			"was made before its reply was written and the drain waited for that, so the final commit holds it "+
+			"(ADR 0033 §10, E1; NfsDurability's AnsweredAfterFinal)", "a", err)
 	}
 	if err := lookupErr("b"); !errors.Is(err, vfs.ErrNoEnt) {
 		t.Errorf("Lookup of %q after the restart = %v, want vfs.ErrNoEnt: the CREATE sent after shutdown began "+

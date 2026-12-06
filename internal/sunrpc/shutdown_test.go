@@ -31,6 +31,7 @@ package sunrpc
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -207,6 +208,40 @@ func sdExpectClosed(t *testing.T, conn net.Conn, within time.Duration, why strin
 	}
 }
 
+// sdReadUntilClosed reads complete reply records from conn until a read
+// fails, within one deadline of within from now. End of file, a partial
+// record and then an error (io.ErrUnexpectedEOF), and a reset all count as
+// the connection having closed, and are returned as end; a read that only
+// reaches the deadline fails the test, since the connection was still open.
+// It reads at most sdMaxRecords records, so it cannot spin; more than one
+// already fails every test that uses it.
+func sdReadUntilClosed(t *testing.T, conn net.Conn, within time.Duration, what string) (records [][]byte, end error) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for len(records) < sdMaxRecords {
+		left := time.Until(deadline)
+		if left <= 0 {
+			t.Errorf("%s: still open after %v with %d complete record(s) read, want it closed", what, within,
+				len(records))
+			return records, nil
+		}
+		rec, err := testTryReadReply(conn, left)
+		if err != nil {
+			var nerr net.Error
+			if errors.As(err, &nerr) && nerr.Timeout() {
+				t.Errorf("%s: still open after %v (read: %v), want end of file or an error other than the read's "+
+					"deadline", what, within, err)
+			}
+			return records, err
+		}
+		records = append(records, rec)
+	}
+	return records, nil
+}
+
+// sdMaxRecords caps sdReadUntilClosed's loop.
+const sdMaxRecords = 4
+
 // sdCall is one call record for testProg's idempotent procedure.
 func sdCall(xid uint32) []byte {
 	return testCallRecord(xid, testProg, testVers, testProcIdem, nil)
@@ -346,11 +381,16 @@ func TestShutdownDrainWaitsForAnAdmittedCall(t *testing.T) {
 		"nothing else is written on it (ADR 0033 §1, §4; §10, L2)")
 }
 
-// TestShutdownNeitherExecutesNorAnswersALateRecord is ADR 0033 §10, L3 (§1,
-// §4; NfsDurability's LateDispatch): once shutdown has begun, a record read on
-// a connection that is draining is neither executed nor answered, a
-// connection accepted afterwards is closed unread, and the call admitted
-// before still gets its reply.
+// TestShutdownNeitherExecutesNorAnswersALateRecord is ADR 0033 §10, L3
+// (revised after the review of eaad27e); Assumption 11 (§1, §4;
+// NfsDurability's LateDispatch): once shutdown has begun, a record read on a
+// connection that is draining is neither executed nor answered, and a
+// connection accepted afterwards is closed unread. A, read until it ends,
+// gives at most one complete record, and that one, if any, answers the first
+// call: the late record is still unread when the server closes A, so the
+// close may reset A and drop the first reply, which Assumption 11 accepts and
+// this test only logs. The decisive check that the late record never ran is
+// that the handler was entered exactly once.
 func TestShutdownNeitherExecutesNorAnswersALateRecord(t *testing.T) {
 	g := newSDGate()
 	srv := sdServe(t, g.handler(), g)
@@ -379,11 +419,42 @@ func TestShutdownNeitherExecutesNorAnswersALateRecord(t *testing.T) {
 
 	g.open()
 
-	sdWantReply(t, connA, first, "the call A admitted before shutdown is answered (ADR 0033 §1, §2; §10, L3)")
-	sdExpectClosed(t, connA, sdBound, "after its admitted call's reply, A is closed, and the record sent after "+
-		"shutdown began is never answered (ADR 0033 §1; §10, L3)")
-	sdExpectClosed(t, connC, sdBound, "a connection accepted after shutdown began is closed without a read and "+
-		"its call is never answered (ADR 0033 §1, §4; §10, L3)")
+	recsA, endA := sdReadUntilClosed(t, connA, sdBound, "connection A, which drains its admitted call and then "+
+		"closes (ADR 0033 §1, §4; §10, L3)")
+	for i, rec := range recsA {
+		if len(rec) >= 4 && binary.BigEndian.Uint32(rec[:4]) == late {
+			t.Errorf("record %d on A answers xid %d, the call sent after shutdown began, want no record for it: a "+
+				"record read after shutdown begins is never answered (ADR 0033 §1; §10, L3)", i, late)
+		}
+	}
+	if len(recsA) > 1 {
+		t.Errorf("A gave %d complete records before it ended, want at most one, the first call's: no record answers "+
+			"the call sent after shutdown began (xid %d), and no reply is written after A closes (ADR 0033 §1, §4; "+
+			"§10, L3)", len(recsA), late)
+	}
+	if len(recsA) >= 1 {
+		stat, body := testReplyHeader(t, recsA[0], first)
+		if stat != testAcceptSuccess {
+			t.Errorf("accept_stat of A's reply to xid %d = %d, want SUCCESS(%d) (ADR 0033 §10, L3)", first, stat,
+				testAcceptSuccess)
+		}
+		if got := body.Uint32(); got != sdReplyBody {
+			t.Errorf("A's reply to xid %d carries %#x, want the handler's %#x (ADR 0033 §10, L3)", first, got,
+				sdReplyBody)
+		}
+		t.Logf("L3: A's reply to the first call arrived whole; A then ended with %v", endA)
+	} else {
+		t.Logf("L3: A ended with %v before any complete record; the close reset it and dropped the reply, which "+
+			"ADR 0033 Assumption 11 accepts", endA)
+	}
+
+	recsC, endC := sdReadUntilClosed(t, connC, sdBound, "connection C, accepted after shutdown began, which is "+
+		"closed without a read (ADR 0033 §1, §4; §10, L3)")
+	if len(recsC) != 0 {
+		t.Errorf("C gave %d complete record(s), want none: a connection accepted after shutdown began is closed "+
+			"without a read, and its call is never answered (ADR 0033 §1, §4; §10, L3)", len(recsC))
+	}
+	t.Logf("L3: C ended with %v", endC)
 
 	r := sdAwait(t, ch, sdBound, "L3: Shutdown")
 	if r.err != nil {

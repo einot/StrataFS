@@ -14,6 +14,15 @@ package blobfs
 //   - K4: TestReadOnlyMountCloses.
 //   - K5: TestSecondCloseAnswersJukebox.
 //   - K6: TestCommitterStopsWithoutACommit.
+//   - K7: TestCloseClosesTheMountWhenItsCommitFails (added after the review
+//     of eaad27e).
+//   - K8: TestASyncQueuedBehindCloseCommitsNothing (added after the review of
+//     eaad27e).
+//
+// K7 and K8 run over ADR 0023's harness in unlocked_commit_test.go (uc43Setup,
+// uc43Store, uc43Go and the uc43Env methods), whose waits are bounded at
+// uc43Bound, 10 s, which this file's 5 s Safety rule does not shorten; K7
+// checks separately that Close returned within k33Bound.
 //
 // K3 and K6 sample NfsDurability's CommitAfterFinal against the code at
 // 37be4f6 (a commit after the final one): K3 by Sync, Commit and a stable
@@ -34,6 +43,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -432,4 +442,150 @@ func TestCommitterStopsWithoutACommit(t *testing.T) {
 		t.Errorf("Lookup of %q on a new mount of the bucket = %v, want success: Close made the final commit "+
 			"(ADR 0033 §5; §10, K6)", "x", err)
 	}
+}
+
+// k33CloseAfterAFailedCommit is K7's common part over ADR 0023's harness: a
+// writable mount with a Create of "x" since New; arm then makes its commit
+// fail; Close is run, and must return within k33Bound; what it returned is
+// handed back for the case to judge.
+func k33CloseAfterAFailedCommit(t *testing.T, where string, arm func(e *uc43Env, fs *FS)) (*uc43Env, *FS, error) {
+	t.Helper()
+	e := uc43Setup(t)
+	fs := e.newFS(where)
+	root := e.root(fs, where)
+	e.create(fs, root, "x", where)
+	arm(e, fs)
+	ctx := e.ctx
+	start := time.Now()
+	err := uc43Go(e, func() error { return fs.Close(ctx) }).wait(t, "Close", where)
+	if d := time.Since(start); d > k33Bound {
+		t.Errorf("Close, whose commit fails, returned after %v, want within %v (ADR 0033 §10, K7; %s)", d, k33Bound,
+			where)
+	}
+	return e, fs, err
+}
+
+// k33ClosedAfterAFailedCommit is K7's checks after Close returned: the mode
+// is mountClosed; a Sync and a Create of "z" each answer vfs.ErrJukebox; the
+// harness records no store call of any kind after Close returned; and a
+// remount finds no "x".
+func k33ClosedAfterAFailedCommit(t *testing.T, e *uc43Env, fs *FS, where string) {
+	t.Helper()
+	if got := e.mode(fs, where); got != mountClosed {
+		t.Errorf("after a Close whose commit failed, f.mode.State() = %v (%d), want %v (%d): Close fires "+
+			"mountClose whatever the commit's outcome (ADR 0033 §5, Assumption 8; §10, K7; %s)", got, uint64(got),
+			mountClosed, uint64(mountClosed), where)
+	}
+	root := e.root(fs, where)
+	ctx := e.ctx
+	mark := len(e.h.records())
+	if err := e.sync(fs, "Sync after Close", where); !errors.Is(err, vfs.ErrJukebox) {
+		t.Errorf("Sync after a Close whose commit failed = %v, want an error errors.Is matches to vfs.ErrJukebox: "+
+			"Sync refuses a Closed mount (ADR 0033 §5; §10, K7; %s)", err, where)
+	}
+	cerr := uc43Go(e, func() error {
+		_, _, err := fs.Create(ctx, uc43Caller, root, "z", vfs.SetAttr{}, true)
+		return err
+	}).wait(t, "Create \"z\" after Close", where)
+	if !errors.Is(cerr, vfs.ErrJukebox) {
+		t.Errorf("Create of %q after a Close whose commit failed = %v, want an error errors.Is matches to "+
+			"vfs.ErrJukebox: mutable() answers it for mountClosed (ADR 0033 §5; §10, K7; %s)", "z", cerr, where)
+	}
+	if after := e.h.records()[mark:]; len(after) != 0 {
+		t.Errorf("after a Close whose commit failed, the harness recorded %d store call(s), %v, want none: no "+
+			"commit follows the final one (ADR 0033 §5; §10, K7; %s)", len(after), after, where)
+	}
+	e.checkRemount(nil, []string{"x"}, where)
+}
+
+// TestCloseClosesTheMountWhenItsCommitFails is ADR 0033 §10, K7; §5 (FS.Close
+// fires mountClose whatever the commit's outcome; Sync refuses a Closed
+// mount), over ADR 0023's harness, in two cases: (a) the commit's swap of the
+// root pointer is answered store.ErrUnsupported and the mount has no opt-in,
+// so ADR 0021 section 2 refuses it; (b) another writer's root pointer was
+// written first, so the swap fails and the probe shows another writer (ADR
+// 0022 section 3).
+func TestCloseClosesTheMountWhenItsCommitFails(t *testing.T) {
+	t.Run("501 without the opt-in", func(t *testing.T) {
+		where := "ADR 0033 §10, K7 (a), a 501 without the opt-in"
+		e, fs, err := k33CloseAfterAFailedCommit(t, where, func(e *uc43Env, _ *FS) {
+			e.h.armAnswer501()
+		})
+		if !errors.Is(err, store.ErrUnsupported) {
+			t.Errorf("Close, whose swap was answered store.ErrUnsupported without the opt-in, = %v, want an error "+
+				"errors.Is matches to store.ErrUnsupported: it returns the commit's error (ADR 0033 §5; ADR 0021 "+
+				"section 2; %s)", err, where)
+		}
+		k33ClosedAfterAFailedCommit(t, e, fs, where)
+	})
+
+	t.Run("another writer", func(t *testing.T) {
+		where := "ADR 0033 §10, K7 (b), another writer"
+		e, fs, err := k33CloseAfterAFailedCommit(t, where, func(e *uc43Env, fs *FS) {
+			before := e.read(fs, "FS fields before another writer's root pointer", where)
+			if _, err := uc43WriteForeignRoot(e.ctx, e.h.inner, before.epoch+1, uc43Writer); err != nil {
+				t.Fatalf("setup: writing another writer's root pointer on the inner store: %v (%s)", err, where)
+			}
+		})
+		if err == nil || !strings.Contains(err.Error(), "commit conflict") {
+			t.Errorf("Close, whose swap lost to another writer, = %v, want an error whose text contains %q: it "+
+				"returns the commit's error (ADR 0033 §5; ADR 0022 section 3; %s)", err, "commit conflict", where)
+		}
+		k33ClosedAfterAFailedCommit(t, e, fs, where)
+	})
+}
+
+// TestASyncQueuedBehindCloseCommitsNothing is ADR 0033 §10, K8; §5 (Close
+// fires mountClose holding FS.commitMu, and Sync checks for a Closed mount
+// once it holds FS.commitMu, before it reads FS.dirty): a Sync started while
+// Close's swap of the root pointer is held waits for Close, and then commits
+// nothing, so a change made after Close's seal is not committed after the
+// final commit.
+func TestASyncQueuedBehindCloseCommitsNothing(t *testing.T) {
+	where := "ADR 0033 §10, K8"
+	e := uc43Setup(t)
+	fs := e.newFS(where)
+	root := e.root(fs, where)
+	e.create(fs, root, "x", where)
+
+	start := len(e.h.records())
+	hold := e.h.armHoldSwap()
+	ctx := e.ctx
+	c := uc43Go(e, func() error { return fs.Close(ctx) })
+	e.waitEntered(hold, c, "Close", where)
+
+	// Close holds FS.commitMu and its seal is made; changes are still allowed
+	// (ADR 0023 section 1).
+	e.create(fs, root, "y", where)
+
+	s := e.startSync(fs)
+	time.Sleep(100 * time.Millisecond)
+	uc43NotReturned(t, s, "the Sync started while Close's swap is held", "it waits on FS.commitMu, which Close "+
+		"holds (ADR 0033 §5; ADR 0023 section 4; §10, K8)")
+
+	hold.Release()
+
+	if err := c.wait(t, "Close", where); err != nil {
+		t.Errorf("Close, whose held swap was then let through, = %v, want nil (ADR 0033 §5; §10, K8)", err)
+	}
+	if got := e.mode(fs, where); got != mountClosed {
+		t.Errorf("after Close, f.mode.State() = %v (%d), want %v (%d) (ADR 0033 §5; §10, K8)", got, uint64(got),
+			mountClosed, uint64(mountClosed))
+	}
+	if err := s.wait(t, "the Sync queued behind Close", where); !errors.Is(err, vfs.ErrJukebox) {
+		t.Errorf("the Sync queued behind Close = %v, want an error errors.Is matches to vfs.ErrJukebox: Close fires "+
+			"mountClose holding FS.commitMu, and Sync checks for a Closed mount once it holds FS.commitMu (ADR 0033 "+
+			"§5; §10, K8)", err)
+	}
+
+	recs := e.h.records()[start:]
+	if snaps := uc43Filter(recs, uc43IsSnapPut); len(snaps) != 1 {
+		t.Errorf("since Close started, the harness recorded %d snapshot Put(s), %v, want exactly 1, Close's: the "+
+			"queued Sync commits nothing (ADR 0033 §5; §10, K8)", len(snaps), snaps)
+	}
+	if swaps := uc43Filter(recs, uc43IsRootSwap); len(swaps) != 1 {
+		t.Errorf("since Close started, the harness recorded %d swap(s) of the root pointer, %v, want exactly 1, "+
+			"Close's: the queued Sync commits nothing (ADR 0033 §5; §10, K8)", len(swaps), swaps)
+	}
+	e.checkRemount([]string{"x"}, []string{"y"}, where)
 }
