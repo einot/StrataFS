@@ -25,7 +25,8 @@ package blobfs
 //
 // Covered:
 //   - M1: TestNewSetsTheMountModeFromConfigReadOnly.
-//   - M2: TestMountModesTableHasOnlyTheDivergeEdge.
+//   - M2: TestMountModesTableHasTheDivergeAndCloseEdges (rewritten by ADR
+//     0033 §10).
 //   - M3, writable half, and M7:
 //     TestASwapLostToAnotherWriterDivergesTheMountAndItStoresNothingMore.
 //   - M3, read-only half: TestReadOnlyMountStaysReadOnlyThroughWriteAndSync.
@@ -398,32 +399,39 @@ func TestNewSetsTheMountModeFromConfigReadOnly(t *testing.T) {
 	}
 }
 
-// TestMountModesTableHasOnlyTheDivergeEdge is M2 of ADR 0014 section 11: the
-// table is named "mode", after the field FS.mode (section 3), and has exactly
-// one edge, Writable to Diverged on Diverge (section 7), so no edge leaves
-// ReadOnly or Diverged.
-func TestMountModesTableHasOnlyTheDivergeEdge(t *testing.T) {
+// TestMountModesTableHasTheDivergeAndCloseEdges is M2 of ADR 0014 section 11,
+// as ADR 0033 §10 rewrites it: the table is named "mode", after the field
+// FS.mode (ADR 0014 section 3), and has exactly ADR 0033 §5's four edges, in
+// order: Writable to Diverged on Diverge, and Writable, ReadOnly and Diverged
+// each to Closed on Close.
+func TestMountModesTableHasTheDivergeAndCloseEdges(t *testing.T) {
 	if got := mountModes.Name(); got != "mode" {
 		t.Errorf("mountModes.Name() = %q, want %q: a table is named after the field that holds its state, "+
-			"FS.mode (ADR 0014 section 3, section 7; section 11, M2)", got, "mode")
+			"FS.mode (ADR 0014 section 3, section 7; section 11, M2; ADR 0033 §5, §10)", got, "mode")
 	}
 	got := mountModes.Edges()
-	want := []fsm.Edge[mountMode, mountEvent]{{From: mountWritable, On: mountDiverge, To: mountDiverged}}
+	want := []fsm.Edge[mountMode, mountEvent]{
+		{From: mountWritable, On: mountDiverge, To: mountDiverged},
+		{From: mountWritable, On: mountClose, To: mountClosed},
+		{From: mountReadOnly, On: mountClose, To: mountClosed},
+		{From: mountDiverged, On: mountClose, To: mountClosed},
+	}
 	if len(got) != len(want) {
-		t.Fatalf("mountModes.Edges() = %v (length %d), want %v (length %d): the mount mode has one edge, "+
-			"Writable to Diverged on Diverge (ADR 0014 section 7; section 11, M2)", got, len(got), want, len(want))
+		t.Fatalf("mountModes.Edges() = %v (length %d), want %v (length %d): the mount mode has four edges, "+
+			"Writable to Diverged on Diverge, and Writable, ReadOnly and Diverged to Closed on Close (ADR 0033 "+
+			"§5; §10, M2)", got, len(got), want, len(want))
 	}
 	for i := range want {
 		if got[i].From != want[i].From {
-			t.Errorf("mountModes.Edges()[%d].From = %v (%d), want %v (%d) (ADR 0014 section 7; section 11, M2)",
+			t.Errorf("mountModes.Edges()[%d].From = %v (%d), want %v (%d) (ADR 0033 §5; §10, M2)",
 				i, got[i].From, uint32(got[i].From), want[i].From, uint32(want[i].From))
 		}
 		if got[i].On != want[i].On {
-			t.Errorf("mountModes.Edges()[%d].On = %v (%d), want %v (%d) (ADR 0014 section 7; section 11, M2)",
+			t.Errorf("mountModes.Edges()[%d].On = %v (%d), want %v (%d) (ADR 0033 §5; §10, M2)",
 				i, got[i].On, uint8(got[i].On), want[i].On, uint8(want[i].On))
 		}
 		if got[i].To != want[i].To {
-			t.Errorf("mountModes.Edges()[%d].To = %v (%d), want %v (%d) (ADR 0014 section 7; section 11, M2)",
+			t.Errorf("mountModes.Edges()[%d].To = %v (%d), want %v (%d) (ADR 0033 §5; §10, M2)",
 				i, got[i].To, uint32(got[i].To), want[i].To, uint32(want[i].To))
 		}
 	}
@@ -566,7 +574,9 @@ func TestReadOnlyMountStaysReadOnlyThroughWriteAndSync(t *testing.T) {
 
 // TestMountModeAndEventStrings is M5 of ADR 0014 section 11: String gives
 // the bare vocabulary names (docs/vocabulary.md V1), and "<type>(<n>)", n in
-// decimal, for a value with no name (section 3, section 7).
+// decimal, for a value with no name (section 3, section 7). ADR 0033 §5 names
+// mode 4 Closed and event 2 Close, so the unnamed values pinned are mode 5
+// and event 3.
 func TestMountModeAndEventStrings(t *testing.T) {
 	cases := []struct {
 		expr string
@@ -576,10 +586,13 @@ func TestMountModeAndEventStrings(t *testing.T) {
 		{"mountWritable.String()", mountWritable.String(), "Writable"},
 		{"mountReadOnly.String()", mountReadOnly.String(), "ReadOnly"},
 		{"mountDiverged.String()", mountDiverged.String(), "Diverged"},
+		{"mountClosed.String()", mountClosed.String(), "Closed"},
 		{"mountDiverge.String()", mountDiverge.String(), "Diverge"},
+		{"mountClose.String()", mountClose.String(), "Close"},
 		{"mountMode(0).String()", mountMode(0).String(), "mountMode(0)"},
-		{"mountMode(4).String()", mountMode(4).String(), "mountMode(4)"},
+		{"mountMode(5).String()", mountMode(5).String(), "mountMode(5)"},
 		{"mountEvent(0).String()", mountEvent(0).String(), "mountEvent(0)"},
+		{"mountEvent(3).String()", mountEvent(3).String(), "mountEvent(3)"},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {
@@ -686,12 +699,14 @@ func TestNewWhoseFirstSwapLosesFailsWithoutPanicking(t *testing.T) {
 	}
 }
 
-// TestMutableAnswersForEveryMountMode is M9 of ADR 0014 section 11: mutable()
-// reads f.mode and nothing else, and returns nil for mountWritable,
-// vfs.ErrROFS for mountReadOnly, vfs.ErrStale for mountDiverged and
-// vfs.ErrServerFault for any other value, so a state added later is refused
-// until its ADR maps it (section 7; Assumption 24). Since it reads nothing
-// else, an *FS literal that sets only mode is enough.
+// TestMutableAnswersForEveryMountMode is M9 of ADR 0014 section 11, as ADR
+// 0033 §10 rewrites it: mutable() reads f.mode and nothing else, and returns
+// nil for mountWritable, vfs.ErrROFS for mountReadOnly, vfs.ErrStale for
+// mountDiverged, vfs.ErrJukebox for mountClosed (ADR 0033 §5) and
+// vfs.ErrServerFault for any other value, mountMode(0) and mountMode(5)
+// among them, so a state added later is refused until its ADR maps it
+// (section 7; Assumption 24). Since it reads nothing else, an *FS literal
+// that sets only mode is enough.
 func TestMutableAnswersForEveryMountMode(t *testing.T) {
 	cases := []struct {
 		m    mountMode
@@ -700,8 +715,9 @@ func TestMutableAnswersForEveryMountMode(t *testing.T) {
 		{mountWritable, nil},
 		{mountReadOnly, vfs.ErrROFS},
 		{mountDiverged, vfs.ErrStale},
+		{mountClosed, vfs.ErrJukebox},
 		{mountMode(0), vfs.ErrServerFault},
-		{mountMode(4), vfs.ErrServerFault},
+		{mountMode(5), vfs.ErrServerFault},
 	}
 	for _, tc := range cases {
 		what := fmt.Sprintf("(&FS{mode: fsm.NewAtomic(mountModes, %v)}).mutable()", tc.m)
