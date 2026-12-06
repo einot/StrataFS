@@ -169,12 +169,13 @@ type FS struct {
 
 	// mode is the mount mode. It is read without a lock, by mutable() ahead of
 	// every change and by Sync at the top of a commit, so it is an fsm.Atomic
-	// rather than guarded by mu. Every Fire on it is made in resolveRoot, in
-	// its hold of mu for writing, called from Sync or commitSealed holding
-	// commitMu, or from initEmpty before the FS is shared. Its one edge,
-	// Diverge, only narrows and is caused by the store's answer, so it needs no
-	// policy (ADR 0018 §5). New makes it and nothing reassigns it (ADR 0014 §7;
-	// ADR 0022 §2; ADR 0023 §5).
+	// rather than guarded by mu. Every Fire on it is made holding mu for
+	// writing and commitMu: Diverge in resolveRoot, called from Sync or
+	// commitSealed, or from initEmpty before the FS is shared; Close in Close.
+	// Diverge only narrows and is caused by the store's answer, and Close only
+	// narrows and is caused by no caller, so neither needs a policy (ADR 0018
+	// §5). New makes it and nothing reassigns it (ADR 0014 §7; ADR 0022 §2;
+	// ADR 0023 §5; ADR 0033 §5, §7).
 	mode *fsm.Atomic[mountMode, mountEvent]
 
 	// rootKnowledge is whether rootETag is known to be the current ETag of the
@@ -392,7 +393,8 @@ func New(ctx context.Context, cfg Config) (*FS, error) {
 	return f, nil
 }
 
-// Run drives background commits until ctx is cancelled.
+// Run drives background commits until ctx is cancelled, and then returns
+// without a commit of its own: the final commit is Close's (ADR 0033 §5).
 func (f *FS) Run(ctx context.Context) {
 	if f.mode.State() == mountReadOnly {
 		<-ctx.Done()
@@ -592,9 +594,13 @@ func validTimeHow(how vfs.TimeHow) bool {
 }
 
 // mutable reports whether the mount accepts changes at all, from the mode
-// alone: nil for Writable, vfs.ErrROFS for ReadOnly and vfs.ErrStale for
-// Diverged. Any other value answers vfs.ErrServerFault, so a state added later
-// is refused until its ADR maps it (ADR 0014 §7).
+// alone: nil for Writable, vfs.ErrROFS for ReadOnly, vfs.ErrStale for
+// Diverged and vfs.ErrJukebox for Closed, since only a call still running
+// after the final commit meets a closed mount, and its reply is never written.
+// Any other value answers vfs.ErrServerFault, so a state added later is
+// refused until its ADR maps it (ADR 0014 §7).
+//
+// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §5
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
 func (f *FS) mutable() error {
@@ -605,6 +611,8 @@ func (f *FS) mutable() error {
 		return vfs.ErrROFS
 	case mountDiverged:
 		return vfs.ErrStale
+	case mountClosed:
+		return vfs.ErrJukebox
 	default:
 		return vfs.ErrServerFault
 	}

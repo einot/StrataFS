@@ -35,6 +35,14 @@ func main() {
 // shutdownTimeout bounds the final commit (ADR 0016 §3).
 const shutdownTimeout = 60 * time.Second
 
+// drainTimeout bounds the drain before the final commit (ADR 0033 §2).
+const drainTimeout = 10 * time.Second
+
+// run serves until a signal or a failed Serve, and then shuts down cleanly:
+// it ends serving, draining the server and waiting for the committer, and
+// then makes the final commit, which closes the mount.
+//
+// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §3, §6
 func run() (err error) {
 	var (
 		bucketSpec = flag.String("bucket", "", "bucket holding the filesystem: s3://BUCKET or a local directory path")
@@ -136,22 +144,40 @@ func run() (err error) {
 		return err
 	}
 
-	// Every return from here on makes the final commit, a failure to listen or
-	// serve included, so nothing written before it is left uncommitted (ADR
-	// 0016 §2). It runs before stop, so a second signal stays caught until the
-	// commit is done.
-	serveCtx, endServing := context.WithCancel(ctx)
+	// Nothing from here to the defer below returns, so every return after New
+	// makes the final commit, a failure to listen or serve included, and
+	// nothing written before it is left uncommitted (ADR 0016 §2). The server
+	// and the committer exist before the defer, so that ending serving can
+	// drain the one and wait for the other before the final commit (ADR 0033
+	// §3, §6).
+	serveCtx, cancelServing := context.WithCancel(ctx)
+
+	rpc := sunrpc.NewServer(log)
+	rpc.Register(nfs.ProgramNFS, nfs.VersionNFS, nfs.NewServer(fs, fs.WriteVerf(), log))
+	rpc.Register(nfs.ProgramMount, nfs.VersionMount, nfs.NewMountServer(fs, *export, log))
+
+	ran := make(chan struct{})
+	go func() {
+		fs.Run(serveCtx)
+		close(ran)
+	}()
+
+	// It runs before stop, so a second signal stays caught until the commit is
+	// done. A drain that reaches its bound is logged, not an exit error: the
+	// calls it cut were never answered, and the final commit's outcome decides
+	// the exit status (ADR 0033 Assumption 10).
 	defer func() {
-		err = finalCommit(err, endServing, fs.Sync)
+		endServing := func() {
+			if e := stopServing(cancelServing, rpc.Shutdown, ran, drainTimeout); e != nil {
+				log.Warn("shutdown did not drain within its bound", "err", e)
+			}
+		}
+		err = finalCommit(err, endServing, fs.Close)
 		if err == nil {
 			epoch, inodes, hits, misses, _ := fs.Stats()
 			log.Info("clean shutdown", "epoch", epoch, "inodes", inodes, "cache_hits", hits, "cache_misses", misses)
 		}
 	}()
-
-	rpc := sunrpc.NewServer(log)
-	rpc.Register(nfs.ProgramNFS, nfs.VersionNFS, nfs.NewServer(fs, fs.WriteVerf(), log))
-	rpc.Register(nfs.ProgramMount, nfs.VersionMount, nfs.NewMountServer(fs, *export, log))
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
@@ -161,8 +187,6 @@ func run() (err error) {
 
 	host, port, _ := net.SplitHostPort(ln.Addr().String())
 	printMountInstructions(host, port, *export, *readOnly)
-
-	go fs.Run(serveCtx)
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- rpc.Serve(serveCtx, ln) }()
@@ -186,6 +210,8 @@ func run() (err error) {
 // a context of its own, bounded by shutdownTimeout, because the one serving
 // ran under is cancelled by then. It logs nothing, leaving that to run (ADR
 // 0016 §3).
+//
+// TLA+: docs/tla/NfsDurability.tla FinalCommit
 func finalCommit(cause error, endServing func(), sync func(context.Context) error) error {
 	endServing()
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
@@ -194,6 +220,38 @@ func finalCommit(cause error, endServing func(), sync func(context.Context) erro
 		return errors.Join(cause, fmt.Errorf("final commit: %w", err))
 	}
 	return errors.Join(cause)
+}
+
+// stopServing ends serving before the final commit (ADR 0033 §3). It calls
+// cancel, which stops Serve accepting and the committer ticking; then
+// shutdown, under a context bounded by bound; then waits, within that same
+// bound, for ran to close, which says the committer has returned. It returns
+// shutdown's error joined with one wrapping the context's error if ran had
+// not closed by then, so nil exactly when the drain ended in time and the
+// committer returned. It logs nothing, leaving that to run.
+//
+// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §3, §6
+//
+// TLA+: docs/tla/NfsDurability.tla CommitterStop
+func stopServing(cancel func(), shutdown func(context.Context) error, ran <-chan struct{}, bound time.Duration) error {
+	cancel()
+	ctx, stop := context.WithTimeout(context.Background(), bound)
+	defer stop()
+	shutdownErr := shutdown(ctx)
+
+	var waitErr error
+	select {
+	case <-ran:
+	case <-ctx.Done():
+		// Both can be ready at once; a committer that returned in time is not
+		// reported late.
+		select {
+		case <-ran:
+		default:
+			waitErr = fmt.Errorf("the committer had not returned: %w", ctx.Err())
+		}
+	}
+	return errors.Join(shutdownErr, waitErr)
 }
 
 // maxDirtyBytes converts -max-dirty, in MiB, to Config.MaxDirtyBytes.
