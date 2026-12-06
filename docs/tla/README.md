@@ -246,7 +246,10 @@ not there yet goes there first, by the rules ADR 0013 §5 sets.
 
 TLC runs where the session runs it, since no agent that writes these files
 has a shell (ADR 0013 §9). `bash scripts/tla.sh full` gates every PR that
-changes this directory (ADR 0013 §10).
+changes this directory (ADR 0013 §10). CI also runs it, as the check
+`tlc full`, on every change to `docs/tla/`, `scripts/tla.sh` or
+`.github/workflows/tla.yml` (ADR 0034 §7); the session's own run remains the
+merge bar.
 
 ```sh
 bash scripts/tla.sh full            # every row of manifest.tsv: the gate

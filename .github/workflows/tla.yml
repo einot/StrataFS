@@ -1,0 +1,89 @@
+# Runs the TLC model checks (ADR 0013 §10; issue #11; ADR 0034) when the
+# specs, their runner or this workflow change. The jar is the one
+# docs/tla/tools.tsv pins, checked here and again by scripts/tla.sh; Java is
+# the runner image's JDK 21, which tla.sh accepts as any Java 11 or later.
+name: tla
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/tla/**'
+      - 'scripts/tla.sh'
+      - '.github/workflows/tla.yml'
+  pull_request:
+    paths:
+      - 'docs/tla/**'
+      - 'scripts/tla.sh'
+      - '.github/workflows/tla.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tlc:
+    name: tlc full
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the tla2tools.jar that docs/tla/tools.tsv pins
+        shell: bash
+        run: |
+          row=$(awk -F '\t' '$1 == "tla2tools.jar"' docs/tla/tools.tsv)
+          if [ -z "$row" ] || [ "$(printf '%s\n' "$row" | wc -l)" -ne 1 ]; then
+            echo "docs/tla/tools.tsv must have exactly one tla2tools.jar row"
+            exit 1
+          fi
+          sha256=$(printf '%s\n' "$row" | cut -f6)
+          url=$(printf '%s\n' "$row" | cut -f9)
+          if ! [[ $sha256 =~ ^[0-9a-f]{64}$ ]]; then
+            echo "the tla2tools.jar row's sha256 is not 64 lowercase hex digits"
+            exit 1
+          fi
+          if ! [[ $url =~ ^https://github\.com/tlaplus/tlaplus/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/tla2tools\.jar$ ]]; then
+            echo "the tla2tools.jar row's source is not a tlaplus release asset"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/tla"
+          curl --fail --silent --show-error --location --retry 3 \
+            --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            --output "$RUNNER_TEMP/tla/tla2tools.jar" -- "$url"
+          printf '%s  %s\n' "$sha256" "$RUNNER_TEMP/tla/tla2tools.jar" | sha256sum --check --strict -
+      - name: Java 21 from the runner image
+        shell: bash
+        run: |
+          if [ ! -x "$JAVA_HOME_21_X64/bin/java" ]; then
+            echo "JAVA_HOME_21_X64 does not name a JDK with an executable bin/java"
+            exit 1
+          fi
+          "$JAVA_HOME_21_X64/bin/java" -version
+      - name: bash scripts/tla.sh tools
+        shell: bash
+        run: |
+          TLA2TOOLS_JAR="$RUNNER_TEMP/tla/tla2tools.jar" TLA_JAVA="$JAVA_HOME_21_X64/bin/java" \
+            bash scripts/tla.sh tools
+      - name: bash scripts/tla.sh full
+        shell: bash
+        run: |
+          git status --porcelain > "$RUNNER_TEMP/status.before"
+          TLA2TOOLS_JAR="$RUNNER_TEMP/tla/tla2tools.jar" TLA_JAVA="$JAVA_HOME_21_X64/bin/java" \
+            bash scripts/tla.sh full | tee "$RUNNER_TEMP/tla.out"
+          # CLAUDE.md, "Merge bar" (#127): the last line must count every row of
+          # the manifest, so a run that checked nothing cannot pass.
+          rows=$(grep -vc '^#' docs/tla/manifest.tsv)
+          last=$(tail -n 1 "$RUNNER_TEMP/tla.out")
+          if [ "$last" != "tla.sh: $rows of $rows passed" ]; then
+            echo "last line is \"$last\", want \"tla.sh: $rows of $rows passed\""
+            exit 1
+          fi
+          # ADR 0013 §9: a run writes nothing in the tree.
+          git status --porcelain > "$RUNNER_TEMP/status.after"
+          cmp "$RUNNER_TEMP/status.before" "$RUNNER_TEMP/status.after"
