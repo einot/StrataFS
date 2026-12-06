@@ -1,0 +1,474 @@
+# 0034. CI runs the merge bar on Linux and macOS, and the live S3 suites against a MinIO built from source
+
+**Status:** Accepted
+**Date:** 2026-12-06
+**Issue:** #11
+
+## Context
+
+**The issue.** #11, "No CI: nothing runs the test suite on push", asks for a
+workflow on push and pull request running `go build ./...`, `go vet ./...`,
+`gofmt -l .` (which must print nothing) and `go test -race ./...`; a second job
+with MinIO as a service container to exercise the live S3 suites; builds for
+`linux/amd64` and `darwin/arm64`; and the workflow, or its badge, linked from
+the README. It names `quay.io/minio/minio` as the image that works.
+
+**The owner's decisions.** Recorded as the session gave them. Nothing in this
+ADR claims any approval beyond them.
+
+1. In the release plan approved on 2026-12-06: CI comes first, so every later
+   PR gets checks. Allowed: GitHub-owned actions pinned by full commit SHA;
+   the MinIO image from `quay.io/minio/minio`, pinned by digest if one can be
+   found; a TLC job running `bash scripts/tla.sh full` with the TLA+ tools
+   that `docs/tla/tools.tsv` pins, and a Linux kernel-NFS-mount smoke job, each
+   only if it proves workable, and otherwise deferred with an entry in
+   CLAUDE.md's *Disabled CI coverage*. Workflow permissions minimal
+   (`contents: read`), and no secrets. CodeQL, which already runs, is not to be
+   disturbed.
+2. On 2026-12-06, answering the planning pass's questions:
+   - **Q1:** build MinIO from source at
+     `github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648` under
+     `GOTOOLCHAIN=go1.24.8` (option (a)).
+   - **Q2:** the triggers are push to `main`, every pull request, and
+     `workflow_dispatch`.
+   - **Q4:** the owner will mark `lint`, `test (linux/amd64)`,
+     `test (darwin/arm64)`, `build (go.mod go version)` and `s3 (minio)` as
+     required checks after their first green run, and not `tlc full`.
+   - **Q7:** add a tripwire that `go list -m all` prints only `strata`; no
+     Dependabot.
+   - **Q3** is moot: the repository is public, so macOS runner minutes are
+     free. **Q5:** `go.mod` stays at `go 1.24`. **Q6** is moot: the session's
+     token already has the `workflow` scope.
+
+**What the suites need.** Read at `37be4f6`, the commit the planning pass read.
+
+- The two live suites skip unless `STRATA_S3_ENDPOINT` is set
+  (`internal/store/s3_conformance_test.go:27-30`,
+  `internal/blobfs/s3_integration_test.go:23-26`). The conformance suite reads
+  `STRATA_S3_BUCKET`, default `strata-test` (`:31-34`), `AWS_REGION`, default
+  `us-east-1` (`:39`), the `AWS_` credentials (`:41-43`), and is path-style
+  unless `STRATA_S3_VIRTUAL_HOST` is set (`:45`); it writes under a prefix of
+  its own run (`:52`), and its `ConditionalWrite` subtest skips on a server
+  without conditional writes (`:157-159`). The filesystem suite hard-codes
+  `us-east-1` and path style (`s3_integration_test.go:32`, `:37`), uses
+  `STRATA_S3_FS_BUCKET`, default `strata-test-fs`, refusing a name without
+  "test" (`:53-57`), and empties that bucket first (`:62`, `:170-189`).
+- Neither creates a bucket, and nothing in the code does: "The bucket must
+  already exist; strata never creates one." (README).
+- The "intermittent bucket collision between parallel packages" #11 mentions
+  was fixed by the filesystem suite's own bucket (`s3_integration_test.go:50-52`;
+  README, *Tests*), and the conformance suite and `-check`
+  (`cmd/strata/check.go:26-28`) each write under a prefix of their own run. So
+  `go test ./...` needs no `-p 1`.
+- No test has a build tag or a platform branch, every listener is
+  `127.0.0.1:0`, every bucket of the plain suite is under `t.TempDir()`, and
+  nothing needs root or a mount. So `go test -race ./...` needs nothing on
+  Linux it does not need on macOS.
+
+**What MinIO now ships.** The image #11 names can no longer be pulled. Checked
+on 2026-12-06, while the planning pass was written (*Sources*):
+
+- `quay.io`'s token endpoint, asked for anonymous pull of `minio/minio`,
+  issues a token whose `access` grants `"actions":[]`, where for
+  `coreos/etcd` it grants `pull`; its tag API answers 401.
+- Docker Hub's, asked the same for `minio/minio`, grants `"access":[]`, where
+  for `library/alpine` it grants `pull`.
+- `github.com/minio/minio` is archived, and its README says "The MinIO
+  community edition is now distributed as source code only." and "We will no
+  longer provide pre-compiled binary releases for the community version." The
+  binary archive at `dl.min.io` answers 410 Gone.
+- Its last release tag, `RELEASE.2025-10-15T17-29-55Z`, at commit
+  `9e49d5e7a648f00e26f2246f4dc28e6b07f8c84a`, is the module version
+  `v0.0.0-20251015172955-9e49d5e7a648` on proxy.golang.org, whose `go.mod`
+  says `go 1.24.0` and `toolchain go1.24.8` and has no `replace` directive,
+  and sum.golang.org lists it. The session confirmed the version and the
+  commit with `go list -m -json` before the build was written.
+
+**What TLC needs.** `scripts/tla.sh` takes the jar from `$TLA2TOOLS_JAR` and
+Java from `$TLA_JAVA` (`docs/tla/tools.tsv:2-3`), checks the jar's size,
+SHA-256 and SHA-1 against `tools.tsv`, and asks of Java only that it run and
+report a major version of 11 or more; the `java` row's archive is not checked
+(`docs/tla/README.md`, *Running*). It downloads nothing. The runner image
+`ubuntu-24.04` ships Temurin 21 at `$JAVA_HOME_21_X64` (*Sources*). ADR 0013
+§10 makes `bash scripts/tla.sh full` the gate of every PR that changes
+`docs/tla/`, run by the session, and ADR 0013 left CI to #11 (*What this does
+not decide*).
+
+**What a Linux mount smoke needs.** No Linux kernel client has mounted strata
+(README, *Verified against*: "**Not yet tested**"); ADR 0015 §7 leaves that
+first mount to a human under #90; `scripts/smoke-test.sh` uses `dd … bs=1m`
+(`:45`) and `stat -f '%Sp'` (`:90`), which GNU coreutils reads otherwise; and
+`nfs-common` is not on the runner image (*Sources*).
+
+**CodeQL.** The repository had no `.github/` directory, so CodeQL ran from
+GitHub's default setup, not from a workflow file. The session confirmed with
+`gh api` that the default setup is `configured`. This ADR adds workflow files
+and changes no repository setting, so it leaves CodeQL as it was.
+
+## Decision
+
+### 1. Two workflows
+
+- **`.github/workflows/ci.yml`**: jobs `lint`, `test` (a matrix of two),
+  `gomod` and `s3`.
+- **`.github/workflows/tla.yml`**: job `tlc`.
+
+Both run on `push` to `main`, on every `pull_request` whatever its base, so a
+stacked PR is checked too, and on `workflow_dispatch`. `tla.yml`'s `push` and
+`pull_request` are filtered to the paths `docs/tla/**`, `scripts/tla.sh` and
+`.github/workflows/tla.yml`, which are ADR 0013 §10's trigger, the runner that
+CLAUDE.md's merge bar adds to it, and the workflow itself. Neither workflow
+uses `pull_request_target`, `workflow_run` or any other trigger.
+
+### 2. Go versions
+
+- `lint`, `test` and `s3` use `go-version: '1.27.x'`, the major release the
+  owner's machine runs, taking its patch releases as they come.
+- `gomod` uses `go-version-file: go.mod`, so `go 1.24` today, and runs
+  `go build ./...` and `go vet ./...`, which compiles the tests too. A build
+  with 1.27 can call standard-library API newer than the version `go.mod`
+  declares, and this job is what catches it.
+- `ci.yml` sets `GOTOOLCHAIN: local` for every job, so `go` never switches
+  toolchain on its own. The one exception is §6's build of MinIO, which names
+  its toolchain. `tla.yml` runs no `go` command, so it sets none.
+
+### 3. The jobs of `ci.yml`
+
+| Check name | Runner | Steps | Timeout |
+|---|---|---|---|
+| `lint` | `ubuntu-24.04` | `gofmt -l .` must print nothing; `go list -m all` must print exactly `strata` (§8); the mount-smoke tripwire (§8) | 10 min |
+| `test (linux/amd64)` | `ubuntu-24.04` | assert `go env GOOS`/`GOARCH` is `linux/amd64`; `go build ./...`; `go vet ./...`; `go test -race ./...` | 30 min |
+| `test (darwin/arm64)` | `macos-15` | the same, asserting `darwin/arm64` | 30 min |
+| `build (go.mod go version)` | `ubuntu-24.04` | `go version`; `go build ./...`; `go vet ./...` | 15 min |
+| `s3 (minio)` | `ubuntu-24.04` | §6 | 30 min |
+
+`test`'s commands are the merge bar's, unchanged: no `-p`, `-count` or
+`-shuffle`. The runner labels are pinned versions, not `-latest`, and the
+assertion step fails the job if a label ever comes to mean another platform.
+The matrix has `fail-fast: false`, so one platform's failure does not hide
+the other's result.
+
+### 4. What the workflows may touch
+
+- `permissions: contents: read` at the top of both files, and no job widens
+  it.
+- The only actions are `actions/checkout` and `actions/setup-go`, pinned by
+  full commit SHA with the tag in a comment: checkout v7.0.1 at
+  `3d3c42e5aac5ba805825da76410c181273ba90b1`, setup-go v7.1.0 at
+  `d8cbb8045d7f43706b9177cceb36c1f91a6644d5`, which the session confirmed with
+  `gh api` against the tags.
+- Every checkout sets `persist-credentials: false`.
+- Nothing is cached: every setup-go sets `cache: false`, and no job uses
+  `actions/cache`. The module has no dependencies to cache, and a cache is
+  something a run could poison for a later one.
+- No secrets. The MinIO credentials in §6 are literals in the workflow, since
+  they guard a server bound to `127.0.0.1` that lives only as long as its
+  job.
+- No `${{ }}` expression inside a `run:` line takes text from the event.
+  Values reach a step through `env:` and are used as quoted shell variables;
+  the only expressions are of matrix values, `runner.temp`, and the
+  concurrency group.
+- Every multi-line `run:` sets `shell: bash`, which GitHub runs as
+  `bash -eo pipefail`, so a failing command inside a pipe fails its step.
+
+### 5. Concurrency
+
+Both workflows use the group
+`${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number || github.ref }}`
+and cancel a run in progress only on `pull_request`. So a new push to a PR
+cancels that PR's superseded run, every push to `main` is a group of its own
+and keeps its result, and a `workflow_dispatch` is grouped by its ref.
+
+### 6. The live S3 suites (`s3 (minio)`)
+
+1. **Build MinIO from source**:
+   `go install github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648`,
+   with `GOTOOLCHAIN=go1.24.8` and `GOBIN` under `runner.temp`. `go` downloads
+   the module, and the toolchain as the module `golang.org/toolchain`, through
+   the module proxy and checks both against sum.golang.org. So no
+   `GOPROXY`, `GOSUMDB`, `GONOSUMDB`, `GONOSUMCHECK`, `GOPRIVATE`, `GOINSECURE`
+   or `GOFLAGS` is set anywhere in the workflows: their defaults are the
+   check. `install` outside the module does not touch `go.mod`.
+2. **Start it** with `minio server` on a data directory under `runner.temp`,
+   `--address 127.0.0.1:9000`, `MINIO_BROWSER=off`, root user `strata-ci` and
+   password `strata-ci-throwaway`, and wait up to 60 s for
+   `/minio/health/live`.
+3. **Create the buckets** `strata-test` and `strata-test-fs` with curl's
+   `--aws-sigv4 'aws:amz:us-east-1:s3'`, so no MinIO client is installed.
+4. **Run `-check`**:
+   `go run ./cmd/strata -bucket s3://strata-test -endpoint http://127.0.0.1:9000 -path-style -check`,
+   which fails the step if any required probe fails (`cmd/strata/check.go:77`).
+5. **Run the live suites**:
+   `go test -race -count=1 -v -run '^(TestS3Conformance|TestFilesystemOverS3)$' ./internal/store ./internal/blobfs`.
+   The step then fails unless each test has a top-level `--- PASS:` line, and
+   fails on any `--- SKIP`, subtests included, so a run that skipped cannot
+   pass for one that ran.
+6. **On failure**, print MinIO's log.
+
+The job's environment sets `STRATA_S3_ENDPOINT=http://127.0.0.1:9000`,
+`STRATA_S3_BUCKET=strata-test`, `STRATA_S3_FS_BUCKET=strata-test-fs`,
+`AWS_REGION=us-east-1` and the `AWS_` credentials equal to MinIO's.
+
+### 7. TLC (`tlc full`)
+
+1. Read `docs/tla/tools.tsv`'s one `tla2tools.jar` row; refuse a `sha256`
+   that is not 64 lowercase hex digits, or a source that is not a
+   `https://github.com/tlaplus/tlaplus/releases/download/vN.N.N/tla2tools.jar`
+   URL; fetch it with `--proto '=https' --proto-redir '=https' --tlsv1.2`; and
+   check its SHA-256 before anything runs it. `tla.sh` checks size, SHA-256
+   and SHA-1 again.
+2. Use Java from `$JAVA_HOME_21_X64`, failing if it is not there.
+3. Run `bash scripts/tla.sh tools`, then `bash scripts/tla.sh full`. The step
+   fails unless the last line is `tla.sh: N of N passed`, with `N` the
+   number of rows in `docs/tla/manifest.tsv` (CLAUDE.md, *Merge bar*; #127),
+   and unless `git status --porcelain` reads the same before and after
+   (ADR 0013 §9).
+
+This adds to ADR 0013 §10 and replaces nothing in it. The session's own
+`bash scripts/tla.sh full`, run on its machine with the tools `tools.tsv`
+pins, stays the merge bar for every PR that changes `docs/tla/` or
+`scripts/tla.sh`, and calibrating a row stays the session's, from a run it
+made.
+
+### 8. Tripwires
+
+Both are steps of `lint`.
+
+- **No dependency.** `go list -m all` must print exactly `strata`, so a module
+  added to `go.mod` fails CI, since adding one is the owner's decision
+  (CLAUDE.md, *Dependencies*).
+- **The deferred mount smoke** (§9). The step passes while README.md has a
+  table row matching `^\| Linux kernel NFS client \|.*Not yet tested`, or while
+  some workflow has a line matching
+  `^[[:space:]]*run:[[:space:]]*bash scripts/smoke-test[.]sh`, and fails
+  otherwise. So the PR that records a tested Linux mount in the README fails
+  until it, or one before it, adds the job. The pattern is written so that
+  the step's own text cannot match it, and only a `run:` line counts, not a
+  comment or another mention.
+
+### 9. The Linux mount smoke is deferred
+
+No job mounts strata. It would be the first Linux mount ever, which ADR 0015
+§7 leaves to a human under #90; the smoke script does not yet run under GNU
+coreutils; and its first failure would be a finding about the product, not
+about CI, which should not hold up CI landing first. CLAUDE.md's
+*Disabled CI coverage* records it, with the condition for switching it on and
+§8's tripwire.
+
+### 10. Which checks block a merge
+
+The session treats every check on a PR as blocking, as CLAUDE.md's merge rule
+already says: `lint`, `test (linux/amd64)`, `test (darwin/arm64)`,
+`build (go.mod go version)` and `s3 (minio)` on every PR, and `tlc full` on a
+PR that touches its paths. The owner will make the first five required checks
+in branch protection after their first green run (decision 2, Q4). `tlc full`
+is not made required, because a path-filtered required check never reports on
+a PR outside its paths and holds that PR at "Expected" for good. CI does not
+replace the merge bar, which the session still runs.
+
+### 11. The audit
+
+`security-auditor` reviewed the workflows as coder first wrote them,
+`219e21d`, and raised three low-severity findings, which `3a36bd1` fixed, as
+the session reported:
+
+1. The deferred mount smoke had no entry in CLAUDE.md's *Disabled CI
+   coverage*. The session added it.
+2. The tripwire passed on any mention of the smoke script in a workflow,
+   so a comment could have silenced it. It now counts only a `run:` line
+   (§8).
+3. The concurrency group was the ref on `push` too, so of several pushes to
+   `main` in quick succession, a pending run could be replaced by a newer one
+   and leave a commit with no result. The group is now the commit's SHA on
+   `push` (§5).
+
+### 12. The first run
+
+On draft PR #183, every job passed, as the session reported it (the report
+did not name the commit the run was of): `lint` in 11 s; `build (go.mod go
+version)` in 28 s; `test (linux/amd64)` in 1 min 39 s and `test (darwin/arm64)`
+in 1 min 46 s, with no `WARNING: DATA RACE`; `s3 (minio)` in 2 min 45 s, with
+all ten `-check` probes `[ok  ]`, "stale If-Match is REJECTED" among them, and
+both live suites run; `tlc full` in 1 min 10 s; and CodeQL passed.
+
+The state machines and policies rule (ADR 0018) does not reach this: no Go
+code changes, and a workflow holds no state machine and decides no caller's
+permission. No exemption is needed.
+
+## Assumptions
+
+Each is mine unless it says otherwise. The owner's decisions are in
+*Context*; where one decided a point below, the point says so.
+
+1. **The triggers read "every push" as every push to `main` and to a PR.** A
+   branch with no PR gets no run. The owner chose this (Q2); the reading is
+   mine, and the reason is that every session branch becomes a PR, so running
+   on every branch push would run each PR twice.
+2. **`1.27.x`, not an exact patch and not `stable`.** It follows the owner's
+   machine and takes patch releases without a bump; `stable` would move to the
+   next major on its release day and fail unrelated PRs. Moving to 1.28 is a
+   one-line change made deliberately.
+3. **Checking `go.mod`'s version with build and vet only.** Running the race
+   suite on 1.24 too would double the test time to catch what a build already
+   catches. Go 1.24 is past its support window, since Go supports the two
+   newest majors, 1.26 and 1.27 in December 2026; the owner left `go.mod` at
+   `go 1.24` (Q5), and this job keeps that line honest for as long as it says
+   so.
+4. **No caching.** The module has no dependencies, and the planning pass
+   judged that the build time a cache saves is not worth a cache that a run
+   could poison. Building MinIO from source each run costs the `s3` job most
+   of its 2 min 45 s.
+5. **TLC on the runner's JDK gives the session's verdicts.** `tools.tsv` pins
+   Temurin 21.0.12.1+1 for aarch64 macOS; CI runs whatever JDK 21 the image
+   ships, 21.0.13+2 on image 20261129. `tla.sh` accepts any Java 11 or later,
+   TLC runs with `-workers 1`, and the manifest compares only the exit status
+   and one log line, so I assume a JDK patch cannot change a verdict. The
+   first run's 45 of 45 is consistent with that. The JDK is the image's, not
+   pinned by digest.
+6. **MinIO's toolchain.** `go1.24.8` is the toolchain MinIO's own `go.mod`
+   names at the release commit, so it is the one the release was built to.
+   The owner chose it (Q1); the reason is mine. It is past support, which
+   matters little for a server that listens on loopback for one job.
+7. **The last release is the right MinIO.** The repository is archived and
+   receives no fixes, so this pin never needs updating and never gets
+   security fixes. A server bound to `127.0.0.1` for one job, holding
+   throwaway data, does not need them.
+8. **Literal credentials.** `strata-ci` and `strata-ci-throwaway` are written
+   in the workflow, and curl's `--user` puts them in its argv on a runner that
+   runs only this job. They open nothing beyond that job's loopback MinIO.
+9. **The timeouts** (10, 30, 15, 30 and 45 minutes) were chosen before any run,
+   as several times the expected duration. After the first run, each is
+   roughly ten times or more the time the job took.
+10. **`fail-fast: false`.** Seeing both platforms' results is worth the
+    minutes a cancelled leg would save.
+11. **If `-race` aborts on Linux** with ThreadSanitizer's "unexpected memory
+    mapping", the high ASLR entropy of newer kernels is the known cause and
+    `sudo sysctl -w vm.mmap_rnd_bits=28` before the tests the known remedy.
+    The first run did not hit it, so the workflow does not carry it; if a
+    later image does, the step is added and this assumption revised.
+12. **CI does not replace the merge bar.** The session still runs it, as
+    CLAUDE.md says. Whether a green CI run may one day stand in for it is the
+    owner's, and is not decided here.
+
+## Alternatives considered
+
+- **The approved image, `quay.io/minio/minio`, by digest.** It cannot be pulled
+  anonymously (*Context*), so there was no digest to pin.
+- **Chainguard's `cgr.dev/chainguard/minio` by digest, as a service
+  container.** GitHub has accepted `command:` for a service container since
+  April 2026, so `server /data` could be passed. It is a third party's build,
+  where the module build is MinIO's own source checked against the checksum
+  database; and the planning pass could not read a digest. The owner chose the
+  build from source.
+- **Another S3 server.** None was checked for the conditional writes
+  `TestFilesystemOverS3` needs, and the README's "Verified against MinIO"
+  would no longer describe what CI runs.
+- **Building MinIO with the job's Go 1.27.** Simpler, but a compiler newer than
+  the release was built with is one more way for the first run to fail on
+  something unrelated to strata.
+- **Push to every branch.** Rejected by the owner (Q2), for Assumption 1's
+  reason.
+- **The live suites inside `test (linux/amd64)`.** One job instead of two, but
+  #11 asks for a second job, and the separate job can name what it checks and
+  fail on a skip.
+- **Cross-compiling `darwin/arm64` from Linux.** Cheaper, but it runs nothing
+  on darwin, and the race suite on a real macOS runner is what CI adds to the
+  owner's own darwin runs: a clean machine.
+- **`actions/setup-java` for TLC.** One more action to pin, for a JDK the image
+  already has.
+- **The mount smoke now.** §9.
+- **Dependabot for the action pins.** The owner declined it (Q7).
+
+## Consequences
+
+- Every PR and every push to `main` is built, vetted, format-checked and race
+  tested on `linux/amd64` and `darwin/arm64`. A PR that touches the specs is
+  model-checked in CI as well as by the session.
+- The live S3 suites and `-check` run against MinIO on every PR, where before
+  they ran only when someone set `STRATA_S3_ENDPOINT` by hand.
+- A module added to `go.mod`, or a `go.mod` version the code no longer builds
+  with, fails CI.
+- Each PR costs about three minutes of wall time, bounded by the `s3` job.
+- The pins have to be moved by hand: the two action SHAs, `1.27.x`, the
+  runner labels, and nothing for MinIO, which is frozen.
+- Hard to change later: the check names, once the owner has made them
+  required in branch protection. Renaming a job then needs the setting
+  changed with it.
+
+## What this does not decide
+
+- **The Linux mount smoke** (§9): #90, and the entry in CLAUDE.md that switches
+  it on.
+- **Whether a green CI run may stand in for the session's merge bar**
+  (Assumption 12).
+- **Branch protection itself**, which is the owner's setting (§10).
+- **Raising `go.mod`'s `go` line** (Assumption 3).
+- **Making `smoke-test.sh` portable**, which the mount job will need.
+
+## Sources
+
+Fetched on 2026-12-06, while the planning pass for this ADR was written,
+through a tool that summarises what it fetches. Its answers are what is
+recorded here. The action SHAs and MinIO's module version were then confirmed
+by the session with `gh api` and `go list -m -json`; nothing else was
+confirmed again.
+
+- **GitHub Docs, *Communicating with Docker service containers***:
+  <https://docs.github.com/en/actions/tutorials/use-containerized-services/use-docker-service-containers>.
+  "By default, service containers run with the entrypoint and command defined
+  in the Docker image." and "You can override these using the `entrypoint` and
+  `command` keys."; "If you are using GitHub-hosted runners, you must use an
+  Ubuntu runner." (*Alternatives considered*)
+- **quay.io's token endpoint**:
+  <https://quay.io/v2/auth?service=quay.io&scope=repository:minio/minio:pull>
+  issued a token whose `access` was
+  `[{"type":"repository","name":"minio/minio","actions":[]}]`; the same for
+  `repository:coreos/etcd:pull` gave the action `pull`.
+  <https://quay.io/api/v1/repository/minio/minio/tag/?limit=15&onlyActiveTags=true>
+  answered 401. (*Context*)
+- **Docker Hub's token endpoint**:
+  <https://auth.docker.io/token?service=registry.docker.io&scope=repository:minio/minio:pull>
+  gave `"access":[]`; the same for `repository:library/alpine:pull` gave
+  `pull`. (*Context*)
+- **MinIO's repository**: <https://github.com/minio/minio>: "THIS REPOSITORY
+  IS NO LONGER MAINTAINED.", "The MinIO community edition is now distributed
+  as source code only.", "We will no longer provide pre-compiled binary
+  releases for the community version.", and that it was archived on
+  2026-04-25. Its tags, <https://github.com/minio/minio/tags>: the newest is
+  `RELEASE.2025-10-15T17-29-55Z` at `9e49d5e`. (*Context*)
+- **MinIO's binary archive**:
+  <https://dl.min.io/server/minio/release/linux-amd64/archive/> answered 410.
+  (*Context*)
+- **The Go module proxy**:
+  <https://proxy.golang.org/github.com/minio/minio/@v/!r!e!l!e!a!s!e.2025-10-15!t17-29-55!z.info>
+  gave the version `v0.0.0-20251015172955-9e49d5e7a648` and the commit
+  `9e49d5e7a648f00e26f2246f4dc28e6b07f8c84a`; the `.mod` at that version gave
+  `go 1.24.0`, `toolchain go1.24.8`, and no `replace`, `exclude` or `retract`.
+  (*Context*, §6)
+- **The checksum database**:
+  <https://sum.golang.org/lookup/github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648>:
+  `h1:6TdolSCLSs2nwm8i0PpWDqf9iX2Ty9WQK8wmr7dCnUM=` for the module zip. (§6)
+- **The runner image**:
+  <https://raw.githubusercontent.com/actions/runner-images/main/images/ubuntu/Ubuntu2404-Readme.md>,
+  image version 20261129.29.1: Java `21.0.13+2` at `JAVA_HOME_21_X64`; Go
+  1.25.14, 1.26.11 and 1.27.4 cached; curl `8.5.0-2ubuntu10.16`; Bash 5.2.21;
+  and no `nfs-common` among the installed packages. (*Context*, Assumption 5)
+- **The two actions**: <https://api.github.com/repos/actions/checkout/releases/latest>
+  (v7.0.1) and <https://api.github.com/repos/actions/setup-go/releases/latest>
+  (v7.1.0); their tag refs
+  <https://api.github.com/repos/actions/checkout/git/ref/tags/v7.0.1> and
+  <https://api.github.com/repos/actions/setup-go/git/ref/tags/v7.1.0>, each a
+  `commit`, at the SHAs in §4; and their `action.yml` at those tags, for the
+  inputs `persist-credentials` (default `true`), `go-version`,
+  `go-version-file` and `cache` (default `true`). (§4)
+- **curl**: <https://curl.se/docs/manpage.html>, `--aws-sigv4
+  <provider1[:prvdr2[:reg[:srv]]]>`, "Added in 7.75.0."; and
+  <https://curl.se/libcurl/c/CURLOPT_AWS_SIGV4.html>: "For aws:s3, a
+  x-amz-content-sha256 header is added to every request if not already
+  present." The step sets that header itself, as `UNSIGNED-PAYLOAD`, so it
+  does not depend on which curl adds it. (§6)
+- **Secondhand, used only as leads**: reports that MinIO withdrew its images
+  in October 2025,
+  <https://www.gigazine.net/gsc_news/en/20251023-minio-stops-distributing-free-docker-images>
+  and <https://www.chainguard.dev/unchained/secure-and-free-minio-chainguard-containers>.
+  The registries' own answers above are the evidence.
