@@ -25,6 +25,10 @@ import (
 	"strata/internal/sunrpc"
 )
 
+// main exits with status 1 when run fails, the final commit's failure
+// included (ADR 0016 §2).
+//
+// TLA+: docs/tla/NfsDurability.tla Exit
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "strata: "+err.Error())
@@ -43,6 +47,8 @@ const drainTimeout = 10 * time.Second
 // then makes the final commit, which closes the mount.
 //
 // Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §3, §6
+//
+// TLA+: docs/tla/NfsDurability.tla Init
 func run() (err error) {
 	var (
 		bucketSpec = flag.String("bucket", "", "bucket holding the filesystem: s3://BUCKET or a local directory path")
@@ -232,7 +238,7 @@ func finalCommit(cause error, endServing func(), sync func(context.Context) erro
 //
 // Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §3, §6
 //
-// TLA+: docs/tla/NfsDurability.tla CommitterStop
+// TLA+: docs/tla/NfsDurability.tla StopDispatch, CommitterStop, FinalCommit
 func stopServing(cancel func(), shutdown func(context.Context) error, ran <-chan struct{}, bound time.Duration) error {
 	cancel()
 	ctx, stop := context.WithTimeout(context.Background(), bound)

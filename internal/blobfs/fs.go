@@ -663,6 +663,7 @@ func (f *FS) GetAttr(ctx context.Context, h vfs.Handle) (vfs.Attr, error) {
 // (ADR 0031 §3).
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
+// TLA+: docs/tla/NfsDurability.tla Apply
 func (f *FS) SetAttr(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.SetAttr) (vfs.Attr, error) {
 	if err := f.mutable(); err != nil {
 		return vfs.Attr{}, err
@@ -837,6 +838,7 @@ func (f *FS) allocInode(t vfs.FileType, mode, uid, gid uint32, parent uint64) *i
 // so the call creates and changes nothing (ADR 0030 §2, §7).
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
+// TLA+: docs/tla/NfsDurability.tla Apply
 func (f *FS) createEntry(ctx context.Context, c vfs.Caller, dir vfs.Handle, name string, t vfs.FileType, sa vfs.SetAttr, target string, excl bool) (vfs.Handle, vfs.Attr, error) {
 	if err := f.mutable(); err != nil {
 		return nil, vfs.Attr{}, err
@@ -955,6 +957,7 @@ func (f *FS) Symlink(ctx context.Context, c vfs.Caller, dir vfs.Handle, name, ta
 // is still answered only after the request (ADR 0026 §2).
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
+// TLA+: docs/tla/NfsDurability.tla Apply
 func (f *FS) unlink(ctx context.Context, c vfs.Caller, dir vfs.Handle, name string, wantDir bool) error {
 	if err := f.mutable(); err != nil {
 		return err
@@ -1075,6 +1078,7 @@ func (f *FS) Rmdir(ctx context.Context, c vfs.Caller, dir vfs.Handle, name strin
 // object, take out none (ADR 0026 §2).
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
+// TLA+: docs/tla/NfsDurability.tla Apply
 func (f *FS) Rename(ctx context.Context, c vfs.Caller, fromDir vfs.Handle, fromName string, toDir vfs.Handle, toName string) error {
 	if err := f.mutable(); err != nil {
 		return err
@@ -1750,6 +1754,7 @@ func (f *FS) Write(ctx context.Context, c vfs.Caller, h vfs.Handle, off uint64, 
 // §4, #66).
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
+// TLA+: docs/tla/NfsDurability.tla Apply
 func (f *FS) bufferWrite(ctx context.Context, c vfs.Caller, h vfs.Handle, of *openFile, off uint64, data []byte) (int, error) {
 	of.mu.Lock()
 	defer of.mu.Unlock()
@@ -1917,6 +1922,8 @@ type inPlaceCopy struct {
 
 // syncFileAndNamespace makes one file's data and the namespace durable, which
 // is what a client asking for FILE_SYNC is entitled to assume happened.
+//
+// TLA+: docs/tla/NfsDurability.tla OwnCommit, OwnCommitFails
 func (f *FS) syncFileAndNamespace(ctx context.Context, id uint64) error {
 	if err := f.commitFile(ctx, id); err != nil {
 		return err
@@ -1957,6 +1964,7 @@ func (f *FS) syncFileAndNamespace(ctx context.Context, id uint64) error {
 // stored chunk marks the file unsettled for a Sync's settle pass to find (§3).
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
+// TLA+: docs/tla/NfsDurability.tla Apply
 func (f *FS) truncate(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.SetAttr) (vfs.Attr, error) {
 	// A size above the limit is refused before anything is looked up or
 	// locked, even one that would shrink a file an earlier build left larger;
@@ -2312,6 +2320,9 @@ func (f *FS) settleAll(ctx context.Context) error {
 	return nil
 }
 
+// Commit stores one file's data and then commits the namespace.
+//
+// TLA+: docs/tla/NfsDurability.tla OwnCommit, OwnCommitFails
 func (f *FS) Commit(ctx context.Context, h vfs.Handle, off uint64, count uint32) error {
 	f.mu.RLock()
 	n, err := f.resolve(h)

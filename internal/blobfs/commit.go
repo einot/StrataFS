@@ -175,6 +175,7 @@ func fsidFor(name string) uint64 {
 // Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §5
 //
 // TLA+: docs/tla/CommitProtocol.tla Flush, ProbeOurs, ProbeUnchanged, ProbeTheirs, ProbeFailed
+// TLA+: docs/tla/NfsDurability.tla OwnCommit, OwnCommitFails
 func (f *FS) Sync(ctx context.Context) error {
 	if f.mode.State() == mountClosed {
 		return errMountClosed
@@ -258,6 +259,7 @@ func (f *FS) syncFirstPass(ctx context.Context) error {
 // the flight. Caller must hold commitMu and no other lock.
 //
 // TLA+: docs/tla/CommitProtocol.tla Flush, ProbeOurs, ProbeUnchanged, ProbeTheirs, ProbeFailed
+// TLA+: docs/tla/NfsDurability.tla OwnCommit, OwnCommitFails
 func (f *FS) syncCommit(ctx context.Context) error {
 	// Before FS.dirty is read, so that a Sync queued behind Close writes
 	// nothing, even on a namespace a straggler has dirtied since (ADR 0033 §5).

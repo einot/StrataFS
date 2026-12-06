@@ -365,11 +365,13 @@ func (s *Server) admit(c *rpcConn) bool {
 // the read deadline Shutdown sets, an oversized record or a record admit
 // refuses, which is dropped unexecuted and unanswered. Then it stops reading,
 // waits for every call it admitted, closes the connection unless Shutdown
-// already has, and unregisters it.
+// already has, and unregisters it. A call whose goroutine starts only after
+// the calls' context is cancelled skips its handler and writes no reply, so
+// that no handler is called after Shutdown returns (ADR 0033 §4).
 //
 // Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §1, §4
 //
-// TLA+: docs/tla/NfsDurability.tla Admit, Refuse, StopRead, Reply, Hangup
+// TLA+: docs/tla/NfsDurability.tla Admit, Refuse, StopRead, Reply, Hangup, DrainCalls
 func (s *Server) serveConn(conn net.Conn) {
 	c := &rpcConn{conn: conn, connState: fsm.NewMachine(connPhases, connOpen)}
 
@@ -415,6 +417,12 @@ read:
 		go func(rec []byte) {
 			defer c.calls.Done()
 			defer func() { <-sem }()
+			// A call admitted before StopDispatch whose goroutine first runs
+			// after the drain's end calls no handler: after Shutdown returns,
+			// none is called (ADR 0033 §4).
+			if s.callCtx.Err() != nil {
+				return
+			}
 			reply := s.dispatch(s.callCtx, connID, rec)
 			if reply == nil {
 				return
