@@ -2,6 +2,21 @@
 
 **Status:** Accepted
 **Date:** 2026-12-06
+**Revised:** 2026-12-06, after the code — in place, against test-author's
+`69bd67f` and coder's `eaad27e` (cherry-picked from `1f2dae5`), as the
+session reported their runs. §4 and §5 record the points coder's code
+settled where this ADR left them open, which `supervisor` judged in scope:
+the read loop's wait for a slot ends at `serverHalt`; a read ended by the
+deadline makes no `Debug` record; `Shutdown` waits on a channel the last
+connection to unregister closes; failed `Fire`s at the bound and at
+`serverHalt` are logged and joined to `Shutdown`'s result, and in
+`serveConn` only logged; the refusal of a late connection is inline in
+`serveConn`; and `Sync` and `Close` share the helpers `syncFirstPass` and
+`syncCommit`. §8 records the trace pass and the flip of the four
+configurations that named #82. §10 adds M5, which test-author had to
+rewrite too and which this ADR did not list, and records the red run and
+the merge bar. The decision, its names and every other assertion of §10
+are unchanged.
 **Issue:** #82
 
 ## Context
@@ -281,6 +296,25 @@ fails is logged at `Error` with ADR 0014 §9's keys and returned, as ADR 0014
 §3 asks; every one here is guarded by a check of the state in the same hold,
 so none is expected. Legal transitions add no log record.
 
+**What the code settled** (`eaad27e`). Where this section left a detail
+open, the code decides it so:
+
+- A read loop waiting for an in-flight slot stops waiting when the calls'
+  context is done, at `serverHalt`, after which no call it admitted could be
+  answered; until then it waits, and `admit` then refuses the record.
+- A read that the read deadline ends makes no `Debug` "connection closed"
+  record; other read errors still do.
+- `Shutdown` learns that every connection has unregistered through a
+  channel `drained`, made in step 1's hold of `lifeMu` and closed there at
+  once if none is registered, and otherwise by the `serveConn` whose
+  unregistering, under `lifeMu`, leaves none.
+- A second `Shutdown` returns `ErrShutdown` itself. A `Fire` that fails at
+  the bound or at `serverHalt` is logged and joined with `ctx.Err()` in the
+  result; one that fails in `serveConn`, which returns nothing, is logged.
+- The refusal of a connection registered after `StopDispatch` is inline in
+  `serveConn`, as E14's row names it, and the connection's serial for the
+  duplicate request cache is taken after it registers.
+
 ### 5. `internal/blobfs`
 
 **The mount mode** (`internal/blobfs/mode.go`; ADR 0014 §7):
@@ -345,6 +379,14 @@ sweeper will collect it (`docs/DESIGN.md` §8).
 
 **The committer.** When its context is done, `Run`'s committer returns,
 without a `Sync` of its own. `Run` returns once it has.
+
+**What the code settled** (`eaad27e`). `Sync` and `Close` share two helpers:
+`syncFirstPass`, the first pass, holding no lock, and `syncCommit`,
+everything after it, which its caller runs holding `FS.commitMu` and which
+makes the refusal of a Closed mount before it reads `FS.dirty`. `Close` runs
+`syncCommit` only if its first pass succeeded, and fires `mountClose` either
+way. Both answer a Closed mount with one error, `errMountClosed`, which
+wraps `vfs.ErrJukebox`.
 
 ### 6. `cmd/strata`
 
@@ -448,6 +490,50 @@ action, and both modules' `Checked against` lines and V3 and V5 of
 `docs/vocabulary.md` are set from coder's commit (ADR 0013 §8). The
 architect makes those changes.
 
+**The trace pass, made against `eaad27e`.** By reading the code at that
+commit; with no shell, the architect found what it changed by reading the
+functions this ADR names and searching the tree for its new names, not by
+a diff. The session then confirmed it: `git diff --stat 37be4f6 eaad27e --
+internal cmd ':(exclude)*_test.go'` lists exactly `cmd/strata/main.go`,
+`internal/blobfs/commit.go`, `internal/blobfs/fs.go`,
+`internal/blobfs/mode.go`, `internal/sunrpc/lifecycle.go` and
+`internal/sunrpc/rpc.go`, the six files read, and the trace tripwire,
+`go test ./internal/blobfs -run TestTLATrace`, passed on the rewritten
+table.
+
+- NfsDurability's rows of `docs/tla/trace.tsv` now name
+  `Server.Shutdown`, `Server.admit`, `Server.serveConn`, `FS.Sync`,
+  `FS.syncCommit`, `FS.Close`, `FS.committer`, `stopServing`, `finalCommit`,
+  `run` and `main`, besides the changing `vfs.FS` methods and `FS.Commit`
+  and `FS.syncFileAndNamespace`, which did not change; each names the locks
+  the code holds.
+- CommitProtocol's rows: `Flush` and the four probe verdicts gain rows for
+  `FS.syncCommit` and `FS.Close`, and `Flush` one for `FS.syncFirstPass`;
+  `FS.Sync`'s rows say it reaches them through `syncCommit`; every row whose
+  locks said "held by Sync" now says "held by Sync or Close"; and `Mutate`'s
+  row for `FS.mutable` cites this ADR. The functions those rows name and
+  that this ADR's code did not change, `seal`, `commitSealed`,
+  `applyLocked`, `resolveRoot`, `settleAll` and the rest, are as `4bc9378`
+  had them.
+- Both modules are checked against `eaad27e`; NfsDurability gains a
+  `Revised` line, and its actions' Go lines name the new symbols.
+- The four configurations that named #82 flip to MustHold with all six
+  members. The session calibrated each again on 2026-12-06, with
+  `bash scripts/tla.sh show <config>`, and `docs/tla/manifest.tsv` records
+  the outcome:
+
+  | Configuration | Exit | States generated | Distinct states |
+  |---|---|---|---|
+  | `NfsDurability_AnsweredAfterFinal` | 0 | 136 | 66 |
+  | `NfsDurability_LateDispatch` | 0 | 136 | 66 |
+  | `NfsDurability_CancelledCall` | 0 | 149 | 74 |
+  | `NfsDurability_CommitAfterFinal` | 0 | 136 | 66 |
+
+  Each printed "Model checking completed. No error has been found." with
+  no state left on its queue.
+- `docs/vocabulary.md` V1's `Closed` and `Close`, and V5's Go names and
+  members, exist as of `eaad27e`.
+
 ### 9. `internal/vfs`
 
 No change. Closing the mount is not a `vfs.FS` method: only `cmd/strata`,
@@ -516,6 +602,11 @@ test releases it, and signals when it is entered):
 - **M9, rewritten** (`TestMutableAnswersForEveryMountMode`): `mountClosed`
   answers `vfs.ErrJukebox`; `mountMode(0)` and `mountMode(5)` answer
   `vfs.ErrServerFault`; the other three as before.
+- **M5, rewritten** (`TestMountModeAndEventStrings`), which this section
+  did not list when it was first written: it pinned `mountMode(4)` as a
+  value with no name, which `mountClosed` now is, so its unnamed values are
+  `mountMode(5)` and `mountEvent(3)`, and it gains `"Closed"` and
+  `"Close"`.
 - **K1.** `mountClosed == 4`, `mountClose == 2`, and their `String`s are
   `"Closed"` and `"Close"`.
 - **K2. `Close` commits and closes.** A writable `FS` over
@@ -580,6 +671,16 @@ to build, naming `Shutdown`, `ErrShutdown`, `serverPhases`, `connPhases`,
 the rewritten M2 and M9 fail to build with them, as their package does. Every
 other existing test still passes, ADR 0016's S1 to S6 and C1 to C4 among
 them.
+
+**The runs** (the session's report). On this ADR's commit `4b2f7a8` with
+test-author's `69bd67f`, `internal/sunrpc`, `internal/blobfs`,
+`internal/nfs` and `cmd/strata` failed to build, naming `Shutdown`,
+`FS.Close` and `stopServing`, and every other package passed: the red run
+expected. With coder's `eaad27e` on top, the merge bar passed: `gofmt -l .`
+printed nothing, and `go vet ./...` and `go test -race -count=1 ./...`
+passed. L2, L3, L4 and E1, which test-author had flagged as open to a reset
+of the connection in L3 and E1, passed 30 runs in a row under `-race` on
+macOS. That shows no flake at that count, not that none can occur.
 
 **What only review can show:**
 

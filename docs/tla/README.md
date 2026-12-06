@@ -11,12 +11,16 @@ This file says what the directory holds, how to read it and how to run it.
 - **`CommitProtocol.tla`**: how a mount reads the root pointer, commits,
   settles a root pointer in doubt, prunes snapshots and diverges, against
   other mounts, failing store calls and crashes (ADR 0013 §1, item 1). It is
-  checked against `4bc9378`, coder's commit for ADR 0032's second check of
-  a write's permission, for every action (ADR 0023 Assumption 23; ADR 0024
-  §5, Assumption 29; ADR 0014 Assumption 49; ADR 0026 §9, Assumption 25;
-  ADR 0027 §11, Assumption 25; ADR 0028 §9, Assumption 19; ADR 0029 §10,
-  Assumption 24; ADR 0030 §10, Assumption 14; ADR 0031 §10,
-  Assumption 19; ADR 0032 §9, Assumption 16).
+  checked against `eaad27e`, coder's commit for ADR 0033, for every row
+  that names a function that commit changed or adds, and every row whose
+  locks name `Close`; the rest were read against `4bc9378`, coder's commit
+  for ADR 0032's second check of a write's permission, and name functions
+  ADR 0033's code left as they were (ADR 0033, its `Revised` line; ADR 0023
+  Assumption 23; ADR 0024 §5, Assumption 29; ADR 0014 Assumption 49;
+  ADR 0026 §9, Assumption 25; ADR 0027 §11, Assumption 25; ADR 0028 §9,
+  Assumption 19; ADR 0029 §10, Assumption 24; ADR 0030 §10,
+  Assumption 14; ADR 0031 §10, Assumption 19; ADR 0032 §9,
+  Assumption 16).
 - **Its 45 configurations**, `CommitProtocol.cfg` and `CommitProtocol_*.cfg`:
   thirty MustHold and fifteen MustFail. Every MustFail one removes a
   fix the code has, one of them,
@@ -42,22 +46,23 @@ This file says what the directory holds, how to read it and how to run it.
 - **`NfsDurability.tla`**: the shutdown slice of the module ADR 0013 §1
   names, which the owner's decision of 2026-12-06 put second (ADR 0013's
   `Revised` line of that date): what a clean shutdown does to the calls
-  strata is serving and to the commits around them, for #82. It is checked
-  against `37be4f6`, the code before the fix, and its `Fixes` members are
-  the fix ADR 0033, the lifecycle ADR, decides, each reserved for that ADR
-  until its code exists (`docs/vocabulary.md`, V5). Its eleven rows were
+  strata is serving and to the commits around them, for #82. It was written
+  against `37be4f6`, the code before the fix, and is checked against
+  `eaad27e`, coder's commit for ADR 0033, the lifecycle ADR, whose fix its
+  six `Fixes` members are (`docs/vocabulary.md`, V5). Its eleven rows were
   calibrated from the session's runs of 2026-12-06, every one at tier smoke,
   since the largest, `NfsDurability_TwoConns`, finds 32,652 distinct states
-  in about a second.
+  in about a second; the four that named #82 flip with the fix, and are
+  calibrated again (*MustHold and MustFail*).
 - **Its 11 configurations**, `NfsDurability.cfg` and `NfsDurability_*.cfg`:
-  two MustHold and nine MustFail. `NfsDurability` and
+  six MustHold and five MustFail. `NfsDurability` and
   `NfsDurability_TwoConns` hold the whole fix and list every property.
   Four, `NfsDurability_AnsweredAfterFinal`, `NfsDurability_LateDispatch`,
-  `NfsDurability_CancelledCall` and `NfsDurability_CommitAfterFinal`, have
-  no member and name #82, an open defect, each by one of its four
-  properties; they flip to MustHold when the fix lands. Five remove one
-  member each from `NfsDurability`. `OneFinalCommit` has none, for the
-  reason the module's J7 gives.
+  `NfsDurability_CancelledCall` and `NfsDurability_CommitAfterFinal`, showed
+  #82 with no member, each by one of its four properties, and flipped to
+  MustHold with all six when ADR 0033's code landed, keeping their two
+  invariants. Five remove one member each from `NfsDurability`.
+  `OneFinalCommit` has none, for the reason the module's J7 gives.
 - **The three tables** (*Tables*): `trace.tsv`, `manifest.tsv` and
   `tools.tsv`. A row of `manifest.tsv` whose `exit` and `log` are `-` is not
   calibrated yet (*Running*).
@@ -107,8 +112,9 @@ for ADR 0020's fix of #89, two for ADR 0021's fix of #91, the second from
 its review, one for ADR 0014 §7's conversion of the mount mode, one for
 ADR 0022's fix of #5 and #103, the root-pointer knowledge machine and its
 probe, and one for ADR 0023's fix of #43, the commit's store calls off the
-lock and the guard on the dirty flag. Each action's comment names the Go
-symbols that `trace.tsv` gives it.
+lock and the guard on the dirty flag. `NfsDurability.tla` has one, for
+ADR 0033's code, which its members describe. Each action's comment names the
+Go symbols that `trace.tsv` gives it.
 
 Every module declares the constant `Fixes`, the set of fixes a configuration
 includes, and its actions consult it, so one module describes the code with

@@ -16,11 +16,16 @@
 \*     exit cuts none (FinalIsLast).
 \* docs/tla/trace.tsv gives the Go symbols that perform each action at the
 \* commit below, and docs/vocabulary.md, V5, gives every name. The Fixes
-\* members are the fix the lifecycle ADR is to decide; until its code exists
-\* each is reserved, and a configuration without them describes the code as
-\* it is.
+\* members are the fix ADR 0033, the lifecycle ADR, decides, and a
+\* configuration without them describes the code as it was at 37be4f6.
 \*
-\* Checked against 37be4f6.
+\* Checked against eaad27e.
+\* Revised: 2026-12-06 -- ADR 0033's code (coder's eaad27e): the six members
+\*   now exist, and each action's Go line names the symbols trace.tsv gives
+\*   it in that code, where it named those of 37be4f6. The four
+\*   configurations that named #82 flip to MustHold with every member, as
+\*   ADR 0013 section 7 has a landed fix flip its defect's configurations.
+\*   No action, variable, property or reduction moved.
 \*
 \* Scope
 \*   - One writable mount, served by one process, and the connections in
@@ -175,7 +180,7 @@ CONSTANTS
   Fixes          \* the fixes a configuration includes (ADR 0013 section 7)
 
 \* What the Fixes members mean (docs/vocabulary.md, V5, gives each one's
-\* status; each is reserved for the lifecycle ADR until its code exists):
+\* status; each exists since ADR 0033's code, eaad27e):
 \*   StopAdmission: a record is admitted to execution only while the server
 \*     is Serving, decided in one hold of the lock StopDispatch holds, so
 \*     every record read is either admitted before shutdown begins or
@@ -325,7 +330,7 @@ Init ==
 \* arrives or Serve fails (ADR 0016 section 2). Without CallCtxAtBound it
 \* cancels the context every call runs under, as cancelling serveCtx does at
 \* 37be4f6; with it that context lives until the drain ends.
-\* Go (trace.tsv): run, finalCommit, Server.Serve.
+\* Go (trace.tsv): Server.Shutdown, stopServing.
 StopDispatch ==
   /\ ~exited
   /\ serverState = "Serving"
@@ -341,7 +346,7 @@ StopDispatch ==
 \* StopAdmission only while Serving (R4); without it, after shutdown has
 \* begun too, as serveConn's select may pick dispatch. A call admitted after
 \* shutdown began is recorded in lateAdmits.
-\* Go (trace.tsv): Server.serveConn.
+\* Go (trace.tsv): Server.admit, Server.serveConn.
 Admit(x) ==
   /\ ~exited
   /\ callPc[x] = "Sent"
@@ -356,7 +361,7 @@ Admit(x) ==
 \* Refuse(x): after shutdown has begun, the server reads x's record and
 \* drops it, and its connection stops reading: the connection's event
 \* StopRead, Open to Draining. x is never executed and never answered.
-\* Go (trace.tsv): Server.serveConn.
+\* Go (trace.tsv): Server.admit, Server.serveConn.
 Refuse(x) ==
   /\ ~exited
   /\ callPc[x] = "Sent"
@@ -371,6 +376,7 @@ Refuse(x) ==
 \* stops reading without reading a record, its blocked read ended by
 \* shutdown: the connection's event StopRead, Open to Draining. The records
 \* still on it are never read (J8: no Go counterpart without the member).
+\* Go (trace.tsv): Server.serveConn, Server.Shutdown.
 StopRead(c) ==
   /\ ~exited
   /\ "StopAdmission" \in Fixes
@@ -396,7 +402,8 @@ Apply(x) ==
 \* change in memory (R1), whatever its context (J3); Sync refuses a Closed
 \* mount at its top. A commit after the final one is recorded in
 \* lateCommit.
-\* Go (trace.tsv): FS.Commit, FS.syncFileAndNamespace, FS.Sync.
+\* Go (trace.tsv): FS.Commit, FS.syncFileAndNamespace, FS.Sync,
+\* FS.syncCommit.
 OwnCommit(x) ==
   /\ ~exited
   /\ callPc[x] = "Applied"
@@ -408,9 +415,10 @@ OwnCommit(x) ==
 
 \* OwnCommitFails(x): a sync call's own commit fails because shutdown
 \* cancelled its context, as on S3 (J3), or because the mount is Closed. The
-\* call is due to be answered with an error: NFS3ERR_IO, or whatever the
-\* lifecycle ADR maps a Closed mount to.
-\* Go (trace.tsv): FS.Commit, FS.syncFileAndNamespace, FS.Sync.
+\* call is due to be answered with an error: NFS3ERR_IO, or for a Closed
+\* mount NFS3ERR_JUKEBOX (ADR 0033 section 5).
+\* Go (trace.tsv): FS.Commit, FS.syncFileAndNamespace, FS.Sync,
+\* FS.syncCommit.
 OwnCommitFails(x) ==
   /\ ~exited
   /\ callPc[x] = "Applied"
@@ -435,9 +443,10 @@ Reply(x) ==
 
 \* Hangup(c): connection c, which has stopped reading, closes once every
 \* call it admitted is answered: the connection's event Hangup, Draining to
-\* Closed. serveConn does the same at 37be4f6, waiting for its WaitGroup
+\* Closed. serveConn did the same at 37be4f6, waiting for its WaitGroup
 \* before its deferred Close.
-\* Go (trace.tsv): Server.serveConn.
+\* Go (trace.tsv): Server.serveConn; Server.Shutdown at the bound, which
+\* DrainTimeout folds (R5).
 Hangup(c) ==
   /\ ~exited
   /\ connState[c] = "Draining"
@@ -453,6 +462,7 @@ Halt ==
   /\ ctxLive' = IF "CallCtxAtBound" \in Fixes THEN FALSE ELSE ctxLive
 
 \* DrainCalls: the drain ends because every connection has closed (J8).
+\* Go (trace.tsv): Server.Shutdown, Server.serveConn.
 DrainCalls ==
   /\ ~exited
   /\ serverState = "Draining"
@@ -464,6 +474,7 @@ DrainCalls ==
 \* DrainTimeout: the drain ends at its bound, which may come at any point of
 \* it (J9). With CloseAtBound every connection is closed in the same step
 \* (R5), so a call still running is never answered (J8).
+\* Go (trace.tsv): Server.Shutdown.
 DrainTimeout ==
   /\ ~exited
   /\ serverState = "Draining"
@@ -493,7 +504,7 @@ Tick ==
 \* CommitterStop: the committer sees shutdown and returns. Without
 \* OneFinalCommit it first makes a final commit of its own, which a Closed
 \* mount would refuse.
-\* Go (trace.tsv): FS.committer.
+\* Go (trace.tsv): FS.committer, stopServing.
 CommitterStop ==
   /\ ~exited
   /\ committer = "Running"
@@ -518,7 +529,7 @@ Close == mode' = "Closed"
 \* since only this action closes it. With DrainFirst it waits for the drain
 \* to end, with OneFinalCommit for the committer to stop, and with
 \* CloseAfterFinal it closes the mount in the same step (R6).
-\* Go (trace.tsv): finalCommit.
+\* Go (trace.tsv): FS.Close, finalCommit, stopServing.
 FinalCommit ==
   /\ ~exited
   /\ ~finalDone

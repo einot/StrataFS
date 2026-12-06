@@ -21,9 +21,9 @@ Every entry has a status (ADR 0013 §5):
   ADR 0013, which introduces it, unless its entry names another ADR.
 
 A status given to a group, a list or a section holds for every entry in it.
-The lifecycle ADR is ADR 0033, for #82. Its entries are reserved by it until
-its code is on the branch; `docs/tla/NfsDurability.tla`'s shutdown slice,
-which ADR 0013 §8 has come before that code, uses them (V5).
+The lifecycle ADR is ADR 0033, for #82; its Go names exist as of `eaad27e`,
+coder's commit for it, and `docs/tla/NfsDurability.tla`'s shutdown slice
+uses them (V1, V5).
 The load-race ADR is ADR 0020, and the ADR for #5 is ADR 0022. The operators
 of the standard modules, listed at the end, are not entries: they are the
 names rule 1 rules out.
@@ -84,9 +84,9 @@ the `Machine` of an `fsm.IllegalError`. Field `FS.mode`, an
 | `Writable` | state | `mountWritable` | `"Writable"` | accepts changes | exists, with ADR 0014 §7's conversion (the note below) |
 | `ReadOnly` | state | `mountReadOnly` | `"ReadOnly"` | `Config.ReadOnly`; no edge leaves it | exists, with ADR 0014 §7's conversion (the note below) |
 | `Diverged` | state | `mountDiverged` | `"Diverged"` | lost a swap; terminal | exists, with ADR 0014 §7's conversion (the note below) |
-| `Closed` | state | `mountClosed` | `"Closed"` | final commit done: the mount takes no change and makes no commit after it. In NfsDurability, which has one mount, the variable is `mode`. `mutable()` answers `vfs.ErrJukebox` (ADR 0033 §5) | reserved, ADR 0033 |
+| `Closed` | state | `mountClosed` | `"Closed"` | final commit done: the mount takes no change and makes no commit after it. In NfsDurability, which has one mount, the variable is `mode`. `mutable()` answers `vfs.ErrJukebox` (ADR 0033 §5) | exists, as of `eaad27e` |
 | `Diverge` | event | `mountDiverge` | `Diverge(m)` | `Writable` to `Diverged` | exists, with ADR 0014 §7's conversion (the note below) |
-| `Close` | event | `mountClose` | `Close(m)`; in NfsDurability `Close`, which `FinalCommit` conjoins with `CloseAfterFinal` | `Writable`, `ReadOnly` and `Diverged` to `Closed`, fired by `FS.Close` (ADR 0033 §5); NfsDurability models one, `Writable` to `Closed` | reserved, ADR 0033 |
+| `Close` | event | `mountClose` | `Close(m)`; in NfsDurability `Close`, which `FinalCommit` conjoins with `CloseAfterFinal` | `Writable`, `ReadOnly` and `Diverged` to `Closed`, fired by `FS.Close` (ADR 0033 §5); NfsDurability models one, `Writable` to `Closed` | exists, as of `eaad27e` |
 | `Mutable` | predicate | `(*FS).mutable` | `Mutable(m)` | nil exactly when `Writable` | exists, `internal/blobfs/fs.go` |
 
 Before the conversion, at `043927f`, the mode was `FS.readOnly` and
@@ -146,12 +146,18 @@ name the verdicts those branches take (ADR 0022 §3), and are no events.
 
 ## V3. Commit protocol
 
-`docs/tla/CommitProtocol.tla`, checked against `4bc9378`, coder's commit for
-ADR 0032's second check of a write's permission, for every action (ADR 0023
-Assumption 23; ADR 0024 §5, Assumption 29; ADR 0014 Assumption 49; ADR 0026
-§9, Assumption 25; ADR 0027 §11, Assumption 25; ADR 0028 §9, Assumption 19;
-ADR 0029 §10, Assumption 24; ADR 0030 §10, Assumption 14; ADR 0031 §10,
-Assumption 19; ADR 0032 §9, Assumption 16). Its
+`docs/tla/CommitProtocol.tla`, checked against `eaad27e`, coder's commit for
+ADR 0033, for every row of `trace.tsv` that names a function that commit
+changed or adds, `Sync`, `syncFirstPass`, `syncCommit`, `Close` and
+`mutable`, and every row whose locks name `Close`; the rest were read
+against `4bc9378`, coder's commit for ADR 0032's second check of a write's
+permission, and name functions ADR 0033's code left as they were (ADR 0033,
+its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5, Assumption 29;
+ADR 0014 Assumption 49; ADR 0026 §9, Assumption 25; ADR 0027 §11,
+Assumption 25; ADR 0028 §9, Assumption 19; ADR 0029 §10, Assumption 24;
+ADR 0030 §10, Assumption 14; ADR 0031 §10, Assumption 19; ADR 0032 §9,
+Assumption 16). Since ADR 0033, `syncFirstPass`, `syncCommit` and `Close`,
+in `internal/blobfs/commit.go`, are Go sites too. Its
 Go sites exist: `Sync`, `loadOrInit`, `initEmpty`, `decodeSnapshot`,
 `classifyRoot`, `resolveRoot`, `fallbackAllowed`, `schedulePrune` and
 `pruneSnapshots` in `internal/blobfs/commit.go`; `New`,
@@ -519,13 +525,14 @@ which are in `internal/blobfs/commit.go`.
 
 ## V5. Lifecycle
 
-`docs/tla/NfsDurability.tla`. Its first slice, shutdown (#82), is checked
-against `37be4f6`, the code before #82's fix, and was written before the
-lifecycle ADR, as ADR 0013 §8 has a change of behaviour go spec first.
-Every entry is reserved: by ADR 0033, the lifecycle ADR, where it has a Go
-name or is a `Fixes` member, and by ADR 0013 where only the spec uses it;
-but `FreshVerifier`, which exists. ADR 0033 §4 and §5 pin the Go names
-below. Entries marked *later slice* are reserved
+`docs/tla/NfsDurability.tla`. Its first slice, shutdown (#82), was written
+against `37be4f6`, the code before #82's fix, before the lifecycle ADR, as
+ADR 0013 §8 has a change of behaviour go spec first, and is checked against
+`eaad27e`, coder's commit for ADR 0033, the lifecycle ADR. Every entry with
+a Go name, the two machines' states and events, their Go types, tables and
+fields, and every `Fixes` member exists, as of `eaad27e`, where ADR 0033 §4
+and §5 pin them; and `FreshVerifier` exists. Every name only the spec uses
+is reserved by ADR 0013. Entries marked *later slice* are reserved
 for the slices that follow, #83's ADR for the synchronous procedures and
 the slice for #44, and the shutdown slice does not use them. V5 named the
 two machines' TLA+ variables `server` and `conn[c]` until this slice, which
@@ -561,7 +568,9 @@ keeps for each connection. TLA+ `connState[c]`.
 **The mount mode** adds `Closed` and `Close` (V1).
 
 **Actions.** All reserved, ADR 0013. The Go column is indicative, and
-`trace.tsv` gives each action's symbols at `37be4f6` (rule 7).
+records the code at `37be4f6`, before the fix; `trace.tsv` gives each
+action's symbols as of `eaad27e`, among them `Server.Shutdown`,
+`Server.admit`, `FS.Close`, `FS.syncCommit` and `stopServing` (rule 7).
 
 | Action | Go at `37be4f6` | Meaning |
 |---|---|---|
@@ -635,12 +644,12 @@ effect after the final one. *Later slice:* `StableWritesDurable`,
 | Member | What the fix does | Status |
 |---|---|---|
 | `FreshVerifier` | `New` fills `FS.writeVerf` from `crypto/rand` on every start (`docs/DESIGN.md` §9) | exists; later slice |
-| `StopAdmission` | a record is admitted only while the server is `Serving`, decided in one hold of the lock `StopDispatch` holds; a refused one is never executed or answered, and shutdown ends every blocked read | reserved, ADR 0033 |
-| `CallCtxAtBound` | calls run under a context of their own, cancelled when the drain ends, not when shutdown begins | reserved, ADR 0033 |
-| `DrainFirst` | the final commit waits for the drain to end: every connection closed, or the bound | reserved, ADR 0033 |
-| `CloseAtBound` | at the drain's bound every connection is closed, so a call still running is never answered | reserved, ADR 0033 |
-| `OneFinalCommit` | Run's committer stops without a commit of its own, and the final commit waits until it has stopped | reserved, ADR 0033 |
-| `CloseAfterFinal` | the final commit and the mount mode's `Close` are made in one hold of `FS.commitMu`, and `Sync` refuses a `Closed` mount, so no commit follows the final one | reserved, ADR 0033 |
+| `StopAdmission` | a record is admitted only while the server is `Serving`, decided in one hold of the lock `StopDispatch` holds; a refused one is never executed or answered, and shutdown ends every blocked read | exists, as of `eaad27e` |
+| `CallCtxAtBound` | calls run under a context of their own, cancelled when the drain ends, not when shutdown begins | exists, as of `eaad27e` |
+| `DrainFirst` | the final commit waits for the drain to end: every connection closed, or the bound | exists, as of `eaad27e` |
+| `CloseAtBound` | at the drain's bound every connection is closed, so a call still running is never answered | exists, as of `eaad27e` |
+| `OneFinalCommit` | Run's committer stops without a commit of its own, and the final commit waits until it has stopped | exists, as of `eaad27e` |
+| `CloseAfterFinal` | the final commit and the mount mode's `Close` are made in one hold of `FS.commitMu`, and `Sync` refuses a `Closed` mount, so no commit follows the final one | exists, as of `eaad27e` |
 
 **Checked against rule 1.** The bare names this slice added are `Halt`,
 `StopRead`, `Hangup`, `Admit`, `Refuse`, `Apply`, `OwnCommit`,
