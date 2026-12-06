@@ -86,3 +86,27 @@ CommitProtocol	PruneList	internal/blobfs/commit.go	prunable	none: a pure functio
 CommitProtocol	PruneDelete	internal/blobfs/commit.go	FS.pruneSnapshots	none	README.md How a commit works; ADR 0019 section 2
 CommitProtocol	PruneEnd	internal/blobfs/commit.go	FS.schedulePrune	FS.mu (write), the goroutine's final hold	README.md How a commit works
 CommitProtocol	Crash	internal/blobfs/fs.go	New	none (the restart)	ADR 0013 section 4
+NfsDurability	Init	cmd/strata/main.go	run	none: run serves once New has returned and Serve and Run have started	ADR 0016 section 2
+NfsDurability	StopDispatch	cmd/strata/main.go	run	none: the signal context's cancel, or Serve's error, ends its select	ADR 0016 section 2
+NfsDurability	StopDispatch	cmd/strata/main.go	finalCommit	none: its endServing cancels serveCtx	ADR 0016 section 3
+NfsDurability	StopDispatch	internal/sunrpc/rpc.go	Server.Serve	none: its goroutine closes the listener once serveCtx is done	ADR 0016 section 1
+NfsDurability	Admit	internal/sunrpc/rpc.go	Server.serveConn	none: a slot of its in-flight semaphore	-
+NfsDurability	Refuse	internal/sunrpc/rpc.go	Server.serveConn	none	-
+NfsDurability	Apply	internal/blobfs/fs.go	FS.SetAttr	FS.mu (write)	ADR 0024 section 2; ADR 0030 section 2
+NfsDurability	Apply	internal/blobfs/fs.go	FS.createEntry	FS.mu (write)	ADR 0028 section 3
+NfsDurability	Apply	internal/blobfs/fs.go	FS.unlink	FS.mu (write)	ADR 0024 section 3
+NfsDurability	Apply	internal/blobfs/fs.go	FS.Rename	FS.mu (write)	-
+NfsDurability	Apply	internal/blobfs/fs.go	FS.bufferWrite	openFile.mu, then FS.mu (write)	ADR 0032 section 2
+NfsDurability	Apply	internal/blobfs/fs.go	FS.truncate	commitGate (read), openFile.mu, FS.mu (write)	ADR 0012 section 2; ADR 0024 section 2
+NfsDurability	OwnCommit	internal/blobfs/fs.go	FS.Commit	none of its own: FS.Sync takes commitMu	-
+NfsDurability	OwnCommit	internal/blobfs/fs.go	FS.syncFileAndNamespace	none of its own: FS.Sync takes commitMu	-
+NfsDurability	OwnCommit	internal/blobfs/commit.go	FS.Sync	commitMu, from after flushAll until it returns	ADR 0023 section 2
+NfsDurability	OwnCommitFails	internal/blobfs/fs.go	FS.Commit	none of its own: FS.Sync takes commitMu	-
+NfsDurability	OwnCommitFails	internal/blobfs/fs.go	FS.syncFileAndNamespace	none of its own: FS.Sync takes commitMu	-
+NfsDurability	OwnCommitFails	internal/blobfs/commit.go	FS.Sync	commitMu, from after flushAll until it returns	ADR 0023 section 2
+NfsDurability	Reply	internal/sunrpc/rpc.go	Server.serveConn	the connection's writeMu, in the goroutine serveConn starts for the call	-
+NfsDurability	Hangup	internal/sunrpc/rpc.go	Server.serveConn	none: its deferred Close, after its WaitGroup's Wait	-
+NfsDurability	Tick	internal/blobfs/commit.go	FS.committer	none of its own: FS.Sync takes commitMu	-
+NfsDurability	CommitterStop	internal/blobfs/commit.go	FS.committer	none of its own: FS.Sync takes commitMu	-
+NfsDurability	FinalCommit	cmd/strata/main.go	finalCommit	none of its own: FS.Sync takes commitMu	ADR 0016 section 3
+NfsDurability	Exit	cmd/strata/main.go	main	none	ADR 0016 section 2

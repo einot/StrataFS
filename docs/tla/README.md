@@ -39,6 +39,22 @@ This file says what the directory holds, how to read it and how to run it.
   `PassApartFromOwnCommits`, for the reason its comment and the module's
   Assumption J15 give, and `CommitProtocol_PruneOverlapTwoWriters` is its
   twin without one (*Configuration files*).
+- **`NfsDurability.tla`**: the shutdown slice of the module ADR 0013 §1
+  names, which the owner's decision of 2026-12-06 put second (ADR 0013's
+  `Revised` line of that date): what a clean shutdown does to the calls
+  strata is serving and to the commits around them, for #82. It is checked
+  against `37be4f6`, the code before the fix, and its `Fixes` members are
+  the fix the lifecycle ADR is to decide, each reserved for that ADR until
+  its code exists (`docs/vocabulary.md`, V5).
+- **Its 11 configurations**, `NfsDurability.cfg` and `NfsDurability_*.cfg`:
+  two MustHold and nine MustFail. `NfsDurability` and
+  `NfsDurability_TwoConns` hold the whole fix and list every property.
+  Four, `NfsDurability_AnsweredAfterFinal`, `NfsDurability_LateDispatch`,
+  `NfsDurability_CancelledCall` and `NfsDurability_CommitAfterFinal`, have
+  no member and name #82, an open defect, each by one of its four
+  properties; they flip to MustHold when the fix lands. Five remove one
+  member each from `NfsDurability`. `OneFinalCommit` has none, for the
+  reason the module's J7 gives.
 - **The three tables** (*Tables*): `trace.tsv`, `manifest.tsv` and
   `tools.tsv`. A row of `manifest.tsv` whose `exit` and `log` are `-` is not
   calibrated yet (*Running*).
@@ -48,14 +64,21 @@ This file says what the directory holds, how to read it and how to run it.
 
 ## What will be here
 
-- **More modules**, in the order ADR 0013 §1 sets:
-  2. `FileData.tla`: one file's bytes through writes, truncates, reads,
-     flushes and commits (ADR 0005, ADR 0006, ADR 0012), for one mount, with
-     no prune goroutine and no removal of the file.
-  3. `NfsDurability.tla`: the write verifier, unstable and `FILE_SYNC`
-     writes, `COMMIT`, the synchronous procedures and shutdown.
-  4. `Budget.tla`: ADR 0003's write budget, specified for availability: its
-     wait (§4), and its accounting (§2), with a file removed under it.
+- **More modules and slices**, in the order ADR 0013 §1 sets, as the
+  owner's decision of 2026-12-06 amended it (ADR 0013's `Revised` line of
+  that date):
+  - before the first release, `NfsDurability.tla`'s slice for the
+    synchronous procedures, which #83's ADR adds to state that gap in the
+    module's terms. The rest ADR 0013 §1 lists for the module, the write
+    verifier and unstable writes against `COMMIT` (#44), that decision
+    leaves unscheduled;
+  - after the first release, `FileData.tla`: one file's bytes through
+    writes, truncates, reads, flushes and commits (ADR 0005, ADR 0006,
+    ADR 0012), for one mount, with no prune goroutine and no removal of the
+    file;
+  - after the first release, `Budget.tla`: ADR 0003's write budget,
+    specified for availability: its wait (§4), and its accounting (§2), with
+    a file removed under it.
 
   The redesign's consistency point and sweeper (`docs/DESIGN.md` §5, §8)
   follow, each before its code. Every module is plain TLA+ in ASCII, with no
