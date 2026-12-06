@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -54,12 +54,13 @@ jobs:
         shell: bash
         run: |
           # Fires once README.md no longer says the Linux kernel client is not
-          # yet tested (#90) while no workflow runs the mount smoke. The search
-          # pattern below is written so that this step's own text cannot match it.
+          # yet tested (#90) while no workflow runs the mount smoke. Only a step
+          # whose run: line starts with the smoke command counts, not a comment
+          # or other mention, and this step's own text cannot match the pattern.
           if grep -Eq '^\| Linux kernel NFS client \|.*Not yet tested' README.md; then
             exit 0
           fi
-          if grep -Eq 'bash scripts/smoke-test[.]sh' .github/workflows/*.yml; then
+          if grep -Eq '^[[:space:]]*run:[[:space:]]*bash scripts/smoke-test[.]sh' .github/workflows/*.yml; then
             exit 0
           fi
           echo "README.md says a Linux kernel NFS mount has been tested, but no workflow runs the mount smoke: add the job and remove its entry from CLAUDE.md's Disabled CI coverage."
