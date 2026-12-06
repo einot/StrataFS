@@ -1,5 +1,7 @@
 # strata
 
+[![ci](https://github.com/einot/StrataFS/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/einot/StrataFS/actions/workflows/ci.yml)
+
 A proof-of-concept filesystem for Linux and macOS that stores itself in an
 S3-compatible bucket and mounts as a normal filesystem — no kernel extension,
 no FUSE, no admin install.
@@ -247,6 +249,13 @@ They use separate buckets (`strata-test` and `strata-test-fs`) because the
 filesystem suite empties its bucket before running, and `go test ./...` runs
 packages in parallel. Both refuse to run against a bucket whose name does not
 contain "test".
+
+CI runs the same commands on every pull request and every push to `main`, on
+Linux (amd64) and macOS (arm64), builds with the Go version `go.mod` declares,
+and runs both live suites and `-check` against a MinIO it builds and starts
+itself: see [`.github/workflows/ci.yml`](.github/workflows/ci.yml). A change
+to `docs/tla/` or `scripts/tla.sh` also runs the TLC model checks
+([`.github/workflows/tla.yml`](.github/workflows/tla.yml)).
 
 ## Exercising a live mount
 

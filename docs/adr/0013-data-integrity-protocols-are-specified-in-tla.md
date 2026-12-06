@@ -53,6 +53,11 @@ day's reads, and its opening their date; and `docs/tla/README.md`'s
 prerequisites say which machine the row is for. Unchanged: the release, the
 jar, the row's `default` path, the runner, the forty-five configurations and
 their recorded outcomes, and §1 to §11.
+**Revised:** 2026-12-06 — cross-reference only: ADR 0034 decided CI (#11),
+which *What this does not decide* left open. CI now also runs
+`bash scripts/tla.sh full` on every change to `docs/tla/`, `scripts/tla.sh`
+or its workflow; a sentence there says so. §9 and §10 are unchanged: the
+session's own run stays the gate.
 **Issue:** #109
 
 ## Context
@@ -1073,7 +1078,9 @@ in *Context*.
 - **The fixes.** Each open defect a spec shows is decided in its own ADR: the
   load race (`AtomicLoad`), the root-pointer knowledge of #5, and whatever
   else the specs find.
-- **CI** (#11). TLC runs where the session runs it (§10).
+- **CI** (#11). TLC runs where the session runs it (§10). ADR 0034 since
+  decided CI, which also runs `full` on a change to `docs/tla/`, and leaves
+  the session's run the gate.
 - **The redesign's specs themselves**, whose order §1 fixes and whose content
   waits for their phases.
 - **Agent configuration.** §2 rests on today's guards, and any change to them

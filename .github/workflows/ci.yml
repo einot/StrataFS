@@ -1,0 +1,198 @@
+# CI for StrataFS (issue #11; ADR 0034): the merge bar's Go commands
+# (CLAUDE.md, "Merge bar") on linux/amd64 and darwin/arm64, a build with the
+# Go version go.mod declares, the live S3 suites against a MinIO built from
+# source, and the tripwires for coverage that CLAUDE.md's "Disabled CI
+# coverage" records as switched off.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: gofmt -l . prints nothing
+        shell: bash
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then
+            printf 'gofmt -l . lists files that are not gofmt-formatted:\n%s\n' "$out"
+            exit 1
+          fi
+      - name: The module depends on nothing outside the standard library (CLAUDE.md, Dependencies)
+        shell: bash
+        run: |
+          mods=$(go list -m all)
+          if [ "$mods" != "strata" ]; then
+            printf 'go list -m all lists more than the main module; adding a module is the owner'"'"'s decision:\n%s\n' "$mods"
+            exit 1
+          fi
+      - name: Tripwire for the Linux mount smoke (CLAUDE.md, Disabled CI coverage)
+        shell: bash
+        run: |
+          # Fires once README.md no longer says the Linux kernel client is not
+          # yet tested (#90) while no workflow runs the mount smoke. Only a step
+          # whose run: line starts with the smoke command counts, not a comment
+          # or other mention, and this step's own text cannot match the pattern.
+          if grep -Eq '^\| Linux kernel NFS client \|.*Not yet tested' README.md; then
+            exit 0
+          fi
+          if grep -Eq '^[[:space:]]*run:[[:space:]]*bash scripts/smoke-test[.]sh' .github/workflows/*.yml; then
+            exit 0
+          fi
+          echo "README.md says a Linux kernel NFS mount has been tested, but no workflow runs the mount smoke: add the job and remove its entry from CLAUDE.md's Disabled CI coverage."
+          exit 1
+
+  test:
+    name: test (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux/amd64
+          - os: macos-15
+            target: darwin/arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: The runner builds for ${{ matrix.target }}
+        shell: bash
+        env:
+          WANT: ${{ matrix.target }}
+        run: |
+          got="$(go env GOOS)/$(go env GOARCH)"
+          if [ "$got" != "$WANT" ]; then
+            echo "this runner builds for $got, but the job is for $WANT"
+            exit 1
+          fi
+      - name: go build ./...
+        run: go build ./...
+      - name: go vet ./...
+        run: go vet ./...
+      - name: go test -race ./...
+        run: go test -race ./...
+
+  gomod:
+    name: build (go.mod go version)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: go version
+        run: go version
+      - name: go build ./...
+        run: go build ./...
+      - name: go vet ./... (compiles the tests too)
+        run: go vet ./...
+
+  s3:
+    name: s3 (minio)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Not secrets: they guard a MinIO bound to 127.0.0.1 for this job only.
+      MINIO_ROOT_USER: strata-ci
+      MINIO_ROOT_PASSWORD: strata-ci-throwaway
+      MINIO_BROWSER: 'off'
+      AWS_ACCESS_KEY_ID: strata-ci
+      AWS_SECRET_ACCESS_KEY: strata-ci-throwaway
+      AWS_REGION: us-east-1
+      STRATA_S3_ENDPOINT: http://127.0.0.1:9000
+      STRATA_S3_BUCKET: strata-test
+      STRATA_S3_FS_BUCKET: strata-test-fs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: Build MinIO RELEASE.2025-10-15T17-29-55Z from source
+        env:
+          GOTOOLCHAIN: go1.24.8
+          GOBIN: ${{ runner.temp }}/minio-bin
+        run: go install github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648
+      - name: Start MinIO on 127.0.0.1:9000
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/minio-data"
+          nohup "$RUNNER_TEMP/minio-bin/minio" server "$RUNNER_TEMP/minio-data" \
+            --address 127.0.0.1:9000 > "$RUNNER_TEMP/minio.log" 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS -o /dev/null http://127.0.0.1:9000/minio/health/live; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "MinIO did not become live within 60 s"
+          cat "$RUNNER_TEMP/minio.log"
+          exit 1
+      - name: Create the two test buckets
+        shell: bash
+        run: |
+          for b in "$STRATA_S3_BUCKET" "$STRATA_S3_FS_BUCKET"; do
+            curl -fsS -X PUT --aws-sigv4 'aws:amz:us-east-1:s3' \
+              --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
+              -H 'x-amz-content-sha256: UNSIGNED-PAYLOAD' \
+              "$STRATA_S3_ENDPOINT/$b"
+          done
+      - name: strata -check against MinIO
+        shell: bash
+        run: go run ./cmd/strata -bucket "s3://$STRATA_S3_BUCKET" -endpoint "$STRATA_S3_ENDPOINT" -path-style -check
+      - name: Live S3 suites (must run, not skip)
+        shell: bash
+        run: |
+          go test -race -count=1 -v -run '^(TestS3Conformance|TestFilesystemOverS3)$' \
+            ./internal/store ./internal/blobfs | tee "$RUNNER_TEMP/s3.out"
+          for t in TestS3Conformance TestFilesystemOverS3; do
+            if ! grep -Eq "^--- PASS: $t \(" "$RUNNER_TEMP/s3.out"; then
+              echo "$t did not report PASS"
+              exit 1
+            fi
+          done
+          if grep -q -- '--- SKIP' "$RUNNER_TEMP/s3.out"; then
+            echo "a live S3 test or subtest skipped"
+            exit 1
+          fi
+      - name: MinIO log on failure
+        if: failure()
+        shell: bash
+        run: cat "$RUNNER_TEMP/minio.log" || true
