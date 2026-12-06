@@ -17,6 +17,15 @@ configurations that named #82. §10 adds M5, which test-author had to
 rewrite too and which this ADR did not list, and records the red run and
 the merge bar. The decision, its names and every other assertion of §10
 are unchanged.
+**Revised:** 2026-12-06, after the review — in place, for two of the
+reviewer's findings on `eaad27e`: §10's L3 and E1 now require of the
+admitted call's reply only what §4 and Assumption 11 promise, that it is
+received whole or not at all and that no other reply arrives, where they
+required it received; and §10 gains K7 and K8, `Close` on a failed commit
+and a `Sync` queued behind it. §4 gains one sentence for coder's fix of a
+third: a call whose goroutine reaches its handler only after the calls'
+context is cancelled does not call it. The decision and every other
+assertion are unchanged.
 **Issue:** #82
 
 ## Context
@@ -289,7 +298,10 @@ closes the socket, as now, and fires nothing: the read loop's end does.
 After `Shutdown` returns, no handler is called and no reply is written: every
 connection is `connClosed`, and every record read after step 1 was refused.
 A handler still running keeps running, under a cancelled context, and its
-reply is dropped.
+reply is dropped. A call admitted before `serverHalt` whose goroutine has
+not yet called its handler when the calls' context is cancelled does not
+call it: the goroutine checks the context first, so a goroutine delayed past
+the bound starts nothing (from the review of `eaad27e`).
 
 **Locks.** `lifeMu` and a `writeMu` are never held together. A `Fire` that
 fails is logged at `Error` with ADR 0014 §9's keys and returned, as ADR 0014
@@ -572,10 +584,19 @@ test releases it, and signals when it is entered):
   open and idle. `Shutdown` (5 s) starts. The test waits for B to read end of
   file, which shows shutdown has begun. Then it sends a second call on A,
   dials a new connection C, which `Serve`, whose context is not cancelled,
-  still accepts, and sends a call on C. It releases A's handler. A reads
-  exactly the first call's reply and then end of file; C reads end of file
-  and no reply; the handler was entered exactly once; `Shutdown` returns
-  nil.
+  still accepts, and sends a call on C. It releases A's handler. Then:
+  - A, read until it ends with end of file or an error other than the
+    read's deadline, within 5 s, gives at most one complete reply record,
+    and that one, if any, answers the first call, accepted, `SUCCESS`, with
+    the handler's body. No record answers the second call. Bytes that never
+    complete a record, then an error, are allowed: the second call's record
+    is unread when the server closes A, so the close can reset A and drop a
+    reply still in the server's send queue, which Assumption 11 accepts.
+  - C ends the same way, with no complete record.
+  - The handler was entered exactly once, and `Shutdown` returns nil.
+
+  Revised after the review of `eaad27e`: L3 first required A to read the
+  first reply whole, which §4 does not promise once a record is left unread.
 - **L4. The bound.** A handler that blocks until the test ends, keeping its
   context. `Shutdown` with a 300 ms context returns an error that
   `errors.Is` matches to `context.DeadlineExceeded`, no sooner than 300 ms
@@ -630,6 +651,36 @@ test releases it, and signals when it is entered):
   `x`; `Run` started and its context cancelled; `Run` returns within 2 s,
   and the count did not move from before `Run` started. A `Close` after it
   commits `x`, as a new `FS` over the same directory shows.
+- **K7. `Close` closes the mount when its commit fails.** Added after the
+  review of `eaad27e`. Over ADR 0023's harness, `uc43Store`, on a writable
+  mount with a `Create` of `x` since `New`, in two cases:
+  - (a) the commit's swap of the root pointer is answered with
+    `store.ErrUnsupported` (`armAnswer501`), and the mount has no opt-in,
+    so ADR 0021 §2 refuses the commit: `Close` returns an error that
+    `errors.Is` matches to `store.ErrUnsupported`;
+  - (b) another writer's root pointer is written on the inner store first
+    (`uc43WriteForeignRoot`, at the mount's epoch plus one), so the swap
+    fails its condition and the probe shows another writer (ADR 0022 §3):
+    `Close` returns an error whose text contains `"commit conflict"`, and
+    the mount diverged before it closed.
+
+  In each, `Close` returns within 5 s and `f.mode.State()` is then
+  `mountClosed`. After it returned, a `Sync` and a `Create` of `z` each
+  return an error that `errors.Is` matches to `vfs.ErrJukebox`, and the
+  harness records no store call of any kind. A remount finds no `x`.
+- **K8. A `Sync` queued behind `Close` commits nothing.** Added after the
+  review of `eaad27e`. Over the same harness, on a writable mount with a
+  `Create` of `x`: the root pointer's swap is held (`armHoldSwap`), `Close`
+  is started and the test waits until the held swap is entered, so `Close`
+  holds `FS.commitMu` and its seal is made. A `Create` of `y` then
+  succeeds, and a `Sync` is started; 100 ms later it has not returned. The
+  swap is released. Then:
+  - `Close` returns nil, and `f.mode.State()` is `mountClosed`;
+  - the queued `Sync` returns an error that `errors.Is` matches to
+    `vfs.ErrJukebox`;
+  - since `Close` started, the harness recorded exactly one snapshot `Put`
+    and one swap of the root pointer, both `Close`'s;
+  - a remount finds `x` and not `y`.
 
 **`cmd/strata`** (a new file):
 
@@ -656,11 +707,18 @@ from `fs.Root()` as the package's integration test does:
 
 - **E1.** A `CREATE` of `a` is sent and held. `Shutdown` (5 s) starts. Once
   an idle second connection reads end of file, a `CREATE` of `b` is sent on
-  the first. The held call is released. The client reads `a`'s reply,
-  `NFS3_OK`, and no reply for `b`, then end of file; the test `Handler` saw
-  exactly one `Call`; `Shutdown` returns nil; `fs.Close` returns nil. A new
-  `FS` over a new `NewLocal(dir)` finds `a`, and `b` answers
-  `vfs.ErrNoEnt`.
+  the first. The held call is released. Then:
+  - the first connection, read until it ends as L3's A does, gives at most
+    one complete reply record, and that one, if any, answers `a`'s `CREATE`
+    with `NFS3_OK`; no record answers `b`'s; bytes that never complete a
+    record, then an error, are allowed, as in L3;
+  - the test `Handler` saw exactly one `Call`;
+  - `Shutdown` returns nil, and `fs.Close` returns nil;
+  - a new `FS` over a new `NewLocal(dir)` finds `a`, whether or not its
+    reply arrived, since its change was made before its reply was written
+    and the drain waited for that; and `b` answers `vfs.ErrNoEnt`.
+
+  Revised after the review of `eaad27e`, as L3 was.
 
 **Safety.** Every wait in a test is bounded at 5 s or less, and every
 server, connection, context and held handler is released in cleanup.
@@ -692,7 +750,9 @@ macOS. That shows no flake at that count, not that none can occur.
   close before `serverHalt` and the cancel;
 - that `FS.Close` fires `mountClose` holding `FS.commitMu` and `FS.mu` for
   writing, on every path, and that `Sync`'s check under `FS.commitMu` comes
-  before it reads `FS.dirty`;
+  before it reads `FS.dirty`; K7 and K8 test two failed commits and a queued
+  `Sync`, and a failed first pass and a read-only or clean mount are left to
+  review and to K4;
 - that the committer makes no `Sync` on its way out;
 - `run`'s order, that nothing between `New` and the `defer` returns, and
   that `endServing` is `stopServing`'s;
