@@ -46,7 +46,8 @@ const drainTimeout = 10 * time.Second
 // it ends serving, draining the server and waiting for the committer, and
 // then makes the final commit, which closes the mount.
 //
-// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §3, §6
+// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §3, §6;
+// docs/adr/0035-the-binary-names-the-build-that-made-it.md §3, §4
 //
 // TLA+: docs/tla/NfsDurability.tla Init
 func run() (err error) {
@@ -75,15 +76,27 @@ func run() (err error) {
 		gidFlag = flag.Int("gid", -1, "owner gid for a new filesystem (default: current user)")
 
 		verbose = flag.Bool("v", false, "verbose logging")
+
+		showVersion = flag.Bool("version", false, "print the version, commit and Go toolchain of this build, then exit")
 	)
 	flag.Usage = usage
 	flag.Parse()
+
+	// Before the logger and before any other flag is judged, so that a script
+	// can ask any host's binary for its build without a bucket (ADR 0035 §3).
+	if *showVersion {
+		_, err := fmt.Fprintln(os.Stdout, currentBuild())
+		return err
+	}
 
 	level := slog.LevelInfo
 	if *verbose {
 		level = slog.LevelDebug
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	// First, so that even a run refused for a bad flag names its build in its
+	// log (ADR 0035 §4).
+	logBuild(log, currentBuild())
 
 	if *bucketSpec == "" {
 		flag.Usage()
@@ -431,6 +444,7 @@ the next.
 
 Usage:
   strata -bucket <bucket> [options]
+  strata -version
 
 Examples:
   # A local directory, no credentials needed.

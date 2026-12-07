@@ -158,6 +158,25 @@ AWS_SECRET_ACCESS_KEY=$(security find-generic-password -a "$USER" -s myfs-secret
 
 The value never lands in a file, in shell history, or on a command line.
 
+### Which build is running
+
+`-version` prints one line naming the build and exits, without opening any
+bucket:
+
+```
+$ ./strata -version
+strata version=v0.1.0 commit=0123456789abcdef0123456789abcdef01234567 dirty=false go=go1.27.1
+```
+
+strata logs the same pairs as its first record, with the message `starting`,
+so any log you send with a bug report says which build wrote it. The version
+and commit come from what `go build` records when it runs inside a git
+checkout, and `dirty=true` means the tree had uncommitted changes. A build
+made without that information, such as one with `-buildvcs=false` or from a
+copy of the source that is not a checkout, says `commit=unknown` and
+`dirty=unknown`
+([ADR 0035](docs/adr/0035-the-binary-names-the-build-that-made-it.md)).
+
 ## Verified against
 
 | Implementation | How | Result |

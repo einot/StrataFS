@@ -117,3 +117,4 @@ URL, and what was taken from it.
 | [0032](0032-a-write-is-judged-in-the-hold-that-applies-it.md) | A write is judged in the hold that applies it: Write asks the policy again there, after every wait, and a refusal there changes nothing | Accepted |
 | [0033](0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md) | A clean shutdown answers no call after its final commit | Accepted |
 | [0034](0034-ci-runs-the-merge-bar-on-linux-and-macos.md) | CI runs the merge bar on Linux and macOS, and the live S3 suites against a MinIO built from source | Accepted |
+| [0035](0035-the-binary-names-the-build-that-made-it.md) | The binary names the build that made it, on `-version` and in its first log record | Accepted |
