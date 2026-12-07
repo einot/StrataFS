@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"strata/internal/store"
+	"strata/internal/vfs"
 )
 
 // loadOrInit reads the current namespace from the bucket. A bucket with no
@@ -166,8 +167,81 @@ func fsidFor(name string) uint64 {
 // during the flight is not in that commit and leaves the namespace dirty, so
 // a Sync queued behind it commits exactly what it missed (ADR 0023 §3, §4).
 //
+// A closed mount is refused, having written nothing, at the top and again once
+// commitMu is held. The second check is the one that counts: Close fires
+// holding commitMu, so a Sync that waited for it sees the mount Closed, and no
+// snapshot or root pointer is written after the final commit (ADR 0033 §5).
+//
+// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §5
+//
 // TLA+: docs/tla/CommitProtocol.tla Flush, ProbeOurs, ProbeUnchanged, ProbeTheirs, ProbeFailed
+// TLA+: docs/tla/NfsDurability.tla OwnCommit, OwnCommitFails
 func (f *FS) Sync(ctx context.Context) error {
+	if f.mode.State() == mountClosed {
+		return errMountClosed
+	}
+	if err := f.syncFirstPass(ctx); err != nil {
+		return err
+	}
+
+	// Taken holding no lock, as the lock order requires (ADR 0023 §4).
+	f.commitMu.Lock()
+	defer f.commitMu.Unlock()
+	return f.syncCommit(ctx)
+}
+
+// Close makes the final commit and closes the mount: Sync's first pass, then,
+// holding commitMu, Sync's commit, and, still holding commitMu, the Fire of
+// mountClose in a hold of mu for writing. It fires whatever the commit's
+// outcome, a failed first pass, a clean namespace, a diverged mount's refusal
+// and a read-only mount included: the process is exiting, and a mount left
+// Writable after a failed final commit would let a straggler's commit follow
+// it. Firing before commitMu is released is what keeps a Sync queued on it
+// from committing after the final commit (ADR 0033 §5, Assumption 8).
+//
+// A closed mount answers an error matching vfs.ErrJukebox, having written
+// nothing. Otherwise Close returns the commit's error, or the first pass's,
+// and nil when the commit succeeded or there was nothing to commit.
+//
+// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §5
+//
+// TLA+: docs/tla/NfsDurability.tla FinalCommit
+// TLA+: docs/tla/CommitProtocol.tla Flush, ProbeOurs, ProbeUnchanged, ProbeTheirs, ProbeFailed
+func (f *FS) Close(ctx context.Context) (err error) {
+	if f.mode.State() == mountClosed {
+		return errMountClosed
+	}
+	err = f.syncFirstPass(ctx)
+
+	f.commitMu.Lock()
+	defer f.commitMu.Unlock()
+	if err == nil {
+		err = f.syncCommit(ctx)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	// A Close that waited on commitMu behind another finds the mount Closed
+	// and fires nothing: syncCommit has already refused it.
+	if f.mode.State() == mountClosed {
+		return err
+	}
+	if from, _, ferr := f.mode.Fire(mountClose); ferr != nil {
+		f.log.Error("mount mode: illegal transition",
+			"machine", mountModes.Name(), "from", from.String(), "event", mountClose.String(), "err", ferr)
+		return errors.Join(err, ferr)
+	}
+	return err
+}
+
+// errMountClosed is what Sync and Close answer once Close has made the final
+// commit (ADR 0033 §5).
+var errMountClosed = fmt.Errorf("blobfs: the mount is closed, its final commit made: %w", vfs.ErrJukebox)
+
+// syncFirstPass is Sync's first pass, flushAll, made holding no lock.
+//
+// TLA+: docs/tla/CommitProtocol.tla Flush
+func (f *FS) syncFirstPass(ctx context.Context) error {
 	// Buffered file data must be stored before the namespace that
 	// references it. This happens before mu is taken because flushing acquires
 	// per-file locks, which must never be taken while holding mu. It happens
@@ -177,10 +251,21 @@ func (f *FS) Sync(ctx context.Context) error {
 	if err := f.flushAll(ctx); err != nil {
 		return fmt.Errorf("flush pending writes: %w", err)
 	}
+	return nil
+}
 
-	// Taken holding no lock, as the lock order requires (ADR 0023 §4).
-	f.commitMu.Lock()
-	defer f.commitMu.Unlock()
+// syncCommit is Sync's commit, everything after its first pass: the refusal
+// of a closed mount, the top of the commit, the settle pass and the seal, and
+// the flight. Caller must hold commitMu and no other lock.
+//
+// TLA+: docs/tla/CommitProtocol.tla Flush, ProbeOurs, ProbeUnchanged, ProbeTheirs, ProbeFailed
+// TLA+: docs/tla/NfsDurability.tla OwnCommit, OwnCommitFails
+func (f *FS) syncCommit(ctx context.Context) error {
+	// Before FS.dirty is read, so that a Sync queued behind Close writes
+	// nothing, even on a namespace a straggler has dirtied since (ADR 0033 §5).
+	if f.mode.State() == mountClosed {
+		return errMountClosed
+	}
 
 	// A flag read true stays true until this Sync's own apply, since only an
 	// apply clears it and commitMu serialises applies; one read false leaves
@@ -193,9 +278,10 @@ func (f *FS) Sync(ctx context.Context) error {
 		return nil
 	}
 	// Refused before the probe, so that a diverged mount reads nothing, as it
-	// stores nothing (ADR 0023 §2; ADR 0014 §11, M7). The mode moves only in
-	// resolveRoot, on a read of the root pointer that shows another writer
-	// (ADR 0014 §7; ADR 0022 §1, §2).
+	// stores nothing (ADR 0023 §2; ADR 0014 §11, M7). The mode moves to
+	// Diverged only in resolveRoot, on a read of the root pointer that shows
+	// another writer (ADR 0014 §7; ADR 0022 §1, §2), and to Closed only in
+	// Close, which holds commitMu and so cannot move it under this check.
 	if f.mode.State() == mountDiverged {
 		return errors.New("filesystem diverged: another writer committed to this bucket; remount to continue")
 	}
@@ -888,20 +974,19 @@ func decodeSnapshot(b []byte) (*snapshot, error) {
 }
 
 // committer periodically flushes dirty state so that a long-running mount does
-// not keep an unbounded amount of work only in memory.
+// not keep an unbounded amount of work only in memory. When ctx is done it
+// returns without a commit of its own: the final commit is Close's, made once
+// the server has drained, and a second one here would race it (ADR 0033 §5).
+//
+// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §5
+//
+// TLA+: docs/tla/NfsDurability.tla Tick, CommitterStop
 func (f *FS) committer(ctx context.Context) {
 	t := time.NewTicker(f.commitInterval)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			// Best effort final commit on shutdown, with a fresh context since
-			// ctx is already cancelled.
-			shutCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if err := f.Sync(shutCtx); err != nil {
-				f.log.Error("final commit failed", "err", err)
-			}
 			return
 		case <-t.C:
 			if err := f.Sync(ctx); err != nil {

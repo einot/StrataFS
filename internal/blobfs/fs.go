@@ -169,12 +169,13 @@ type FS struct {
 
 	// mode is the mount mode. It is read without a lock, by mutable() ahead of
 	// every change and by Sync at the top of a commit, so it is an fsm.Atomic
-	// rather than guarded by mu. Every Fire on it is made in resolveRoot, in
-	// its hold of mu for writing, called from Sync or commitSealed holding
-	// commitMu, or from initEmpty before the FS is shared. Its one edge,
-	// Diverge, only narrows and is caused by the store's answer, so it needs no
-	// policy (ADR 0018 §5). New makes it and nothing reassigns it (ADR 0014 §7;
-	// ADR 0022 §2; ADR 0023 §5).
+	// rather than guarded by mu. Every Fire on it is made holding mu for
+	// writing and commitMu: Diverge in resolveRoot, called from Sync or
+	// commitSealed, or from initEmpty before the FS is shared; Close in Close.
+	// Diverge only narrows and is caused by the store's answer, and Close only
+	// narrows and is caused by no caller, so neither needs a policy (ADR 0018
+	// §5). New makes it and nothing reassigns it (ADR 0014 §7; ADR 0022 §2;
+	// ADR 0023 §5; ADR 0033 §5, §7).
 	mode *fsm.Atomic[mountMode, mountEvent]
 
 	// rootKnowledge is whether rootETag is known to be the current ETag of the
@@ -392,7 +393,8 @@ func New(ctx context.Context, cfg Config) (*FS, error) {
 	return f, nil
 }
 
-// Run drives background commits until ctx is cancelled.
+// Run drives background commits until ctx is cancelled, and then returns
+// without a commit of its own: the final commit is Close's (ADR 0033 §5).
 func (f *FS) Run(ctx context.Context) {
 	if f.mode.State() == mountReadOnly {
 		<-ctx.Done()
@@ -592,9 +594,13 @@ func validTimeHow(how vfs.TimeHow) bool {
 }
 
 // mutable reports whether the mount accepts changes at all, from the mode
-// alone: nil for Writable, vfs.ErrROFS for ReadOnly and vfs.ErrStale for
-// Diverged. Any other value answers vfs.ErrServerFault, so a state added later
-// is refused until its ADR maps it (ADR 0014 §7).
+// alone: nil for Writable, vfs.ErrROFS for ReadOnly, vfs.ErrStale for
+// Diverged and vfs.ErrJukebox for Closed, since only a call still running
+// after the final commit meets a closed mount, and its reply is never written.
+// Any other value answers vfs.ErrServerFault, so a state added later is
+// refused until its ADR maps it (ADR 0014 §7).
+//
+// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §5
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
 func (f *FS) mutable() error {
@@ -605,6 +611,8 @@ func (f *FS) mutable() error {
 		return vfs.ErrROFS
 	case mountDiverged:
 		return vfs.ErrStale
+	case mountClosed:
+		return vfs.ErrJukebox
 	default:
 		return vfs.ErrServerFault
 	}
@@ -655,6 +663,7 @@ func (f *FS) GetAttr(ctx context.Context, h vfs.Handle) (vfs.Attr, error) {
 // (ADR 0031 §3).
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
+// TLA+: docs/tla/NfsDurability.tla Apply
 func (f *FS) SetAttr(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.SetAttr) (vfs.Attr, error) {
 	if err := f.mutable(); err != nil {
 		return vfs.Attr{}, err
@@ -829,6 +838,7 @@ func (f *FS) allocInode(t vfs.FileType, mode, uid, gid uint32, parent uint64) *i
 // so the call creates and changes nothing (ADR 0030 §2, §7).
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
+// TLA+: docs/tla/NfsDurability.tla Apply
 func (f *FS) createEntry(ctx context.Context, c vfs.Caller, dir vfs.Handle, name string, t vfs.FileType, sa vfs.SetAttr, target string, excl bool) (vfs.Handle, vfs.Attr, error) {
 	if err := f.mutable(); err != nil {
 		return nil, vfs.Attr{}, err
@@ -947,6 +957,7 @@ func (f *FS) Symlink(ctx context.Context, c vfs.Caller, dir vfs.Handle, name, ta
 // is still answered only after the request (ADR 0026 §2).
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
+// TLA+: docs/tla/NfsDurability.tla Apply
 func (f *FS) unlink(ctx context.Context, c vfs.Caller, dir vfs.Handle, name string, wantDir bool) error {
 	if err := f.mutable(); err != nil {
 		return err
@@ -1067,6 +1078,7 @@ func (f *FS) Rmdir(ctx context.Context, c vfs.Caller, dir vfs.Handle, name strin
 // object, take out none (ADR 0026 §2).
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
+// TLA+: docs/tla/NfsDurability.tla Apply
 func (f *FS) Rename(ctx context.Context, c vfs.Caller, fromDir vfs.Handle, fromName string, toDir vfs.Handle, toName string) error {
 	if err := f.mutable(); err != nil {
 		return err
@@ -1742,6 +1754,7 @@ func (f *FS) Write(ctx context.Context, c vfs.Caller, h vfs.Handle, off uint64, 
 // §4, #66).
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
+// TLA+: docs/tla/NfsDurability.tla Apply
 func (f *FS) bufferWrite(ctx context.Context, c vfs.Caller, h vfs.Handle, of *openFile, off uint64, data []byte) (int, error) {
 	of.mu.Lock()
 	defer of.mu.Unlock()
@@ -1909,6 +1922,8 @@ type inPlaceCopy struct {
 
 // syncFileAndNamespace makes one file's data and the namespace durable, which
 // is what a client asking for FILE_SYNC is entitled to assume happened.
+//
+// TLA+: docs/tla/NfsDurability.tla OwnCommit, OwnCommitFails
 func (f *FS) syncFileAndNamespace(ctx context.Context, id uint64) error {
 	if err := f.commitFile(ctx, id); err != nil {
 		return err
@@ -1949,6 +1964,7 @@ func (f *FS) syncFileAndNamespace(ctx context.Context, id uint64) error {
 // stored chunk marks the file unsettled for a Sync's settle pass to find (§3).
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
+// TLA+: docs/tla/NfsDurability.tla Apply
 func (f *FS) truncate(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.SetAttr) (vfs.Attr, error) {
 	// A size above the limit is refused before anything is looked up or
 	// locked, even one that would shrink a file an earlier build left larger;
@@ -2304,6 +2320,9 @@ func (f *FS) settleAll(ctx context.Context) error {
 	return nil
 }
 
+// Commit stores one file's data and then commits the namespace.
+//
+// TLA+: docs/tla/NfsDurability.tla OwnCommit, OwnCommitFails
 func (f *FS) Commit(ctx context.Context, h vfs.Handle, off uint64, count uint32) error {
 	f.mu.RLock()
 	n, err := f.resolve(h)

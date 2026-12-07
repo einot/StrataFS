@@ -11,10 +11,12 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"strata/internal/fsm"
 	"strata/internal/xdr"
 )
 
@@ -107,17 +109,44 @@ type Server struct {
 	// incremented before use, so no connection is ever 0 and none is reused.
 	cache      *replyCache
 	connSerial atomic.Uint64
+
+	// lifeMu guards serverState, conns and drained: every State and Fire of
+	// serverState is made holding it. It is never held together with a
+	// connection's writeMu (ADR 0033 §4).
+	lifeMu sync.Mutex
+	// serverState is the server's lifecycle. Both its edges only narrow and
+	// no caller causes either, so neither asks a policy (ADR 0033 §7).
+	serverState *fsm.Machine[serverPhase, serverEvent]
+	// conns is every connection registered and not yet unregistered.
+	conns map[*rpcConn]struct{}
+	// drained is closed when the last connection unregisters during a
+	// Shutdown's drain, and nil otherwise.
+	drained chan struct{}
+
+	// callCtx is the context every handler's Call runs under. Only Shutdown,
+	// at serverHalt, cancels it, so that no call a cancelled context fails is
+	// answered with that failure (ADR 0033 §2, §4).
+	callCtx     context.Context
+	cancelCalls context.CancelFunc
 }
 
 func NewServer(log *slog.Logger) *Server {
+	callCtx, cancelCalls := context.WithCancel(context.Background())
 	return &Server{
 		programs:    make(map[progKey]Handler),
 		versions:    make(map[uint32][]uint32),
 		log:         log,
 		maxInFlight: 64,
 		cache:       newReplyCache(replyCacheMaxEntries, replyCacheMaxAge),
+		serverState: fsm.NewMachine(serverPhases, serverServing),
+		conns:       make(map[*rpcConn]struct{}),
+		callCtx:     callCtx,
+		cancelCalls: cancelCalls,
 	}
 }
+
+// ErrShutdown is Shutdown's answer once shutdown has begun.
+var ErrShutdown = errors.New("sunrpc: server is already shutting down")
 
 func (s *Server) Register(prog, vers uint32, h Handler) {
 	s.mu.Lock()
@@ -159,7 +188,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			return err
 		}
 		wait = 0
-		go s.serveConn(ctx, conn)
+		go s.serveConn(conn)
 	}
 }
 
@@ -184,51 +213,260 @@ func acceptDelay(prev time.Duration) time.Duration {
 	return first
 }
 
-func (s *Server) serveConn(ctx context.Context, conn net.Conn) {
-	defer conn.Close()
+// Shutdown stops the server admitting records and waits for the calls it
+// admitted, until every connection has closed or ctx is done.
+//
+// It fires serverStopDispatch, in the same hold of lifeMu that admit reads
+// the state in, so every record is admitted before it or refused after it,
+// and sets every registered connection's read deadline to now, which ends a
+// blocked read without losing the replies still to come. Each connection then
+// answers what it admitted, closes and unregisters. If ctx is done first,
+// each connection still registered is closed, its socket first, so that a
+// reply write blocked on it returns, and then its machine, in the hold of its
+// writeMu, so that no reply is written to it afterwards. Only then does it
+// fire serverHalt and cancel the calls' context, so that no call that
+// context fails is answered with that failure.
+//
+// It returns nil if every connection closed in time, ctx.Err() otherwise, and
+// an error matching ErrShutdown, having changed nothing, once shutdown has
+// begun. A handler still running when it returns keeps running under a
+// cancelled context, and its reply is dropped.
+//
+// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §2, §4
+//
+// TLA+: docs/tla/NfsDurability.tla StopDispatch, StopRead, DrainCalls, DrainTimeout, Hangup
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.lifeMu.Lock()
+	if st := s.serverState.State(); st != serverServing {
+		s.lifeMu.Unlock()
+		return ErrShutdown
+	}
+	if from, _, err := s.serverState.Fire(serverStopDispatch); err != nil {
+		s.lifeMu.Unlock()
+		s.logIllegal(serverPhases.Name(), from, serverStopDispatch, err)
+		return err
+	}
+	conns := make([]*rpcConn, 0, len(s.conns))
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
+	// No connection registers once the server is Draining, so the set only
+	// shrinks, and the serveConn that empties it closes drained.
+	drained := make(chan struct{})
+	if len(s.conns) == 0 {
+		close(drained)
+	} else {
+		s.drained = drained
+	}
+	s.lifeMu.Unlock()
+
+	for _, c := range conns {
+		// A connection that has already closed its socket answers an error,
+		// and has nothing left to stop.
+		c.conn.SetReadDeadline(time.Now())
+	}
+
+	var fireErrs []error
+	ok := false
+	select {
+	case <-drained:
+		ok = true
+	case <-ctx.Done():
+		// Both can be ready at once; a drain that finished is not cut.
+		select {
+		case <-drained:
+			ok = true
+		default:
+		}
+	}
+	if !ok {
+		s.lifeMu.Lock()
+		left := make([]*rpcConn, 0, len(s.conns))
+		for c := range s.conns {
+			left = append(left, c)
+		}
+		s.lifeMu.Unlock()
+		for _, c := range left {
+			c.conn.Close()
+			c.writeMu.Lock()
+			if st := c.connState.State(); st != connClosed {
+				if from, _, err := c.connState.Fire(connHangup); err != nil {
+					s.logIllegal(connPhases.Name(), from, connHangup, err)
+					fireErrs = append(fireErrs, err)
+				}
+			}
+			c.writeMu.Unlock()
+		}
+		s.log.Warn("shutdown closed the connections still open at its bound", "connections", len(left))
+	}
+
+	s.lifeMu.Lock()
+	from, _, err := s.serverState.Fire(serverHalt)
+	s.lifeMu.Unlock()
+	if err != nil {
+		s.logIllegal(serverPhases.Name(), from, serverHalt, err)
+		fireErrs = append(fireErrs, err)
+	}
+	s.cancelCalls()
+
+	var result error
+	if !ok {
+		result = ctx.Err()
+	}
+	if len(fireErrs) == 0 {
+		return result
+	}
+	return errors.Join(append([]error{result}, fireErrs...)...)
+}
+
+// logIllegal records a Fire its table refused, with ADR 0014 §9's keys.
+func (s *Server) logIllegal(machine string, from, on fmt.Stringer, err error) {
+	s.log.Error(machine+": illegal transition",
+		"machine", machine, "from", from.String(), "event", on.String(), "err", err)
+}
+
+// rpcConn is one connection serveConn serves.
+type rpcConn struct {
+	conn net.Conn
+	// writeMu serialises reply writes, and guards connState: every State and
+	// Fire of it is made holding writeMu, so that no reply is written once
+	// the connection is Closed. It is never held together with lifeMu.
+	writeMu sync.Mutex
+	// connState is not security-relevant: it decides whether the server
+	// writes, not whether a caller may do something (ADR 0033 §7).
+	connState *fsm.Machine[connPhase, connEvent]
+	// calls counts the calls admit admitted on this connection whose reply
+	// is not yet written or dropped.
+	calls sync.WaitGroup
+}
+
+// admit reports whether a record read on c may be executed: exactly when the
+// server is Serving. In the same hold of lifeMu it counts the call in c's
+// WaitGroup, so every admitted call is counted before the drain can look.
+// It judges the server's lifecycle, not the caller, and is the gate E14
+// exempts from the policy rule (ADR 0033 §7).
+//
+// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §4, §7
+//
+// TLA+: docs/tla/NfsDurability.tla Admit, Refuse
+func (s *Server) admit(c *rpcConn) bool {
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+	if s.serverState.State() != serverServing {
+		return false
+	}
+	c.calls.Add(1)
+	return true
+}
+
+// serveConn serves one connection. It registers it only while the server is
+// Serving, and otherwise closes it unread: that refusal is part of the gate
+// E14 exempts (ADR 0033 §7). It reads records until end of file, an error,
+// the read deadline Shutdown sets, an oversized record or a record admit
+// refuses, which is dropped unexecuted and unanswered. Then it stops reading,
+// waits for every call it admitted, closes the connection unless Shutdown
+// already has, and unregisters it. A call whose goroutine starts only after
+// the calls' context is cancelled skips its handler and writes no reply, so
+// that no handler is called after Shutdown returns (ADR 0033 §4).
+//
+// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §1, §4
+//
+// TLA+: docs/tla/NfsDurability.tla Admit, Refuse, StopRead, Reply, Hangup, DrainCalls
+func (s *Server) serveConn(conn net.Conn) {
+	c := &rpcConn{conn: conn, connState: fsm.NewMachine(connPhases, connOpen)}
+
+	s.lifeMu.Lock()
+	if s.serverState.State() != serverServing {
+		s.lifeMu.Unlock()
+		conn.Close()
+		return
+	}
+	s.conns[c] = struct{}{}
+	s.lifeMu.Unlock()
+
 	connID := s.connSerial.Add(1)
 	if tc, ok := conn.(*net.TCPConn); ok {
 		tc.SetNoDelay(true)
 	}
 
-	var writeMu sync.Mutex
 	sem := make(chan struct{}, s.maxInFlight)
-	var wg sync.WaitGroup
-	defer wg.Wait()
-
+read:
 	for {
 		rec, err := readRecord(conn)
 		if err != nil {
-			if err != io.EOF && ctx.Err() == nil {
+			if err != io.EOF && !errors.Is(err, os.ErrDeadlineExceeded) {
 				s.log.Debug("connection closed", "peer", conn.RemoteAddr(), "err", err)
 			}
-			return
+			break
 		}
 
+		// Waiting for a slot ends at the drain's end, when no call admitted
+		// afterwards could be answered anyway.
 		select {
 		case sem <- struct{}{}:
-		case <-ctx.Done():
-			return
+		case <-s.callCtx.Done():
+			break read
 		}
-		wg.Add(1)
+		if !s.admit(c) {
+			<-sem
+			break
+		}
 		// Requests are served concurrently: NFS clients pipeline several calls
 		// over one connection and match replies by xid, so ordering is not
 		// required and a slow call must not stall the rest.
 		go func(rec []byte) {
-			defer wg.Done()
+			defer c.calls.Done()
 			defer func() { <-sem }()
-			reply := s.dispatch(ctx, connID, rec)
+			// A call admitted before StopDispatch whose goroutine first runs
+			// after the drain's end calls no handler: after Shutdown returns,
+			// none is called (ADR 0033 §4).
+			if s.callCtx.Err() != nil {
+				return
+			}
+			reply := s.dispatch(s.callCtx, connID, rec)
 			if reply == nil {
 				return
 			}
-			writeMu.Lock()
-			defer writeMu.Unlock()
+			c.writeMu.Lock()
+			defer c.writeMu.Unlock()
+			if c.connState.State() == connClosed {
+				return
+			}
 			if err := writeRecord(conn, reply); err != nil {
+				// The read loop's end fires the Hangup, so a failed write
+				// only closes the socket.
 				s.log.Debug("write failed", "peer", conn.RemoteAddr(), "err", err)
 				conn.Close()
 			}
 		}(rec)
 	}
+
+	c.writeMu.Lock()
+	if c.connState.State() == connOpen {
+		if from, _, err := c.connState.Fire(connStopRead); err != nil {
+			s.logIllegal(connPhases.Name(), from, connStopRead, err)
+		}
+	}
+	c.writeMu.Unlock()
+
+	c.calls.Wait()
+
+	c.writeMu.Lock()
+	if c.connState.State() != connClosed {
+		conn.Close()
+		if from, _, err := c.connState.Fire(connHangup); err != nil {
+			s.logIllegal(connPhases.Name(), from, connHangup, err)
+		}
+	}
+	c.writeMu.Unlock()
+
+	s.lifeMu.Lock()
+	delete(s.conns, c)
+	if s.drained != nil && len(s.conns) == 0 {
+		close(s.drained)
+		s.drained = nil
+	}
+	s.lifeMu.Unlock()
 }
 
 // dispatch decodes one call and produces the complete reply record, or nil if

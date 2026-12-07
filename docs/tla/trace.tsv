@@ -8,7 +8,7 @@ CommitProtocol	InitEmpty	internal/blobfs/commit.go	FS.loadOrInit	none: New runs 
 CommitProtocol	InitEmpty	internal/blobfs/commit.go	FS.initEmpty	none of its own: seal and commitSealed take FS.mu, with nothing running beside them; neither commitMu nor the commit gate	ADR 0023 section 2
 CommitProtocol	GetSnapshot	internal/blobfs/commit.go	FS.loadOrInit	none: New runs it before the FS is shared	ADR 0011 section 1
 CommitProtocol	GetSnapshot	internal/blobfs/commit.go	decodeSnapshot	none	-
-CommitProtocol	Mutate	internal/blobfs/fs.go	FS.mutable	none: mode is an fsm.Atomic, read in one atomic load	ADR 0011 section 4; ADR 0003 section 5; ADR 0014 section 7
+CommitProtocol	Mutate	internal/blobfs/fs.go	FS.mutable	none: mode is an fsm.Atomic, read in one atomic load	ADR 0011 section 4; ADR 0003 section 5; ADR 0014 section 7; ADR 0033 section 5
 CommitProtocol	Mutate	internal/blobfs/fs.go	FS.markDirty	FS.mu (write), held by its caller	ADR 0023 section 3
 CommitProtocol	Mutate	internal/blobfs/fs.go	FS.SetAttr	FS.mu (write)	ADR 0024 section 2; ADR 0030 section 2; ADR 0031 section 3
 CommitProtocol	Mutate	internal/blobfs/fs.go	FS.createEntry	FS.mu (write)	ADR 0028 section 3
@@ -16,69 +16,80 @@ CommitProtocol	Mutate	internal/blobfs/fs.go	FS.unlink	FS.mu (write)	ADR 0024 sec
 CommitProtocol	Mutate	internal/blobfs/fs.go	FS.Rename	FS.mu (write)	-
 CommitProtocol	Mutate	internal/blobfs/fs.go	FS.bufferWrite	openFile.mu, then FS.mu (write)	ADR 0003 section 3; ADR 0024 section 1; ADR 0032 section 2
 CommitProtocol	Mutate	internal/blobfs/fs.go	FS.truncate	commitGate (read), openFile.mu, FS.mu (write)	ADR 0012 section 2; ADR 0024 section 2; ADR 0030 section 2; ADR 0031 section 3
-CommitProtocol	Flush	internal/blobfs/commit.go	FS.Sync	none for flushAll; commitMu from after flushAll until it returns; commitGate (write) from settleAll until the seal	ADR 0012 section 2; ADR 0023 section 2; README.md How a commit works
+CommitProtocol	Flush	internal/blobfs/commit.go	FS.Sync	none for its first pass, syncFirstPass; commitMu from after it until it returns, around syncCommit, whose settle pass holds commitGate (write) until the seal	ADR 0012 section 2; ADR 0023 section 2; ADR 0033 section 5; README.md How a commit works
+CommitProtocol	Flush	internal/blobfs/commit.go	FS.syncFirstPass	none of its own: flushAll takes FS.mu (read) for its listing and each openFile.mu in turn	ADR 0012 section 2; ADR 0023 section 3; ADR 0033 section 5
+CommitProtocol	Flush	internal/blobfs/commit.go	FS.syncCommit	commitMu, held by Sync or Close; commitGate (write) from settleAll until the seal	ADR 0012 section 2; ADR 0023 section 2; ADR 0033 section 5
+CommitProtocol	Flush	internal/blobfs/commit.go	FS.Close	none for its first pass, syncFirstPass; commitMu from after it until it returns, around syncCommit and the Fire of mountClose	ADR 0012 section 2; ADR 0033 section 5
 CommitProtocol	Flush	internal/blobfs/fs.go	FS.flushAll	FS.mu (read) for its listing	ADR 0012 section 2
-CommitProtocol	Flush	internal/blobfs/fs.go	FS.settleAll	commitMu and commitGate (write), held by Sync; FS.mu (read) for its listing	ADR 0012 section 2
+CommitProtocol	Flush	internal/blobfs/fs.go	FS.settleAll	commitMu and commitGate (write), held by Sync or Close; FS.mu (read) for its listing	ADR 0012 section 2
 CommitProtocol	Flush	internal/blobfs/fs.go	FS.flushOpen	openFile.mu; FS.mu (write) for the repoint	ADR 0006 section 5; ADR 0012 section 3
 CommitProtocol	Flush	internal/blobfs/fs.go	FS.putChunk	openFile.mu, held by flushOpen	README.md How a commit works
-CommitProtocol	PutSnapshot	internal/blobfs/commit.go	FS.seal	FS.mu (write), which it takes for the encode and releases before any store call; commitMu and commitGate (write), held by Sync around it; none of those from initEmpty	ADR 0023 section 2; README.md How a commit works; ADR 0012 section 4
-CommitProtocol	PutSnapshot	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync; no FS.mu and no commitGate around the Put; none from initEmpty	ADR 0023 section 2; README.md How a commit works
+CommitProtocol	PutSnapshot	internal/blobfs/commit.go	FS.seal	FS.mu (write), which it takes for the encode and releases before any store call; commitMu and commitGate (write), held by Sync or Close around it; none of those from initEmpty	ADR 0023 section 2; README.md How a commit works; ADR 0012 section 4
+CommitProtocol	PutSnapshot	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync or Close; no FS.mu and no commitGate around the Put; none from initEmpty	ADR 0023 section 2; README.md How a commit works
 CommitProtocol	PutSnapshot	internal/store/store.go	ReadOnly.Put	none of its own; called holding commitMu and no FS.mu	ADR 0011 section 3
 CommitProtocol	PutSnapshot	internal/store/s3.go	S3.Put	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	-
-CommitProtocol	SwapOK	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync; no FS.mu around the swap; FS.mu (write), which it takes for the Fire and applyLocked after it; none but FS.mu from initEmpty	ADR 0023 section 2; README.md How a commit works
+CommitProtocol	SwapOK	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync or Close; no FS.mu around the swap; FS.mu (write), which it takes for the Fire and applyLocked after it; none but FS.mu from initEmpty	ADR 0023 section 2; README.md How a commit works
 CommitProtocol	SwapOK	internal/blobfs/commit.go	FS.applyLocked	FS.mu (write), held by commitSealed	ADR 0023 section 2; ADR 0023 section 3
 CommitProtocol	SwapOK	internal/store/s3.go	S3.PutIfMatch	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	README.md How a commit works
 CommitProtocol	SwapOK	internal/store/local.go	Local.PutIfMatch	Local.mu; called holding commitMu and no FS.mu, or nothing, from initEmpty	README.md How a commit works
-CommitProtocol	SwapReplyLost	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync; no FS.mu around the swap; FS.mu (write), which it takes for the Fire of rootSwapUnknown	ADR 0022 section 4; ADR 0023 section 2
+CommitProtocol	SwapReplyLost	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync or Close; no FS.mu around the swap; FS.mu (write), which it takes for the Fire of rootSwapUnknown	ADR 0022 section 4; ADR 0023 section 2
 CommitProtocol	SwapReplyLost	internal/store/s3.go	S3.PutIfMatch	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	-
 CommitProtocol	SwapReplyLost	internal/store/s3.go	errorFor	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	-
-CommitProtocol	SwapFailed	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync; no FS.mu around the swap; FS.mu (write), which it takes for the Fire of rootSwapUnknown	ADR 0022 section 4; ADR 0023 section 2
+CommitProtocol	SwapFailed	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync or Close; no FS.mu around the swap; FS.mu (write), which it takes for the Fire of rootSwapUnknown	ADR 0022 section 4; ADR 0023 section 2
 CommitProtocol	SwapFailed	internal/store/s3.go	S3.PutIfMatch	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	-
 CommitProtocol	SwapFailed	internal/store/s3.go	errorFor	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	-
 CommitProtocol	SwapFailed	internal/store/local.go	Local.PutIfMatch	Local.mu; called holding commitMu and no FS.mu, or nothing, from initEmpty	-
-CommitProtocol	SwapConflict	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync; no FS.mu around the swap; FS.mu (write), which it takes for the Fire of rootSwapUnknown	ADR 0003 section 5; ADR 0022 section 4; ADR 0023 section 2
+CommitProtocol	SwapConflict	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync or Close; no FS.mu around the swap; FS.mu (write), which it takes for the Fire of rootSwapUnknown	ADR 0003 section 5; ADR 0022 section 4; ADR 0023 section 2
 CommitProtocol	SwapConflict	internal/store/s3.go	errorFor	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	-
 CommitProtocol	SwapConflict	internal/store/local.go	Local.PutIfMatch	Local.mu; called holding commitMu and no FS.mu, or nothing, from initEmpty	-
-CommitProtocol	Diverge	internal/blobfs/commit.go	FS.resolveRoot	FS.mu (write), which it takes after its read; commitMu, held by Sync; none but FS.mu from initEmpty	ADR 0003 section 5; ADR 0014 section 7; ADR 0022 section 2; ADR 0023 section 5
-CommitProtocol	SwapUnknown	internal/blobfs/commit.go	FS.commitSealed	FS.mu (write), which it takes for the Fire; commitMu, held by Sync	ADR 0022 section 2; ADR 0022 section 4; ADR 0023 section 2
-CommitProtocol	SwapNoETag	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync; no FS.mu around the swap; FS.mu (write), which it takes for the Fire of rootSwapUnknown	ADR 0022 section 4; ADR 0023 section 2
+CommitProtocol	Diverge	internal/blobfs/commit.go	FS.resolveRoot	FS.mu (write), which it takes after its read; commitMu, held by Sync or Close; none but FS.mu from initEmpty	ADR 0003 section 5; ADR 0014 section 7; ADR 0022 section 2; ADR 0023 section 5
+CommitProtocol	SwapUnknown	internal/blobfs/commit.go	FS.commitSealed	FS.mu (write), which it takes for the Fire; commitMu, held by Sync or Close	ADR 0022 section 2; ADR 0022 section 4; ADR 0023 section 2
+CommitProtocol	SwapNoETag	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync or Close; no FS.mu around the swap; FS.mu (write), which it takes for the Fire of rootSwapUnknown	ADR 0022 section 4; ADR 0023 section 2
 CommitProtocol	SwapNoETag	internal/store/s3.go	S3.PutIfMatch	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	ADR 0022 section 4
-CommitProtocol	ProbeOurs	internal/blobfs/commit.go	FS.Sync	commitMu; neither the commit gate nor FS.mu around resolveRoot's read, at the top of a commit	ADR 0022 section 4; ADR 0023 section 2
-CommitProtocol	ProbeOurs	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync; no FS.mu around resolveRoot's read, at the failure site; FS.mu (write), which it takes for applyLocked after the verdict	ADR 0022 section 4; ADR 0023 section 2; ADR 0023 section 5
+CommitProtocol	ProbeOurs	internal/blobfs/commit.go	FS.Sync	commitMu, around syncCommit; neither the commit gate nor FS.mu around resolveRoot's read, at the top of a commit	ADR 0022 section 4; ADR 0023 section 2
+CommitProtocol	ProbeOurs	internal/blobfs/commit.go	FS.syncCommit	commitMu, held by Sync or Close; neither the commit gate nor FS.mu around resolveRoot's read, at the top of a commit	ADR 0022 section 4; ADR 0023 section 2; ADR 0033 section 5
+CommitProtocol	ProbeOurs	internal/blobfs/commit.go	FS.Close	commitMu, around syncCommit; neither the commit gate nor FS.mu around resolveRoot's read, at the top of the final commit	ADR 0022 section 4; ADR 0033 section 5
+CommitProtocol	ProbeOurs	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync or Close; no FS.mu around resolveRoot's read, at the failure site; FS.mu (write), which it takes for applyLocked after the verdict	ADR 0022 section 4; ADR 0023 section 2; ADR 0023 section 5
 CommitProtocol	ProbeOurs	internal/blobfs/commit.go	FS.applyLocked	FS.mu (write), held by commitSealed, in a hold after resolveRoot's	ADR 0023 section 2; ADR 0023 section 5
-CommitProtocol	ProbeOurs	internal/blobfs/commit.go	FS.resolveRoot	none for its read; FS.mu (write), which it takes for the verdict and what it applies; commitMu, held by Sync	ADR 0022 section 3; ADR 0023 section 5
+CommitProtocol	ProbeOurs	internal/blobfs/commit.go	FS.resolveRoot	none for its read; FS.mu (write), which it takes for the verdict and what it applies; commitMu, held by Sync or Close	ADR 0022 section 3; ADR 0023 section 5
 CommitProtocol	ProbeOurs	internal/blobfs/commit.go	classifyRoot	none: a pure function of its arguments, called in resolveRoot's hold	ADR 0022 section 3
 CommitProtocol	ProbeOurs	internal/store/s3.go	S3.GetWithETag	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	ADR 0022 section 3; ADR 0023 section 5
 CommitProtocol	ProbeOurs	internal/store/local.go	Local.GetWithETag	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	ADR 0022 section 3; ADR 0023 section 5
-CommitProtocol	ProbeUnchanged	internal/blobfs/commit.go	FS.Sync	commitMu; neither the commit gate nor FS.mu around resolveRoot's read, at the top of a commit	ADR 0022 section 4; ADR 0023 section 2
-CommitProtocol	ProbeUnchanged	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync; no FS.mu around resolveRoot's read, at the failure site	ADR 0022 section 4; ADR 0023 section 2
-CommitProtocol	ProbeUnchanged	internal/blobfs/commit.go	FS.resolveRoot	none for its read; FS.mu (write), which it takes for the verdict and what it applies; commitMu, held by Sync	ADR 0022 section 3; ADR 0023 section 5
+CommitProtocol	ProbeUnchanged	internal/blobfs/commit.go	FS.Sync	commitMu, around syncCommit; neither the commit gate nor FS.mu around resolveRoot's read, at the top of a commit	ADR 0022 section 4; ADR 0023 section 2
+CommitProtocol	ProbeUnchanged	internal/blobfs/commit.go	FS.syncCommit	commitMu, held by Sync or Close; neither the commit gate nor FS.mu around resolveRoot's read, at the top of a commit	ADR 0022 section 4; ADR 0023 section 2; ADR 0033 section 5
+CommitProtocol	ProbeUnchanged	internal/blobfs/commit.go	FS.Close	commitMu, around syncCommit; neither the commit gate nor FS.mu around resolveRoot's read, at the top of the final commit	ADR 0022 section 4; ADR 0033 section 5
+CommitProtocol	ProbeUnchanged	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync or Close; no FS.mu around resolveRoot's read, at the failure site	ADR 0022 section 4; ADR 0023 section 2
+CommitProtocol	ProbeUnchanged	internal/blobfs/commit.go	FS.resolveRoot	none for its read; FS.mu (write), which it takes for the verdict and what it applies; commitMu, held by Sync or Close	ADR 0022 section 3; ADR 0023 section 5
 CommitProtocol	ProbeUnchanged	internal/blobfs/commit.go	classifyRoot	none: a pure function of its arguments, called in resolveRoot's hold	ADR 0022 section 3
 CommitProtocol	ProbeUnchanged	internal/store/s3.go	S3.GetWithETag	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	ADR 0022 section 3; ADR 0023 section 5
 CommitProtocol	ProbeUnchanged	internal/store/s3.go	errorFor	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	ADR 0022 section 3
 CommitProtocol	ProbeUnchanged	internal/store/local.go	Local.GetWithETag	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	ADR 0022 section 3; ADR 0023 section 5
-CommitProtocol	ProbeTheirs	internal/blobfs/commit.go	FS.Sync	commitMu; neither the commit gate nor FS.mu around resolveRoot's read, at the top of a commit	ADR 0022 section 4; ADR 0023 section 2
-CommitProtocol	ProbeTheirs	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync; no FS.mu around resolveRoot's read, at the failure site	ADR 0022 section 4; ADR 0023 section 2
-CommitProtocol	ProbeTheirs	internal/blobfs/commit.go	FS.resolveRoot	none for its read; FS.mu (write), which it takes for the verdict and the Fire of mountDiverge; commitMu, held by Sync	ADR 0022 section 3; ADR 0023 section 5
+CommitProtocol	ProbeTheirs	internal/blobfs/commit.go	FS.Sync	commitMu, around syncCommit; neither the commit gate nor FS.mu around resolveRoot's read, at the top of a commit	ADR 0022 section 4; ADR 0023 section 2
+CommitProtocol	ProbeTheirs	internal/blobfs/commit.go	FS.syncCommit	commitMu, held by Sync or Close; neither the commit gate nor FS.mu around resolveRoot's read, at the top of a commit	ADR 0022 section 4; ADR 0023 section 2; ADR 0033 section 5
+CommitProtocol	ProbeTheirs	internal/blobfs/commit.go	FS.Close	commitMu, around syncCommit; neither the commit gate nor FS.mu around resolveRoot's read, at the top of the final commit	ADR 0022 section 4; ADR 0033 section 5
+CommitProtocol	ProbeTheirs	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync or Close; no FS.mu around resolveRoot's read, at the failure site	ADR 0022 section 4; ADR 0023 section 2
+CommitProtocol	ProbeTheirs	internal/blobfs/commit.go	FS.resolveRoot	none for its read; FS.mu (write), which it takes for the verdict and the Fire of mountDiverge; commitMu, held by Sync or Close	ADR 0022 section 3; ADR 0023 section 5
 CommitProtocol	ProbeTheirs	internal/blobfs/commit.go	classifyRoot	none: a pure function of its arguments, called in resolveRoot's hold	ADR 0022 section 3
 CommitProtocol	ProbeTheirs	internal/store/s3.go	S3.GetWithETag	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	ADR 0022 section 3; ADR 0023 section 5
 CommitProtocol	ProbeTheirs	internal/store/s3.go	errorFor	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	ADR 0022 section 3
 CommitProtocol	ProbeTheirs	internal/store/local.go	Local.GetWithETag	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	ADR 0022 section 3; ADR 0023 section 5
-CommitProtocol	ProbeFailed	internal/blobfs/commit.go	FS.Sync	commitMu; neither the commit gate nor FS.mu around resolveRoot's read, at the top of a commit	ADR 0022 section 4; ADR 0023 section 2
-CommitProtocol	ProbeFailed	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync; no FS.mu around resolveRoot's read, at the failure site	ADR 0022 section 4; ADR 0023 section 2
-CommitProtocol	ProbeFailed	internal/blobfs/commit.go	FS.resolveRoot	none for its read; FS.mu (write), which it takes for the verdict; commitMu, held by Sync	ADR 0022 section 3; ADR 0023 section 5
+CommitProtocol	ProbeFailed	internal/blobfs/commit.go	FS.Sync	commitMu, around syncCommit; neither the commit gate nor FS.mu around resolveRoot's read, at the top of a commit	ADR 0022 section 4; ADR 0023 section 2
+CommitProtocol	ProbeFailed	internal/blobfs/commit.go	FS.syncCommit	commitMu, held by Sync or Close; neither the commit gate nor FS.mu around resolveRoot's read, at the top of a commit	ADR 0022 section 4; ADR 0023 section 2; ADR 0033 section 5
+CommitProtocol	ProbeFailed	internal/blobfs/commit.go	FS.Close	commitMu, around syncCommit; neither the commit gate nor FS.mu around resolveRoot's read, at the top of the final commit	ADR 0022 section 4; ADR 0033 section 5
+CommitProtocol	ProbeFailed	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync or Close; no FS.mu around resolveRoot's read, at the failure site	ADR 0022 section 4; ADR 0023 section 2
+CommitProtocol	ProbeFailed	internal/blobfs/commit.go	FS.resolveRoot	none for its read; FS.mu (write), which it takes for the verdict; commitMu, held by Sync or Close	ADR 0022 section 3; ADR 0023 section 5
 CommitProtocol	ProbeFailed	internal/blobfs/commit.go	classifyRoot	none: a pure function of its arguments, called in resolveRoot's hold	ADR 0022 section 3
 CommitProtocol	ProbeFailed	internal/store/s3.go	S3.GetWithETag	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	ADR 0022 section 3; ADR 0023 section 5
 CommitProtocol	ProbeFailed	internal/store/s3.go	errorFor	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	ADR 0022 section 3
 CommitProtocol	ProbeFailed	internal/store/local.go	Local.GetWithETag	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	ADR 0022 section 3; ADR 0023 section 5
-CommitProtocol	SwapUnsupported	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync; no FS.mu around the swap, the reclaim's Get and Delete, or the fallback's Put and Head; FS.mu (write), which it takes for a Fire	ADR 0021 section 2; ADR 0022 section 4; ADR 0023 section 2; ADR 0023 section 6; docs/DESIGN.md section 2
+CommitProtocol	SwapUnsupported	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync or Close; no FS.mu around the swap, the reclaim's Get and Delete, or the fallback's Put and Head; FS.mu (write), which it takes for a Fire	ADR 0021 section 2; ADR 0022 section 4; ADR 0023 section 2; ADR 0023 section 6; docs/DESIGN.md section 2
 CommitProtocol	SwapUnsupported	internal/blobfs/commit.go	FS.fallbackAllowed	none: allowUnconditionalRoot is set once by New	ADR 0021 section 2
 CommitProtocol	SwapUnsupported	internal/store/s3.go	errorFor	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	-
 CommitProtocol	SwapUnsupported	internal/store/store.go	ReadOnly.PutIfMatch	none of its own; called holding commitMu and no FS.mu	ADR 0011 section 3
-CommitProtocol	FallbackPut	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync; no FS.mu and no commitGate around the Put	ADR 0021 section 2; ADR 0023 section 2; docs/DESIGN.md section 2
+CommitProtocol	FallbackPut	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync or Close; no FS.mu and no commitGate around the Put	ADR 0021 section 2; ADR 0023 section 2; docs/DESIGN.md section 2
 CommitProtocol	FallbackPut	internal/store/store.go	ReadOnly.Put	none of its own; called holding commitMu and no FS.mu	ADR 0011 section 3
 CommitProtocol	FallbackPut	internal/store/s3.go	S3.Put	none of its own; called holding commitMu and no FS.mu, or nothing, from initEmpty	-
-CommitProtocol	FallbackHead	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync; no FS.mu around the Head; FS.mu (write), which it takes for the Fire and applyLocked after it	ADR 0021 section 2; ADR 0023 section 2; docs/DESIGN.md section 2
+CommitProtocol	FallbackHead	internal/blobfs/commit.go	FS.commitSealed	commitMu, held by Sync or Close; no FS.mu around the Head; FS.mu (write), which it takes for the Fire and applyLocked after it	ADR 0021 section 2; ADR 0023 section 2; docs/DESIGN.md section 2
 CommitProtocol	FallbackHead	internal/blobfs/commit.go	FS.applyLocked	FS.mu (write), held by commitSealed	ADR 0023 section 2; ADR 0023 section 3
 CommitProtocol	StartPrune	internal/blobfs/commit.go	FS.schedulePrune	FS.mu (write), held by commitSealed around applyLocked, from Sync or from initEmpty	README.md How a commit works; ADR 0019 section 2; ADR 0023 section 6
 CommitProtocol	PruneList	internal/blobfs/commit.go	FS.pruneSnapshots	none	README.md How a commit works; ADR 0019 section 2
@@ -86,3 +97,39 @@ CommitProtocol	PruneList	internal/blobfs/commit.go	prunable	none: a pure functio
 CommitProtocol	PruneDelete	internal/blobfs/commit.go	FS.pruneSnapshots	none	README.md How a commit works; ADR 0019 section 2
 CommitProtocol	PruneEnd	internal/blobfs/commit.go	FS.schedulePrune	FS.mu (write), the goroutine's final hold	README.md How a commit works
 CommitProtocol	Crash	internal/blobfs/fs.go	New	none (the restart)	ADR 0013 section 4
+NfsDurability	Init	cmd/strata/main.go	run	none: run makes the server and starts Run before its deferred final commit, and then serves	ADR 0016 section 2; ADR 0033 section 6
+NfsDurability	StopDispatch	internal/sunrpc/rpc.go	Server.Shutdown	Server.lifeMu, in which it fires serverStopDispatch and takes the registered connections	ADR 0033 section 4
+NfsDurability	StopDispatch	cmd/strata/main.go	stopServing	none: it cancels serveCtx and then calls Shutdown	ADR 0033 section 3; ADR 0033 section 6
+NfsDurability	Admit	internal/sunrpc/rpc.go	Server.admit	Server.lifeMu, in which it reads serverState and adds the call to the connection's WaitGroup	ADR 0033 section 4; ADR 0033 section 7
+NfsDurability	Admit	internal/sunrpc/rpc.go	Server.serveConn	a slot of its in-flight semaphore; Server.lifeMu inside admit	ADR 0033 section 4
+NfsDurability	Refuse	internal/sunrpc/rpc.go	Server.admit	Server.lifeMu, in which it finds the server not Serving	ADR 0033 section 4; ADR 0033 section 7
+NfsDurability	Refuse	internal/sunrpc/rpc.go	Server.serveConn	none when it drops the record and ends its read loop; rpcConn.writeMu for the Fire of connStopRead after it	ADR 0033 section 1; ADR 0033 section 4
+NfsDurability	StopRead	internal/sunrpc/rpc.go	Server.serveConn	rpcConn.writeMu, for the Fire of connStopRead once its read loop has ended	ADR 0033 section 4
+NfsDurability	StopRead	internal/sunrpc/rpc.go	Server.Shutdown	none: it sets each connection's read deadline after releasing Server.lifeMu	ADR 0033 section 4
+NfsDurability	Apply	internal/blobfs/fs.go	FS.SetAttr	FS.mu (write)	ADR 0024 section 2; ADR 0030 section 2
+NfsDurability	Apply	internal/blobfs/fs.go	FS.createEntry	FS.mu (write)	ADR 0028 section 3
+NfsDurability	Apply	internal/blobfs/fs.go	FS.unlink	FS.mu (write)	ADR 0024 section 3
+NfsDurability	Apply	internal/blobfs/fs.go	FS.Rename	FS.mu (write)	-
+NfsDurability	Apply	internal/blobfs/fs.go	FS.bufferWrite	openFile.mu, then FS.mu (write)	ADR 0032 section 2
+NfsDurability	Apply	internal/blobfs/fs.go	FS.truncate	commitGate (read), openFile.mu, FS.mu (write)	ADR 0012 section 2; ADR 0024 section 2
+NfsDurability	OwnCommit	internal/blobfs/fs.go	FS.Commit	none of its own: FS.Sync takes commitMu	-
+NfsDurability	OwnCommit	internal/blobfs/fs.go	FS.syncFileAndNamespace	none of its own: FS.Sync takes commitMu	-
+NfsDurability	OwnCommit	internal/blobfs/commit.go	FS.Sync	commitMu, from after its first pass until it returns, around syncCommit	ADR 0023 section 2
+NfsDurability	OwnCommit	internal/blobfs/commit.go	FS.syncCommit	commitMu, held by Sync	ADR 0023 section 2; ADR 0033 section 5
+NfsDurability	OwnCommitFails	internal/blobfs/fs.go	FS.Commit	none of its own: FS.Sync takes commitMu	-
+NfsDurability	OwnCommitFails	internal/blobfs/fs.go	FS.syncFileAndNamespace	none of its own: FS.Sync takes commitMu	-
+NfsDurability	OwnCommitFails	internal/blobfs/commit.go	FS.Sync	none for its refusal of a Closed mount at its top; commitMu, from after its first pass until it returns, around syncCommit	ADR 0023 section 2; ADR 0033 section 5
+NfsDurability	OwnCommitFails	internal/blobfs/commit.go	FS.syncCommit	commitMu, held by Sync, under which it refuses a Closed mount before it reads FS.dirty	ADR 0033 section 5
+NfsDurability	Reply	internal/sunrpc/rpc.go	Server.serveConn	rpcConn.writeMu, in the goroutine serveConn starts for the call, which drops the reply if connState is Closed	ADR 0033 section 4
+NfsDurability	Hangup	internal/sunrpc/rpc.go	Server.serveConn	rpcConn.writeMu, after its WaitGroup's Wait, in which it closes the socket and fires connHangup unless connState is Closed	ADR 0033 section 4
+NfsDurability	Hangup	internal/sunrpc/rpc.go	Server.Shutdown	rpcConn.writeMu, after it closes the socket, at the drain's bound	ADR 0033 section 2; ADR 0033 section 4
+NfsDurability	DrainCalls	internal/sunrpc/rpc.go	Server.Shutdown	Server.lifeMu, for the Fire of serverHalt once drained is closed; the calls' context is cancelled after it	ADR 0033 section 4
+NfsDurability	DrainCalls	internal/sunrpc/rpc.go	Server.serveConn	Server.lifeMu, in which the last connection to unregister during a drain closes drained	ADR 0033 section 4
+NfsDurability	DrainTimeout	internal/sunrpc/rpc.go	Server.Shutdown	rpcConn.writeMu for each connection's Hangup, after its socket is closed; then Server.lifeMu for the Fire of serverHalt; the calls' context is cancelled after it	ADR 0033 section 2; ADR 0033 section 4
+NfsDurability	Tick	internal/blobfs/commit.go	FS.committer	none of its own: FS.Sync takes commitMu	-
+NfsDurability	CommitterStop	internal/blobfs/commit.go	FS.committer	none: it returns on ctx done, without a Sync	ADR 0033 section 5
+NfsDurability	CommitterStop	cmd/strata/main.go	stopServing	none: it waits for ran, within its bound	ADR 0033 section 3; ADR 0033 section 6
+NfsDurability	FinalCommit	internal/blobfs/commit.go	FS.Close	commitMu, from after its first pass until it returns, around syncCommit and, holding FS.mu (write), the Fire of mountClose	ADR 0033 section 5
+NfsDurability	FinalCommit	cmd/strata/main.go	finalCommit	none of its own: FS.Close takes commitMu	ADR 0016 section 3; ADR 0033 section 6
+NfsDurability	FinalCommit	cmd/strata/main.go	stopServing	none: it returns once the drain has ended and the committer has stopped, or at its bound, before finalCommit calls FS.Close	ADR 0033 section 3; ADR 0033 section 6
+NfsDurability	Exit	cmd/strata/main.go	main	none	ADR 0016 section 2

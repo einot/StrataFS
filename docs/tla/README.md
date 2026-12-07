@@ -11,12 +11,16 @@ This file says what the directory holds, how to read it and how to run it.
 - **`CommitProtocol.tla`**: how a mount reads the root pointer, commits,
   settles a root pointer in doubt, prunes snapshots and diverges, against
   other mounts, failing store calls and crashes (ADR 0013 §1, item 1). It is
-  checked against `4bc9378`, coder's commit for ADR 0032's second check of
-  a write's permission, for every action (ADR 0023 Assumption 23; ADR 0024
-  §5, Assumption 29; ADR 0014 Assumption 49; ADR 0026 §9, Assumption 25;
-  ADR 0027 §11, Assumption 25; ADR 0028 §9, Assumption 19; ADR 0029 §10,
-  Assumption 24; ADR 0030 §10, Assumption 14; ADR 0031 §10,
-  Assumption 19; ADR 0032 §9, Assumption 16).
+  checked against `eaad27e`, coder's commit for ADR 0033, for every row
+  that names a function that commit changed or adds, and every row whose
+  locks name `Close`; the rest were read against `4bc9378`, coder's commit
+  for ADR 0032's second check of a write's permission, and name functions
+  ADR 0033's code left as they were (ADR 0033, its `Revised` line; ADR 0023
+  Assumption 23; ADR 0024 §5, Assumption 29; ADR 0014 Assumption 49;
+  ADR 0026 §9, Assumption 25; ADR 0027 §11, Assumption 25; ADR 0028 §9,
+  Assumption 19; ADR 0029 §10, Assumption 24; ADR 0030 §10,
+  Assumption 14; ADR 0031 §10, Assumption 19; ADR 0032 §9,
+  Assumption 16).
 - **Its 45 configurations**, `CommitProtocol.cfg` and `CommitProtocol_*.cfg`:
   thirty MustHold and fifteen MustFail. Every MustFail one removes a
   fix the code has, one of them,
@@ -39,6 +43,26 @@ This file says what the directory holds, how to read it and how to run it.
   `PassApartFromOwnCommits`, for the reason its comment and the module's
   Assumption J15 give, and `CommitProtocol_PruneOverlapTwoWriters` is its
   twin without one (*Configuration files*).
+- **`NfsDurability.tla`**: the shutdown slice of the module ADR 0013 §1
+  names, which the owner's decision of 2026-12-06 put second (ADR 0013's
+  `Revised` line of that date): what a clean shutdown does to the calls
+  strata is serving and to the commits around them, for #82. It was written
+  against `37be4f6`, the code before the fix, and is checked against
+  `eaad27e`, coder's commit for ADR 0033, the lifecycle ADR, whose fix its
+  six `Fixes` members are (`docs/vocabulary.md`, V5). Its eleven rows were
+  calibrated from the session's runs of 2026-12-06, every one at tier smoke,
+  since the largest, `NfsDurability_TwoConns`, finds 32,652 distinct states
+  in about a second; the four that named #82 flip with the fix, and are
+  calibrated again (*MustHold and MustFail*).
+- **Its 11 configurations**, `NfsDurability.cfg` and `NfsDurability_*.cfg`:
+  six MustHold and five MustFail. `NfsDurability` and
+  `NfsDurability_TwoConns` hold the whole fix and list every property.
+  Four, `NfsDurability_AnsweredAfterFinal`, `NfsDurability_LateDispatch`,
+  `NfsDurability_CancelledCall` and `NfsDurability_CommitAfterFinal`, showed
+  #82 with no member, each by one of its four properties, and flipped to
+  MustHold with all six when ADR 0033's code landed, keeping their two
+  invariants. Five remove one member each from `NfsDurability`.
+  `OneFinalCommit` has none, for the reason the module's J7 gives.
 - **The three tables** (*Tables*): `trace.tsv`, `manifest.tsv` and
   `tools.tsv`. A row of `manifest.tsv` whose `exit` and `log` are `-` is not
   calibrated yet (*Running*).
@@ -48,14 +72,21 @@ This file says what the directory holds, how to read it and how to run it.
 
 ## What will be here
 
-- **More modules**, in the order ADR 0013 §1 sets:
-  2. `FileData.tla`: one file's bytes through writes, truncates, reads,
-     flushes and commits (ADR 0005, ADR 0006, ADR 0012), for one mount, with
-     no prune goroutine and no removal of the file.
-  3. `NfsDurability.tla`: the write verifier, unstable and `FILE_SYNC`
-     writes, `COMMIT`, the synchronous procedures and shutdown.
-  4. `Budget.tla`: ADR 0003's write budget, specified for availability: its
-     wait (§4), and its accounting (§2), with a file removed under it.
+- **More modules and slices**, in the order ADR 0013 §1 sets, as the
+  owner's decision of 2026-12-06 amended it (ADR 0013's `Revised` line of
+  that date):
+  - before the first release, `NfsDurability.tla`'s slice for the
+    synchronous procedures, which #83's ADR adds to state that gap in the
+    module's terms. The rest ADR 0013 §1 lists for the module, the write
+    verifier and unstable writes against `COMMIT` (#44), that decision
+    leaves unscheduled;
+  - after the first release, `FileData.tla`: one file's bytes through
+    writes, truncates, reads, flushes and commits (ADR 0005, ADR 0006,
+    ADR 0012), for one mount, with no prune goroutine and no removal of the
+    file;
+  - after the first release, `Budget.tla`: ADR 0003's write budget,
+    specified for availability: its wait (§4), and its accounting (§2), with
+    a file removed under it.
 
   The redesign's consistency point and sweeper (`docs/DESIGN.md` §5, §8)
   follow, each before its code. Every module is plain TLA+ in ASCII, with no
@@ -81,8 +112,9 @@ for ADR 0020's fix of #89, two for ADR 0021's fix of #91, the second from
 its review, one for ADR 0014 §7's conversion of the mount mode, one for
 ADR 0022's fix of #5 and #103, the root-pointer knowledge machine and its
 probe, and one for ADR 0023's fix of #43, the commit's store calls off the
-lock and the guard on the dirty flag. Each action's comment names the Go
-symbols that `trace.tsv` gives it.
+lock and the guard on the dirty flag. `NfsDurability.tla` has one, for
+ADR 0033's code, which its members describe. Each action's comment names the
+Go symbols that `trace.tsv` gives it.
 
 Every module declares the constant `Fixes`, the set of fixes a configuration
 includes, and its actions consult it, so one module describes the code with
@@ -458,6 +490,16 @@ Those are the lines TLC 1.7.4, which `tools.tsv` pins, prints for the two
 outcomes, as the calibration of this directory's first eighteen rows
 recorded them. A new pin that prints others changes this rule and the runner
 with it.
+
+The pinned jar's banner names itself `TLC2 Version 2.19 of 08 August 2024`,
+and its platform line has read `Eclipse Adoptium 21.0.12.1 x86_64` on the
+session's Apple Silicon machine. That `x86_64` is TLC's own label, not the
+process's architecture: on 2026-12-06 the session found the `java` the
+runner started, at the `java` row's `default`, to be an arm64 Mach-O
+executable that reports `os.arch = aarch64`, whose `release` file gives
+`OS_ARCH="aarch64"`, run from a shell that is not translated
+(`sysctl.proc_translated` is 0). This is the session's report; nothing here
+ran it.
 
 ### `tools.tsv`
 

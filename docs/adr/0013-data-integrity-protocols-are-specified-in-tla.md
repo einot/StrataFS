@@ -53,6 +53,17 @@ day's reads, and its opening their date; and `docs/tla/README.md`'s
 prerequisites say which machine the row is for. Unchanged: the release, the
 jar, the row's `default` path, the runner, the forty-five configurations and
 their recorded outcomes, and §1 to §11.
+**Revised:** 2026-12-06 — in place, by the owner's decision of that day,
+decision 4 of the release plan, which the session reported the owner
+approved as the architect recommended it: §1's order of the modules is
+amended. NfsDurability now comes second, scoped to shutdown (#82) and the
+synchronous procedures (#83), and FileData and Budget wait until after the
+first release. §1 gains *The order since 2026-12-06* after its list, whose
+numbers stay as the record of 2026-10-10, and Assumption 1 a sentence
+pointing to it; `docs/tla/README.md`'s *What will be here* follows. The
+shutdown slice, `docs/tla/NfsDurability.tla`, arrives with this revision.
+Unchanged: what each module covers, the redesign's specs, the areas not in
+TLA+, and §2 to §11.
 **Revised:** 2026-12-06 — cross-reference only: ADR 0034 decided CI (#11),
 which *What this does not decide* left open. CI now also runs
 `bash scripts/tla.sh full` on every change to `docs/tla/`, `scripts/tla.sh`
@@ -242,6 +253,19 @@ other areas go to the tools §1 names.
    left unsettled, or a wake-up lost, parks every writer over the limit for
    good, and a charge that outlives its file holds the budget at its limit
    with nothing able to drain it (ADR 0003 §2, §4).
+
+**The order since 2026-12-06.** The owner amended the order that day, in the
+release plan the session reported the owner approved as the architect
+recommended it (its decision 4): NfsDurability comes before FileData,
+scoped to shutdown and the synchronous procedures, and FileData and Budget
+wait until after the first release. So the order is CommitProtocol; then
+NfsDurability's shutdown slice, for #82, written before the lifecycle ADR
+(`docs/tla/NfsDurability.tla`), and its slice for the synchronous
+procedures, for #83's ADR; then, after the release, FileData and Budget.
+The rest of item 3, the write verifier and `UNSTABLE` and `FILE_SYNC` writes
+against `COMMIT` (#44), the decision does not schedule. The numbers in the
+list above stay as they were, the order of 2026-10-10, which Assumption 1
+records.
 
 **The redesign.** The consistency point and the sweeper (`docs/DESIGN.md` §5,
 §8; phases 4 and 6 of §14) are specified before their code. The sweeper's
@@ -608,7 +632,9 @@ in *Context*.
    the lifecycle ADR. Budget is about availability. The instruction also names
    security. §1 sends the security areas to exhaustive tests, fuzzing and
    review, because each is decided one request at a time, and interleavings,
-   which are what a model checker explores, do not decide them.
+   which are what a model checker explores, do not decide them. The owner
+   amended the order on 2026-12-06 (§1, *The order since 2026-12-06*); this
+   records the order of 2026-10-10 and its reasons.
 2. **Plain TLA+, no PlusCal** (§3). PlusCal reads more like code, and would
    make some specs shorter. Its translator decided it: the TLA+ that TLC
    checks would be text nobody wrote by hand, which the architect could not
