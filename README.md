@@ -167,6 +167,15 @@ AWS_SECRET_ACCESS_KEY=$(security find-generic-password -a "$USER" -s myfs-secret
 
 The value never lands in a file, in shell history, or on a command line.
 
+Nor does what a server echoes of it land in strata's log or in `-check`'s
+report. An S3 error is reported by its HTTP status, its error code, its
+message and its request IDs, never by the body the server sent, and a field
+that holds one of the three credentials, or what looks like signing material,
+is shown as `[redacted]`. So a `SignatureDoesNotMatch` names its code but not
+the string to sign the server computed; to see that, capture the exchange
+with a tool of your own
+([ADR 0037](docs/adr/0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md)).
+
 ### Which build is running
 
 `-version` prints one line naming the build and exits, without opening any
