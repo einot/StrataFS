@@ -47,18 +47,19 @@ const drainTimeout = 10 * time.Second
 // then makes the final commit, which closes the mount.
 //
 // Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §3, §6;
-// docs/adr/0035-the-binary-names-the-build-that-made-it.md §3, §4
+// docs/adr/0035-the-binary-names-the-build-that-made-it.md §3, §4;
+// docs/adr/0036-bucket-names-a-whole-bucket-and-read-only-creates-nothing.md §4
 //
 // TLA+: docs/tla/NfsDurability.tla Init
 func run() (err error) {
 	var (
-		bucketSpec = flag.String("bucket", "", "bucket holding the filesystem: s3://BUCKET or a local directory path")
+		bucketFlag = flag.String("bucket", "", "bucket holding the filesystem: s3://BUCKET, with no key prefix, or a local directory path")
 		endpoint   = flag.String("endpoint", "", "S3 endpoint URL (default: AWS for the given region)")
 		region     = flag.String("region", "us-east-1", "S3 region")
 		pathStyle  = flag.Bool("path-style", false, "use path-style S3 addressing (required by MinIO and most S3-compatible servers)")
 
 		readOnly = flag.Bool("read-only", false, "refuse all modifications")
-		check    = flag.Bool("check", false, "probe the endpoint for the S3 behaviour strata needs, then exit")
+		check    = flag.Bool("check", false, "probe the endpoint for the S3 behaviour strata needs, then exit; it writes and deletes probe objects, so not with -read-only")
 
 		listen    = flag.String("listen", "127.0.0.1:20490", "address to serve NFS on")
 		export    = flag.String("export", "/", "exported path clients mount")
@@ -98,15 +99,23 @@ func run() (err error) {
 	// log (ADR 0035 §4).
 	logBuild(log, currentBuild())
 
-	if *bucketSpec == "" {
+	if *bucketFlag == "" {
 		flag.Usage()
 		return errors.New("-bucket is required")
 	}
 
-	// Judged before the store is opened, so that a refused -chunk-size,
-	// -commit-interval, -uid or -gid creates and contacts nothing, -check and
-	// -read-only included, even for a bucket whose filesystem the owner flags
-	// would never touch (ADR 0008 §5, ADR 0009 §3, ADR 0010 §5).
+	// Judged before the store is opened, so that a refused -bucket, a refused
+	// -read-only with -check, or a refused -chunk-size, -commit-interval, -uid
+	// or -gid creates and contacts nothing, -check and -read-only included,
+	// even for a bucket whose filesystem the owner flags would never touch
+	// (ADR 0008 §5, ADR 0009 §3, ADR 0010 §5, ADR 0036 §4).
+	ref, err := parseBucketSpec(*bucketFlag)
+	if err != nil {
+		return err
+	}
+	if err = modeConflict(*readOnly, *check); err != nil {
+		return err
+	}
 	chunkSize, err := chunkSizeBytes(*chunkKiB)
 	if err != nil {
 		return err
@@ -131,7 +140,7 @@ func run() (err error) {
 		SessionToken:    os.Getenv("AWS_SESSION_TOKEN"),
 	}
 
-	bucket, err := openStore(*bucketSpec, *endpoint, *region, creds, *pathStyle)
+	bucket, err := openStore(ref, *readOnly, *endpoint, *region, creds, *pathStyle)
 	if err != nil {
 		return fmt.Errorf("bucket: %w", err)
 	}
@@ -358,26 +367,83 @@ func ownerID(flagName string, given int, current uint32) (uint32, error) {
 	}
 }
 
-// openStore turns a bucket spec into a Store. A spec starting with s3:// is an
-// S3 bucket; anything else is a local directory.
-func openStore(spec, endpoint, region string, creds store.Credentials, pathStyle bool) (store.Store, error) {
-	if rest, ok := strings.CutPrefix(spec, "s3://"); ok {
-		bucket, _, _ := strings.Cut(rest, "/")
-		if bucket == "" {
-			return nil, fmt.Errorf("no bucket name in %q", spec)
+// bucketRef is what -bucket names: an S3 bucket or a local directory.
+// Exactly one field is non-empty in a bucketRef that parseBucketSpec returns
+// with a nil error (ADR 0036 §1).
+type bucketRef struct {
+	s3Bucket string // the bucket's name, for an s3:// spec
+	localDir string // the directory's path, as given, for any other spec
+}
+
+// parseBucketSpec reads -bucket's value. It is pure, so that a refused spec
+// creates and contacts nothing.
+//
+// An s3:// spec names a whole bucket: strata has no key prefix, so anything
+// after the name, a lone trailing slash included, is refused rather than
+// dropped, which used to mount the bucket's root in place of the filesystem
+// asked for. Any other spec is a local directory, kept verbatim after one
+// leading file:// (ADR 0036 §1).
+func parseBucketSpec(spec string) (bucketRef, error) {
+	if name, ok := strings.CutPrefix(spec, "s3://"); ok {
+		if strings.Contains(name, "/") {
+			return bucketRef{}, fmt.Errorf("-bucket %q names something after the bucket: strata keeps one filesystem per bucket and takes no key prefix, so give s3://BUCKET alone", spec)
 		}
+		if name == "" {
+			return bucketRef{}, fmt.Errorf("-bucket %q has no bucket name", spec)
+		}
+		return bucketRef{s3Bucket: name}, nil
+	}
+	dir := strings.TrimPrefix(spec, "file://")
+	if dir == "" {
+		return bucketRef{}, fmt.Errorf("-bucket %q names no directory", spec)
+	}
+	return bucketRef{localDir: dir}, nil
+}
+
+// modeConflict refuses -read-only together with -check: the probe is made of
+// writes and deletes, a promise -read-only cannot keep (ADR 0036 §2).
+func modeConflict(readOnly, check bool) error {
+	if readOnly && check {
+		return errors.New("-check writes and deletes probe objects in the bucket, so it cannot run with -read-only: run it without -read-only")
+	}
+	return nil
+}
+
+// openStore turns a bucketRef into a Store. Under readOnly, a local directory
+// is opened only if it exists, and nothing is created. It never wraps the
+// store in store.ReadOnly, which New does for a read-only mount, and it
+// returns a nil interface on every error (ADR 0036 §3).
+func openStore(b bucketRef, readOnly bool, endpoint, region string, creds store.Credentials, pathStyle bool) (store.Store, error) {
+	if b.s3Bucket != "" {
 		if creds.AccessKeyID == "" || creds.SecretAccessKey == "" {
 			return nil, errors.New("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set to use an S3 bucket")
 		}
-		return store.NewS3(store.S3Config{
+		s, err := store.NewS3(store.S3Config{
 			Endpoint:  endpoint,
-			Bucket:    bucket,
+			Bucket:    b.s3Bucket,
 			Region:    region,
 			Creds:     creds,
 			PathStyle: pathStyle,
 		})
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
 	}
-	return store.NewLocal(strings.TrimPrefix(spec, "file://"))
+	if readOnly {
+		l, err := store.OpenLocal(b.localDir)
+		if err != nil {
+			return nil, fmt.Errorf("-read-only needs an existing directory: %w", err)
+		}
+		return l, nil
+	}
+	// Checked before the conversion, so that a failure is a nil interface
+	// rather than a typed nil *Local inside a non-nil one.
+	l, err := store.NewLocal(b.localDir)
+	if err != nil {
+		return nil, err
+	}
+	return l, nil
 }
 
 // currentIDs returns the real uid and gid that strata runs as.
