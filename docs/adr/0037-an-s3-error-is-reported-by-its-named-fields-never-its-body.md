@@ -2,6 +2,12 @@
 
 **Status:** Accepted
 **Date:** 2026-12-07
+**Revised:** 2026-12-07 — §6's trace pass made, after coder's commit
+`3141264`: the eighteen rows of `docs/tla/trace.tsv` that name
+`internal/store/s3.go` stand unchanged, and the statements of the commit
+CommitProtocol is checked against, in the module's header comment,
+`docs/tla/README.md` and `docs/vocabulary.md` V3, now name `3141264` for
+those rows (Assumption 14, rewritten). No decision moved.
 **Issue:** #21
 
 ## Context
@@ -384,6 +390,43 @@ traced code: no action, property, configuration or row of
   `bash scripts/tla.sh full` on the PR, and the PR merges alone, as one
   that changes `docs/tla/` does.
 
+**The pass, made against `3141264`.** By reading `internal/store/s3.go` at
+that commit, with no shell. The session reported that
+`git diff --stat 1700ccc 3141264 -- internal cmd ':(exclude)*_test.go'`
+lists `internal/store/s3.go` alone, 129 insertions and 18 deletions, and
+that the merge bar passed there. What the reading found:
+
+- `errorFor` reads, closes, unmarshals and classifies as at `1700ccc`: the
+  64 KiB read, the `Close`, the `xml.Unmarshal` into `s3Error`, whose `Code`
+  is still tagged `xml:"Code"` and whose new `XMLName` is untagged, and the
+  switch, whose cases, order and bare sentinels are unchanged. The one
+  difference before the switch is that the unmarshal's error is kept in
+  `uerr`, which only the description reads. After the switch it returns
+  `describeError`'s error. So its seven rows, `SwapReplyLost`,
+  `SwapFailed`, `SwapConflict`, `SwapUnsupported`, `ProbeUnchanged`,
+  `ProbeTheirs` and `ProbeFailed`, stand, `decided` included.
+- `S3.GetWithETag`, `S3.Put` and `S3.PutIfMatch` changed only in the
+  argument they pass to `errorFor`, `s.withheld()`. Their eleven rows stand.
+- No function in the file takes a lock, the new `describeError`,
+  `keepErrValue` and `S3.withheld` included, and none of them is called
+  holding one of its own; each runs in its caller's frame, under whatever
+  its caller holds. So every row's `locks` field stands.
+- The new helpers perform no action and have no row. The file has exactly
+  four `TLA+:` lines, each directly above the declaration of `errorFor`,
+  `S3.GetWithETag`, `S3.Put` and `S3.PutIfMatch`, and unchanged;
+  `errorFor`'s `Spec:` line is above its `TLA+:` line.
+- `(*S3).do` is unchanged.
+
+So `trace.tsv` does not change. The module's `Checked against` line,
+`docs/tla/README.md`'s statement of it and `docs/vocabulary.md` V3's now
+name `3141264` for the eighteen rows and keep `eaad27e` and `4bc9378` for
+the rest. The module changed in that one header line and gained no
+`Revised:` line, as for the passes of ADR 0030 to ADR 0032. No action,
+configuration, property or row of `docs/tla/manifest.tsv` changes, so TLC's
+outcome cannot differ from the run that calibrated the rows; the session
+runs `bash scripts/tla.sh full` on the PR all the same, as the merge bar
+asks.
+
 ### 7. The state and policy rules
 
 - **The state rule.** `errorFor` holds no state: it reads one response and
@@ -544,8 +587,11 @@ required, except where it says so.
 13. **The body is still read to 64 KiB**, as now, so that the
     classification sees what it sees today, and the placeholder's count
     is of what was read.
-14. **The trace pass's outcome is predicted** (§6), as ADR 0032's was, and
-    is made after coder's commit, since it names that commit.
+14. **The trace pass's outcome was predicted, then made** (§6), as ADR
+    0032's was. It was made after coder's commit, `3141264`, since it names
+    that commit, and found what it predicted. It was read, not run: that
+    the diff touches `s3.go` alone and that the merge bar passed are the
+    session's report.
 15. **The example bodies are composed**, not captured. E1 follows AWS's
     documented elements and the elements community reports show, with
     values from AWS's documentation examples; E2 follows MinIO's source.
