@@ -22,9 +22,27 @@ type Local struct {
 	mu   sync.RWMutex // serializes conditional writes
 }
 
+// NewLocal returns a Local over root, creating root and its parents if they
+// do not exist.
 func NewLocal(root string) (*Local, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
+	}
+	return &Local{root: root}, nil
+}
+
+// OpenLocal returns a Local over root, which must already exist and be a
+// directory, following symbolic links. It creates nothing, so that a
+// read-only mount leaves no directory behind for a mistyped path; its one
+// os.Stat is the only system call it makes (ADR 0036 §3).
+func OpenLocal(root string) (*Local, error) {
+	st, err := os.Stat(root)
+	if err != nil {
+		// The *fs.PathError already names root, and %w keeps fs.ErrNotExist.
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	if !st.IsDir() {
+		return nil, fmt.Errorf("store: %s is not a directory", root)
 	}
 	return &Local{root: root}, nil
 }

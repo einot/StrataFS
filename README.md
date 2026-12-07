@@ -108,6 +108,10 @@ go build ./cmd/strata
 ./strata -bucket /tmp/strata-demo
 ```
 
+A missing directory is created, with its parents, except under `-read-only`,
+which opens only a directory that already exists and refuses one that does
+not ([ADR 0036](docs/adr/0036-bucket-names-a-whole-bucket-and-read-only-creates-nothing.md)).
+
 It prints the exact mount command. In another terminal:
 
 ```bash
@@ -139,6 +143,11 @@ Ceph:
 `-path-style` is required unless the endpoint resolves `<bucket>.<endpoint>` in
 DNS, which on-premise clusters typically do not. The bucket must already exist;
 strata never creates one.
+
+`-bucket` names a whole bucket: strata keeps one filesystem per bucket and has
+no key prefix, so a spec with anything after the bucket name, such as
+`s3://my-filesystem/fs1` or `s3://my-filesystem/`, is refused before strata
+touches the bucket. Give each filesystem a bucket of its own.
 
 ### Passing credentials without writing them down
 
@@ -208,7 +217,9 @@ clusters:
 
 "S3-compatible" is a spectrum, and implementations vary most in exactly the
 places this filesystem is most sensitive to. `-check` probes a live endpoint for
-the behaviour strata depends on and then exits, writing nothing permanent:
+the behaviour strata depends on and then exits, writing nothing permanent. It
+does write and delete probe objects under `strata-check/` to do it, so it is
+refused together with `-read-only`:
 
 ```bash
 ./strata -bucket s3://my-filesystem -endpoint https://objectscale.example.net -path-style -check
