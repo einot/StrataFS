@@ -16,6 +16,12 @@ ADR the functions `seal`, `commitSealed` and `applyLocked`; the diverged
 refusal it made is `Sync`'s, and the checks §7 lists under its name are made
 by those three. The rule, the fence and §7's seam, which still sets
 `FS.dirty` directly, are unchanged.
+**Revised:** 2026-12-07 — cross-references only, for ADR 0036, which decides
+#78 and #77. §1 and §6 each gain one sentence saying that a `-read-only` run
+no longer creates a missing local directory, and three bullets under *What
+this does not decide* (`-check` with `-read-only`, the directory
+`store.NewLocal` creates under `-read-only`, and `s3://bucket/prefix`) now
+end by saying that ADR 0036 decides them. The decision is unchanged.
 **Issue:** #68
 
 ## Context
@@ -129,7 +135,9 @@ A local directory that does not exist is created by `store.NewLocal` before
 `New` runs, and then holds nothing. An S3 bucket that does not exist answers
 `NoSuchBucket`, which the S3 store reports as `store.ErrNotFound`
 (`internal/store/s3.go:173-175`), so it also holds nothing: a writable `New`
-fails at its first `Put`, and a read-only one is refused.
+fails at its first `Put`, and a read-only one is refused. Since ADR 0036 §3,
+a `-read-only` run refuses a missing local directory before `New`, and
+creates nothing.
 
 ### 2. A read-only `New` refuses a bucket that holds no filesystem
 
@@ -227,7 +235,8 @@ ReadOnly bool
   listens, prints the mount instructions or starts `Run`, because `run` calls
   `New` first (`main.go:114-145`).
 - A local directory that does not exist is still created first (§5; *What
-  this does not decide*).
+  this does not decide*). Since ADR 0036 §3 it is not: `openStore` refuses
+  it under `-read-only` and creates nothing.
 - On AWS S3, a caller without `s3:ListBucket` gets 403, not 404, for a
   missing key (*Sources*). `Get` of `root` then fails with that error, and
   `New` fails with it in either mode, writing nothing, as before. Whether ECS
@@ -445,8 +454,12 @@ say so: Assumptions 1, 5, 10, 11 and 12.
 ## What this does not decide
 
 - **`-check` with `-read-only`.** It still writes and deletes probe objects
-  (*Context*).
+  (*Context*). ADR 0036 decides it: `cmd/strata` refuses the two together
+  before it opens the store.
 - **The directory `store.NewLocal` creates under `-read-only`** (*Context*).
+  ADR 0036 decides it: under `-read-only`, `openStore` opens a local
+  directory with `store.OpenLocal`, which creates nothing, and refuses one
+  that does not exist.
 - **Writable mounts of a bucket with no root pointer.** A mistyped bucket
   gets a filesystem. A filesystem whose root pointer was lost gets a new one
   among its remains, and that filesystem's pruning, which goes by key, can
@@ -454,7 +467,9 @@ say so: Assumptions 1, 5, 10, 11 and 12.
   sort above it.
 - **Telling a lost root pointer from an empty bucket** in §2's error. A
   `List` would tell.
-- **`s3://bucket/prefix` dropping the prefix** (`main.go:259`).
+- **`s3://bucket/prefix` dropping the prefix** (`main.go:259`). ADR 0036
+  decides it: `cmd/strata` refuses an `s3://` spec with anything after the
+  bucket name.
 - **A read-only mount that follows a writer's commits.**
 - **`store.ReadOnly` without `Config.ReadOnly`,** whose behaviour §5 leaves
   as it is.
