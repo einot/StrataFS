@@ -215,6 +215,16 @@ func eraExamples() []eraExample {
 			want:     "store: GET root: HTTP 499: [redacted]",
 			absent:   split,
 		},
+		// The Message is cut to 256 a; the cut-away AKIAIOSF stays out of J, so
+		// the region's ODNN7EXAMPLE alone spells nothing and the full text is shown.
+		{
+			name:     "E18/9",
+			status:   400,
+			body:     "<Error><Code>InvalidArgument</Code><Message>" + strings.Repeat("a", 256) + "AKIAIOSF</Message><Region>ODNN7EXAMPLE</Region></Error>",
+			withhold: ak,
+			want:     "store: GET root: HTTP 400 InvalidArgument: " + strings.Repeat("a", 256) + "... (region ODNN7EXAMPLE)",
+			absent:   []string{"AKIAIOSF", "[redacted]", "Bad Request", strings.Repeat("a", 257)},
+		},
 	}
 }
 
