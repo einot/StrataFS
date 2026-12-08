@@ -25,7 +25,7 @@ Everything lives in one bucket, in three kinds of object:
 | Key | Contents | Mutable? |
 |---|---|---|
 | `chunks/<sha256>` | file contents, split into chunks | never |
-| `snapshots/<epoch>-<nonce>.json.gz` | a complete namespace image | never |
+| `snapshots/<epoch>-<nonce>-<sha256>.json.gz` | a complete namespace image, named by the SHA-256 of its bytes | never |
 | `root` | which snapshot is current | **the only mutable object** |
 
 A chunk's key is the SHA-256 of its bytes. Two consequences follow, and they
@@ -52,6 +52,13 @@ The ordering is the entire durability argument:
 A crash at any point leaves unreferenced objects behind, never a `root` naming
 data that does not exist. Readers see the old filesystem or the new one, never
 a half-written mixture.
+
+A snapshot's key ends in the SHA-256 of its bytes, so the root pointer
+names the namespace by its content as well as by its epoch. A mount hashes
+the snapshot it loads and refuses one that does not match its key, or
+whose epoch or filesystem id disagrees with the root pointer's, and writes
+nothing to the bucket when it does
+([ADR 0038](docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md)).
 
 Because step 3 is conditional, a second process that has been committing to the
 same bucket is *detected* rather than silently clobbering the first: the losing
@@ -338,6 +345,17 @@ This is a proof of concept. What that means concretely:
   strata refuses to commit there unless started with
   `-allow-unconditional-root`, which is your assertion that there is only one
   writer ([ADR 0021](docs/adr/0021-the-unconditional-root-write-needs-the-operators-opt-in.md)).
+- **The root pointer is checked only against what it names.** Nothing in
+  the bucket can vouch for the root pointer itself, so a mount checks it
+  against the snapshot it names and refuses any disagreement; but a root
+  pointer put back whole to an older commit whose snapshot is still in
+  the bucket, by a restore or a store serving an old version, is mounted
+  as it stands. A bucket last written by a build older than format
+  version 2 is mounted with its snapshot unverified and a warning; a
+  writable mount's first commit upgrades it, after which older builds
+  refuse it, and a `-read-only` mount leaves it as it is. A snapshot that
+  fails its check stops the mount, and nothing repairs it yet
+  ([ADR 0038](docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md)).
 - **No garbage collection of chunks.** Superseded *snapshots* are pruned, but
   deleting a file only unlinks it from the namespace; its chunks stay.
 - **No hard links**, and MKNOD is refused. FSINFO advertises both absences.

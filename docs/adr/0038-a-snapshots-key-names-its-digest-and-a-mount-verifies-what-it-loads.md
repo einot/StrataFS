@@ -2,6 +2,20 @@
 
 **Status:** Accepted
 **Date:** 2026-12-08
+**Revised:** 2026-12-08 — after the tests (`bb520a4`) and coder's commit
+(`7e1f2b9`). The owner confirmed, on 2026-12-08, the reading of "once" this
+ADR had adopted from the session and that snapshot verification has no
+override before #30's repair; Context item 2 and Assumptions 1 and 9 say so.
+§11's trace pass is made (*The pass, made against `7e1f2b9`*): every row
+stands, nine gain this ADR in `decided`, and `FS.loadOrInit` gains a `Mutate`
+row for §4's dirty mark, so its `TLA+:` line, which §11 said would stay as
+it was, is to name `Mutate` as well. §5 says where the code takes the digest.
+§12's foreign root pointer is rewritten to match `uc43WriteForeignRoot`, which
+must set the snapshot's own epoch too; V2 gains the two cases whose named key
+holds no object, V6 the directory's `"cv":"0ff"`, and the doctoring recipe
+names `dg24Rekey`. §14 records that the architect applied the README edits,
+and gives the `CHANGES` lines as confirmed. The Consequences bullet on the
+foreign root pointer is corrected. No decision of §1 to §10 moved.
 **Issue:** #31 (and the on-disk half of #7)
 
 ## Context
@@ -52,7 +66,7 @@ snapshot's format.
 
 **The owner's decisions**, of 2026-12-06, approving the v0.1.0 release plan,
 as the session gave them. Nothing in this ADR claims any approval beyond
-them.
+them and the owner's confirmation of 2026-12-08 that item 2 records.
 
 1. #31 is fixed in v0.1, not accepted as a limitation.
 2. In the owner's words, #31 "accepts a missing digest once with a warning,
@@ -61,7 +75,12 @@ them.
    build carries no snapshot digest; it is accepted on mount with a logged
    warning, and the next commit writes the digest; after that a missing
    digest is an error; and the on-disk format changes at most once for v0.1,
-   covering both #31 and #7.
+   covering both #31 and #7. The owner confirmed that reading on
+   2026-12-08, as the session reported it: a format-1 root pointer is
+   accepted, with a warning, on every load, and is not refused after an
+   upgrade; and snapshot verification has no override before #30's repair
+   (Assumptions 1 and 9). The reading is therefore the owner's, no longer
+   only the session's.
 3. Breaking changes are allowed until the first release, since there are no
    clients yet; `CHANGES` still marks them `BREAKING:`. After v0.1 the
    on-disk format and the flags get a compatibility promise, so this format
@@ -264,8 +283,11 @@ a new filesystem as format 2:
 
 - the snapshot body carries `"version":2` and `"fsid"`, the mount's fsid;
 - the key is §1's, built from the encoded body. The digest may be computed
-  after `seal` releases `FS.mu`, provided the key is fixed before the
-  snapshot's `Put` and `sealedCommit.key` and `sealedCommit.rpBody` carry it;
+  in `seal`'s hold of `FS.mu` or after `seal` releases it, provided the key
+  is fixed before the snapshot's `Put` and `sealedCommit.key` and
+  `sealedCommit.rpBody` carry it. At `7e1f2b9` it is computed in the hold,
+  beside the gzip of the same bytes, which costs more, so the key and the
+  root pointer are built in the hold as they were in format 1;
 - the root pointer carries `"version":2` and that key.
 
 Nothing about the commit's order, its locks, the swap or the prune pass
@@ -388,7 +410,9 @@ for. So TLC's outcome cannot differ.
 `FS.seal` (row 27), `FS.commitSealed` (rows 28, 31, 35, 38, 42, 46, 47, 52,
 61, 70, 79, 85, 89, 92, since its reclaim changes), and `classifyRoot` (rows
 55, 63, 72, 81). `FS.initEmpty`, `FS.resolveRoot`, `New` and `prunable`
-should not change. The `TLA+:` lines of these functions stay as they are.
+should not change. The `TLA+:` lines of these functions stay as they are,
+but for `FS.loadOrInit`'s, which the pass below found must name `Mutate`
+as well.
 
 **The pass, after coder's commit.** The architect reads those rows against
 that commit and moves the `Checked against` statements in
@@ -405,6 +429,74 @@ root pointer's parse and version checks", and names §4's dirty mark as a
 its digest, saying the record `[epoch, nonce]` still identifies a key. The
 PR then needs `bash scripts/tla.sh full`, as the merge bar asks of any PR
 that changes `docs/tla/`.
+
+**The pass, made against `7e1f2b9`.** By reading `internal/blobfs/commit.go`
+and `internal/blobfs/inode.go` at that commit, with no shell. The session
+reported that the commit changes those two files, that no traced function
+was renamed and no `TLA+:` line changed, and that the merge bar passed
+there; that no traced function other than the five below changed is the
+session's report, not a diff the architect read. What the reading found:
+
+- **`FS.loadOrInit`.** Row 3 (`GetRoot`) stands; the version check of §3
+  step 3 and the key-shape checks of step 5 and of §4 are part of the root
+  pointer's parse, which the action covers, so `decided` gains
+  `ADR 0038 section 3; ADR 0038 section 4`. Rows 6 (`RefuseEmpty`) and 7
+  (`InitEmpty`) stand unchanged: the not-found branch is as it was, and
+  `initEmpty` writes format 2 only through `seal`, which row 27 carries.
+  Row 9 (`GetSnapshot`) stands; the digest, the checks of step 9 and §4's
+  record join it, so `decided` gains the same two sections. Every check
+  runs before any field is set, and no lock is taken, so the `locks` fields
+  stand.
+- **The dirty mark gets a row.** On a writable format-1 load,
+  `loadOrInit` takes `FS.mu` for writing and calls `markDirty`, which sets
+  `FS.dirty` and advances `FS.changes`: exactly the step `Mutate` stands
+  for, at `"Ready"` with the namespace clean and the mode `"Writable"`,
+  where the module enables it. `trace.tsv` gives a row to every other
+  function that takes the hold of `FS.mu` in which a `Mutate` calls
+  `markDirty` (`allocInode` calls it inside `createEntry`'s hold, and
+  `flushOpen`'s call is folded into `Flush`), and the table is
+  authoritative for actions, so `FS.loadOrInit` gains a `Mutate` row,
+  placed after row 18, the last of the others: locks `FS.mu (write), which it takes
+  around markDirty on a writable mount's load of a format-1 root pointer;
+  New runs it before the FS is shared`, decided `ADR 0038 section 4`. The
+  convention that a Go function performing an action names it on its
+  `TLA+:` line (`docs/tla/README.md`, *Reading a module*) then asks that
+  `loadOrInit`'s line read
+  `// TLA+: docs/tla/CommitProtocol.tla GetRoot, RefuseEmpty, InitEmpty, GetSnapshot, Mutate`.
+  That is a one-word edit of a Go comment, coder's to make; the tripwire
+  checks only that the symbol exists, so nothing fails meanwhile.
+- **`decodeSnapshot`.** Row 10 stands; `decided` was `-` and becomes
+  `ADR 0038 section 9`, the `cv` checks. It takes no lock.
+- **`FS.seal`.** Row 27 stands. The digest is taken in the same hold of
+  `FS.mu` as the encode (§5), so `locks` now reads `FS.mu (write), which it
+  takes for the encode and the key's digest and releases before any store
+  call; …`, and `decided` gains `ADR 0038 section 5`.
+- **`FS.commitSealed`.** Its fourteen rows stand. Only the reclaim's guard
+  changed, from `snapshotVersion` to `readsVersion`, so row 85
+  (`SwapUnsupported`) gains `ADR 0038 section 6`; the Put, the swap, the
+  fallback, the holds and the probe's calls are as they were.
+- **`classifyRoot`.** Its four rows stand; rule 4 reads versions 1 and 2
+  through `readsVersion`, so each gains `ADR 0038 section 6`. It takes no
+  lock and makes no store call.
+- **`parseSnapshotKey`, `readsVersion`, `isLowerHex` and
+  `ErrNamespaceIntegrity`** perform no action and get no row.
+
+Row numbers here are those at `218e89c`, as above; the new row moves every
+later one down by one. So, against the prediction above: rows 6 and 7 do
+not gain this ADR, row 10 gains section 9 rather than section 3, and row
+27's `locks` changes. The
+module changed in comments only, with a `Revised:` line: the one on `Keys`,
+*Leaves out*, and `Mutate`'s list of Go symbols. The statements of the
+commit CommitProtocol is checked against, in the module's header,
+`docs/tla/README.md` and `docs/vocabulary.md` V3, now name `7e1f2b9` for the
+twenty-five rows that name the five functions, the new row included, and
+keep `3141264`, `eaad27e` and `4bc9378` for the rest. No action, variable,
+property, configuration or row of `docs/tla/manifest.tsv` changes, so TLC's
+outcome cannot differ; the session runs `bash scripts/tla.sh full` on the PR
+all the same. If coder's commit for the `TLA+:` line changes anything in
+`internal/blobfs/commit.go` beyond that line, this paragraph's premise has
+failed, and the architect is re-dispatched to read the rows again against
+that commit.
 
 ### 12. The test surface
 
@@ -471,8 +563,12 @@ E6 and §4 is then exact. In particular:
   and a root pointer whose `version` is 3: `New`, writable and read-only,
   returns the error §3 gives (E1, E1, E2, E3, E5, E6, E4, E5 and the version
   error), with `errors.Is(err, ErrNamespaceIntegrity)` true for the first
-  eight and false for the ninth, and every object in the bucket, key and
-  bytes, is as it was before `New`.
+  eight and false for the ninth, no record `mounted existing filesystem` or
+  `adopting chunk size from existing filesystem` is logged, and every object
+  in the bucket, key and bytes, is as it was before `New`. Two more cases
+  repeat the third and the fourth with no object under the key the root
+  pointer names, and give E2 and E3 all the same, which shows the key's
+  shape checked before the snapshot's `Get` (§3 step 5, §4).
 - **V3. A format-1 bucket.** See §13's fixture. A writable `New` succeeds,
   logs §4's record once with `upgrade` `the next commit writes format version 2`,
   and serves the namespace; `Sync` with no change makes a commit after which
@@ -504,7 +600,9 @@ E6 and §4 is then exact. In particular:
   `"cv":"00000000000000ff0"` or `"cv":"zzzzzzzzzzzzzzzz"` on inode 2, or
   `"cv":"00000000000000ff"` on inode 1, the directory, `New` fails with
   `decode snapshot <key>: ` followed by §9's text, the error does not wrap
-  `ErrNamespaceIntegrity`, and nothing is written.
+  `ErrNamespaceIntegrity`, and nothing is written. With `"cv":"0ff"` on
+  inode 1, which breaks both of §9's rules, the text is the first rule's,
+  the verifier's shape.
 
 **The doctoring recipe.** ADR 0024 §7 makes a snapshot no operation can
 make by re-encoding the one the root pointer names and putting the bytes back
@@ -517,13 +615,30 @@ epoch and nonce and the new digest; decode the root pointer, set its
 `Put` it at `rootKey`; and `Delete` the old key. The first mount must already
 have been dropped, as both recipes require. The helpers that apply the recipe
 are `dg24Doctor` in `internal/blobfs/dangling_entry_test.go` and `nrDoctor` in
-`internal/blobfs/symlink_handle_test.go`.
+`internal/blobfs/symlink_handle_test.go`, which share its last step,
+`dg24Rekey`, in the first of those files.
 
-**The foreign root pointer** of ADR 0022 §8, which names a key without a
-digest at the mount's epoch plus one, needs no change while it is only read
-by a running mount's probe, which compares keys. A test that mounts afresh
-after writing one would be refused with E2, and must then write a
-well-formed format-2 key instead.
+**The foreign root pointer** of ADR 0022 §8 stands for another writer: a
+root pointer naming a key at the mount's epoch plus one. While it is only
+read by a running mount's probe, which compares keys, it needs neither a
+digest nor a snapshot of its own epoch, and `rk5WriteForeignRoot`, in
+`internal/blobfs/root_knowledge_test.go`, still writes one with neither: it
+copies the named snapshot's bytes, unchanged, under
+`snapshots/<epoch>-ffffffffffff.json.gz`. A test that mounts afresh after
+writing one, as K7's second case in `internal/blobfs/close_test.go` does,
+must write a root pointer that passes §3. A format-2 key is not enough: the
+key's epoch and the root pointer's are the new epoch, while a copied
+snapshot's own `epoch` is the old one, so E5 would refuse the mount.
+`uc43WriteForeignRoot`, in `internal/blobfs/unlocked_commit_test.go`, which
+K7 and the other tests that stand for another writer through it use, is
+written so: it reads the root pointer and the snapshot it names, re-encodes
+the snapshot with its `"epoch"` set to the new epoch and every other field
+as it was, gzips it, puts it under
+`snapshots/<epoch>-ffffffffffff-<sha256>.json.gz`, where `<epoch>` is the new
+epoch and `<sha256>` the SHA-256 of the gzipped bytes, and puts at
+`rootKey` the root pointer with `Epoch` the new epoch, `Snapshot` that key
+and `Writer` the foreign writer's, every other field as it was. It deletes
+nothing, so the snapshot the old root pointer named stays.
 
 ### 13. The format-1 fixture
 
@@ -548,7 +663,9 @@ root pointer with `"version":2` naming that key.
 
 ### 14. Documents
 
-**`README.md`** (coder applies these verbatim):
+**`README.md`** (applied verbatim by the architect with §11's pass, since
+`README.md` is outside coder's write scope; this ADR first said coder would
+apply them):
 
 - In *The idea*'s table, the row for snapshots becomes this line:
 
@@ -586,7 +703,13 @@ its index row. ADRs 0019, 0021 and 0022 gain `Revised` lines, cross-reference
 only, for §1's key, §6's reclaim and §6's rule 4, and ADRs 0024 and 0029 for
 §12's doctoring recipe. `internal/vfs` does not change.
 
-**`CHANGES`**, newest first, as proposed for the session:
+**`CHANGES`**, newest first, for the session to write, confirmed against
+`7e1f2b9` unchanged from the proposal: the key, the upgrade by a writable
+mount's next commit and the refusal by earlier builds (§1, §4), the checks
+and the refusal that writes nothing (§3), and the unverified, warned load of
+format 1 that a read-only mount leaves as it is (§4, §7) are what the code
+does. `"fsid"` in the snapshot and `"cv"` on the inode change nothing a user
+sees yet:
 
 ```
 BREAKING: The bucket format is now version 2, in which a snapshot's key ends in the SHA-256 of its bytes; a writable mount's first commit upgrades a version-1 bucket, and earlier builds refuse to mount it afterwards.
@@ -603,7 +726,10 @@ A mount of a version-1 bucket loads its snapshot unverified and logs a warning; 
    and per load for read-only ones, which cannot. And "bumped at most once"
    is read as one increment of `snapshotVersion`, 1 to 2, for v0.1. If the
    owner meant a process-wide "once" (the first load warns, later ones refuse
-   until upgraded), §4 changes and nothing else does.
+   until upgraded), §4 changes and nothing else does. *Confirmed by the
+   owner on 2026-12-08:* a format-1 root pointer is accepted, with a
+   warning, on every load, and is not refused after an upgrade. This is no
+   longer a judgement call.
 2. **The threat is accident, not an adversary.** Nothing here is keyed, and
    §2 says what that leaves.
 3. **The digest is over the stored bytes**, the gzip stream as `Put`, so a
@@ -628,6 +754,8 @@ A mount of a version-1 bucket loads its snapshot unverified and logs a warning; 
    read what is left of a bucket whose chunks are damaged; a writable mount
    of an unverified snapshot would commit it again under a fresh, valid
    digest, cementing the damage. Reading past a bad snapshot is #30's.
+   *Confirmed by the owner on 2026-12-08:* snapshot verification has no
+   override before #30's repair.
 10. **The texts** of E1 to E6, the version error, §4's record and §9's errors
     are the architect's. E1 follows `loadChunk`'s chunk message.
 11. **Which errors wrap `ErrNamespaceIntegrity`** (§3): those that show the
@@ -703,10 +831,13 @@ A mount of a version-1 bucket loads its snapshot unverified and logs a warning; 
 - Once upgraded, a bucket cannot be mounted by an earlier build.
 - A format-1 bucket's first load is unverified, and its upgrade commit gives
   whatever that load read a valid digest.
-- The test helpers that stand for another writer by writing a format-2 root
-  pointer that names a key without a digest (ADR 0022 §8, *the facts*) still
-  diverge a running mount, whose probe compares keys only; a fresh mount of
-  such a bucket is refused with E2.
+- A test helper that stands for another writer by writing a format-2 root
+  pointer that names a key without a digest (ADR 0022 §8, *the facts*), as
+  `rk5WriteForeignRoot` does, still diverges a running mount, whose probe
+  compares keys only; a fresh mount of such a bucket is refused with E2. A
+  helper whose bucket is mounted afresh afterwards, as
+  `uc43WriteForeignRoot`'s is, writes a key with a digest and a snapshot of
+  the new epoch (§12, *The foreign root pointer*).
 - Editing a snapshot behind the filesystem's back now means writing a new
   key and a new root pointer, for a test as for an operator (§12, *The
   doctoring recipe*).

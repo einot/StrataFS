@@ -10,7 +10,7 @@
 \* Go symbols that perform each action, and docs/vocabulary.md, V3, gives
 \* every name.
 \*
-\* Checked against 3141264.
+\* Checked against 7e1f2b9.
 \* Revised: 2026-10-24 -- ADR 0019 (#88): with the Fixes member
 \*   PruneBelowCurrent, a prune pass deletes only the keys that sort below the
 \*   one its commit swapped the root pointer to, and keeps the Retention newest
@@ -84,6 +84,22 @@
 \*   Assumption 23), and the fourteen that name commitSealed again against
 \*   330c08c, coder's follow-up that releases each of its holds of FS.mu
 \*   by defer, on 2026-10-30, which the line above names.
+\* Revised: 2026-12-08 -- ADR 0038 (#31), comments only: a snapshot key
+\*   ends in the SHA-256 of the snapshot's bytes, after its nonce, and a
+\*   mount checks what it loads against it and against the root pointer.
+\*   The comment on Keys says that the record [epoch, nonce] still
+\*   identifies a key and gives its order. The Leaves-out list names the
+\*   checks at load, which cannot fail in a bucket that returns every object
+\*   as it was written, and the format a bucket holds; a writable mount's
+\*   load of a format-1 root pointer marks the namespace dirty, which is a
+\*   Mutate right after GetSnapshot, and Mutate's comment and trace.tsv name
+\*   FS.loadOrInit for it. ProbeFailed stands for fewer bodies, since a
+\*   format-1 root pointer is one the probe now understands (ADR 0038
+\*   section 6). No action, variable, property or configuration moved, so
+\*   TLC's outcome cannot differ. The rows that name the five functions ADR
+\*   0038's code changed were read against coder's commit for it, 7e1f2b9,
+\*   on 2026-12-08, which the Checked against line names; docs/tla/README.md
+\*   gives the commit for every other row.
 \*
 \* Scope
 \*   - One bucket, and the mount processes in Mounts.
@@ -151,7 +167,24 @@
 \*   - Requests that take effect after they return, and timeouts.
 \*   - Paged listings: a listing is exact below 1,000 keys (R9).
 \*   - Chunk deletion: nothing deletes a chunk.
-\*   - The root pointer's parse and version checks.
+\*   - The root pointer's parse and version checks, and ADR 0038's checks at
+\*     load (section 3, section 4): that the root pointer's version and its
+\*     key's shape agree, that the snapshot's bytes hash to the digest in its
+\*     key, and that its version, epoch and fsid agree with the root
+\*     pointer's. Here the bucket returns every object as it was written, so
+\*     none can fail; one that failed would only make New fail, as a failed
+\*     read at load does.
+\*   - The format a bucket holds (ADR 0038 section 1). Every commit here is
+\*     a commit of the current format. A writable mount's load of a format-1
+\*     root pointer marks the namespace dirty, so that its next commit writes
+\*     format 2 though nothing else changed (ADR 0038 section 4); that is a
+\*     Mutate right after GetSnapshot, which Mutate's guard allows there,
+\*     since the mount is "Ready", clean and "Writable". loadOrInit reads
+\*     the mode rather than calling mutable(), and at load the two agree,
+\*     since only "Writable" and "ReadOnly" are reachable before New returns.
+\*     The ghost then records a change no acknowledged commit includes, the
+\*     upgrade, which the next commit acknowledges as it would any change. A
+\*     read-only mount's load marks nothing, as Mutate's guard requires.
 \*   - The Closed mode, which the lifecycle ADR adds.
 \*
 \* Reductions (ADR 0013 section 4)
@@ -601,7 +634,11 @@ VARIABLES
 \* the model.
 Writers == Mounts \cup {""}
 
-\* A snapshot key, snapshots/<epoch>-<nonce>.json.gz. Nonce 0 means no nonce.
+\* A snapshot key, snapshots/<epoch>-<nonce>-<sha256>.json.gz since ADR 0038,
+\* and snapshots/<epoch>-<nonce>.json.gz before it, as the record [epoch,
+\* nonce]. The digest follows the nonce and is a function of the snapshot's
+\* bytes, so it changes neither which key is which nor their order (ADR 0038
+\* section 1, section 11). Nonce 0 means no nonce.
 Keys == [epoch : 1..MaxEpoch, nonce : Nonces \cup {0}]
 
 \* No key.
@@ -1030,8 +1067,10 @@ GetSnapshot(m) ==
 \* that the commit's success leaves the namespace dirty (ADR 0023 section 3).
 \* The ghost records that the mount now holds a change no acknowledged commit
 \* includes (J22).
+\* The dirty mark of a writable mount's load of a format-1 root pointer is a
+\* Mutate too, right after GetSnapshot (ADR 0038 section 4; Leaves out).
 \* Go (trace.tsv): FS.mutable; FS.markDirty; FS.SetAttr; FS.createEntry;
-\* FS.unlink; FS.Rename; FS.bufferWrite; FS.truncate.
+\* FS.unlink; FS.Rename; FS.bufferWrite; FS.truncate; FS.loadOrInit.
 Mutate(m) ==
   /\ Mutable(m)
   /\ \/ (pc[m] = "Ready" /\ ~nsDirty[m])
