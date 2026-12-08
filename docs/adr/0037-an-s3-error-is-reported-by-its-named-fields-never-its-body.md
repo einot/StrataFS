@@ -22,6 +22,10 @@ wrong at `3141264` and are corrected. E15 to E19 are added, with §6, §7,
 *What this does not decide* updated to match. §1, §2 and §5 did not move,
 and neither did any decision that picks a sentinel. Line numbers this
 revision cites in `internal/store/s3.go` are from `3141264`.
+**Revised:** 2026-12-08 — E18 gains row 9, which the review of `2e2f2da`
+asked for. It pins the half of *Keeping the whole* that no row pinned: the
+part of a cut value that is not shown stays out of *J*. E18's preamble and
+closing sentence, and Assumption 21, now name it. No decision moved.
 **Issue:** #21
 
 ## Context
@@ -470,9 +474,11 @@ ASCII is printable and is shown.
 and status 403 unless the row says otherwise, no header unless the row
 gives one, and `withhold` = `AKIAIOSFODNN7EXAMPLE` except in row 6, where
 it is nil. No value of any row holds the whole credential, or row 6's
-`AWS4-HMAC-SHA256`, by itself, so steps 2 and 3 withhold no value, and the
-rule finds the credential or marker in *J*. Row 3's endpoint alone is
-withheld, at step 4.
+`AWS4-HMAC-SHA256`, by itself, so steps 2 and 3 withhold no value. In rows
+1 to 8 the rule finds the credential or marker in *J*. Row 3's endpoint
+alone is withheld, at step 4. Row 9 is the other half of the cut rule: the
+credential is in the body, spread over a cut value's hidden tail and the
+next value, but not in *J*, so the full text is shown.
 
 | # | Body (and headers) | *J* holds | Text |
 |---|---|---|---|
@@ -484,9 +490,17 @@ withheld, at step 4.
 | 6 | `withhold` nil; `<Error><Code>SignatureDoesNotMatch</Code><Message>AWS4-HMAC</Message><Resource>-SHA256</Resource></Error>` | `SignatureDoesNotMatchAWS4-HMAC-SHA256` | `store: GET root: HTTP 403 Forbidden: [redacted]` |
 | 7 | `HEAD k`, empty body, headers `X-Amz-Request-Id: AKIAIOSF` and `X-Amz-Id-2: ODNN7EXAMPLE` | `AKIAIOSFODNN7EXAMPLE` | `store: HEAD k: HTTP 403 Forbidden: [redacted]` |
 | 8 | status 499; row 1's body | as row 1 | `store: GET root: HTTP 499: [redacted]` |
+| 9 | status 400; `<Error><Code>InvalidArgument</Code><Message>` then 256 `a` then `AKIAIOSF</Message><Region>ODNN7EXAMPLE</Region></Error>`. The `Message` is 264 bytes, cut to the 256 `a`; the cut-away `AKIAIOSF` adds nothing | `InvalidArgument` then 256 `a` then `ODNN7EXAMPLE`, which holds no credential | `store: GET root: HTTP 400 InvalidArgument: ` then 256 `a` then `... (region ODNN7EXAMPLE)` |
 
-No row's text holds `AKIAIOSF` or `ODNN7EXAMPLE`, and row 6's holds neither
-`AWS4-HMAC` nor `SHA256`.
+The text of no row from 1 to 8 holds `AKIAIOSF` or `ODNN7EXAMPLE`, and
+row 6's holds neither `AWS4-HMAC` nor `SHA256`. Row 9's text holds
+`ODNN7EXAMPLE` and not `AKIAIOSF`, and its error is not the fallback. Had the
+whole trimmed `Message` gone into *J* rather than its shown prefix, *J*
+would spell `AKIAIOSFODNN7EXAMPLE` and the text would be
+`store: GET root: HTTP 400 Bad Request: [redacted]`; row 9 is the row that
+tells the two apart. It shows 12 of the credential's 20 characters, which
+is Assumption 19's third case, a fragment shown without the rest, and is
+shown on purpose (Assumption 21).
 
 **E19. A listing that does not parse.** These are not calls of `errorFor`.
 Each row is `s.List(ctx, "", "", 0)` on an `*S3` built as §9's wiring test
@@ -870,8 +884,11 @@ Which fix each finding gets, and everything below, is my judgement.
     nothing, so a piece cannot be hidden behind a `[redacted]` neighbour
     (E18 row 3). A cut value adds its shown prefix, not its full value, so
     a piece at the cut is caught (E18 row 5) and a hidden tail cannot trip
-    the check. The status text, the labels and `<key>` are the client's
-    own words or the operator's, never the server's, so they add nothing.
+    the check (E18 row 9). A credential spelt by a hidden tail and the next
+    value leaves only a fragment in the text, which is Assumption 19's third
+    case; withholding on it would judge text no reader sees. The status
+    text, the labels and `<key>` are the client's own words or the
+    operator's, never the server's, so they add nothing.
 22. ***J* also looks for `AWS4-HMAC-SHA256`**, for symmetry with step 3. A
     string to sign split across values is contrived, but the check costs
     nothing more.
