@@ -5,12 +5,15 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"strata/internal/store"
@@ -21,6 +24,16 @@ import (
 // root pointer holds no filesystem: a writable mount creates an empty one
 // there, and a read-only mount refuses it, having written nothing (ADR 0011
 // §1, §2).
+//
+// A root pointer of format version 2 is checked against what it names: its
+// key must carry a digest, the bytes read must hash to it, and the snapshot's
+// version, epoch and fsid must agree with the root pointer's. One of format
+// version 1 carries no digest and is loaded unverified, with a warning, and a
+// writable mount marks the namespace dirty so that its next commit writes
+// format 2. A refused load adopts nothing and writes nothing (ADR 0038 §3,
+// §4).
+//
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §3, §4, §7
 //
 // TLA+: docs/tla/CommitProtocol.tla GetRoot, RefuseEmpty, InitEmpty, GetSnapshot
 func (f *FS) loadOrInit(ctx context.Context) error {
@@ -54,9 +67,12 @@ func (f *FS) loadOrInit(ctx context.Context) error {
 	if err := json.Unmarshal(raw, &rp); err != nil {
 		return fmt.Errorf("parse root pointer: %w", err)
 	}
-	if rp.Version != snapshotVersion {
-		return fmt.Errorf("bucket holds format version %d, this build speaks %d", rp.Version, snapshotVersion)
+	// A version above 2 may be a newer build's bucket rather than damage, so
+	// this error wraps no integrity sentinel (ADR 0038 §3, Assumption 11).
+	if !readsVersion(rp.Version) {
+		return fmt.Errorf("bucket holds format version %d; this build reads versions 1 and 2, and writes 2", rp.Version)
 	}
+	legacy := rp.Version == 1
 
 	// An empty rootETag means "no root", so keeping an empty ETag here would
 	// make the first commit create-only against a root that exists,
@@ -66,13 +82,62 @@ func (f *FS) loadOrInit(ctx context.Context) error {
 		return fmt.Errorf("blobfs: %s returned no ETag for the root pointer, so commits cannot be compare-and-swapped", storeName())
 	}
 
+	// The version and the key's shape must agree. '1' and '2' differ by one
+	// bit, so a format-2 root pointer with its version flipped would otherwise
+	// skip the digest, and one naming a key without a digest would have
+	// nothing to verify against (ADR 0038 §3 step 5, §4; Assumption 6).
+	var (
+		keyEpoch uint64
+		digest   string
+	)
+	if legacy {
+		if _, _, ok := parseSnapshotKey(rp.Snapshot); ok {
+			return fmt.Errorf("root pointer of format version 1 names snapshot %q, which has format 2's shape: %w",
+				rp.Snapshot, ErrNamespaceIntegrity)
+		}
+	} else {
+		var ok bool
+		keyEpoch, digest, ok = parseSnapshotKey(rp.Snapshot)
+		if !ok {
+			return fmt.Errorf("root pointer of format version 2 names snapshot %q, which carries no digest: %w",
+				rp.Snapshot, ErrNamespaceIntegrity)
+		}
+	}
+
 	snapRaw, err := f.store.Get(ctx, rp.Snapshot)
 	if err != nil {
 		return fmt.Errorf("read snapshot %s: %w", rp.Snapshot, err)
 	}
+	// Checked before the bytes are decompressed, so that the decompressor
+	// reads only bytes their writer wrote (ADR 0038 §3 step 7; Assumption 3).
+	if !legacy {
+		sum := sha256.Sum256(snapRaw)
+		if got := hex.EncodeToString(sum[:]); got != digest {
+			return fmt.Errorf("snapshot %s failed verification: the bucket returned %d bytes hashing to %s, and its key names %s: %w",
+				rp.Snapshot, len(snapRaw), got, digest, ErrNamespaceIntegrity)
+		}
+	}
 	snap, err := decodeSnapshot(snapRaw)
 	if err != nil {
 		return fmt.Errorf("decode snapshot %s: %w", rp.Snapshot, err)
+	}
+	// Every root-pointer field a mount acts on is checked against the
+	// snapshot the digest authenticates, in this order, so that one damaged
+	// bucket gives one error (ADR 0038 §2, §3 step 9; Assumption 16). A
+	// format-1 load checks none of them: that is the gap accepted (§4).
+	if !legacy {
+		if snap.Version != snapshotVersion {
+			return fmt.Errorf("snapshot %s holds format version %d, but the root pointer naming it is format version 2: %w",
+				rp.Snapshot, snap.Version, ErrNamespaceIntegrity)
+		}
+		if rp.Epoch != keyEpoch || snap.Epoch != keyEpoch {
+			return fmt.Errorf("snapshot %s does not match the root pointer: epoch %d in the root pointer, %d in the key, %d in the snapshot: %w",
+				rp.Snapshot, rp.Epoch, keyEpoch, snap.Epoch, ErrNamespaceIntegrity)
+		}
+		if rp.FSID != snap.FSID {
+			return fmt.Errorf("snapshot %s does not match the root pointer: fsid %d in the root pointer, %d in the snapshot: %w",
+				rp.Snapshot, rp.FSID, snap.FSID, ErrNamespaceIntegrity)
+		}
 	}
 	if snap.ChunkSize != f.chunkSize {
 		// The chunk size is baked into how offsets map to chunks, so an
@@ -91,6 +156,25 @@ func (f *FS) loadOrInit(ctx context.Context) error {
 
 	if _, ok := f.inodes[rootInodeID]; !ok {
 		return errors.New("snapshot has no root inode")
+	}
+	if legacy {
+		// Marking the namespace dirty, rather than committing here, lets the
+		// commit's own retry and doubt handling carry the upgrade, so a
+		// transient store error cannot fail a mount. A read-only mount writes
+		// nothing, so it is not marked, and warns on every load (ADR 0038 §4,
+		// §7; Assumptions 1, 8).
+		readOnly := f.mode.State() == mountReadOnly
+		upgrade := "the next commit writes format version 2"
+		if readOnly {
+			upgrade = "none: a read-only mount writes nothing"
+		}
+		f.log.Warn("root pointer is format version 1: its snapshot carries no digest and was loaded unverified",
+			"snapshot", rp.Snapshot, "epoch", snap.Epoch, "upgrade", upgrade)
+		if !readOnly {
+			f.mu.Lock()
+			f.markDirty()
+			f.mu.Unlock()
+		}
 	}
 	f.log.Info("mounted existing filesystem",
 		"epoch", f.epoch, "inodes", len(f.inodes), "chunk_size", f.chunkSize)
@@ -340,10 +424,17 @@ type sealedCommit struct {
 // It makes no store call. Caller must hold commitMu and the commit gate for
 // writing, or run before the FS is shared, and must not hold mu.
 //
+// It writes format version 2: the body carries the mount's fsid, and the key
+// ends in the SHA-256 of the encoded body, so it is fixed before the
+// snapshot's Put and the root pointer names the bytes as well as the epoch
+// (ADR 0038 §1, §5).
+//
 // The unsettled-file refusal stores nothing. Sync's settle pass makes it
 // impossible, so a refusal means a path changed a chunk list without the
 // commit gate, and is logged as the bug it is rather than committed as a
 // silent exposure of removed bytes (ADR 0012 §1, Rule C; §4).
+//
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §1, §5
 //
 // TLA+: docs/tla/CommitProtocol.tla PutSnapshot
 func (f *FS) seal() (*sealedCommit, error) {
@@ -366,6 +457,7 @@ func (f *FS) seal() (*sealedCommit, error) {
 		ChunkSize: f.chunkSize,
 		Inodes:    f.inodes,
 		CreatedNS: time.Now().UnixNano(),
+		FSID:      f.fsid,
 	}
 	body, err := encodeSnapshot(snap)
 	if err != nil {
@@ -374,10 +466,15 @@ func (f *FS) seal() (*sealedCommit, error) {
 
 	// The snapshot key includes random bytes so that two writers racing to
 	// commit the same epoch cannot overwrite each other's snapshot; only one
-	// of them will win the root-pointer swap.
+	// of them will win the root-pointer swap. The digest follows the epoch and
+	// the nonce, so string order is still epoch order, then nonce order (ADR
+	// 0038 §1). It is taken here, in the hold, beside the gzip of the same
+	// bytes, which costs more.
 	var nonce [6]byte
 	rand.Read(nonce[:])
-	key := fmt.Sprintf("%s%020d-%s.json.gz", snapshotPrefix, epoch, hex.EncodeToString(nonce[:]))
+	sum := sha256.Sum256(body)
+	key := fmt.Sprintf("%s%020d-%s-%s.json.gz", snapshotPrefix, epoch, hex.EncodeToString(nonce[:]),
+		hex.EncodeToString(sum[:]))
 
 	rp := rootPointer{
 		Version:   snapshotVersion,
@@ -419,6 +516,8 @@ func (f *FS) seal() (*sealedCommit, error) {
 // pointer's ETag leaves the root in doubt, and resolveRoot reads it once in
 // the same call. A read that decides nothing leaves the doubt for the next
 // commit, which settles it before it writes anything (ADR 0022 §3, §4).
+//
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §6
 //
 // TLA+: docs/tla/CommitProtocol.tla PutSnapshot, SwapOK, SwapReplyLost, SwapFailed, SwapConflict, SwapNoETag, SwapUnsupported, FallbackPut, FallbackHead, SwapUnknown, ProbeOurs, ProbeUnchanged, ProbeTheirs, ProbeFailed
 func (f *FS) commitSealed(ctx context.Context, s *sealedCommit) error {
@@ -505,8 +604,10 @@ func (f *FS) commitSealed(ctx context.Context, s *sealedCommit) error {
 		// document served with 200 are, decodes with an empty Snapshot, and a
 		// root pointer of another format version is not one this build
 		// understands; neither shows which key the root names, so neither
-		// may lead to a Delete (ADR 0021 Assumption 26).
-		understood := rerr == nil && cur.Version == snapshotVersion && cur.Snapshot != ""
+		// may lead to a Delete (ADR 0021 Assumption 26). Format 1 is one it
+		// understands: a mount loaded from it descends from a format-1 key
+		// until its first commit lands (ADR 0038 §6).
+		understood := rerr == nil && readsVersion(cur.Version) && cur.Snapshot != ""
 		switch {
 		case errors.Is(rerr, store.ErrNotFound) || (understood && cur.Snapshot != s.key):
 			if derr := f.store.Delete(ctx, s.key); derr != nil {
@@ -680,6 +781,8 @@ const (
 // in doubt. It takes no lock, makes no store call and logs nothing: a step the
 // server takes on a store's answer, not a policy (ADR 0022 §3, §6).
 //
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §6
+//
 // TLA+: docs/tla/CommitProtocol.tla ProbeOurs, ProbeUnchanged, ProbeTheirs, ProbeFailed
 func classifyRoot(raw []byte, etag string, err error, rootSnapshot, doubtKey string) (probeVerdict, rootPointer) {
 	switch {
@@ -700,8 +803,11 @@ func classifyRoot(raw []byte, etag string, err error, rootSnapshot, doubtKey str
 	// Divergence is terminal, so it waits on a body this build positively
 	// understands: null, {}, an error document served with 200 and a root
 	// pointer of another format version decide nothing (ADR 0022 Assumption 5;
-	// ADR 0021 Assumption 26).
-	if rp.Version != snapshotVersion || rp.Snapshot == "" {
+	// ADR 0021 Assumption 26). Format 1 is understood, or a mount loaded from
+	// it whose first swap is refused could never read its own root pointer as
+	// unchanged. Rules 5 to 7 compare keys and check no key's shape (ADR 0038
+	// §6).
+	if !readsVersion(rp.Version) || rp.Snapshot == "" {
 		return probeFailed, rp
 	}
 
@@ -930,6 +1036,93 @@ func prunable(keys []string, current string, keep int) []string {
 	return below[:len(below)-keep]
 }
 
+// ErrNamespaceIntegrity is wrapped by every error with which New refuses a
+// namespace that fails ADR 0038's checks: a snapshot that does not hash to
+// its key, or a root pointer that disagrees with the key's shape or with the
+// snapshot it names.
+//
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §3, §8
+var ErrNamespaceIntegrity = errors.New("blobfs: the namespace failed its integrity check")
+
+// readsVersion reports whether this build understands a root pointer of
+// format version v: 1, which it loads unverified, and 2, which it writes. The
+// load, the probe and the reclaim share it, so that they agree on what a
+// version means (ADR 0038 §3, §4, §6).
+//
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §3, §6
+func readsVersion(v int) bool {
+	return v == 1 || v == snapshotVersion
+}
+
+// The widths of a format-2 snapshot key's fields (ADR 0038 §1).
+const (
+	snapshotKeyEpochLen  = 20
+	snapshotKeyNonceLen  = 12
+	snapshotKeyDigestLen = 64
+	snapshotKeySuffix    = ".json.gz"
+)
+
+// parseSnapshotKey reports whether key is a snapshot key of format version 2
+// (ADR 0038 §1): snapshotPrefix, the epoch as exactly twenty decimal digits,
+// "-", the nonce as exactly twelve lowercase hexadecimal digits, "-", the
+// SHA-256 of the snapshot's stored bytes as exactly sixty-four lowercase
+// hexadecimal digits, and ".json.gz", with nothing before or after. For such
+// a key it returns the epoch, the digest and true; for any other, 0, "" and
+// false. An epoch that does not fit a uint64 is not such a key. It takes no
+// lock and makes no store call.
+//
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §1, §12
+func parseSnapshotKey(key string) (epoch uint64, digest string, ok bool) {
+	// Every field has a fixed width, so the length alone rules out a key with
+	// anything before or after, and fixes where each field sits.
+	const n = len(snapshotPrefix) + snapshotKeyEpochLen + 1 + snapshotKeyNonceLen + 1 + snapshotKeyDigestLen +
+		len(snapshotKeySuffix)
+	if len(key) != n || !strings.HasPrefix(key, snapshotPrefix) || !strings.HasSuffix(key, snapshotKeySuffix) {
+		return 0, "", false
+	}
+	name := key[len(snapshotPrefix) : len(key)-len(snapshotKeySuffix)]
+	e := name[:snapshotKeyEpochLen]
+	rest := name[snapshotKeyEpochLen:]
+	if rest[0] != '-' || rest[1+snapshotKeyNonceLen] != '-' {
+		return 0, "", false
+	}
+	nonce := rest[1 : 1+snapshotKeyNonceLen]
+	d := rest[2+snapshotKeyNonceLen:]
+	// ParseUint alone would take a sign, so every byte is checked as a digit
+	// first; it then refuses an epoch above the uint64 range.
+	for i := 0; i < len(e); i++ {
+		if e[i] < '0' || e[i] > '9' {
+			return 0, "", false
+		}
+	}
+	if !isLowerHex(nonce) || !isLowerHex(d) {
+		return 0, "", false
+	}
+	v, err := strconv.ParseUint(e, 10, 64)
+	if err != nil {
+		return 0, "", false
+	}
+	return v, d, true
+}
+
+// isLowerHex reports whether s is non-empty and every byte of it is a
+// lowercase hexadecimal digit. Upper case is refused: a key or a verifier a
+// build did not write is not one it accepts (ADR 0038 Assumption 15, §9).
+//
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §1, §9
+func isLowerHex(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func encodeSnapshot(s *snapshot) ([]byte, error) {
 	var buf bytes.Buffer
 	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
@@ -945,6 +1138,15 @@ func encodeSnapshot(s *snapshot) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// decodeSnapshot gunzips and decodes a snapshot, and refuses one no build of
+// format 2 writes: no inodes, a nil inode, or a create verifier that is not
+// sixteen lowercase hexadecimal digits or sits on an inode that is not a
+// regular file. Its errors carry no prefix and wrap no integrity sentinel:
+// the caller names the key, and bytes that verified are their writer's
+// (ADR 0038 §3 step 8, §9).
+//
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §9
+//
 // TLA+: docs/tla/CommitProtocol.tla GetSnapshot
 func decodeSnapshot(b []byte) (*snapshot, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(b))
@@ -965,6 +1167,17 @@ func decodeSnapshot(b []byte) (*snapshot, error) {
 	for id, n := range s.Inodes {
 		if n == nil {
 			return nil, fmt.Errorf("snapshot has a nil inode at %d", id)
+		}
+		// The shape is checked before the type, so that an inode breaking both
+		// rules is named by the first (ADR 0038 §9).
+		if n.CreateVerf != "" {
+			if len(n.CreateVerf) != 16 || !isLowerHex(n.CreateVerf) {
+				return nil, fmt.Errorf("inode %d has create verifier %q, which is not 16 lowercase hex digits",
+					id, n.CreateVerf)
+			}
+			if !n.isFile() {
+				return nil, fmt.Errorf("inode %d is not a regular file but has a create verifier", id)
+			}
 		}
 		if n.isDir() && n.Entries == nil {
 			n.Entries = make(map[string]uint64)

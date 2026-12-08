@@ -64,6 +64,16 @@ type inode struct {
 
 	// Target is the link contents of a symlink.
 	Target string `json:"lt,omitempty"`
+
+	// CreateVerf is the EXCLUSIVE create verifier of #7, as sixteen lowercase
+	// hexadecimal digits, or "" for none. It is a string so that the all-zero
+	// verifier stays distinct from an absent one. Only a regular file carries
+	// one, and decodeSnapshot refuses any other shape. Format 2 defines it now
+	// so that #7 adds no format version; this build only carries it through a
+	// load and a commit.
+	//
+	// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §1, §9
+	CreateVerf string `json:"cv,omitempty"`
 }
 
 func (n *inode) isDir() bool  { return n.Type == vfs.TypeDir }
@@ -114,6 +124,8 @@ func (n *inode) attr(fsid uint64) vfs.Attr {
 // Writing the whole namespace on every commit is the PoC's main scaling limit
 // and its main simplicity win: a snapshot is self-contained, so a reader needs
 // exactly one GET to have a consistent view, and there is no log to replay.
+//
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §1
 type snapshot struct {
 	Version   int               `json:"version"`
 	Epoch     uint64            `json:"epoch"`
@@ -121,6 +133,10 @@ type snapshot struct {
 	ChunkSize uint32            `json:"chunk_size"`
 	Inodes    map[uint64]*inode `json:"inodes"`
 	CreatedNS int64             `json:"created"`
+	// FSID is the filesystem id, equal to the root pointer's, so that the
+	// snapshot the key's digest authenticates vouches for the fsid a mount
+	// serves. A format-1 snapshot has none, and decodes it as 0.
+	FSID uint64 `json:"fsid"`
 }
 
 // rootPointer is the tiny object whose atomic replacement commits a snapshot.
@@ -143,5 +159,7 @@ const (
 	// chunkPrefix is where content-addressed file data lives.
 	chunkPrefix = "chunks/"
 
-	snapshotVersion = 1
+	// snapshotVersion is the format this build writes. It also reads format
+	// 1, as ADR 0038 §4 says.
+	snapshotVersion = 2
 )
