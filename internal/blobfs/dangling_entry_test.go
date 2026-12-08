@@ -25,10 +25,13 @@ package blobfs
 // section 7's recipe (dg24Doctor): on a fresh mount testCaller creates ghost
 // and Syncs; the snapshot the root pointer names is read from the
 // *store.Local, decoded with decodeSnapshot, ghost's inode deleted from the
-// table while its entry in the root directory stays, encoded with
-// encodeSnapshot and put back under the same key, so that the root pointer and
-// its ETag are unchanged; the first *FS is dropped and never used again (ADR
-// 0011 section 7); and the store is mounted afresh behind the harness.
+// table while its entry in the root directory stays, and encoded with
+// encodeSnapshot; then, as ADR 0038 section 12 changes the recipe's last step,
+// the bytes are put under the key with the old key's epoch and nonce and their
+// own SHA-256, the root pointer is pointed at that key with every other field
+// as it was, and the old key is deleted; the first *FS is dropped and never
+// used again (ADR 0011 section 7); and the store is mounted afresh behind the
+// harness.
 //
 // Both tests run on ADR 0023 section 11's harness, uc43Store, unarmed, as a
 // pass-through recorder of every store call. The safety rules (ADR 0023
@@ -47,10 +50,13 @@ package blobfs
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"strata/internal/store"
@@ -86,11 +92,47 @@ func dg24Named(ctx context.Context, local *store.Local) (rootPointer, *snapshot,
 	return rp, snap, nil
 }
 
+// dg24Rekey is the last step of the doctoring recipe as ADR 0038 section 12
+// gives it, since a snapshot put back under its old key no longer hashes to
+// the digest the key names: it computes the SHA-256 of body, the re-encoded
+// snapshot; puts body under the key with rp.Snapshot's epoch and nonce and the
+// new digest; sets rp.Snapshot to that key, leaving every other field of rp as
+// it is, and puts the marshalled root pointer at rootKey; and deletes the old
+// key. rp is the root pointer as decoded from rootKey. It touches no
+// *testing.T.
+func dg24Rekey(ctx context.Context, local *store.Local, rp rootPointer, body []byte) error {
+	old := rp.Snapshot
+	name, ok := strings.CutPrefix(old, snapshotPrefix)
+	if !ok || len(name) < 33 || name[20] != '-' {
+		return fmt.Errorf("the snapshot key %q has no epoch and nonce to keep", old)
+	}
+	sum := sha256.Sum256(body)
+	key := snapshotPrefix + name[0:20] + "-" + name[21:33] + "-" + hex.EncodeToString(sum[:]) + ".json.gz"
+	if err := local.Put(ctx, key, body); err != nil {
+		return fmt.Errorf("Put(%q): %w", key, err)
+	}
+	rp.Snapshot = key
+	raw, err := json.Marshal(rp)
+	if err != nil {
+		return fmt.Errorf("marshalling the root pointer: %w", err)
+	}
+	if err := local.Put(ctx, rootKey, raw); err != nil {
+		return fmt.Errorf("Put(%q): %w", rootKey, err)
+	}
+	if err := local.Delete(ctx, old); err != nil {
+		return fmt.Errorf("Delete(%q): %w", old, err)
+	}
+	return nil
+}
+
 // dg24Doctor is ADR 0024 section 7's recipe for a snapshot holding an entry
-// that names no inode: it deletes the inode the root directory's entry name
-// names from the snapshot the root pointer names, keeps the entry, and puts
-// the re-encoded snapshot back under the same key, leaving the root pointer
-// as it is. It returns the deleted inode's number. It touches no *testing.T.
+// that names no inode, with its last step as ADR 0038 section 12 gives it: it
+// deletes the inode the root directory's entry name names from the snapshot
+// the root pointer names and keeps the entry; then dg24Rekey puts the
+// re-encoded snapshot under the key with the old key's epoch and nonce and the
+// new bytes' digest, points the root pointer at it, every other field as it
+// was, and deletes the old key. It returns the deleted inode's number. It
+// touches no *testing.T.
 func dg24Doctor(ctx context.Context, local *store.Local, name string) (uint64, error) {
 	rp, snap, err := dg24Named(ctx, local)
 	if err != nil {
@@ -108,8 +150,8 @@ func dg24Doctor(ctx context.Context, local *store.Local, name string) (uint64, e
 	if err != nil {
 		return 0, fmt.Errorf("encodeSnapshot: %w", err)
 	}
-	if err := local.Put(ctx, rp.Snapshot, body); err != nil {
-		return 0, fmt.Errorf("Put(%q): %w", rp.Snapshot, err)
+	if err := dg24Rekey(ctx, local, rp, body); err != nil {
+		return 0, err
 	}
 	return id, nil
 }
