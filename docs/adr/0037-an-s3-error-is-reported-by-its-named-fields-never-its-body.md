@@ -8,6 +8,20 @@
 CommitProtocol is checked against, in the module's header comment,
 `docs/tla/README.md` and `docs/vocabulary.md` V3, now name `3141264` for
 those rows (Assumption 14, rewritten). No decision moved.
+**Revised:** 2026-12-07 — findings 3, 4 and 5 of the security audit of
+`3141264`, which the owner accepted, and two tests the review asked for.
+§3's step 4 withholds a value holding any rune that is not printable, not
+only a control character (finding 4). The new rule *Keeping the whole*
+withholds every value at once when the values shown spell a credential or
+`AWS4-HMAC-SHA256` between them (finding 5). The new paragraph *A listing
+that does not parse* gives `List`'s parse error a fixed text (finding 3).
+§3's claim that no partial match is left to a neighbouring field, and §9's
+claim that nothing else in the store builds an error from a body, were
+wrong at `3141264` and are corrected. E15 to E19 are added, with §6, §7,
+§9, Assumptions 5 and 18 to 27, the alternatives, the consequences and
+*What this does not decide* updated to match. §1, §2 and §5 did not move,
+and neither did any decision that picks a sentinel. Line numbers this
+revision cites in `internal/store/s3.go` are from `3141264`.
 **Issue:** #21
 
 ## Context
@@ -183,21 +197,82 @@ the whole value before any of it is cut. `<limit>` is 256 bytes for
    `[redacted]`. Every SigV4 string to sign and `Authorization` header begins
    with it (*Sources*).
 4. If the value is not valid UTF-8, or contains any rune for which
-   `unicode.IsControl` holds, a line feed, carriage return or tab among them,
-   show `[redacted]`. A string to sign and a canonical request are lines
-   joined by line feeds (*Sources*).
+   `unicode.IsPrint` does not hold, show `[redacted]`. `unicode.IsPrint`
+   holds for letters, marks, numbers, punctuation, symbols and U+0020 alone
+   (*Sources*). So this withholds a value with any control character, a line
+   feed, carriage return or tab among them; any format character, such as
+   the bidirectional controls U+202A to U+202E and U+2066 to U+2069, and the
+   zero-width U+200B; the separators U+2028 and U+2029; every space but
+   U+0020, such as U+00A0; and every private-use or unassigned code point.
+   A string to sign and a canonical request are lines joined by line feeds
+   (*Sources*). A format character can reorder how a terminal shows the
+   line it is printed in (Assumption 18).
 5. If the value is longer than `<limit>` bytes, show its longest prefix that
    is at most `<limit>` bytes and ends on a rune boundary, followed by `...`
    (three ASCII full stops).
 6. Otherwise show the value as trimmed.
 
 Steps 2 to 4 replace the whole value, never part of it, and run before
-step 5, so a credential that straddles the limit is still withheld, and no
-partial match is left to be completed by a neighbouring field. Nothing that
-§1 to §3 do not name is read from the document or the headers: every other
-element, `AWSAccessKeyId`, `StringToSign`, `SignatureProvided`,
-`StringToSignBytes`, `CanonicalRequest` and `CanonicalRequestBytes` among
-them, and every other header, is never shown.
+step 5, so a credential that straddles the limit is still withheld. They
+judge one value at a time. So, on their own, they do not stop a credential
+that a server splits across two values from being shown in two pieces that
+spell it out between them. *Keeping the whole*, below, handles that case
+for values that are shown next to each other, and Assumption 19 states
+what it leaves. Step 1 trims first, so a format or separator character at
+either end of a value is trimmed and not judged; `strings.TrimSpace` trims
+U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F
+and U+3000 besides ASCII white space (*Sources*). Nothing that §1 to §3 do
+not name is read from the document or the headers: every other element,
+`AWSAccessKeyId`, `StringToSign`, `SignatureProvided`, `StringToSignBytes`,
+`CanonicalRequest` and `CanonicalRequestBytes` among them, and every other
+header, is never shown.
+
+**Keeping the whole.** Once every part above is built, let *J* be the
+values the keeping rule produced, joined in the order they appear in the
+text with nothing between them:
+
+- the document's `Code`, when it is `<name>`; the `Message`, when it is
+  `<detail>`; and the value of each item of `<extras>` that is present;
+- each as shown: a value shown whole adds itself as trimmed; a value cut at
+  step 5 adds the prefix shown, without the `...`; a value shown as
+  `[redacted]` adds nothing;
+- nothing else: not the status text, the labels (`region` and the rest),
+  the separators, the placeholder `error body not shown (...)`,
+  `<method>`, `<key>` or `<status>`.
+
+If *J* contains, as a substring compared byte for byte, any non-empty string
+of `withhold`, or the substring `AWS4-HMAC-SHA256`, then the error's text is
+not the one built above. It is exactly:
+
+```text
+store: <method> <key>: HTTP <status>[ <statustext>]: [redacted]
+```
+
+Here `<statustext>` is `http.StatusText(status)`, and when that is empty it
+is absent along with the space before it. The `Code`, the `Message`, the
+extras and both request IDs are all dropped, since any of them may be a
+piece. This text is still of §3's form: `<name>` is the status text, and
+`<detail>` is `[redacted]`.
+
+**A listing that does not parse.** `S3.List`, after a 200 answer, reads the
+whole body and unmarshals it into its listing struct (`s3.go:483-490`).
+When that unmarshal returns a non-nil error, `List` returns a nil slice and
+an error whose `Error()` text is exactly:
+
+```text
+store: parse listing: body not shown (<n> bytes, not a ListObjectsV2 result)
+```
+
+`<n>` is the number of bytes read, in decimal. The error wraps nothing.
+Wrapping is ruled out because `encoding/xml`'s error quotes element names,
+entity names and field values from the body: an `XML syntax error`
+quotes the names, and a `strconv` error for `Size` or `IsTruncated` quotes
+the value. The conditions on which `List` returns an error or a listing
+are those at `3141264`: an error exactly when the read or the unmarshal
+fails. A well-formed document with any root still unmarshals as before
+(*What this does not decide*). A failure to read the body is returned as
+`io.ReadAll` gives it, as now. That error comes from `net/http`'s reading
+of the connection, not from the bytes of the body (Assumption 26).
 
 ### 4. Worked examples
 
@@ -351,6 +426,88 @@ followed by what the row shows and `)`.
 HDRHOST`: body `<Error><Code>AccessDenied</Code><RequestId>DOCREQ</RequestId></Error>`
 gives `store: GET root: HTTP 403 AccessDenied (request id DOCREQ, host id HDRHOST)`.
 
+**E15. A root in S3's namespace.** AWS's error document may carry the S3
+namespace on its root element, and §3's rule that the root's local name is
+`Error` "in any namespace" means it is still a document. Status 403, `GET
+root`, `withhold` nil, no header; body
+`<Error xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Code>AccessDenied</Code><Message>m</Message></Error>`:
+
+```text
+store: GET root: HTTP 403 AccessDenied: m
+```
+
+**E16. Characters that are not printable (step 4).** Status 403, `GET root`
+unless the row says `HEAD k`, `withhold` nil, no header unless the row
+gives one. Every character in question sits inside its value, because step
+1 trims white space, U+2028 and U+00A0 among it, from the ends. `\uXXXX`
+below stands for that one code point, encoded in UTF-8; it is not the six
+characters.
+
+| Body (or headers, for `HEAD k` with an empty body) | Text |
+|---|---|
+| `<Error><Code>AccessDenied</Code><Message>Access‮Denied</Message></Error>` (RIGHT-TO-LEFT OVERRIDE) | `store: GET root: HTTP 403 AccessDenied: [redacted]` |
+| as above with `⁦` (LEFT-TO-RIGHT ISOLATE) for `‮` | the same |
+| as above with `​` (ZERO WIDTH SPACE) | the same |
+| as above with ` ` (LINE SEPARATOR) | the same |
+| as above with ` ` (NO-BREAK SPACE) | the same |
+| `<Error><Code>Access‮Denied</Code><Message>m</Message></Error>` | `store: GET root: HTTP 403 [redacted]: m` |
+| `<Error><Code>AccessDenied</Code><Message>m</Message><Region>eu‮west-1</Region></Error>` | `store: GET root: HTTP 403 AccessDenied: m (region [redacted])` |
+| `HEAD k`, header `X-Amz-Request-Id: R‮Q` | `store: HEAD k: HTTP 403 Forbidden (request id [redacted])` |
+| `<Error><Code>AccessDenied</Code><Message>Accès refusé</Message></Error>` (U+00E8 and U+00E9, letters) | `store: GET root: HTTP 403 AccessDenied: Accès refusé` |
+
+The last row pins that step 4 is not a rule about ASCII: a letter outside
+ASCII is printable and is shown.
+
+**E17. A header that is not UTF-8.** Status 403, `HEAD k`, empty body,
+`withhold` nil. `R\xFFQ` is the three bytes `R`, 0xFF, `Q`:
+
+| Headers | Text |
+|---|---|
+| `X-Amz-Request-Id: R\xFFQ` | `store: HEAD k: HTTP 403 Forbidden (request id [redacted])` |
+| `X-Amz-Request-Id: R\xFFQ`, `X-Amz-Id-2: H17HOST` | `store: HEAD k: HTTP 403 Forbidden (request id [redacted], host id H17HOST)` |
+
+**E18. A credential split across values (*Keeping the whole*).** `GET root`
+and status 403 unless the row says otherwise, no header unless the row
+gives one, and `withhold` = `AKIAIOSFODNN7EXAMPLE` except in row 6, where
+it is nil. No value of any row holds the whole credential, or row 6's
+`AWS4-HMAC-SHA256`, by itself, so steps 2 and 3 withhold no value, and the
+rule finds the credential or marker in *J*. Row 3's endpoint alone is
+withheld, at step 4.
+
+| # | Body (and headers) | *J* holds | Text |
+|---|---|---|---|
+| 1 | `<Error><Code>X</Code><Region>AKIAIOSF</Region><Endpoint>ODNN7EXAMPLE</Endpoint></Error>` | `XAKIAIOSFODNN7EXAMPLE` | `store: GET root: HTTP 403 Forbidden: [redacted]` |
+| 2 | `<Error><Code>AKIAIOSF</Code><Message>ODNN7EXAMPLE</Message><RequestId>R18</RequestId></Error>` | `AKIAIOSFODNN7EXAMPLER18` | the same |
+| 3 | `<Error><Code>AccessDenied</Code><Region>AKIAIOSF</Region><Endpoint>e‮e</Endpoint><ServerTime>ODNN7EXAMPLE</ServerTime></Error>`; the endpoint is withheld at step 4 and adds nothing | `AccessDeniedAKIAIOSFODNN7EXAMPLE` | the same |
+| 4 | `<Error><Code>AccessDenied</Code><Resource>AKIAIOSF</Resource></Error>`, header `X-Amz-Request-Id: ODNN7EXAMPLE` | `AccessDeniedAKIAIOSFODNN7EXAMPLE` | the same |
+| 5 | status 400; `<Error><Code>InvalidArgument</Code><Message>` then 250 `a` then `AKIAIOXYZ</Message><Region>SFODNN7EXAMPLE</Region></Error>`. The `Message` is 259 bytes, cut to 250 `a` and `AKIAIO` | 250 `a` then `AKIAIOSFODNN7EXAMPLE`, after `InvalidArgument` | `store: GET root: HTTP 400 Bad Request: [redacted]` |
+| 6 | `withhold` nil; `<Error><Code>SignatureDoesNotMatch</Code><Message>AWS4-HMAC</Message><Resource>-SHA256</Resource></Error>` | `SignatureDoesNotMatchAWS4-HMAC-SHA256` | `store: GET root: HTTP 403 Forbidden: [redacted]` |
+| 7 | `HEAD k`, empty body, headers `X-Amz-Request-Id: AKIAIOSF` and `X-Amz-Id-2: ODNN7EXAMPLE` | `AKIAIOSFODNN7EXAMPLE` | `store: HEAD k: HTTP 403 Forbidden: [redacted]` |
+| 8 | status 499; row 1's body | as row 1 | `store: GET root: HTTP 499: [redacted]` |
+
+No row's text holds `AKIAIOSF` or `ODNN7EXAMPLE`, and row 6's holds neither
+`AWS4-HMAC` nor `SHA256`.
+
+**E19. A listing that does not parse.** These are not calls of `errorFor`.
+Each row is `s.List(ctx, "", "", 0)` on an `*S3` built as §9's wiring test
+builds it, against a server that answers every request with status 200 and
+the body given. `List` returns a nil slice and an error with the text
+shown, where `<n>` is the body's length in bytes:
+
+| Body | `<n>` | Text |
+|---|---|---|
+| `<AKIAIOSFODNN7EXAMPLE></x>` | 26 | `store: parse listing: body not shown (26 bytes, not a ListObjectsV2 result)` |
+| `<a>&AKIAIOSFODNN7EXAMPLE;</a>` | 29 | `store: parse listing: body not shown (29 bytes, not a ListObjectsV2 result)` |
+| `<ListBucketResult><Contents><Key>k</Key><Size>AKIAIOSFODNN7EXAMPLE</Size></Contents></ListBucketResult>` | 103 | `store: parse listing: body not shown (103 bytes, not a ListObjectsV2 result)` |
+| empty | 0 | `store: parse listing: body not shown (0 bytes, not a ListObjectsV2 result)` |
+
+The first two are the audit's bodies. At `3141264` each was reported with
+`encoding/xml`'s text, which named `AKIAIOSFODNN7EXAMPLE`. The third fails
+in `strconv`, not in the XML syntax. For contrast, the body
+`<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>k1</Key><Size>3</Size><ETag>"e1"</ETag></Contents></ListBucketResult>`
+gives a nil error and the one `ObjectInfo` with `Key` `k1`, `Size` 3 and
+`ETag` `e1`, as it did at `3141264`.
+
 ### 5. No flag shows the body
 
 There is no option, flag or build tag that puts the raw body, or any field
@@ -427,31 +584,67 @@ outcome cannot differ from the run that calibrated the rows; the session
 runs `bash scripts/tla.sh full` on the PR all the same, as the merge bar
 asks.
 
+**The revision's trace.** The revision changes how the text is built
+(`describeError` and `keepErrValue` at `3141264`, or whatever helpers the
+coder writes in their place) and `S3.List`'s parse error. None of these has a
+row in `trace.tsv`. `S3.List` has none: `PruneList`'s two rows name
+`FS.pruneSnapshots` and `prunable` in `internal/blobfs/commit.go`. When
+`List` returns an error is unchanged (§3, *A listing that does not
+parse*), so `PruneList`'s rows read the same. The revision is bound to leave
+`errorFor`, `S3.GetWithETag`, `S3.Put`, `S3.PutIfMatch` and `(*S3).do`
+byte for byte as at `3141264`, `TLA+:` and `Spec:` lines included.
+`errorFor` already passes `withhold` to the code that builds the text, so
+the revision needs nothing from it. Under that constraint, the eighteen
+rows name functions the revision's commit did not change. By the
+convention the `Checked against` statements follow, they then stay at
+`3141264`, and the module, `docs/tla/README.md` and `docs/vocabulary.md`
+V3 do not change. If the revision's commit changes any of those five
+functions after all, this paragraph's premise has failed. In that case the
+architect is re-dispatched for a pass like the one above, against that
+commit, before the PR merges.
+
 ### 7. The state and policy rules
 
 - **The state rule.** `errorFor` holds no state: it reads one response and
-  returns a value. Nothing here is a machine, and nothing is exempted.
+  returns a value. Nothing here is a machine, and nothing is exempted. The
+  revision keeps this true. *Keeping the whole* is a second check over
+  values the same call has just built, and the listing's parse error is a
+  fixed text. Neither keeps anything between calls or moves anything
+  between named states.
 - **The policy rule.** ADR 0018 §2: "A step the server takes on a store's
   answer ... comes from no caller". `errorFor` decides how to describe a
   store's answer, not whether any caller may do anything. It does not
-  reach, and nothing is exempted. No row is added to `exemptions.md`.
+  reach, and nothing is exempted. No row is added to `exemptions.md`. The
+  same holds for every rule the revision adds, `List`'s text included.
+  Each decides what a description shows, never whether a caller may act.
 
 ### 8. `internal/vfs` and the docs
 
 No change to `internal/vfs`. `README.md`, under *Passing credentials
 without writing them down*, says that what a server echoes of the
-credentials is not logged either, and links this ADR.
+credentials is not logged either, and links this ADR. The revision leaves
+that paragraph standing: it is a summary, every sentence of it stays true,
+and it does not list the characters step 4 withholds. `docs/DESIGN.md`'s
+row for this ADR named "a control character" and said nothing of the
+listing. The revision rewrites that row to match.
 
 ### 9. The test surface
 
 `errorFor`, with §1's signature, and `S3`'s methods are this ADR's
 interface. A test in package `store` may rely on:
 
-- **The text.** For each of E1 to E14, `err.Error()` equal to the text
+- **The text.** For each of E1 to E18, `err.Error()` equal to the text
   given, with `resp` built as
   `&http.Response{StatusCode: s, Header: h, Body: io.NopCloser(strings.NewReader(b))}`;
-  and for E1, E3, E4, E5, E6, E10's second row and E13's last, that the text
-  contains none of the strings withheld or listed.
+  that the error wraps nothing; and for E1, E3, E4, E5, E6, E10's second row,
+  E13's last and every row of E18, that the text contains none of the
+  strings withheld or listed.
+- **The listing.** For each row of E19, over an `httptest.Server` that
+  answers every request with status 200 and the row's body, and an `*S3`
+  built as for the wiring below: `List` returns a slice of length 0, and an
+  error whose text is the row's, which wraps nothing and holds no
+  `AKIAIOSFODNN7EXAMPLE`. For E19's contrast body, `List` returns a nil error
+  and the one `ObjectInfo` given. A 200 is not retried, so no test waits.
 - **The classification.** That every row below gives an error for which
   `errors.Is` holds with the sentinel named, whatever `withhold` is, a
   credential-bearing body included:
@@ -522,8 +715,23 @@ retried, and never by `PutIfMatch`; a 403 is returned at once.
 
 **What the tests cannot show** is left to review: that every call of
 `errorFor` passes the `S3`'s own three credentials (the wiring test shows it
-for the calls it reaches), that nothing else in the store builds an error
-from a body, and §6's trace.
+for the calls it reaches); §6's trace, and that the revision left the five
+functions §6 names unchanged; and that no other code in `internal/store`
+builds an error's text from a response body. That last claim was false at
+`3141264`: `List` wrapped `encoding/xml`'s error for a 200 listing,
+`fmt.Errorf("store: parse listing: %w", err)` (`s3.go:489`), and that error
+quotes the body's names and values (audit finding 3). After the revision,
+review checks these sites that build an error in `internal/store/s3.go`
+and what each takes from the server:
+
+- `NewS3`: the operator's `-endpoint`, and nothing from a server.
+- `(*S3).do`: the method, the path and the status, and nothing from a
+  server; and `net/http`'s own errors, returned as they come (*What this
+  does not decide*).
+- `errorFor`: §3.
+- `List`'s parse error: §3, *A listing that does not parse*.
+
+`store.Local` reads no response.
 
 ## Assumptions
 
@@ -555,10 +763,11 @@ required, except where it says so.
    message "Please use AWS4-HMAC-SHA256." (*Sources*). strata always signs
    with SigV4, so it should never see that message, and the code still
    shows.
-5. **Control characters and invalid UTF-8 withhold a value.** A string to
-   sign and a canonical request are multi-line; no message I know of is.
-   It also keeps a server's text from starting a new line in `-check`'s
-   report or in a log.
+5. **Characters that are not printable, and invalid UTF-8, withhold a
+   value.** A string to sign and a canonical request are multi-line; no
+   message I know of is. It also keeps a server's text from starting a new
+   line in `-check`'s report or in a log. Rewritten by the revision, which
+   widened "control" to "not printable" (Assumption 18).
 6. **All three credentials are withheld**, the secret access key included,
    though it is never sent and so cannot be echoed. It costs one substring
    search and covers a proxy or a server that somehow has it. A credential
@@ -602,6 +811,97 @@ required, except where it says so.
 17. **Read, not run.** Today's behaviour is read from the code at
     `1700ccc`, and #21's account was not reproduced against a server.
 
+The revision's assumptions follow. The audit's three findings, the review's
+two tests, and the owner's acceptance that both are fixed in #21 are given.
+Which fix each finding gets, and everything below, is my judgement.
+
+18. **`unicode.IsPrint`, an allowlist, for finding 4.** The audit offered
+    two rules: withhold on any rune that is not printable, or withhold on
+    categories Cf, Zl and Zp. I took the first, for Assumption 1's reason:
+    a denylist of categories has to be right about every category a
+    terminal treats specially, and fails open on the one it missed. The
+    allowlist costs three things. A message holding a space other than
+    U+0020, such as U+00A0 or U+3000, is withheld whole. So is a message
+    holding a code point assigned after the Unicode version of the Go
+    toolchain that builds strata, because `unicode.IsPrint` counts an
+    unassigned code point as not printable. And so is any private-use
+    character. Each of those errs toward saying less. The audit's `&& r !=
+    ' '` is not needed, since `unicode.IsPrint(' ')` holds. The tests use
+    only code points assigned long ago, so a toolchain update cannot change
+    their outcome. The audit noted that slog's text handler escapes these
+    characters, so the risk is the raw printing in `cmd/strata`:
+    `check.go:61` prints a check's detail with `%s`, and `main.go:34`
+    prints `err.Error()` as it is. Withholding in the store
+    covers every printer at once, which is why the rule sits here and not
+    in each printer.
+19. ***Keeping the whole* is a partial defence, and says so.** The audit
+    offered two fixes for finding 5. One checks the assembled text again,
+    with the separators removed. The other falls back when a kept value
+    ends in a prefix of a credential. I took the first, as *J*. The second
+    needs a minimum prefix length, since one character would trip on almost
+    every value, and it misses a split whose first piece is a value's
+    middle. *J* catches a credential, or `AWS4-HMAC-SHA256`, split across
+    values that are shown one after another in the text's order. That
+    includes a split across a cut and a split across a withheld value. It
+    does **not** catch:
+    - pieces placed out of order, as with `Endpoint` holding the first half
+      and `Region` the second;
+    - pieces with a shown value between them;
+    - a fragment shown without the rest, such as 18 of a key's 20
+      characters;
+    - a credential spread over successive errors, one piece per request.
+
+    Each of those needs a server that sends pieces on purpose. Such a
+    server already holds every credential it could echo: it received the
+    access key ID and the session token, and it never receives the secret
+    key. Showing any text a server chose leaves it some channel, so no rule
+    can close all four. This ADR's guarantee is therefore against a server
+    that *echoes* what it was sent, not against one that *encodes* it, and
+    §3 no longer claims more. *J* is kept because it closes the cheap case
+    the audit demonstrated, for one substring search over at most about
+    1.2 KiB.
+20. **The fallback drops every value, the request IDs included.** It keeps
+    the status and its text. Any value may be a piece, and choosing which
+    to keep would be a rule about where the pieces are. `[redacted]` as the
+    detail reuses the one marker the text already has. That the operator
+    loses the request IDs in this case is accepted: it needs a server
+    behaving as Assumption 19 describes.
+21. ***J* is what a reader sees, minus decoration.** A withheld value adds
+    nothing, so a piece cannot be hidden behind a `[redacted]` neighbour
+    (E18 row 3). A cut value adds its shown prefix, not its full value, so
+    a piece at the cut is caught (E18 row 5) and a hidden tail cannot trip
+    the check. The status text, the labels and `<key>` are the client's
+    own words or the operator's, never the server's, so they add nothing.
+22. ***J* also looks for `AWS4-HMAC-SHA256`**, for symmetry with step 3. A
+    string to sign split across values is contrived, but the check costs
+    nothing more.
+23. **A fixed text for `List`, not `keepErrValue` over the parse error
+    (finding 3).** The audit offered both. `encoding/xml`'s error is not a
+    named field. Its wording belongs to the Go toolchain and quotes the
+    body's names and values (E19), and filtering it would be a denylist
+    over that wording. The prefix `store: parse listing:` is kept so that a
+    `grep` written for the old text still finds the new one. The error
+    wraps nothing. At `d4bb953`, nothing in the repository refers to
+    `xml.SyntaxError` or to the text `parse listing` outside `s3.go:489`
+    (searched, not run), so no caller loses an `errors.As` target.
+24. **`List` still accepts any well-formed root.** Finding 3 is about the
+    text of a failed parse. A 200 whose body is a well-formed document with
+    another root unmarshals into an empty listing and no error, as at
+    `3141264`. Whether `List` should refuse it changes what `List`
+    returns, so it is not decided here (*What this does not decide*).
+25. **The revision is not BREAKING either**, for Assumption 12's reason. A
+    `grep` for `XML syntax error` in strata's log will find nothing.
+26. **What `net/http` and `io.ReadAll` return is read, partly from
+    recall.** That `textproto` and `net/http` quote a malformed response
+    line with `%q` is read from the Go source (*Sources*). That a failed
+    read of a 200 listing body (`io.ReadAll`'s error, from `net/http`'s
+    body reader) quotes no byte of the body is from recall and was not
+    checked against the source.
+27. **Status stays Accepted.** The revision answers findings the owner
+    accepted for #21. The choice of each fix is interface detail the
+    architect settles, listed here point by point so it can be pushed
+    back on.
+
 ## Alternatives considered
 
 - **Keep the raw body, masking known elements.** A denylist (Assumption 1).
@@ -622,6 +922,18 @@ required, except where it says so.
 - **Pass `Credentials` rather than `[]string`.** Equivalent, but it hands
   the secret to a formatting function under a name that hides why, and
   ties the test to the struct.
+- **Withhold on categories Cf, Zl and Zp only** (finding 4). This is a
+  denylist (Assumption 18).
+- **Fall back when a kept value ends in a prefix of a credential**
+  (finding 5). It needs a minimum prefix length and misses splits whose
+  first piece is mid-value (Assumption 19).
+- **Withhold any value sharing a long enough substring with a credential**
+  (finding 5). A server can split a credential into pieces shorter than any
+  length that would not also withhold innocent text. Across eight values
+  and successive errors, that is no protection against a server that
+  encodes (Assumption 19).
+- **Pass `List`'s parse error through `keepErrValue`** (finding 3). This
+  filters Go's own wording, which is a denylist (Assumption 23).
 
 ## Consequences
 
@@ -635,21 +947,43 @@ required, except where it says so.
 - An operator who needs the server's string to sign cannot get it from
   strata, and must capture the exchange themselves.
 - A server's message that holds a credential or looks like signing material
-  is lost whole, not in part.
+  is lost whole, not in part. So is a message holding any character that is
+  not printable, a space other than U+0020 among them (Assumption 18).
+- When the values shown would spell a credential between them, the error
+  says only its status, its status text and `[redacted]`.
+- A listing that does not parse is reported by its length alone, and the
+  operator loses `encoding/xml`'s line number and the element it stopped
+  at.
+- A server that wants to write a credential it was sent into strata's log
+  can still do it, in pieces (Assumption 19). The guarantee is against a
+  server that echoes, not one that encodes.
 
 ## What this does not decide
 
 - **The retried path.** `(*S3).do` reports a 5xx or 429 that outlasts its
   retries as `store: <method> <path>: HTTP <status>`, with no body and no
   code (`s3.go:143-146`). It echoes nothing; giving it a code is a change of
-  its own.
+  its own, proposed as an issue by the revision's report.
 - **Redirects.** `NewS3`'s `http.Client` follows redirects with Go's default
   policy, which forwards every header but `Authorization`,
   `WWW-Authenticate` and `Cookie` to another host, so
   `X-Amz-Security-Token` is forwarded, and which turns a redirected `PUT`
   into a `GET` (*Sources*). That is a credential exposure and a correctness
-  question of its own, proposed as an issue by this ADR's brief, not
-  decided here.
+  question of its own (audit findings 1 and 2), proposed as an issue by the
+  revision's report, not decided here.
+- **`net/http`'s errors about a malformed response.** `(*S3).do` returns
+  `client.Do`'s error as it is. When a response's status line or header
+  block is malformed, that error quotes the offending line with `%q`, for
+  example `malformed HTTP response "..."` or `malformed MIME header line:
+  "..."` (*Sources*). `%q` escapes every character that is not printable,
+  so the error cannot break a line or reorder one. It can still carry a
+  credential that a server writes into its status line, which is
+  Assumption 19's encoding server. Not decided here.
+- **A listing with another root.** `List` unmarshals a 200's body into a
+  struct with no `XMLName`, so a well-formed document of any root, such as
+  an XHTML page from a proxy, reads as an empty listing with no error
+  (Assumption 24). That is a correctness question about what `List`
+  returns, not about what an error shows.
 - **An endpoint with user information.** `NewS3` prints an `-endpoint` it
   cannot parse with `%q`, user information included (`s3.go:54-57`). strata
   takes credentials only from the environment, and the operator gave the
@@ -721,3 +1055,32 @@ for verbatim text. Each was fetched once.
   `internal/store/sigv4.go:51-75` at `1700ccc`, which passes AWS's
   `get-vanilla` test vector (`README.md`, *Verified against*). (§3, steps 3
   and 4)
+
+Fetched for the revision on 2026-12-07, through the same summarising tool,
+asked for verbatim text:
+
+- Go, package `unicode`: <https://pkg.go.dev/unicode>. `IsPrint`: "Such
+  characters include letters, marks, numbers, punctuation, symbols, and the
+  ASCII space character, from categories L, M, N, P, S and the ASCII space
+  character. This categorization is the same as IsGraphic except that the
+  only spacing character is ASCII space, U+0020." `IsSpace`: "a space
+  character as defined by Unicode's White Space property; in the Latin-1
+  space this is '\t', '\n', '\v', '\f', '\r', ' ', U+0085 (NEL), U+00A0
+  (NBSP)." That `strings.TrimSpace` trims by `unicode.IsSpace`, and which
+  code points beyond Latin-1 carry the White Space property, are from
+  recall. (§3, step 4 and the paragraph after the steps; Assumption 18)
+- Go, `net/textproto/reader.go` at tip: <https://go.dev/src/net/textproto/reader.go>.
+  `ProtocolError(fmt.Sprintf("malformed MIME header line: %q", kv))` and
+  `ProtocolError(fmt.Sprintf("malformed MIME header initial line: %q", line))`,
+  among others. Read at tip, not at the toolchain the repo builds with.
+  (*What this does not decide*; Assumption 26)
+- Go, `net/http/response.go` at tip: <https://go.dev/src/net/http/response.go>.
+  `ReadResponse` returns `badStringError("malformed HTTP response", line)`.
+  The page does not define `badStringError`. That it formats its value with
+  `%q` is from recall. (*What this does not decide*; Assumption 26)
+
+That `encoding/xml` matches a field tagged without a namespace against an
+element in any namespace (E15), returns `strconv`'s error for a value its
+integer or boolean field cannot parse (E19), and returns `io.EOF` for an
+empty input (E19) is from recall of its source, not fetched. E15 and E19
+pin each of these as a test.
