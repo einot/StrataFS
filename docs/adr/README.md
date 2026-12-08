@@ -120,3 +120,4 @@ URL, and what was taken from it.
 | [0035](0035-the-binary-names-the-build-that-made-it.md) | The binary names the build that made it, on `-version` and in its first log record | Accepted |
 | [0036](0036-bucket-names-a-whole-bucket-and-read-only-creates-nothing.md) | `-bucket` names a whole bucket, and `-read-only` creates and writes nothing | Accepted |
 | [0037](0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md) | An S3 error is reported by its named fields, never by its body | Accepted |
+| [0038](0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md) | A snapshot's key names its digest, and a mount verifies what it loads | Accepted |

@@ -58,6 +58,12 @@ and the probe, in `commitSealed`, which with `seal` and `applyLocked`
 replaces `commitLocked`; the reclaim's guard, its records and its error are
 as §2 has them. The rule, the flag and the configurations here are
 unchanged.
+**Revised:** 2026-12-08 — cross-reference only: ADR 0038 decided #31. The
+reclaim's guard (§2, steps 2 to 4; Assumption 26) takes a decoded root
+pointer whose `Version` is 1 or 2 as one it understands, where it named
+`snapshotVersion` alone, since a mount may descend from a format-1 root
+pointer until its first commit lands (ADR 0038 §6). `snapshotVersion` is now
+2. The rule, the flag, the records and the configurations here are unchanged.
 **Issue:** #91
 
 ## Context

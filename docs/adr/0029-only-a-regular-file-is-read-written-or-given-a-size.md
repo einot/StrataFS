@@ -57,6 +57,12 @@ where the caller may not, a symbolic link among them; and stage B, which
 since ADR 0031 §4 begins with `ErrInval` for a time out of range. §2 gains a sentence
 saying so. The three file rows, every other cell and every test this ADR
 pins are unchanged.
+**Revised:** 2026-12-08 — cross-reference only: ADR 0038 decided #31. §9's
+facts apply ADR 0024 §7's recipe, whose last step ADR 0038 §12 replaces: the
+re-encoded snapshot goes under a key of the same epoch and nonce with its own
+digest, the root pointer is rewritten to name it, and the old object is
+deleted, since a mount now refuses a snapshot that does not hash to its key.
+The sizes the recipe sets, and every test that uses it, are unchanged.
 **Issue:** #69
 
 ## Context
