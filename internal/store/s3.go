@@ -219,18 +219,34 @@ func errorFor(method, key string, resp *http.Response, withhold []string) error 
 // from the named fields of an S3 error document and two response headers
 // alone. The body itself never reaches the text: it is where a server echoes
 // the string to sign and the access key ID it was sent.
+//
+// Each value is judged alone by keepErrValue, which cannot see a credential
+// a server has split across values. So the values as shown, minus labels and
+// separators, are joined in text order and judged once more; if the join
+// spells a credential or the SigV4 marker, every value is dropped and only
+// the status is reported, since any of them may be a piece.
+//
+// Spec: docs/adr/0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md §3
 func describeError(method, key string, resp *http.Response, body []byte, e s3Error, isDoc bool, withhold []string) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "store: %s %s: HTTP %d", method, key, resp.StatusCode)
 
+	// joined is J: what a reader sees of the server's values, in text order.
+	// The status text, labels and key are never the server's, so stay out.
+	var joined strings.Builder
+
 	if isDoc && strings.TrimSpace(e.Code) != "" {
-		b.WriteString(" " + keepErrValue(e.Code, errFieldLimit, withhold))
+		shown, part := keepErrValue(e.Code, errFieldLimit, withhold)
+		b.WriteString(" " + shown)
+		joined.WriteString(part)
 	} else if text := http.StatusText(resp.StatusCode); text != "" {
 		b.WriteString(" " + text)
 	}
 
 	if isDoc && strings.TrimSpace(e.Message) != "" {
-		b.WriteString(": " + keepErrValue(e.Message, errMessageLimit, withhold))
+		shown, part := keepErrValue(e.Message, errMessageLimit, withhold)
+		b.WriteString(": " + shown)
+		joined.WriteString(part)
 	} else if !isDoc && len(body) > 0 {
 		fmt.Fprintf(&b, ": error body not shown (%d bytes, not an S3 error document)", len(body))
 	}
@@ -240,7 +256,9 @@ func describeError(method, key string, resp *http.Response, body []byte, e s3Err
 	var extras []string
 	add := func(label, v string) {
 		if strings.TrimSpace(v) != "" {
-			extras = append(extras, label+" "+keepErrValue(v, errFieldLimit, withhold))
+			shown, part := keepErrValue(v, errFieldLimit, withhold)
+			extras = append(extras, label+" "+shown)
+			joined.WriteString(part)
 		}
 	}
 	if isDoc {
@@ -260,43 +278,66 @@ func describeError(method, key string, resp *http.Response, body []byte, e s3Err
 	if len(extras) > 0 {
 		b.WriteString(" (" + strings.Join(extras, ", ") + ")")
 	}
+
+	if spellsSecret(joined.String(), withhold) {
+		text := fmt.Sprintf("store: %s %s: HTTP %d", method, key, resp.StatusCode)
+		if st := http.StatusText(resp.StatusCode); st != "" {
+			text += " " + st
+		}
+		return errors.New(text + ": " + errRedacted)
+	}
 	return errors.New(b.String())
 }
 
-// keepErrValue returns v as an error's text may show it. Every test runs on
-// the whole trimmed value before any of it is cut, so a secret that straddles
-// limit is still withheld, and the value is replaced whole rather than masked,
-// so no rule has to know where a secret ends.
-func keepErrValue(v string, limit int, withhold []string) string {
-	v = strings.TrimSpace(v)
+// spellsSecret reports whether v holds a non-empty string of withhold or the
+// SigV4 marker. Every SigV4 string to sign and Authorization header begins
+// with that marker.
+func spellsSecret(v string, withhold []string) bool {
 	for _, w := range withhold {
 		// Every string contains "", so an empty credential would withhold all.
 		if w != "" && strings.Contains(v, w) {
-			return errRedacted
+			return true
 		}
 	}
-	// Every SigV4 string to sign and Authorization header begins with it.
-	if strings.Contains(v, "AWS4-HMAC-SHA256") {
-		return errRedacted
+	return strings.Contains(v, "AWS4-HMAC-SHA256")
+}
+
+// keepErrValue returns v as an error's text may show it, and the part of it
+// describeError's join takes: the trimmed value when shown whole, the prefix
+// without "..." when cut, and nothing when withheld. Every test runs on the
+// whole trimmed value before any of it is cut, so a secret that straddles
+// limit is still withheld, and the value is replaced whole rather than masked,
+// so no rule has to know where a secret ends.
+//
+// Spec: docs/adr/0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md §3
+func keepErrValue(v string, limit int, withhold []string) (shown, part string) {
+	v = strings.TrimSpace(v)
+	if spellsSecret(v, withhold) {
+		return errRedacted, ""
+	}
+	// Ranging over invalid UTF-8 yields U+FFFD, which IsPrint accepts, so
+	// validity is checked first.
+	if !utf8.ValidString(v) {
+		return errRedacted, ""
 	}
 	// A string to sign and a canonical request are lines joined by line
-	// feeds; this also keeps a server's text from starting a log line.
-	if !utf8.ValidString(v) {
-		return errRedacted
-	}
+	// feeds, so control characters go; this also keeps a server's text from
+	// starting a log line. Format characters (U+202A to U+202E, U+2066 to
+	// U+2069, U+200B), separators (U+2028, U+2029) and non-ASCII spaces go
+	// too: each can reorder, hide or break what an operator reads.
 	for _, r := range v {
-		if unicode.IsControl(r) {
-			return errRedacted
+		if !unicode.IsPrint(r) {
+			return errRedacted, ""
 		}
 	}
 	if len(v) <= limit {
-		return v
+		return v, v
 	}
 	cut := limit
 	for cut > 0 && !utf8.RuneStart(v[cut]) {
 		cut--
 	}
-	return v[:cut] + "..."
+	return v[:cut] + "...", v[:cut]
 }
 
 func (s *S3) Get(ctx context.Context, key string) ([]byte, error) {
@@ -448,6 +489,13 @@ type listBucketResult struct {
 	NextContinuationToken string `xml:"NextContinuationToken"`
 }
 
+// List returns the objects under prefix after the key after, at most max of
+// them when max is positive. A listing that does not parse is reported by
+// its length alone and wraps nothing: encoding/xml's error quotes element
+// names and values from the body, which is where a server echoes what it
+// was sent.
+//
+// Spec: docs/adr/0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md §3
 func (s *S3) List(ctx context.Context, prefix, after string, max int) ([]ObjectInfo, error) {
 	q := url.Values{}
 	q.Set("list-type", "2")
@@ -486,7 +534,8 @@ func (s *S3) List(ctx context.Context, prefix, after string, max int) ([]ObjectI
 	}
 	var res listBucketResult
 	if err := xml.Unmarshal(body, &res); err != nil {
-		return nil, fmt.Errorf("store: parse listing: %w", err)
+		// No %w: the error wraps nothing, so no caller can reach xml's text.
+		return nil, fmt.Errorf("store: parse listing: body not shown (%d bytes, not a ListObjectsV2 result)", len(body))
 	}
 	out := make([]ObjectInfo, 0, len(res.Contents))
 	for _, c := range res.Contents {
