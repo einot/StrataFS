@@ -119,3 +119,4 @@ URL, and what was taken from it.
 | [0034](0034-ci-runs-the-merge-bar-on-linux-and-macos.md) | CI runs the merge bar on Linux and macOS, and the live S3 suites against a MinIO built from source | Accepted |
 | [0035](0035-the-binary-names-the-build-that-made-it.md) | The binary names the build that made it, on `-version` and in its first log record | Accepted |
 | [0036](0036-bucket-names-a-whole-bucket-and-read-only-creates-nothing.md) | `-bucket` names a whole bucket, and `-read-only` creates and writes nothing | Accepted |
+| [0037](0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md) | An S3 error is reported by its named fields, never by its body | Accepted |

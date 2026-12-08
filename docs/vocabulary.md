@@ -146,14 +146,17 @@ name the verdicts those branches take (ADR 0022 §3), and are no events.
 
 ## V3. Commit protocol
 
-`docs/tla/CommitProtocol.tla`, checked against `eaad27e`, coder's commit for
-ADR 0033, for every row of `trace.tsv` that names a function that commit
-changed or adds, `Sync`, `syncFirstPass`, `syncCommit`, `Close` and
+`docs/tla/CommitProtocol.tla`, checked against `3141264`, coder's commit for
+ADR 0037, for the eighteen rows of `trace.tsv` that name
+`internal/store/s3.go`, whose functions `errorFor`, `S3.GetWithETag`,
+`S3.Put` and `S3.PutIfMatch` that commit changed; against `eaad27e`, coder's
+commit for ADR 0033, for every row of `trace.tsv` that names a function that
+commit changed or adds, `Sync`, `syncFirstPass`, `syncCommit`, `Close` and
 `mutable`, and every row whose locks name `Close`; the rest were read
 against `4bc9378`, coder's commit for ADR 0032's second check of a write's
-permission, and name functions ADR 0033's code left as they were (ADR 0033,
-its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5, Assumption 29;
-ADR 0014 Assumption 49; ADR 0026 §9, Assumption 25; ADR 0027 §11,
+permission, and name functions neither later commit changed (ADR 0037 §6;
+ADR 0033, its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5,
+Assumption 29; ADR 0014 Assumption 49; ADR 0026 §9, Assumption 25; ADR 0027 §11,
 Assumption 25; ADR 0028 §9, Assumption 19; ADR 0029 §10, Assumption 24;
 ADR 0030 §10, Assumption 14; ADR 0031 §10, Assumption 19; ADR 0032 §9,
 Assumption 16). Since ADR 0033, `syncFirstPass`, `syncCommit` and `Close`,

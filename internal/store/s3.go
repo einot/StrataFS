@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // S3 is a dependency-free S3 client covering the five verbs strata needs.
@@ -155,21 +158,48 @@ func drain(resp *http.Response) {
 	resp.Body.Close()
 }
 
-// s3Error is the XML error document S3 returns on failure.
+// s3Error is the XML error document S3 returns on failure. XMLName is
+// untagged on purpose: a tag would make Unmarshal refuse any other root, and
+// the classification must see the Code of whatever root it is given.
 type s3Error struct {
-	Code    string `xml:"Code"`
-	Message string `xml:"Message"`
+	XMLName    xml.Name
+	Code       string `xml:"Code"`
+	Message    string `xml:"Message"`
+	Resource   string `xml:"Resource"`
+	RequestId  string `xml:"RequestId"`
+	HostId     string `xml:"HostId"`
+	Region     string `xml:"Region"`
+	Endpoint   string `xml:"Endpoint"`
+	ServerTime string `xml:"ServerTime"`
 }
 
-// errorFor turns a non-2xx response into a typed error.
+// The limits a kept value is cut to: Message, and every other value.
+const (
+	errMessageLimit = 256
+	errFieldLimit   = 128
+)
+
+// errRedacted stands in for a whole value that may carry a credential or
+// signing material.
+const errRedacted = "[redacted]"
+
+// withheld returns the strings no error text from s may contain: its own
+// credentials, whether or not each is empty.
+func (s *S3) withheld() []string {
+	return []string{s.creds.AccessKeyID, s.creds.SecretAccessKey, s.creds.SessionToken}
+}
+
+// errorFor turns a non-2xx response into a typed error. withhold is the
+// strings the error's text must never contain; an empty one is ignored.
 //
+// Spec: docs/adr/0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md §1, §2, §3
 // TLA+: docs/tla/CommitProtocol.tla SwapReplyLost, SwapFailed, SwapConflict, SwapUnsupported, ProbeUnchanged, ProbeTheirs, ProbeFailed
-func errorFor(method, key string, resp *http.Response) error {
+func errorFor(method, key string, resp *http.Response, withhold []string) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	resp.Body.Close()
 
 	var e s3Error
-	xml.Unmarshal(body, &e)
+	uerr := xml.Unmarshal(body, &e)
 
 	switch {
 	case resp.StatusCode == http.StatusNotFound,
@@ -182,11 +212,132 @@ func errorFor(method, key string, resp *http.Response) error {
 	case resp.StatusCode == http.StatusNotImplemented:
 		return ErrUnsupported
 	}
-	msg := e.Message
-	if msg == "" {
-		msg = strings.TrimSpace(string(body))
+	return describeError(method, key, resp, body, e, uerr == nil && e.XMLName.Local == "Error", withhold)
+}
+
+// describeError builds the text of an answer errorFor does not classify,
+// from the named fields of an S3 error document and two response headers
+// alone. The body itself never reaches the text: it is where a server echoes
+// the string to sign and the access key ID it was sent.
+//
+// Each value is judged alone by keepErrValue, which cannot see a credential
+// a server has split across values. So the values as shown, minus labels and
+// separators, are joined in text order and judged once more; if the join
+// spells a credential or the SigV4 marker, every value is dropped and only
+// the status is reported, since any of them may be a piece.
+//
+// Spec: docs/adr/0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md §3
+func describeError(method, key string, resp *http.Response, body []byte, e s3Error, isDoc bool, withhold []string) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "store: %s %s: HTTP %d", method, key, resp.StatusCode)
+
+	// joined is J: what a reader sees of the server's values, in text order.
+	// The status text, labels and key are never the server's, so stay out.
+	var joined strings.Builder
+
+	if isDoc && strings.TrimSpace(e.Code) != "" {
+		shown, part := keepErrValue(e.Code, errFieldLimit, withhold)
+		b.WriteString(" " + shown)
+		joined.WriteString(part)
+	} else if text := http.StatusText(resp.StatusCode); text != "" {
+		b.WriteString(" " + text)
 	}
-	return fmt.Errorf("store: %s %s: HTTP %d %s: %s", method, key, resp.StatusCode, e.Code, msg)
+
+	if isDoc && strings.TrimSpace(e.Message) != "" {
+		shown, part := keepErrValue(e.Message, errMessageLimit, withhold)
+		b.WriteString(": " + shown)
+		joined.WriteString(part)
+	} else if !isDoc && len(body) > 0 {
+		fmt.Fprintf(&b, ": error body not shown (%d bytes, not an S3 error document)", len(body))
+	}
+
+	// A nil Header reads as no header: Get on a nil map finds nothing.
+	requestID, hostID := resp.Header.Get("X-Amz-Request-Id"), resp.Header.Get("X-Amz-Id-2")
+	var extras []string
+	add := func(label, v string) {
+		if strings.TrimSpace(v) != "" {
+			shown, part := keepErrValue(v, errFieldLimit, withhold)
+			extras = append(extras, label+" "+shown)
+			joined.WriteString(part)
+		}
+	}
+	if isDoc {
+		add("region", e.Region)
+		add("endpoint", e.Endpoint)
+		add("server time", e.ServerTime)
+		add("resource", e.Resource)
+		if strings.TrimSpace(e.RequestId) != "" {
+			requestID = e.RequestId
+		}
+		if strings.TrimSpace(e.HostId) != "" {
+			hostID = e.HostId
+		}
+	}
+	add("request id", requestID)
+	add("host id", hostID)
+	if len(extras) > 0 {
+		b.WriteString(" (" + strings.Join(extras, ", ") + ")")
+	}
+
+	if spellsSecret(joined.String(), withhold) {
+		text := fmt.Sprintf("store: %s %s: HTTP %d", method, key, resp.StatusCode)
+		if st := http.StatusText(resp.StatusCode); st != "" {
+			text += " " + st
+		}
+		return errors.New(text + ": " + errRedacted)
+	}
+	return errors.New(b.String())
+}
+
+// spellsSecret reports whether v holds a non-empty string of withhold or the
+// SigV4 marker. Every SigV4 string to sign and Authorization header begins
+// with that marker.
+func spellsSecret(v string, withhold []string) bool {
+	for _, w := range withhold {
+		// Every string contains "", so an empty credential would withhold all.
+		if w != "" && strings.Contains(v, w) {
+			return true
+		}
+	}
+	return strings.Contains(v, "AWS4-HMAC-SHA256")
+}
+
+// keepErrValue returns v as an error's text may show it, and the part of it
+// describeError's join takes: the trimmed value when shown whole, the prefix
+// without "..." when cut, and nothing when withheld. Every test runs on the
+// whole trimmed value before any of it is cut, so a secret that straddles
+// limit is still withheld, and the value is replaced whole rather than masked,
+// so no rule has to know where a secret ends.
+//
+// Spec: docs/adr/0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md §3
+func keepErrValue(v string, limit int, withhold []string) (shown, part string) {
+	v = strings.TrimSpace(v)
+	if spellsSecret(v, withhold) {
+		return errRedacted, ""
+	}
+	// Ranging over invalid UTF-8 yields U+FFFD, which IsPrint accepts, so
+	// validity is checked first.
+	if !utf8.ValidString(v) {
+		return errRedacted, ""
+	}
+	// A string to sign and a canonical request are lines joined by line
+	// feeds, so control characters go; this also keeps a server's text from
+	// starting a log line. Format characters (U+202A to U+202E, U+2066 to
+	// U+2069, U+200B), separators (U+2028, U+2029) and non-ASCII spaces go
+	// too: each can reorder, hide or break what an operator reads.
+	for _, r := range v {
+		if !unicode.IsPrint(r) {
+			return errRedacted, ""
+		}
+	}
+	if len(v) <= limit {
+		return v, v
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(v[cut]) {
+		cut--
+	}
+	return v[:cut] + "...", v[:cut]
 }
 
 func (s *S3) Get(ctx context.Context, key string) ([]byte, error) {
@@ -206,7 +357,7 @@ func (s *S3) GetWithETag(ctx context.Context, key string) ([]byte, string, error
 		return nil, "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", errorFor("GET", key, resp)
+		return nil, "", errorFor("GET", key, resp, s.withheld())
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
@@ -230,7 +381,7 @@ func (s *S3) GetRange(ctx context.Context, key string, off, n int64) ([]byte, er
 	// 206 is the expected answer; 200 means the server ignored Range and sent
 	// the whole object, which we then trim ourselves.
 	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
-		return nil, errorFor("GET", key, resp)
+		return nil, errorFor("GET", key, resp, s.withheld())
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
@@ -256,8 +407,9 @@ func (s *S3) Head(ctx context.Context, key string) (ObjectInfo, error) {
 		return ObjectInfo{}, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		// HEAD carries no body, so errorFor can only use the status code.
-		return ObjectInfo{}, errorFor("HEAD", key, resp)
+		// HEAD carries no body, so errorFor can only use the status and the
+		// request-ID headers.
+		return ObjectInfo{}, errorFor("HEAD", key, resp, s.withheld())
 	}
 	defer resp.Body.Close()
 	size, _ := strconv.ParseInt(resp.Header.Get("Content-Length"), 10, 64)
@@ -278,7 +430,7 @@ func (s *S3) Put(ctx context.Context, key string, data []byte) error {
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return errorFor("PUT", key, resp)
+		return errorFor("PUT", key, resp, s.withheld())
 	}
 	drain(resp)
 	return nil
@@ -302,7 +454,7 @@ func (s *S3) PutIfMatch(ctx context.Context, key string, data []byte, etag strin
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", errorFor("PUT", key, resp)
+		return "", errorFor("PUT", key, resp, s.withheld())
 	}
 	et := cleanETag(resp.Header.Get("ETag"))
 	drain(resp)
@@ -320,7 +472,7 @@ func (s *S3) Delete(ctx context.Context, key string) error {
 			drain(resp)
 			return nil
 		}
-		return errorFor("DELETE", key, resp)
+		return errorFor("DELETE", key, resp, s.withheld())
 	}
 	drain(resp)
 	return nil
@@ -337,6 +489,13 @@ type listBucketResult struct {
 	NextContinuationToken string `xml:"NextContinuationToken"`
 }
 
+// List returns the objects under prefix after the key after, at most max of
+// them when max is positive. A listing that does not parse is reported by
+// its length alone and wraps nothing: encoding/xml's error quotes element
+// names and values from the body, which is where a server echoes what it
+// was sent.
+//
+// Spec: docs/adr/0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md §3
 func (s *S3) List(ctx context.Context, prefix, after string, max int) ([]ObjectInfo, error) {
 	q := url.Values{}
 	q.Set("list-type", "2")
@@ -366,7 +525,7 @@ func (s *S3) List(ctx context.Context, prefix, after string, max int) ([]ObjectI
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, errorFor("GET", "?list-type=2", resp)
+		return nil, errorFor("GET", "?list-type=2", resp, s.withheld())
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
@@ -375,7 +534,8 @@ func (s *S3) List(ctx context.Context, prefix, after string, max int) ([]ObjectI
 	}
 	var res listBucketResult
 	if err := xml.Unmarshal(body, &res); err != nil {
-		return nil, fmt.Errorf("store: parse listing: %w", err)
+		// No %w: the error wraps nothing, so no caller can reach xml's text.
+		return nil, fmt.Errorf("store: parse listing: body not shown (%d bytes, not a ListObjectsV2 result)", len(body))
 	}
 	out := make([]ObjectInfo, 0, len(res.Contents))
 	for _, c := range res.Contents {
