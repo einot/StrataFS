@@ -35,7 +35,7 @@ import (
 //
 // Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §3, §4, §7
 //
-// TLA+: docs/tla/CommitProtocol.tla GetRoot, RefuseEmpty, InitEmpty, GetSnapshot
+// TLA+: docs/tla/CommitProtocol.tla GetRoot, RefuseEmpty, InitEmpty, GetSnapshot, Mutate
 func (f *FS) loadOrInit(ctx context.Context) error {
 	// Name the store as the embedder gave it, not New's wrapper, whose name
 	// only adds " (read-only)" to it.
