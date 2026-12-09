@@ -515,7 +515,9 @@ func listTransportError(err error) error {
 // max is positive, and all of them otherwise. It follows the listing's
 // continuation tokens until it holds max objects or a page says the
 // listing has ended. A listing it cannot complete is an error, never a
-// shorter result, and on any error it returns no objects.
+// shorter result, and on any error it returns no objects. A page that
+// repeats a continuation token this call has already sent is such a
+// listing, since following it would go round a cycle.
 //
 // No error that List builds quotes a continuation token, a key, the prefix
 // or anything from a response body. A listing that does not parse, or
@@ -547,6 +549,11 @@ func (s *S3) List(ctx context.Context, prefix, after string, max int) ([]ObjectI
 	// for the first request, because an empty token in a truncated page is
 	// an error before it could be sent.
 	token := ""
+	// sent holds every continuation token this call has sent, each as
+	// received. A page that names one of them again would take the listing
+	// round a cycle, of any length, so it is an error before the token is
+	// sent a second time.
+	sent := make(map[string]struct{})
 	for {
 		q := url.Values{}
 		q.Set("list-type", "2")
@@ -600,10 +607,11 @@ func (s *S3) List(ctx context.Context, prefix, after string, max int) ([]ObjectI
 		if res.NextContinuationToken == "" {
 			return nil, errors.New("store: listing truncated with no continuation token")
 		}
-		if res.NextContinuationToken == token {
-			return nil, errors.New("store: listing did not advance: the continuation token came back unchanged")
+		if _, seen := sent[res.NextContinuationToken]; seen {
+			return nil, errors.New("store: listing did not advance: the server repeated a continuation token")
 		}
 		token = res.NextContinuationToken
+		sent[token] = struct{}{}
 	}
 }
 
