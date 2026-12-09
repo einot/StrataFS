@@ -35,6 +35,15 @@ sentence of §3, *A listing that does not parse*, that says a document with
 any root still unmarshals no longer holds. `S3.List` also now follows
 continuation tokens, and the two errors that adds have fixed texts that
 quote nothing from the body. No decision of this ADR moved.
+**Revised:** 2026-12-09 — cross-reference only, after `supervisor` found
+(severity low) that a transport error on `S3.List`'s continuation request
+quoted the token. ADR 0039 §10, *A request that gets no response*, has
+`List` replace a `*url.Error` from `(*S3).do` with
+`store: GET ?list-type=2: ` and the wrapped cause, so its text quotes no
+request URL. §9's list of the sites review checks gains that site. *What
+this does not decide*, under *`net/http`'s errors*, now says that every
+other method's transport error still quotes its request URL. No decision
+of this ADR moved.
 **Issue:** #21
 
 ## Context
@@ -753,6 +762,10 @@ and what each takes from the server:
   does not decide*).
 - `errorFor`: §3.
 - `List`'s parse error: §3, *A listing that does not parse*.
+- `List`'s error for a request that gets no response: the fixed label and
+  the cause `net/http` gives, without the `*url.Error` around it (ADR 0039
+  §10, *A request that gets no response*). Added by the revision of
+  2026-12-09.
 
 `store.Local` reads no response.
 
@@ -1004,7 +1017,14 @@ Which fix each finding gets, and everything below, is my judgement.
   "..."` (*Sources*). `%q` escapes every character that is not printable,
   so the error cannot break a line or reorder one. It can still carry a
   credential that a server writes into its status line, which is
-  Assumption 19's encoding server. Not decided here.
+  Assumption 19's encoding server. Not decided here. Added by the revision
+  of 2026-12-09: `client.Do`'s error for a request that got no response is
+  a `*url.Error`, whose text quotes the request URL with its query, and,
+  after a redirect, the URL redirected to. `List` drops it (ADR 0039 §10).
+  `Get`, `GetWithETag`, `GetRange`, `Head`, `Put`, `PutIfMatch` and
+  `Delete` still return it as it is. Their URLs hold no query, only the
+  endpoint and the bucket, which the operator gave, and the key, which
+  their other errors show too.
 - **A listing with another root.** `List` unmarshals a 200's body into a
   struct with no `XMLName`, so a well-formed document of any root, such as
   an XHTML page from a proxy, reads as an empty listing with no error

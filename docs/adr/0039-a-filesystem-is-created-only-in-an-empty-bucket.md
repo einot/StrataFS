@@ -34,6 +34,23 @@ several requests, and J27 is added (§7). §1's rule did not move: one call
 `internal/blobfs` does not change. Assumption 22, refusing a listing with
 another root, goes beyond the finding; the owner confirmed on 2026-12-09,
 as the session relayed it, that it is in this change.
+**Revised:** 2026-12-09 — after `supervisor`'s review of coder's
+implementation of §10, made in coder's worktree and not yet on this branch.
+The supervisor found (severity low) that a transport error on a
+continuation request returned error text holding the continuation token.
+`s.do` returns `http.Client.Do`'s error as it is, and that error is a
+`*url.Error`, whose text quotes the whole request URL, query included. §10
+had said that no error holds a token, and that every request goes through
+`s.do` as now. Those two rules were in tension, and the tension came from
+this ADR. The request still goes through `s.do`, unchanged. What `List`
+returns when `s.do` fails changes: §10 gains *A request that gets no
+response*, which drops the `*url.Error` and its URL and wraps only the
+cause, for every request of a `List`, the first included. The paragraph
+after it now states exactly what an error of `List` can quote. The test
+surface gains items 13 and 14, Assumptions 27 to 30 are added, and the
+sources gain two Go files. Whether S3's other methods should drop the URL
+too is not decided here (*What this does not decide*). No other decision
+moved.
 **Issue:** #79, #80
 
 ## Context
@@ -684,8 +701,48 @@ It works as follows:
    now. Every request goes through `s.do` with retries, as the one request
    does now.
 
-No error text holds a continuation token, a key or anything else from a
-body. A token is server data, and ADR 0037 keeps server data out of errors.
+**A request that gets no response.** When `s.do` returns an error for any
+request of a `List`, the first included, `List` returns a nil slice and the
+error below. This applies to every request, not only to the continuation
+requests that carry a token.
+
+- If `errors.As` finds a `*url.Error` in the error, `List` returns
+  `fmt.Errorf("store: GET ?list-type=2: %w", ue.Err)`, where `ue` is that
+  `*url.Error`. The text is the fixed label that `errorFor` is given for a
+  listing, followed by the text of the cause. The error wraps the cause,
+  `ue.Err`, and not the `*url.Error`. So `errors.Is` still reaches a
+  context's error, and `errors.As` still reaches a `net.Error` that reports
+  a timeout. No caller can reach the URL (Assumption 27).
+- Any other error from `s.do` is returned as it is. These errors quote no
+  query. One is the context's error during a backoff, which is bare. The
+  other is `s.do`'s own text after a 5xx or a 429 that outlasted its
+  retries, `store: GET <path>: HTTP <status>`. Its `<path>` is `/<bucket>`
+  under path-style addressing and `/` otherwise.
+
+`http.Client.Do` reports a request that got no response as a `*url.Error`.
+Its text is `<Op> "<URL>": <cause>`. `<URL>` is the request's URL, with a
+password in it masked but its query kept whole. After a redirect, it is
+the URL redirected to (*Sources*). The query of a listing request holds
+`prefix`, `start-after` and `continuation-token`. So without this rule a
+dropped connection, a refused dial or a timeout would quote the token, a
+key and the prefix. At `10f2abc` the one request already quoted its
+`prefix` and `start-after` this way. The token is new with §10.
+
+**What an error of `List` can quote.** No error that `List` builds holds a
+continuation token, a key, the prefix or anything from a body. A token is
+server data, and ADR 0037 keeps server data out of errors. The errors
+`List` builds are `errorFor`'s, the parse error, the two fixed texts of
+steps 7 and 8, and the label of *A request that gets no response*. Two
+kinds of error pass through with text that `List` does not build, and
+neither quotes the request's query:
+
+- the cause of a `*url.Error`, which is `net/http`'s own wording. It can
+  quote what a server sent in two cases ADR 0037 leaves open (*What this
+  does not decide*): a status line or header line it could not parse, and,
+  after a redirect, a `Location` header it could not parse;
+- a failure to read a 200's body, which is returned as `io.ReadAll` gives
+  it (step 2).
+
 On any error `List` returns no objects, including the ones earlier pages
 gave. There is no limit on the number of pages. The caller's context and
 the client's per-request timeout bound the loop (Assumption 21). `List`
@@ -760,10 +817,40 @@ optional `<NextContinuationToken>`. A test may rely on:
     `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`,
     holding one key and `IsTruncated` false, parses and gives that key.
 12. **ADR 0037's E19 and its contrast still hold**, unchanged.
+13. **A continuation request that gets no response.** Page 1 holds one key
+    `a`, with `IsTruncated` true and the token `tok-7Q2-secret`. The
+    handler answers any request that carries a `continuation-token` by
+    taking the connection with `http.Hijacker` and closing it without
+    writing anything. `List(ctx, "", "", 2)` returns a slice of length 0
+    and a non-nil error, for which:
+    - the text begins `store: GET ?list-type=2: `;
+    - the text holds neither `tok-7Q2-secret` nor `continuation-token`, nor
+      the server's URL, `srv.URL`;
+    - `errors.Unwrap(err)` is not nil;
+    - `errors.As(err, &ue)`, with `ue` a `*url.Error`, is false.
+
+    The server receives at least one request carrying `tok-7Q2-secret`. The
+    exact number is not pinned: `s.do` retries a transport error, and
+    `net/http` may itself resend a `GET` whose reused connection was closed.
+    `s.do`'s backoff makes the call take up to about 1.4 seconds
+    (Assumption 30).
+14. **A first request that gets no response.** An `httptest.Server` is
+    started, its URL taken as the endpoint, and then closed, so a dial to
+    it is refused. `List(ctx, "pfx-4K/", "pfx-4K/after-9Z", 1)` returns a
+    slice of length 0 and a non-nil error, for which:
+    - the text begins `store: GET ?list-type=2: `;
+    - the text holds neither `pfx-4K` nor `after-9Z`, nor the closed
+      server's URL;
+    - `errors.Unwrap(err)` is not nil;
+    - `errors.As(err, &ue)`, with `ue` a `*url.Error`, is false.
+
+    The same wait applies.
 
 **What the tests cannot show** is left to review: that every request goes
 through `s.do` with retries, and that the doc comment of `Store.List` says
-what this section says.
+what this section says. Also left to review: that an error from `s.do`
+that holds no `*url.Error` is returned unchanged. Items 13 and 14 reach
+only the `*url.Error` branch.
 
 ## Assumptions
 
@@ -920,6 +1007,52 @@ and 22 on 2026-12-09, as the session relayed it; each says so.
     failure where it used to proceed, and it was being misled before. The
     effect on §1's check is already covered by the `BREAKING:` line of this
     ADR.
+27. **The cause is wrapped, not the `*url.Error`** (§10, *A request that
+    gets no response*). Wrapping the `*url.Error` under a text without the
+    URL would hide the token from the text but not from a caller who calls
+    `errors.As`. ADR 0037 §3 wraps nothing for the parse error for the same
+    reason. Wrapping the cause keeps what a caller could use:
+    `errors.Is(err, context.DeadlineExceeded)` or `context.Canceled` when
+    the context ended, and a `net.Error` whose `Timeout()` holds when the
+    client's timeout fired, since `net/http` reports that timeout with an
+    error that has a `Timeout` method. That second part is from recall, not
+    checked against the source. What a caller loses is `errors.As` to a
+    `*url.Error`, and the `Op` and `URL` fields. Nothing in the repository
+    uses `errors.As` with a `*url.Error` or a `net.Error` on a store error
+    (searched, not run). `client.Do` never returns a `*url.Error` whose
+    `Err` is nil, since it builds one only around an error (*Sources*). So
+    the format needs no case for a nil cause.
+28. **The label is `GET ?list-type=2`, and it applies to every request.**
+    It is the label `errorFor` already gets for a listing, so an operator
+    who greps for it finds both kinds of failure. The endpoint is not
+    repeated. The operator gave it, and `errorFor`'s texts do not show it
+    either. The rule applies to the first request too, though at `10f2abc`
+    that request's query held only the prefix and `start-after`. A key in
+    `start-after` comes from a listing during a prune pass, so it is the
+    server's data as much as a token is, and one rule for every request is
+    simpler to review than one that depends on the query. The change is to
+    error text on a path that already failed, so it gets no `CHANGES` line
+    (ADR 0037 Assumption 12's reasoning).
+29. **Only `List` changes in this ADR.** The URL of `Get`, `GetWithETag`,
+    `GetRange`, `Head`, `Put`, `PutIfMatch` and `Delete` holds the
+    endpoint, the bucket and the key, with no query. `errorFor` already
+    puts that key in their error texts by design (ADR 0037 §3, `<key>`),
+    so their transport errors show nothing that their other errors do not.
+    The parts that are server data, a redirect's target URL and the
+    `Location` text in a cause, belong to the questions ADR 0037 left open
+    under *Redirects* and *`net/http`'s errors*. Moving the rule into `s.do`
+    would change the text and the wrap chain of every method's transport
+    error, which is beyond the finding. `(*S3).do` is not traced, but ADR
+    0037 §9 lists it as a site that review checks. So whether every method
+    drops the URL, and whether that rule belongs in `s.do`, is a separate
+    question, proposed as an issue by the report of this revision.
+30. **The two new tests wait for the backoff.** `s.do` retries a transport
+    error three times, after 200, 400 and 800 ms. A test of this path
+    therefore takes about 1.4 seconds unless it changes the retry count.
+    The count is an unexported field, and the test surface does not name
+    it. I chose the wait over adding that field to the surface. ADR 0037's
+    tests avoided waits by using no retried status, and that is not
+    possible for a transport error.
 
 ## Alternatives considered
 
@@ -957,6 +1090,13 @@ and 22 on 2026-12-09, as the session relayed it; each says so.
 - **Weakening the contract instead**, so that `max` is only a cap and
   callers must page. Every caller would need a token the interface does not
   have. `Local` has no pages to give.
+- **Accepting the token in a transport error**, and saying in §10 that such
+  an error may quote the request URL. It would leave a token, which is
+  server data, in the log on the most ordinary failure there is, a dropped
+  connection. That contradicts ADR 0037's rule.
+- **Wrapping the `*url.Error` under a text without its URL.** It keeps the
+  URL within a caller's reach (Assumption 27).
+- **Dropping the URL in `s.do`, for every method** (Assumption 29).
 
 ## Consequences
 
@@ -1008,6 +1148,11 @@ and 22 on 2026-12-09, as the session relayed it; each says so.
   base64-like. A server's token that held a space would fail the request's
   signature, which is an error, not a wrong listing. Read, not run; not
   decided here, and filed as #194.
+- **The transport errors of S3's other methods.** They still return
+  `http.Client.Do`'s `*url.Error` as it is, with the request URL and, after
+  a redirect, the URL redirected to (Assumption 29). Proposed as an issue by
+  the report of the revision that added §10's *A request that gets no
+  response*.
 
 ## Sources
 
@@ -1092,3 +1237,28 @@ tool:
   can make a follow-up paginated request". Fetching the page itself was
   refused with HTTP 403, so this is not quoted from the page. It describes a
   vendor's server, not AWS. (§4; Assumptions 18, 25)
+
+Added by the revision after the supervisor's finding, fetched on
+2026-12-09 through the same tool. Both files were read at Go's tip, not at
+the `go 1.24` that `go.mod` names:
+
+- Go, `src/net/http/client.go`: <https://go.dev/src/net/http/client.go>.
+  In `Client.do`, the closure `uerr` returns
+  `&url.Error{Op: urlErrorOp(reqs[0].Method), URL: urlStr, Err: err}`,
+  where `urlStr` is `stripPassword(resp.Request.URL)` when there is a
+  response with a request, and `stripPassword(req.URL)` otherwise. After a
+  `CheckRedirect` failure, it sets `ue.(*url.Error).URL = loc`.
+  `stripPassword` replaces only a password with `***` and returns
+  `u.String()` otherwise, so the query is kept. The redirect errors include
+  `fmt.Errorf("failed to parse Location header %q: %v", loc, err)` and
+  `errors.New("stopped after 10 redirects")`. (§10, *A request that gets no
+  response*; Assumptions 27, 29)
+- Go, `src/net/url/url.go`: <https://go.dev/src/net/url/url.go>.
+  `func (e *Error) Error() string { return fmt.Sprintf("%s %q: %s", e.Op, e.URL, e.Err) }`,
+  `func (e *Error) Unwrap() error { return e.Err }`, and `Timeout` and
+  `Temporary`, which ask `e.Err`. (§10; Assumption 27)
+
+That no other error `net/http`'s transport returns as a cause quotes the
+request's query is from recall of its source, not fetched. Items 13 and
+14 of §10's test surface check it only for the two causes they provoke, a
+connection closed without a response and a refused dial.
