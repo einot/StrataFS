@@ -40,8 +40,17 @@ type Store interface {
 	Put(ctx context.Context, key string, data []byte) error
 	// Delete removes an object. Deleting a missing key is not an error.
 	Delete(ctx context.Context, key string) error
-	// List returns up to max objects under prefix, starting after the given
-	// key. An empty returned slice means the listing is exhausted.
+	// List returns the objects whose keys begin with prefix and sort after
+	// after, in ascending byte order of key: the first max of them when max
+	// is positive, and all of them otherwise. It returns fewer than max only
+	// when fewer exist, so an empty slice with a nil error means that no key
+	// under prefix sorts after after. A backend whose server answers a
+	// listing in pages follows the pages until it holds max objects or the
+	// server says the listing has ended; a listing it cannot complete is an
+	// error, never a shorter result. With a non-nil error the returned slice
+	// is empty.
+	//
+	// Spec: docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md §10
 	List(ctx context.Context, prefix, after string, max int) ([]ObjectInfo, error)
 
 	// PutIfMatch writes only if the object's current ETag equals etag. An empty

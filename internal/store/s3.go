@@ -478,9 +478,13 @@ func (s *S3) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
-// listBucketResult is the ListObjectsV2 response document.
+// listBucketResult is the ListObjectsV2 response document. XMLName is tagged
+// without a namespace so that AWS's namespaced root still matches while any
+// other root, such as an HTML page from a proxy, fails to parse instead of
+// reading as an empty listing.
 type listBucketResult struct {
-	IsTruncated bool `xml:"IsTruncated"`
+	XMLName     xml.Name `xml:"ListBucketResult"`
+	IsTruncated bool     `xml:"IsTruncated"`
 	Contents    []struct {
 		Key  string `xml:"Key"`
 		Size int64  `xml:"Size"`
@@ -489,59 +493,118 @@ type listBucketResult struct {
 	NextContinuationToken string `xml:"NextContinuationToken"`
 }
 
-// List returns the objects under prefix after the key after, at most max of
-// them when max is positive. A listing that does not parse is reported by
-// its length alone and wraps nothing: encoding/xml's error quotes element
-// names and values from the body, which is where a server echoes what it
-// was sent.
+// listTransportError returns the error List gives when s.do fails. A
+// *url.Error, which is how http.Client.Do reports a request that got no
+// response, quotes the request URL, and a listing's query holds the
+// prefix, start-after and the continuation token. So it is replaced by a
+// fixed label and its cause, and only the cause is wrapped, so that no
+// caller can reach the URL. Any other error from s.do quotes no query and
+// is returned as it is.
+//
+// Spec: docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md §10
+func listTransportError(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return fmt.Errorf("store: GET ?list-type=2: %w", ue.Err)
+	}
+	return err
+}
+
+// List returns the objects whose keys begin with prefix and sort after
+// after, in the order the server lists them: the first max of them when
+// max is positive, and all of them otherwise. It follows the listing's
+// continuation tokens until it holds max objects or a page says the
+// listing has ended. A listing it cannot complete is an error, never a
+// shorter result, and on any error it returns no objects.
+//
+// No error that List builds quotes a continuation token, a key, the prefix
+// or anything from a response body. A listing that does not parse, or
+// whose root is not ListBucketResult, is reported by its length alone and
+// wraps nothing: encoding/xml's error quotes element names and values from
+// the body, which is where a server echoes what it was sent. A request
+// that gets no response is reported by a fixed label and the cause
+// net/http gives, wrapped, without the *url.Error around it, whose text
+// quotes the request URL and so the query. That cause is net/http's own
+// wording, which can quote what a server sent in a line it could not parse
+// or in a Location header after a redirect (ADR 0037, What this does not
+// decide).
 //
 // Spec: docs/adr/0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md §3
+// Spec: docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md §10
 func (s *S3) List(ctx context.Context, prefix, after string, max int) ([]ObjectInfo, error) {
-	q := url.Values{}
-	q.Set("list-type", "2")
-	if prefix != "" {
-		q.Set("prefix", prefix)
-	}
-	if after != "" {
-		q.Set("start-after", after)
-	}
-	if max > 0 {
-		q.Set("max-keys", strconv.Itoa(max))
-	}
-
-	u := *s.endpoint
+	base := *s.endpoint
 	if s.pathStyle {
-		u.Path = "/" + s.bucket
-		u.RawPath = "/" + uriEncode(s.bucket, true)
+		base.Path = "/" + s.bucket
+		base.RawPath = "/" + uriEncode(s.bucket, true)
 	} else {
-		u.Host = s.bucket + "." + u.Host
-		u.Path = "/"
-		u.RawPath = "/"
+		base.Host = s.bucket + "." + base.Host
+		base.Path = "/"
+		base.RawPath = "/"
 	}
-	u.RawQuery = q.Encode()
 
-	resp, err := s.do(ctx, http.MethodGet, &u, nil, nil, true)
-	if err != nil {
-		return nil, err
+	out := make([]ObjectInfo, 0)
+	// token is the continuation token this request sends; it is empty only
+	// for the first request, because an empty token in a truncated page is
+	// an error before it could be sent.
+	token := ""
+	for {
+		q := url.Values{}
+		q.Set("list-type", "2")
+		if prefix != "" {
+			q.Set("prefix", prefix)
+		}
+		if token == "" {
+			if after != "" {
+				q.Set("start-after", after)
+			}
+		} else {
+			q.Set("continuation-token", token)
+		}
+		if max > 0 {
+			q.Set("max-keys", strconv.Itoa(max-len(out)))
+		}
+		u := base
+		u.RawQuery = q.Encode()
+
+		resp, err := s.do(ctx, http.MethodGet, &u, nil, nil, true)
+		if err != nil {
+			return nil, listTransportError(err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, errorFor("GET", "?list-type=2", resp, s.withheld())
+		}
+		// Closed here rather than deferred, so a long listing holds one
+		// body open at a time.
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		var res listBucketResult
+		if err := xml.Unmarshal(body, &res); err != nil {
+			// No %w: the error wraps nothing, so no caller can reach xml's text.
+			return nil, fmt.Errorf("store: parse listing: body not shown (%d bytes, not a ListObjectsV2 result)", len(body))
+		}
+		for _, c := range res.Contents {
+			out = append(out, ObjectInfo{Key: c.Key, Size: c.Size, ETag: cleanETag(c.ETag)})
+		}
+
+		// A server that sends more keys than asked is cut to max here, and
+		// nothing more is requested even if it says more follow.
+		if max > 0 && len(out) >= max {
+			return out[:max], nil
+		}
+		if !res.IsTruncated {
+			return out, nil
+		}
+		if res.NextContinuationToken == "" {
+			return nil, errors.New("store: listing truncated with no continuation token")
+		}
+		if res.NextContinuationToken == token {
+			return nil, errors.New("store: listing did not advance: the continuation token came back unchanged")
+		}
+		token = res.NextContinuationToken
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, errorFor("GET", "?list-type=2", resp, s.withheld())
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	var res listBucketResult
-	if err := xml.Unmarshal(body, &res); err != nil {
-		// No %w: the error wraps nothing, so no caller can reach xml's text.
-		return nil, fmt.Errorf("store: parse listing: body not shown (%d bytes, not a ListObjectsV2 result)", len(body))
-	}
-	out := make([]ObjectInfo, 0, len(res.Contents))
-	for _, c := range res.Contents {
-		out = append(out, ObjectInfo{Key: c.Key, Size: c.Size, ETag: cleanETag(c.ETag)})
-	}
-	return out, nil
 }
 
 // cleanETag strips the quotes S3 wraps ETags in.
