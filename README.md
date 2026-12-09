@@ -177,7 +177,8 @@ Ceph:
 `-path-style` is required unless the endpoint resolves `<bucket>.<endpoint>` in
 DNS, which on-premise clusters typically do not. The bucket must already exist;
 strata never creates one. For the first run it must also be empty, as above.
-Checking that takes one `ListObjectsV2` call, so the credentials need
+Checking that lists the bucket, following the listing's pages until it
+finds an object or reaches the end, so the credentials need
 `s3:ListBucket`, which pruning old snapshots already requires.
 
 `-bucket` names a whole bucket: strata keeps one filesystem per bucket and has

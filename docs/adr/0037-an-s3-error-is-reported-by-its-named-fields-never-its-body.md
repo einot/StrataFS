@@ -26,6 +26,15 @@ revision cites in `internal/store/s3.go` are from `3141264`.
 asked for. It pins the half of *Keeping the whole* that no row pinned: the
 part of a cut value that is not shown stays out of *J*. E18's preamble and
 closing sentence, and Assumption 21, now name it. No decision moved.
+**Revised:** 2026-12-09 — cross-reference only: ADR 0039 §10 decides *A
+listing with another root* (*What this does not decide*; Assumption 24).
+`S3.List`'s listing struct requires the root element `ListBucketResult`,
+in any namespace. A 200 with any other root is now an unmarshal error, and
+§3's fixed text reports it, as for any body that does not parse. The
+sentence of §3, *A listing that does not parse*, that says a document with
+any root still unmarshals no longer holds. `S3.List` also now follows
+continuation tokens, and the two errors that adds have fixed texts that
+quote nothing from the body. No decision of this ADR moved.
 **Issue:** #21
 
 ## Context

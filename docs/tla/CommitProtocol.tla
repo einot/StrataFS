@@ -118,6 +118,15 @@
 \*   comments it amended, were read at it too and still hold; they keep the
 \*   commit docs/tla/README.md gives them, as every other row does. Nothing
 \*   else moved.
+\* Revised: 2026-12-09 -- ADR 0039 section 10, comments only, after the
+\*   review of b4e9846 found that S3.List read one page of a ListObjectsV2
+\*   listing, so a first page that held no key but said more followed read
+\*   as an empty bucket. S3.List now follows the listing to a key or to its
+\*   end, so the List that R17 folds may be several requests. R17 is
+\*   extended to say why the fold still holds where nothing is deleted
+\*   during the List, and J27 says what it leaves unchecked. No action,
+\*   variable, property or configuration moved, so TLC's outcome cannot
+\*   differ. No row of trace.tsv moved: S3.List has none.
 \*
 \* Scope
 \*   - One bucket, and the mount processes in Mounts.
@@ -340,6 +349,19 @@
 \*        saw a root pointer that a swap wrote after the Get, or saw an object
 \*        the model does not track, is that stuttering. A failed List is
 \*        stuttering in the same way.
+\*        Since ADR 0039 section 10 the List may be several requests, each
+\*        listing the keys above where the one before stopped. It shows the
+\*        bucket empty only if each request found nothing in its range when
+\*        it was answered. An object present when the first request is
+\*        answered, and still present when the request whose range holds
+\*        its key is answered, is shown by that request. So where nothing
+\*        is deleted during the List, an empty List means nothing was
+\*        present at the first request. BucketEmpty held there, and
+\*        InitEmpty is taken at that instant. The root pointer was absent at
+\*        the Get and at that instant, and nothing deletes it, so the Get
+\*        moves right to it as before. The later requests write nothing,
+\*        and no action reads another mount's variables, so the mount's own
+\*        step moves left to that instant. A delete during the List is J27.
 \*
 \* Assumptions (judgement calls, not requirements)
 \*   J1.  Commit ids are lineage ids, [writer, epoch]. They are unique,
@@ -552,6 +574,25 @@
 \*        RefuseNonEmpty meets the other actions: a second first mount whose
 \*        List follows the first's snapshot Put, and a restart after a first
 \*        commit that failed or crashed after its snapshot Put.
+\*   J27. A List of several requests (R17) during which another mount
+\*        deletes an object can show the bucket empty although no instant
+\*        had BucketEmpty. An example is a first mount's snapshot, deleted
+\*        by its 501 reclaim (SwapUnsupported) or by a prune pass before the
+\*        request whose range holds it was answered, while something else
+\*        was written into a range already listed. The model takes the List
+\*        at one instant and has no such behaviour. This is left unmodelled,
+\*        for two reasons. First, LostSnapshotsKept does not rest on the
+\*        instant. LoadedKey is deleted only by a prune pass, and only a
+\*        mount that took InitEmpty starts one. The first such mount's List
+\*        reached LoadedKey's range before anything could delete it, so it
+\*        showed it, and the mount refused. Second, the If-None-Match swap
+\*        keeps two first mounts apart, not the List.
+\*        CommitProtocol_InitRace holds without InitOnlyEmpty, so such a
+\*        mount's InitEmpty is the step the module takes without the
+\*        member, as at 6f9e85c. No configuration checks that step together
+\*        with every fix. That needs a delete during the List and a List of
+\*        more than one request, which on S3 needs a page that holds no key
+\*        (ADR 0039 section 10, Assumption 24).
 
 EXTENDS Naturals, FiniteSets
 

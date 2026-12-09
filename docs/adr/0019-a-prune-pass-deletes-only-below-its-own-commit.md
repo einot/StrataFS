@@ -51,6 +51,15 @@ pointer's snapshots never meet a new filesystem's prune passes; the
 *Consequences* bullet on #79 and the first bullet of *What this does not
 decide* each gain a sentence saying so. Recovery stays with #10. The rule,
 the Go change and the configurations here are unchanged.
+**Revised:** 2026-12-09 — cross-reference only: ADR 0039 §10 has `S3.List`
+follow a listing's continuation tokens until it holds `max` keys or the
+listing ends. A pass on S3 therefore lists every key under
+`snapshotPrefix`, as §2's step 1 and the test surface's "max 0 means all"
+assumed. Before, a page the server cut short ended the pass's listing
+early. That listing held the lowest keys in order, so `prunable` doomed a
+subset of what it would doom from the whole: it left garbage and never
+deleted a key it should keep. The rule, the Go change and the
+configurations here are unchanged.
 **Issue:** #88
 
 ## Context

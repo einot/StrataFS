@@ -16,6 +16,24 @@ are calibrated from the session's runs, and its predicted counterexample of
 interleaves the same ten actions differently and has the same length; §7's
 trace pass is made against `b4e9846` (*The pass, made against `b4e9846`*).
 No decision of §1 to §6 moved.
+**Revised:** 2026-12-09 — after review of `b4e9846`. The reviewer found
+(severity medium) that `S3.List` sends one `ListObjectsV2` request and
+returns its keys, discarding `IsTruncated` and `NextContinuationToken`. A
+first page that holds no key but says more follow therefore reads as an
+empty bucket, and §1 then creates a filesystem in a bucket that is not
+empty. That is #79 again, and Assumption 4's fail-closed intent failing
+open. The new §10 settles three things. It states what `store.Store.List`
+promises. It has `S3.List` follow the listing's continuation tokens until
+it holds `max` keys or the listing ends. And it makes a 200 whose body is
+not a `ListObjectsV2` result an error, which ADR 0037 had left open. §1,
+§4, §7, §8, §9, Assumptions 2 and 18, the alternatives, the consequences,
+*What this does not decide* and the sources are amended to match, and
+Assumptions 19 to 26 are added. The module's R17 gains the `List` of
+several requests, and J27 is added (§7). §1's rule did not move: one call
+`List(ctx, "", "", 1)`, refusing on an error or on any object.
+`internal/blobfs` does not change. Assumption 22, refusing a listing with
+another root, goes beyond the finding; the owner confirmed on 2026-12-09,
+as the session relayed it, that it is in this change.
 **Issue:** #79, #80
 
 ## Context
@@ -94,8 +112,10 @@ shows another writer's root pointer, and its `New` fails.
 ### 1. A writable mount creates a filesystem only in a wholly empty bucket
 
 **The rule.** A bucket is *wholly empty* when `List(ctx, "", "", 1)` on the
-mount's store returns no object and no error. When the read of the root
-pointer answers `store.ErrNotFound`, `loadOrInit`:
+mount's store returns no object and no error. Under `List`'s contract
+(§10), that means the store lists no key at all. It does not mean that one
+page of a listing held none. When the read of the root pointer answers
+`store.ErrNotFound`, `loadOrInit`:
 
 1. on a read-only mount, refuses as ADR 0011 §2 decides, unchanged, and makes
    no `List`;
@@ -108,6 +128,10 @@ pointer answers `store.ErrNotFound`, `loadOrInit`:
 A refusal returns from `New` a nil `*FS` and a non-nil error, having made no
 call of `Put`, `Delete` or `PutIfMatch` on the store, started no goroutine,
 and changed nothing in the bucket.
+
+"Exactly one call" counts calls of the store's `List` method. To answer
+one call, `S3.List` makes as many `ListObjectsV2` requests as it needs to
+find a key or reach the end of the listing (§10).
 
 | What the bucket holds | Read of `root` | Writable `New` before | Writable `New` now | Read-only `New` (ADR 0011, unchanged) |
 |---|---|---|---|---|
@@ -233,6 +257,15 @@ writable mount creates a filesystem there. Its prune passes then delete only
 its own keys, and a delete in a versioned bucket only adds a delete marker,
 so the older versions stay. This was not confirmed against a primary source
 for `ListObjectsV2` (Assumption 18).
+
+A listing of such a bucket can come back in short pages, even a page with
+no key at all that says more follow. One S3-compatible vendor documents
+fewer keys than `max-keys` on a truncated listing of a versioned bucket
+(*Sources*, secondhand), and AWS documents that any response "might
+contain fewer keys". `S3.List` follows the listing to a key or to its end
+(§10). So such a bucket is judged by every key it lists. Its first page
+alone does not decide. Where the delete markers and older versions sit
+below a live object, the mount finds that object and refuses.
 
 ### 5. What this closes of #79 and #80
 
@@ -390,6 +423,45 @@ spec's, as every action's does; `BucketEmpty`, which no Go name carries,
 only the spec uses them. `Local.List` is no traced symbol, so its change
 moves no row.
 
+**A `List` of several requests (§10).** R17 folds the `List` into one
+instant. Since §10, `S3.List` may answer one call with several requests.
+Each request lists the keys above where the one before stopped. The `List`
+shows the bucket empty only if every request found nothing in its range
+when it was answered. The module gains, under a `Revised:` line and as
+comments only:
+
+- **R17 is extended.** An object present when the first request is
+  answered, and still present when the request whose range holds its key
+  is answered, is shown by that request. Where nothing is deleted during
+  the `List`, an empty `List` means that nothing was present at the first
+  request. So `BucketEmpty` held there, and `InitEmpty` is taken at that
+  instant. The root pointer was absent at the `Get` and at that instant,
+  and nothing deletes it, so the `Get` moves right to it as before. The
+  later requests write nothing, and no action reads another mount's
+  variables, so the mount's own step moves left to that instant.
+- **J27 is new.** A `List` during which another mount deletes an object
+  can show the bucket empty although no instant had `BucketEmpty`. An
+  example is a first mount's snapshot, deleted by its 501 reclaim or by a
+  prune pass before the request whose range holds it was answered, while
+  something else was written into a range already listed. The model has no
+  such behaviour, and J27 says why that is acceptable:
+  - `LostSnapshotsKept` does not rest on a single instant. `LoadedKey` is
+    deleted only by a prune pass. Only a mount that took `InitEmpty` starts
+    one. The first such mount's `List` reached `LoadedKey`'s range before
+    anything could delete it, so the `List` showed it and the mount
+    refused.
+  - The `If-None-Match` swap keeps two first mounts apart, not the `List`.
+    `CommitProtocol_InitRace` holds without `InitOnlyEmpty`, so such a
+    mount's `InitEmpty` is the step the module takes without the member,
+    as at `6f9e85c`. No configuration checks that step together with every
+    fix (Assumption 24).
+
+No action, variable, property or configuration moves, so no row's outcome
+can change, and `trace.tsv` gains no row: `S3.List` has none. The PR's
+gate is still `bash scripts/tla.sh full`, unpiped, ending
+`tla.sh: 59 of 59 passed`, with `git status --porcelain` the same before
+and after.
+
 ### 8. The test surface
 
 **In package `blobfs`**, a test may rely on, besides what ADR 0011 §7 and
@@ -456,6 +528,19 @@ and on:
     fails with an error that does not wrap `ErrBucketNotEmpty`; in both, the
     bucket then holds one root pointer, naming A's snapshot, and a third
     writable `New` mounts it.
+11. **An S3 listing whose first page holds no key (§10).** The store is a
+    `store.NewS3` with path-style addressing and bucket `b`, against an
+    `httptest.Server`. That server answers a `GET` of the root pointer's
+    key with 404 and an S3 error document whose `Code` is `NoSuchKey`. It
+    answers the first listing request with a page that holds no key, has
+    `IsTruncated` true and carries a continuation token. It answers a
+    listing request carrying that token with a page holding one key under
+    `chunks/` and `IsTruncated` false. A writable `New` over that store
+    returns a nil `*FS` and an error. `errors.Is(err, ErrBucketNotEmpty)`
+    holds for that error. Its text contains `s3://b` and
+    `strconv.QuoteToASCII` of that key. The server receives two listing
+    requests, the second carrying the token, and no request whose method
+    is not `GET`.
 
 **In package `store`**, on `Local.List`, with every path under the test's
 temporary directory: over `NewLocal` of a symbolic link to a directory,
@@ -483,11 +568,208 @@ that cannot make a symbolic link skips, naming why.
 - ADRs 0011, 0019 and 0036 gain `Revised` lines, cross-reference only.
 - `internal/vfs` does not change.
 
+Added by the revision for §10:
+
+- **`internal/store/store.go`.** The doc comment of `Store.List` becomes
+  §10's contract. That file is the coder's.
+- **`README.md`.** The S3 paragraph no longer says the check is one
+  `ListObjectsV2` call.
+- **`CHANGES`.** Two lines, newest first: the listing with another root,
+  and the listing that follows continuation tokens (Assumption 26).
+- **ADRs 0019 and 0037.** Each gains a `Revised` line, cross-reference
+  only. ADR 0019's pass now lists every key, as its §2 step 1 assumed. ADR
+  0037's *A listing with another root* is decided here.
+
+### 10. What `List` promises, and how `S3.List` keeps it
+
+Added by the revision of 2026-12-09. Line numbers are from `10f2abc`.
+
+**What review found.** `S3.List` (`internal/store/s3.go:492-545`) sends a
+single `ListObjectsV2` request and returns its `Contents`. It parses
+`IsTruncated` and `NextContinuationToken` into `listBucketResult`
+(`:482-490`) and uses neither. AWS documents that a response "might contain
+fewer keys" than `max-keys`, and that `IsTruncated` is true when "more keys
+are available to return" (*Sources*). So a first page that holds no key,
+with `IsTruncated` true, gives §1 an empty slice. The mount then creates a
+filesystem in a bucket whose keys come further on, which is #79's outcome.
+The interface already promised otherwise: "An empty returned slice means
+the listing is exhausted" (`internal/store/store.go:43-45`). ADR 0019's
+test surface also already read `max` 0 as "all". `S3.List` kept neither
+promise. `Local.List` keeps both: it walks the whole tree, sorts it, and
+keeps the first `max` (§3).
+
+**What the single page did to the other callers.** Read, not run:
+
+- `pruneSnapshots` (`internal/blobfs/commit.go`) lists `snapshots/` 1,000
+  at a time with `after` and stops at a page shorter than 1,000. A short
+  page ended its listing early. The keys it had are the lowest ones, in
+  order. `prunable` then dooms a subset of what the whole listing would
+  doom, since it keeps the newest `retention` of a lower set. So garbage
+  was left, and no key that should be kept was deleted. This was a liveness
+  problem, not a safety one.
+- `-check`'s `checkList` asks for 100 keys and expects 3, so it could fail
+  a good endpoint. Its `cleanup` asks for 1,000 and could leave probes
+  behind, which §1 then refuses. Both fail closed.
+- Tests that list a `Local` are unaffected.
+
+So the fix belongs in `S3.List`, and it fixes every caller at once. No
+separate issue is needed.
+
+**The contract.** The doc comment of `List` in the `store.Store` interface
+becomes, in substance:
+
+> List returns the objects whose keys begin with prefix and sort after
+> after, in ascending byte order of key: the first max of them when max is
+> positive, and all of them otherwise. It returns fewer than max only when
+> fewer exist, so an empty slice with a nil error means that no key under
+> prefix sorts after after. A backend whose server answers a listing in
+> pages follows the pages until it holds max objects or the server says the
+> listing has ended. A listing it cannot complete is an error, never a
+> shorter result. With a non-nil error the returned slice is empty.
+
+So `max` is not a cap below which a backend may stop early. A backend
+returns `min(max, n)` objects, where `n` is the number of keys there are,
+and all `n` when `max` is not positive. "There are" is read request by
+request on S3. A listing of several requests is not a snapshot of one
+instant (§7, *A `List` of several requests*).
+
+**`S3.List`.** Its signature is unchanged:
+`func (s *S3) List(ctx context.Context, prefix, after string, max int) ([]ObjectInfo, error)`.
+It works as follows:
+
+1. **The first request** is the `GET` of the bucket that is sent now, with
+   addressing unchanged. Its query is `list-type=2`, plus `prefix=<prefix>`
+   only when `prefix` is not empty, `start-after=<after>` only when `after`
+   is not empty, and `max-keys=<max>` only when `max` is positive. That is
+   the same query sent now.
+2. **Each response** is handled as now. A status other than 200 returns a
+   nil slice and the error
+   `errorFor("GET", "?list-type=2", resp, s.withheld())`. The body is read
+   whole. A read error is returned as is. An unmarshal error returns a nil
+   slice and ADR 0037 §3's fixed text,
+   `store: parse listing: body not shown (<n> bytes, not a ListObjectsV2 result)`,
+   where `<n>` is that page's byte count and the error wraps nothing.
+3. **The root must be `ListBucketResult`.** `listBucketResult` gains
+   ``XMLName xml.Name `xml:"ListBucketResult"` ``. `encoding/xml` then
+   refuses a document with any other root element (*Sources*), and step 2
+   reports that refusal with the fixed text. The tag names no namespace,
+   so AWS's root element, which carries
+   `xmlns="http://s3.amazonaws.com/doc/2006-03-01/"`, still parses, and so
+   does one with no namespace (Assumption 22).
+4. **The page's keys are appended** in the order the page gives them, as
+   `ObjectInfo{Key, Size, ETag: cleanETag(ETag)}`, as now.
+5. **Stop at `max`.** When `max` is positive and at least `max` objects are
+   held, the first `max` are returned and no more requests are made. That
+   happens even when `IsTruncated` is true, and even when a server returned
+   more keys than it was asked for.
+6. **Stop at the end.** When `IsTruncated` is false, every object held is
+   returned. That may be none.
+7. **A truncated page with no token** (`IsTruncated` true and
+   `NextContinuationToken` empty or absent) returns a nil slice and an
+   error whose text is exactly
+   `store: listing truncated with no continuation token`. The error wraps
+   nothing.
+8. **A token that does not advance.** If `NextContinuationToken` equals the
+   `continuation-token` the request just sent, `List` returns a nil slice
+   and an error whose text is exactly
+   `store: listing did not advance: the continuation token came back unchanged`.
+   The error wraps nothing. The first request sent no token, so this check
+   applies from the second request on.
+9. **Otherwise the next request** is sent and the loop repeats from step 2.
+   Its query is `list-type=2`, `prefix=<prefix>` only when `prefix` is not
+   empty, `continuation-token=<NextContinuationToken>` exactly as received,
+   and `max-keys=<max − objects held>` only when `max` is positive. It
+   carries no `start-after`, because the token stands for the position
+   (Assumption 20). The query is built with `url.Values` and `Encode`, as
+   now. Every request goes through `s.do` with retries, as the one request
+   does now.
+
+No error text holds a continuation token, a key or anything else from a
+body. A token is server data, and ADR 0037 keeps server data out of errors.
+On any error `List` returns no objects, including the ones earlier pages
+gave. There is no limit on the number of pages. The caller's context and
+the client's per-request timeout bound the loop (Assumption 21). `List`
+does not check that keys ascend, are distinct, begin with `prefix` or sort
+after `after`. Strata already relies on the server's order (Assumption 6;
+ADR 0019 §2's paging), and a check would refuse a server that today works.
+
+**The state and policy rules** do not reach. The token is a cursor of one
+loop inside one call, held in a local variable, with no named states and
+no transitions. It is the same kind of thing as `pruneSnapshots`'s `after`.
+No caller's identity enters the decision. Nothing is exempted.
+
+**The test surface.** All of it is in package `store`, against an
+`httptest.Server` whose handler answers each listing request with a page
+from a script. Requests are identified by their `continuation-token`
+query value. The `*S3` comes from `NewS3` with path-style addressing,
+bucket `b`, region `us-east-1` and any credentials. A page body is
+`<ListBucketResult>` holding `<IsTruncated>`, zero or more
+`<Contents><Key>…</Key><Size>…</Size><ETag>"…"</ETag></Contents>`, and an
+optional `<NextContinuationToken>`. A test may rely on:
+
+1. **An empty truncated page is followed.** Page 1 holds no key, has
+   `IsTruncated` true and the token `t1`. The page for `t1` holds one key
+   `k`, with `IsTruncated` false. `List(ctx, "", "", 1)` returns exactly
+   `[k]` and a nil error, after exactly two requests. The second request's
+   query has `list-type` `2`, `continuation-token` `t1`, `max-keys` `1`, and
+   no `start-after` and no `prefix`.
+2. **Empty pages to the end.** Three pages hold no key and have
+   `IsTruncated` true with tokens `t1`, `t2` and `t3`. The page for `t3`
+   holds no key, with `IsTruncated` false. `List(ctx, "", "", 1)` returns a
+   slice of length 0 and a nil error, after exactly four requests.
+3. **Short pages are filled to `max`.** For `List(ctx, "", "", 3)`, page 1
+   holds `a` and `b` with `IsTruncated` true and the token `t1`. The second
+   request carries `max-keys` `1`. Its page holds `c` and `d` with
+   `IsTruncated` true and the token `t2`, which is more than was asked for.
+   `List` returns exactly `[a b c]`, after two requests, and makes no
+   request carrying `t2`.
+4. **Stop at `max`.** For `List(ctx, "", "", 2)`, page 1 holds `a` and `b`
+   with `IsTruncated` true and the token `t1`. `List` returns `[a b]`
+   after one request.
+5. **All, when `max` is 0.** For `List(ctx, "", "", 0)`, page 1 holds `a`
+   (`t1`), page 2 holds `b` (`t2`), and page 3 holds `c` with `IsTruncated`
+   false. `List` returns `[a b c]` in that order. No request carries
+   `max-keys`.
+6. **Prefix and start-after.** For `List(ctx, "p/", "p/a", 0)`, the first
+   request has `prefix` `p/` and `start-after` `p/a`, with no
+   `continuation-token`. Each later request has `prefix` `p/` and its
+   token, with no `start-after`.
+7. **A token that needs escaping.** A token `a+b/c=` reaches the server, as
+   `r.URL.Query().Get("continuation-token")` decodes it, as exactly
+   `a+b/c=`.
+8. **A truncated page with no token.** A page with `IsTruncated` true and
+   no `NextContinuationToken` element, and one with it empty, each give a
+   slice of length 0 and an error whose text is exactly
+   `store: listing truncated with no continuation token`, for which
+   `errors.Unwrap` gives nil.
+9. **A token that does not advance.** Page 1 has token `t1`. The page for
+   `t1` holds no key, has `IsTruncated` true and the token `t1` again. The
+   result is a slice of length 0 and an error whose text is exactly
+   `store: listing did not advance: the continuation token came back unchanged`,
+   for which `errors.Unwrap` gives nil, after exactly two requests.
+10. **A later page that fails.** Page 1 holds `a`, with `IsTruncated` true
+    and the token `t1`. The request for `t1` is answered with 403 and an
+    S3 error document whose `Code` is `AccessDenied`. The result is a
+    slice of length 0 and an error whose text contains `?list-type=2` and
+    `403` and does not contain `t1`.
+11. **Another root.** A 200 whose body is
+    `<html><body>ok</body></html>` (28 bytes) gives a slice of length 0 and
+    an error whose text is exactly
+    `store: parse listing: body not shown (28 bytes, not a ListObjectsV2 result)`.
+    A page whose root is
+    `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`,
+    holding one key and `IsTruncated` false, parses and gives that key.
+12. **ADR 0037's E19 and its contrast still hold**, unchanged.
+
+**What the tests cannot show** is left to review: that every request goes
+through `s.do` with retries, and that the doc comment of `Store.List` says
+what this section says.
+
 ## Assumptions
 
 Each is my judgement, not something the issues, the owner or an earlier ADR
-required, except where it says so. The owner confirmed 4, 5, 6, 8, 10 and
-12 on 2026-12-09, as the session relayed it; each says so.
+required, except where it says so. The owner confirmed 4, 5, 6, 8, 10, 12
+and 22 on 2026-12-09, as the session relayed it; each says so.
 
 1. **"Wholly empty" is what the store lists.** Every key the `List` returns
    counts, with no allow-list: not `-check`'s `strata-check/` probes, not an
@@ -496,8 +778,10 @@ required, except where it says so. The owner confirmed 4, 5, 6, 8, 10 and
    harmless that the owner did not make. The operator sees the key and can
    delete it.
 2. **One `List`, no prefix, `max` 1.** One object is enough to refuse, so
-   nothing pages. A prefix would let a bucket holding only other prefixes
-   pass.
+   `loadOrInit` asks for one and does no paging of its own. A prefix would
+   let a bucket holding only other prefixes pass. *Revised:* this
+   originally said "so nothing pages". It does: `S3.List` may need several
+   requests to find that one key (§10).
 3. **Where the check runs.** In `loadOrInit`, on the writable not-found
    branch only, after the read of the root pointer. A bucket holding a root
    pointer pays nothing, and the read-only branch stays as ADR 0011 left it,
@@ -576,7 +860,66 @@ required, except where it says so. The owner confirmed 4, 5, 6, 8, 10 and
 18. **Versioned buckets** (§4): that `ListObjectsV2` omits an object whose
     current version is a delete marker is my understanding, not a quotation
     from a primary source. If it is wrong, such a bucket is refused, which
-    writes nothing.
+    writes nothing. *Revised:* the outcome no longer depends on whether
+    such a bucket's first page is empty, since `S3.List` follows the pages
+    (§4, §10). The search that found the vendor note in *Sources* found no
+    primary statement either.
+19. **Pages are followed in `S3.List`.** The review offered three fixes:
+    follow the pages in `S3.List`, return a typed error for an empty
+    truncated page, or loop in `loadOrInit`. I chose the first, for three
+    reasons. It makes `S3.List` keep the contract the interface already
+    stated, and `Local.List` already kept. It fixes `pruneSnapshots` and
+    `-check` at once. And it judges a versioned bucket by its keys: a typed
+    error would refuse a bucket whose delete markers fill its first page,
+    with an error the operator cannot act on. A loop in `loadOrInit` cannot
+    page at all, because the interface does not expose a token.
+20. **No `start-after` on a continuation request.** AWS's own example of a
+    continuation request carries only `list-type` and the token (*Sources*).
+    The page does not say what a server does with both, and the token
+    already stands for the position. The SDKs, from recall and not checked,
+    resend every original parameter. On AWS either works. Sending only the
+    token rules out a server that restarts from `start-after` and loops.
+    `prefix` is resent, because a token is issued for one listing and a
+    server that dropped the prefix would list the whole bucket. `max-keys`
+    is the number still wanted, so the last page is no larger than needed.
+21. **Two checks on the token, and no limit on pages.** A truncated page
+    with no token cannot continue, and a token that comes back unchanged
+    would loop forever. Both are errors, which fails closed (Assumption 4).
+    A server that invents a fresh token for every empty page is not
+    caught. The caller's context bounds it: `pruneSnapshots` runs under a
+    60 s context (ADR 0019 §2), and `New` under whatever `cmd/strata`
+    passes. So does the client's per-request timeout, 30 s by default. Any
+    page limit would be a number I chose with nothing to derive it from,
+    and a versioned bucket with many delete markers may legitimately need
+    many empty pages.
+22. **A listing with another root is an error.** ADR 0037 left this open
+    (its Assumption 24 and *What this does not decide*). It reaches §1 the
+    same way the finding does. A 200 with a well-formed body that is not a
+    listing, such as an XHTML page from a proxy or a captive portal, reads
+    as an empty bucket, and a filesystem is created. Requiring the root
+    `ListBucketResult` makes it a failed `List`, which refuses. It costs one
+    struct tag and uses ADR 0037's existing fixed text. It went beyond the
+    reviewer's finding and needed confirmation, and **the owner confirmed
+    on 2026-12-09 that it is in this change**.
+23. **The two error texts** in §10 steps 7 and 8 are mine. They are fixed,
+    and they quote nothing from the response, for ADR 0037's reason.
+24. **A `List` of several requests is not one instant.** §7's extension of
+    R17 and J27 say what this costs the model. `LostSnapshotsKept` is
+    argued without the single instant. The case the model lacks needs
+    another strata mount deleting an object during a first mount's
+    multi-page listing, and its worst outcome is §4's orphan. It is
+    argued, not model-checked.
+25. **Whether AWS or Dell ECS returns short or empty pages** for a bucket
+    like strata's was not established. AWS documents only that a response
+    may hold fewer keys than asked. The fix does not depend on it.
+26. **`CHANGES`, not `BREAKING:`.** The two lines record behaviour that
+    changes on `main`: pruning and `-check` on S3 no longer stop at a short
+    page, and a listing with another root is now an error. Neither needs
+    action from a running deployment. A deployment behind something that
+    answers listings with another document now fails `New` or logs a prune
+    failure where it used to proceed, and it was being misled before. The
+    effect on §1's check is already covered by the `BREAKING:` line of this
+    ADR.
 
 ## Alternatives considered
 
@@ -606,6 +949,14 @@ required, except where it says so. The owner confirmed 4, 5, 6, 8, 10 and
 - **Excluding `strata-check/`** from the check (Assumption 1).
 - **Leaving `Local.List` as it is**, and documenting that a symbolic link
   to a directory cannot hold a new filesystem (Assumption 10).
+- **A typed error from `S3.List`** for an empty page that is truncated, or
+  **a loop in `loadOrInit`** (Assumption 19).
+- **Resending `start-after` with the token**, as the SDKs are recalled to
+  do (Assumption 20).
+- **A limit on pages** (Assumption 21).
+- **Weakening the contract instead**, so that `max` is only a cap and
+  callers must page. Every caller would need a token the interface does not
+  have. `Local` has no pages to give.
 
 ## Consequences
 
@@ -628,6 +979,13 @@ required, except where it says so. The owner confirmed 4, 5, 6, 8, 10 and
   the link, and its superseded snapshots are pruned.
 - Hard to change later: that creation needs an empty bucket. A later
   explicit create step can only narrow it.
+- On S3, one call of `List` may cost several requests: §1's check when
+  pages hold no key, a prune pass over more than 1,000 snapshots as before,
+  and `List` with `max` 0, which now means every key. No production caller
+  passes 0.
+- A 200 listing whose body is not a `ListObjectsV2` result now fails §1's
+  check, a prune pass and `-check`'s `list with prefix`, where it used to
+  read as nothing (Assumption 22).
 
 ## What this does not decide
 
@@ -641,6 +999,15 @@ required, except where it says so. The owner confirmed 4, 5, 6, 8, 10 and
 - **A writer that is not strata**, racing a creation (§4).
 - **A root pointer deleted under a running mount**, which ADR 0022 already
   diverges at its next commit; this ADR is about `New`.
+- **A server that invents a fresh token for every page** (Assumption 21).
+- **How the query is encoded.** `url.Values.Encode` writes a space as `+`.
+  The signer's `canonicalQuery` decodes only `%XX` and then encodes the `+`
+  as `%2B`, while a server may read the `+` as a space. A value holding a
+  space would therefore be signed as one string and read as another. No
+  prefix or key strata uses holds a space, and AWS's tokens are
+  base64-like. A server's token that held a space would fail the request's
+  signature, which is an error, not a wrong listing. Read, not run; not
+  decided here, and filed as #194.
 
 ## Sources
 
@@ -691,3 +1058,37 @@ for verbatim text. Each was fetched once.
   **Honesty note:** `master`, not the Go release `go.mod` names; the tool
   quoted these lines from a base64 rendering it decoded, and the file was not
   read whole. (*Context*; §3; Assumption 16)
+
+Added by the revision of 2026-12-09, fetched that day through the same
+tool:
+
+- AWS, *Amazon S3 API Reference*, `ListObjectsV2` (the page above, fetched
+  again). `continuation-token`: "`ContinuationToken` indicates to Amazon S3
+  that the list is being continued on this bucket with a token.
+  `ContinuationToken` is obfuscated and is not a real key." `IsTruncated`:
+  "Set to `false` if all of the results were returned. Set to `true` if more
+  keys are available to return. If the number of results exceeds that
+  specified by `MaxKeys`, all of the results might not be returned."
+  `NextContinuationToken`: "`NextContinuationToken` is sent when
+  `isTruncated` is true, which means there are more keys in the bucket that
+  can be listed. The next list requests to Amazon S3 can be continued with
+  this `NextContinuationToken`." `KeyCount`: "`KeyCount` will always be less
+  than or equal to the `MaxKeys` field." The continuation example's second
+  request is
+  `GET /?list-type=2&continuation-token=1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=`,
+  with no other parameter. The page says nothing of a request that carries
+  both `continuation-token` and `start-after`, nor of delete markers.
+  (§10; Assumptions 20, 25)
+- Go, package `encoding/xml`, `Unmarshal`:
+  <https://pkg.go.dev/encoding/xml#Unmarshal>. "If the XMLName field has an
+  associated tag of the form "name" or "namespace-URL name", the XML element
+  must have the given name (and, optionally, name space) or else Unmarshal
+  returns an error." (§10 step 3; Assumption 22)
+- **Secondhand.** A web search returned a summary of Cohesity NetBackup's
+  S3-compatible documentation,
+  <https://docs.cohesity.com/docs/netbackup/11.0/25074086-168257404-0/v156411271-168257404>.
+  As the search tool summarised it: on a versioned bucket, "when results
+  are truncated, key count in the results may be less than Max keys and you
+  can make a follow-up paginated request". Fetching the page itself was
+  refused with HTTP 403, so this is not quoted from the page. It describes a
+  vendor's server, not AWS. (§4; Assumptions 18, 25)
