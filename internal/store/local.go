@@ -202,10 +202,27 @@ func (l *Local) PutIfMatch(ctx context.Context, key string, data []byte, etag st
 	return hex.EncodeToString(s[:]), nil
 }
 
+// List returns the objects whose keys start with prefix and sort after after,
+// in key order, at most max of them when max is positive. The whole tree is
+// walked before it is sorted and truncated.
+//
+// The root may be a symbolic link to a directory, and then its target is
+// listed under the same keys as the directory's own path would give.
+// WalkDir Lstats the path it is given, so a linked root would otherwise reach
+// the callback as one non-directory keyed ".": an empty bucket would look as
+// if it held an object, and a full one would hide its keys. A trailing
+// separator makes that Lstat resolve the link. Links below the root are still
+// listed as entries, not followed.
+//
+// Spec: docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md §3
 func (l *Local) List(ctx context.Context, prefix, after string, max int) ([]ObjectInfo, error) {
 	var out []ObjectInfo
 	base := l.root
-	err := filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
+	walkRoot := base
+	if !strings.HasSuffix(walkRoot, string(filepath.Separator)) {
+		walkRoot += string(filepath.Separator)
+	}
+	err := filepath.WalkDir(walkRoot, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}

@@ -22,6 +22,15 @@ no longer creates a missing local directory, and three bullets under *What
 this does not decide* (`-check` with `-read-only`, the directory
 `store.NewLocal` creates under `-read-only`, and `s3://bucket/prefix`) now
 end by saying that ADR 0036 decides them. The decision is unchanged.
+**Revised:** 2026-12-09 — cross-references only, for ADR 0039 (Accepted),
+which decides #79 and #80. §1's table gives writable mounts as they were;
+since ADR 0039 a writable `New` that finds no root pointer creates a
+filesystem only in a bucket that holds no object, and refuses one that holds
+any, writing nothing, and a sentence after the table says so. §5's first
+bullet and the bullet on writable mounts of a bucket with no root pointer
+under *What this does not decide* each end by saying that ADR 0039 decides
+it. The read-only refusal, which makes no `List`, the fence and §7 are
+unchanged.
 **Issue:** #68
 
 ## Context
@@ -137,7 +146,10 @@ A local directory that does not exist is created by `store.NewLocal` before
 (`internal/store/s3.go:173-175`), so it also holds nothing: a writable `New`
 fails at its first `Put`, and a read-only one is refused. Since ADR 0036 §3,
 a `-read-only` run refuses a missing local directory before `New`, and
-creates nothing.
+creates nothing. Since ADR 0039 §1, a writable `New` that finds no root
+pointer lists the bucket once and creates a filesystem only if it holds no
+object; the table's second row and a bucket that cannot be listed are refused
+by a writable mount too, writing nothing.
 
 ### 2. A read-only `New` refuses a bucket that holds no filesystem
 
@@ -218,7 +230,8 @@ ReadOnly bool
 ### 5. What does not change
 
 - Writable mounts: `initEmpty`, commits and pruning, including over a bucket
-  with no root pointer.
+  with no root pointer. ADR 0039 decides that case: a writable mount creates
+  a filesystem only in a bucket that holds no object.
 - A `store.ReadOnly` passed as `Config.Store` with `Config.ReadOnly` unset:
   `New` over a bucket with no root pointer fails at `initEmpty`'s first
   `Put`, as before. `fs_test.go`'s `TestReadOnlyMount`, ADR 0003 §5 and
@@ -464,7 +477,8 @@ say so: Assumptions 1, 5, 10, 11 and 12.
   gets a filesystem. A filesystem whose root pointer was lost gets a new one
   among its remains, and that filesystem's pruning, which goes by key, can
   delete the old snapshots, or its own rollback window while the old epochs
-  sort above it.
+  sort above it. ADR 0039 decides it: a writable mount refuses a bucket that
+  holds no root pointer but holds any object, and writes nothing.
 - **Telling a lost root pointer from an empty bucket** in §2's error. A
   `List` would tell.
 - **`s3://bucket/prefix` dropping the prefix** (`main.go:259`). ADR 0036

@@ -4,7 +4,8 @@ CommitProtocol	GetRoot	internal/blobfs/commit.go	FS.loadOrInit	none: New runs it
 CommitProtocol	GetRoot	internal/store/s3.go	S3.GetWithETag	none of its own; called before the FS is shared	ADR 0020 section 2
 CommitProtocol	GetRoot	internal/store/local.go	Local.GetWithETag	none of its own; called before the FS is shared	ADR 0020 section 2
 CommitProtocol	RefuseEmpty	internal/blobfs/commit.go	FS.loadOrInit	none: New runs it before the FS is shared	ADR 0011 section 2
-CommitProtocol	InitEmpty	internal/blobfs/commit.go	FS.loadOrInit	none: New runs it before the FS is shared	ADR 0011 section 1
+CommitProtocol	RefuseNonEmpty	internal/blobfs/commit.go	FS.loadOrInit	none: New runs it before the FS is shared	ADR 0039 section 1
+CommitProtocol	InitEmpty	internal/blobfs/commit.go	FS.loadOrInit	none: New runs it before the FS is shared	ADR 0011 section 1; ADR 0039 section 1
 CommitProtocol	InitEmpty	internal/blobfs/commit.go	FS.initEmpty	none of its own: seal and commitSealed take FS.mu, with nothing running beside them; neither commitMu nor the commit gate	ADR 0023 section 2
 CommitProtocol	GetSnapshot	internal/blobfs/commit.go	FS.loadOrInit	none: New runs it before the FS is shared	ADR 0011 section 1; ADR 0038 section 3; ADR 0038 section 4
 CommitProtocol	GetSnapshot	internal/blobfs/commit.go	decodeSnapshot	none	ADR 0038 section 9

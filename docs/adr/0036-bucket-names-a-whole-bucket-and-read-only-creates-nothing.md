@@ -2,6 +2,13 @@
 
 **Status:** Accepted
 **Date:** 2026-12-07
+**Revised:** 2026-12-09 — cross-references only, for ADR 0039 (Accepted),
+which decides #79 and #80. §3's table gives a writable mount of an existing
+directory with no root pointer as creating a filesystem; since ADR 0039 it
+does so only when the directory holds no file, and a sentence after the
+table says so. Assumption 9 gains a sentence: `Local.List` now lists through
+a symbolic link at its root too. `parseBucketSpec`, `modeConflict`,
+`openStore`, `OpenLocal` and `NewLocal` are unchanged.
 **Issue:** #78, #77
 
 ## Context
@@ -239,6 +246,11 @@ It is specified only for a `bucketRef` with exactly one field non-empty, as
 | an existing directory with no root pointer | `New` creates a filesystem | `New` refuses it (ADR 0011 §2) | the same |
 | an existing directory holding a filesystem | mounted | mounted read-only | the same |
 
+Since ADR 0039 §1, a writable `New` creates a filesystem in an existing
+directory with no root pointer only if the directory holds no file, and
+refuses one that holds any, writing nothing; a missing directory, which
+`NewLocal` creates, holds none.
+
 ### 4. Where `run` refuses
 
 `run`'s order, after `flag.Parse`, becomes:
@@ -447,7 +459,9 @@ required, except where it says so.
    parents. `README.md`'s first example relies on it, and nothing in #77 asks
    for more.
 9. **`OpenLocal` follows symbolic links,** as `os.MkdirAll` accepts a link to
-   a directory, so a link that works writable works read-only.
+   a directory, so a link that works writable works read-only. Since
+   ADR 0039 §3, `Local.List` lists through a link at its root as well, where
+   it used to report the root as one object keyed `"."`.
 10. **`openStore` returns a nil interface on error.** Nothing reads the store
     when the error is non-nil, so this changes no behaviour; it makes the
     contract one a test can state.

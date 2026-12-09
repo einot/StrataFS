@@ -119,6 +119,33 @@ A missing directory is created, with its parents, except under `-read-only`,
 which opens only a directory that already exists and refuses one that does
 not ([ADR 0036](docs/adr/0036-bucket-names-a-whole-bucket-and-read-only-creates-nothing.md)).
 
+There is no separate create step. The first writable run creates the
+filesystem, but only in a bucket or directory that holds nothing at all. If
+there is no filesystem there but something else is, even a single file,
+strata refuses to start and writes nothing. The error names one object it
+found
+([ADR 0039](docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md)):
+
+```text
+strata: blobfs: bucket not empty: local:/tmp/strata-demo holds no root pointer but holds "notes.txt", and a filesystem is created only in an empty bucket; nothing was written
+```
+
+What to do about it depends on what the bucket holds:
+
+- **Objects that are not strata's.** You named the wrong bucket or
+  directory, or a shared one. Give strata an empty bucket of its own. This
+  includes anything `strata -check` left under `strata-check/`.
+- **Only epoch-1 snapshots, and no `chunks/`.** Epoch-1 snapshot keys begin
+  `snapshots/00000000000000000001-`. A first run was cut short before it
+  wrote its root pointer. An epoch-1 snapshot holds only the empty root
+  directory, so no data is lost by deleting those objects and starting
+  again.
+- **`snapshots/` at a later epoch, or any `chunks/`.** This is a filesystem
+  whose root pointer, the object `root`, has been lost. **Do not empty this
+  bucket**: its snapshots and chunks are what a recovery would work from.
+  strata has no recovery tool yet (#10); restore `root` from a backup or
+  object version if you have one.
+
 It prints the exact mount command. In another terminal:
 
 ```bash
@@ -149,7 +176,10 @@ Ceph:
 
 `-path-style` is required unless the endpoint resolves `<bucket>.<endpoint>` in
 DNS, which on-premise clusters typically do not. The bucket must already exist;
-strata never creates one.
+strata never creates one. For the first run it must also be empty, as above.
+Checking that lists the bucket, following the listing's pages until it
+finds an object or reaches the end, so the credentials need
+`s3:ListBucket`, which pruning old snapshots already requires.
 
 `-bucket` names a whole bucket: strata keeps one filesystem per bucket and has
 no key prefix, so a spec with anything after the bucket name, such as
@@ -356,6 +386,13 @@ This is a proof of concept. What that means concretely:
   refuse it, and a `-read-only` mount leaves it as it is. A snapshot that
   fails its check stops the mount, and nothing repairs it yet
   ([ADR 0038](docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md)).
+- **A lost root pointer is not repaired.** If the object `root` is
+  deleted, strata refuses the bucket from then on, because the bucket is not
+  empty, and it deletes none of the snapshots and chunks that remain. No
+  tool yet rebuilds a root pointer from them (#10). A first run cut short
+  can leave a bucket holding only epoch-1 snapshots, which strata likewise
+  refuses until they are deleted
+  ([ADR 0039](docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md)).
 - **No garbage collection of chunks.** Superseded *snapshots* are pruned, but
   deleting a file only unlinks it from the namespace; its chunks stay.
 - **No hard links**, and MKNOD is refused. FSINFO advertises both absences.

@@ -44,6 +44,22 @@ snapshot's bytes as sixty-four lowercase hex digits, and `.json.gz`, so the
 still epoch order, then nonce order, since the digest follows both and every
 field has a fixed width, and §1's argument stands. The rule, the Go change and
 the configurations here are unchanged.
+**Revised:** 2026-12-09 — cross-reference only: ADR 0039 (Accepted) decides
+what this ADR left of #79. A writable mount no longer creates a filesystem in
+a bucket that holds no root pointer but holds any object, so a lost root
+pointer's snapshots never meet a new filesystem's prune passes; the
+*Consequences* bullet on #79 and the first bullet of *What this does not
+decide* each gain a sentence saying so. Recovery stays with #10. The rule,
+the Go change and the configurations here are unchanged.
+**Revised:** 2026-12-09 — cross-reference only: ADR 0039 §10 has `S3.List`
+follow a listing's continuation tokens until it holds `max` keys or the
+listing ends. A pass on S3 therefore lists every key under
+`snapshotPrefix`, as §2's step 1 and the test surface's "max 0 means all"
+assumed. Before, a page the server cut short ended the pass's listing
+early. That listing held the lowest keys in order, so `prunable` doomed a
+subset of what it would doom from the whole: it left garbage and never
+deleted a key it should keep. The rule, the Go change and the
+configurations here are unchanged.
 **Issue:** #88
 
 ## Context
@@ -714,7 +730,8 @@ Each is mine unless it says otherwise.
   makes an extra store call.
 - A lost root pointer's higher-epoch snapshots (#79) survive a new
   filesystem's early passes, which delete only below their own key, until
-  the new filesystem's epoch passes them.
+  the new filesystem's epoch passes them. Since ADR 0039 no new filesystem
+  is created in such a bucket, which a writable mount refuses.
 - `prunable` is the one place that decides what a pass deletes, tested apart
   from any `FS`.
 - Hard to change later: the key order as the deletion order, and the rule
@@ -724,7 +741,9 @@ Each is mine unless it says otherwise.
 ## What this does not decide
 
 - Repairing a bucket whose root pointer names a deleted snapshot, or has been
-  lost (#79, #10). This ADR only stops making more of them.
+  lost (#79, #10). This ADR only stops making more of them. ADR 0039 keeps
+  a lost root pointer's snapshots from any new filesystem's passes; repair
+  stays with #10.
 - The lost-reply and 409 routes of #5, whose InDoubt resolution is its own
   ADR, and the snapshots such a mount leaves above the root (§3).
 - `AtomicLoad` for #89, and the residual §1 names until it lands. Decided by

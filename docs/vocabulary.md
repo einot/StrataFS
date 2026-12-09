@@ -146,10 +146,12 @@ name the verdicts those branches take (ADR 0022 §3), and are no events.
 
 ## V3. Commit protocol
 
-`docs/tla/CommitProtocol.tla`, checked against `7e1f2b9`, coder's commit for
-ADR 0038, for the twenty-five rows of `trace.tsv` that name the five
-functions that commit changed, `loadOrInit`, `decodeSnapshot`, `seal`,
-`commitSealed` and `classifyRoot`; against `3141264`, coder's commit for
+`docs/tla/CommitProtocol.tla`, checked against `b4e9846`, coder's commit for
+ADR 0039, for the six rows of `trace.tsv` that name `loadOrInit`, the one
+traced function that commit changed beyond its doc comment; against
+`7e1f2b9`, coder's commit for ADR 0038, for the twenty rows of `trace.tsv`
+that name the other four functions that commit changed, `decodeSnapshot`,
+`seal`, `commitSealed` and `classifyRoot`; against `3141264`, coder's commit for
 ADR 0037, for the eighteen rows of `trace.tsv` that name
 `internal/store/s3.go`, whose functions `errorFor`, `S3.GetWithETag`,
 `S3.Put` and `S3.PutIfMatch` that commit changed; against `eaad27e`, coder's
@@ -158,7 +160,7 @@ function that commit changed or adds, `Sync`, `syncFirstPass`, `syncCommit`,
 `Close` and `mutable`, and every other row whose locks name `Close`; the
 rest were read against `4bc9378`, coder's commit for ADR 0032's second
 check of a write's permission, and name functions no later commit changed
-(ADR 0038 §11; ADR 0037 §6; ADR 0033, its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5,
+beyond a doc comment (ADR 0039 §7; ADR 0038 §11; ADR 0037 §6; ADR 0033, its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5,
 Assumption 29; ADR 0014 Assumption 49; ADR 0026 §9, Assumption 25; ADR 0027 §11,
 Assumption 25; ADR 0028 §9, Assumption 19; ADR 0029 §10, Assumption 24;
 ADR 0030 §10, Assumption 14; ADR 0031 §10, Assumption 19; ADR 0032 §9,
@@ -213,7 +215,18 @@ and `ClassifyRoot`, `classifyRoot`. The five actions have their Go sites,
 which `trace.tsv` gives, as every action here does, and their names stay the
 spec's, as the table below says. `Unresolved`, the `pc` string `"Probe"` and
 the two faults, which only the spec uses, stay reserved, ADR 0022, as `Below`
-is by ADR 0019.
+is by ADR 0019. ADR 0039 added `InitOnlyEmpty`, the action `RefuseNonEmpty`,
+the definition `BucketEmpty`, the property `LostSnapshotsKept` and `Start`'s
+value `"Lost"`. `InitOnlyEmpty` exists as of `b4e9846`, coder's commit for
+that ADR, having been reserved, ADR 0039, until it was on the branch:
+`loadOrInit`'s writable not-found branch makes one `List(ctx, "", "", 1)`,
+calls `initEmpty` only when it returns no object, and otherwise returns an
+error wrapping `ErrBucketNotEmpty` or the `List`'s error, as was confirmed
+by reading `internal/blobfs/commit.go` at that commit. `RefuseNonEmpty` has
+its Go site there, which `trace.tsv` gives, and its name stays the spec's,
+as every action's does. `BucketEmpty`, which stands for that `List`
+returning nothing but has no Go name, `LostSnapshotsKept` and `"Lost"`,
+which only the spec uses, stay reserved, ADR 0039.
 
 **Actions.** All reserved, ADR 0013: an action's name is the spec's, whatever
 Go performs it. The Go column is indicative, and `trace.tsv` is authoritative
@@ -221,12 +234,13 @@ Go performs it. The Go column is indicative, and `trace.tsv` is authoritative
 
 | Action | Go | Meaning |
 |---|---|---|
-| `Init` | `New` | the initial state. `New` makes `FS.mode` at `InitialMode(m)`, `ReadOnly` from `Config.ReadOnly` and `Writable` otherwise (ADR 0014 §7), puts a read-only mount's store behind `store.ReadOnly`, and sets `FS.allowUnconditionalRoot` from `Config.AllowUnconditionalRoot`, which `FallbackAllowed` stands for (ADR 0021 §4). With `Start` `"Empty"` every mount is at `loadOrInit`'s first read; with `"Loaded"` every mount has loaded a filesystem at epoch 1 |
+| `Init` | `New` | the initial state. `New` makes `FS.mode` at `InitialMode(m)`, `ReadOnly` from `Config.ReadOnly` and `Writable` otherwise (ADR 0014 §7), puts a read-only mount's store behind `store.ReadOnly`, and sets `FS.allowUnconditionalRoot` from `Config.AllowUnconditionalRoot`, which `FallbackAllowed` stands for (ADR 0021 §4). With `Start` `"Empty"` every mount is at `loadOrInit`'s first read; with `"Loaded"` every mount has loaded a filesystem at epoch 1; with `"Lost"` the bucket holds that filesystem's snapshot and no root pointer, and every mount is at `loadOrInit`'s first read |
 | `GetRoot` | `loadOrInit`'s read of the root pointer: `GetWithETag(rootKey)` with `AtomicLoad`, `Get(rootKey)` without it | reads the root pointer. With `AtomicLoad` the body and its ETag come from one response, and the ETag becomes `rootETag[m]` here (ADR 0020 §2, §4); without it the ETag waits for `HeadRoot` |
 | `HeadRoot` | `loadOrInit`'s `Head(rootKey)`, without `AtomicLoad` only | the load-race window (#89), which `AtomicLoad` closes (ADR 0020): with the member the action is never enabled, and no Go symbol performs it, so `trace.tsv` has no row for it |
 | `GetSnapshot` | `loadOrInit`'s `Get` of the snapshot the root names, and `decodeSnapshot` | a missing snapshot makes `New` fail, and `pc[m]` becomes `"Failed"` |
 | `RefuseEmpty` | `loadOrInit`'s read-only branch | a read-only mount refuses a bucket with no root (ADR 0011 §2) |
-| `InitEmpty` | `initEmpty` | then `PutSnapshot` and an If-None-Match swap |
+| `RefuseNonEmpty` | `loadOrInit`'s writable not-found branch, when its `List(ctx, "", "", 1)` returns an object | with `InitOnlyEmpty`, a writable mount refuses a bucket with no root that holds any object, writing nothing, and `pc[m]` becomes `"Failed"` (ADR 0039 §1; the module's R17). The name is ADR 0039's; its Go site is in the code as of `b4e9846` |
+| `InitEmpty` | `initEmpty`; and since ADR 0039 `loadOrInit`'s writable not-found branch, when its `List` returns nothing | then `PutSnapshot` and an If-None-Match swap. With `InitOnlyEmpty` only where `BucketEmpty` holds (ADR 0039 §1) |
 | `Mutate` | any namespace-changing `vfs.FS` method, and since ADR 0023 `markDirty`, the one site that sets `FS.dirty` and advances `FS.changes`; since ADR 0038 also `loadOrInit`'s call of it on a writable mount's load of a format-1 root pointer (ADR 0038 §4) | guarded by `Mutable`. With `UnlockedCommit` it is also enabled while a commit is in flight (`InFlight`), and then records `changedSinceSeal[m]` (ADR 0023 §3) |
 | `StrayDirty` | none | a path that dirties a read-only mount: ADR 0011 §7's seam, through which a test sets `FS.dirty` on a read-only FS. No path does so at `043927f` |
 | `Flush` | `Sync`'s `flushAll` and `settleAll`; `flushOpen`; `putChunk` | a step of its own only without `ChunksFirst`; with it, part of `PutSnapshot` |
@@ -305,7 +319,7 @@ machine's states (rule 3).
 | `Fixes` | a subset of the `Fixes` members below | none | the fixes a configuration includes (ADR 0013 §7) | reserved, ADR 0013 |
 | `Capability` | `"Conditional"`, `"Unconditional"` or `"Flaky"` | none | what the backend does with a conditional write (below) | reserved, ADR 0013 |
 | `Faults` | a subset of `"SwapReplyLost"`, `"SwapFailed"`, `"SwapConflict409"`, `"SwapNoETag"`, `"PutFailed"`, `"SnapshotReplyLost"`, `"FallbackReplyLost"` and `"ProbeFailed"` | none | the failure outcomes the bucket may give (below) | reserved, ADR 0013; `"SwapNoETag"` and `"ProbeFailed"`, ADR 0022 |
-| `Start` | `"Empty"` or `"Loaded"` | none | the bucket as a behaviour begins (below) | reserved, ADR 0013 |
+| `Start` | `"Empty"`, `"Loaded"` or `"Lost"` | none | the bucket as a behaviour begins (below) | reserved, ADR 0013; `"Lost"`, ADR 0039 |
 | `Retention` | a natural number | `FS.retention` | how many snapshots a prune pass keeps; 0 turns pruning off | exists |
 | `MaxEpoch` | a positive natural number | none | a bound: the highest epoch a commit may reach | reserved, ADR 0013 |
 | `Nonces` | a non-empty set of positive natural numbers | none | a bound: the nonces a snapshot key may carry, standing for the six random bytes `seal` puts in a key (`commitLocked` before ADR 0023); nonce 0 means none | reserved, ADR 0013 |
@@ -342,18 +356,22 @@ machine's states (rule 3).
   - `"ProbeFailed"`: the probe's `GetWithETag` of the root pointer fails, or
     returns a body the mount does not understand, so the root stays in doubt
     (ADR 0022 §3). Reserved, ADR 0022.
-- **`Start`'s values.** Both reserved, ADR 0013. `"Empty"`: an empty bucket,
-  with every mount at `loadOrInit`'s first read. `"Loaded"`: a filesystem at
-  epoch 1, written outside the model, which every mount has loaded.
+- **`Start`'s values.** `"Empty"` and `"Loaded"` reserved, ADR 0013;
+  `"Lost"` reserved, ADR 0039. `"Empty"`: an empty bucket, with every mount
+  at `loadOrInit`'s first read. `"Loaded"`: a filesystem at epoch 1, written
+  outside the model, which every mount has loaded. `"Lost"`: that
+  filesystem's snapshot, `LoadedKey`, and no root pointer, #79's bucket, with
+  every mount at `loadOrInit`'s first read (the module's J25).
 
 **Definitions.** The module's other definitions. All reserved, ADR 0013, but
 `Mutable`, `Prunable`, `FallbackAllowed`, `Diverge` (V1) and `SwapUnknown`
 (V2), which exist, `Below`, which ADR 0019 reserves, `Unresolved`, which
-ADR 0022 reserves, and `InFlight`, which ADR 0023 reserves.
+ADR 0022 reserves, `InFlight`, which ADR 0023 reserves, and `BucketEmpty`,
+which ADR 0039 reserves.
 
 | Definition | Meaning |
 |---|---|
-| `AllFixes`, `AllFaults` | the ten `Fixes` members, and the eight `Faults` values |
+| `AllFixes`, `AllFaults` | the eleven `Fixes` members, and the eight `Faults` values |
 | `Writers` | `Mounts` and `""`, a writer outside the model |
 | `Keys` | the snapshot keys, `snapshots/<epoch>-<nonce>-<sha256>.json.gz` since ADR 0038 and `snapshots/<epoch>-<nonce>.json.gz` before it, as records `[epoch, nonce]` whose nonce is in `Nonces` or is 0. The record still identifies a key and gives its order: the digest follows the nonce and is a function of the snapshot's bytes (ADR 0038 §1, §11) |
 | `NoKey` | no key: epoch 0, nonce 0 |
@@ -361,7 +379,8 @@ ADR 0022 reserves, and `InFlight`, which ADR 0023 reserves.
 | `ETagOf(k, w)` | the ETag that a write by `w` of a root pointer naming `k` gives it |
 | `NoETag` | no ETag, as `""` is in `FS.rootETag` |
 | `ETags` | every ETag, `NoETag` included |
-| `LoadedKey`, `LoadedCommit` | the key and the commit of the filesystem at epoch 1 that `Start` `"Loaded"` begins with |
+| `LoadedKey`, `LoadedCommit` | the key and the commit of the filesystem at epoch 1 that `Start` `"Loaded"` begins with, and whose snapshot `"Lost"` begins with |
+| `BucketEmpty` | the bucket holds no object the model tracks: no root pointer, no snapshot and no chunk. With `InitOnlyEmpty`, what `loadOrInit`'s `List(ctx, "", "", 1)` shows when it returns nothing (ADR 0039 §1; the module's R17, J26), which Go has as of `b4e9846` under no name of its own; reserved, ADR 0039 |
 | `InitialMode(m)` | the mode `New` gives a mount: `"ReadOnly"` or `"Writable"` |
 | `KeyLess(a, b)` | the order of snapshot keys, by epoch and then by nonce, in which `pruneSnapshots` sorts them |
 | `Kept(L)` | the keys of `L` that a prune pass keeps: the `Retention` that sort last |
@@ -394,7 +413,9 @@ ADR 0022 reserves, and `InFlight`, which ADR 0023 reserves.
 **Properties.** All reserved, ADR 0013: `TypeOK`, `RootSnapshotExists`,
 `NoLostAck`, `ChunksBeforeRoot`, `ReadOnlyNeverWrites`, `NoSelfDivergence`;
 and `DirtyUntilCommitted`, reserved, ADR 0023: a mount that holds a change
-no acknowledged commit includes has `nsDirty[m]` set (ADR 0023 §10).
+no acknowledged commit includes has `nsDirty[m]` set (ADR 0023 §10); and
+`LostSnapshotsKept`, reserved, ADR 0039: with `Start` `"Lost"`, `LoadedKey`
+is never deleted (ADR 0039 §5).
 
 **Fixes.** Later ones are named by each fix's ADR.
 
@@ -410,6 +431,7 @@ no acknowledged commit includes has `nsDirty[m]` set (ADR 0023 §10).
 | `RootProbe` | a write of the root pointer whose reply did not establish its ETag leaves the mount's knowledge of the root pointer in doubt, and the mount writes the root pointer no further until one read of it, `GetWithETag`, has shown it naming the attempt, which the mount adopts, the key its namespace descends from, whose ETag it takes, or another key, on which it diverges, naming the writer; so no swap's error alone is taken for a second writer (ADR 0022 §1 to §4) | exists, as of `71fee34` |
 | `UnlockedCommit` | a commit seals the namespace under `FS.mu`, in `seal`, and makes every store call, the snapshot `Put`, the swap, the probe's read, the reclaim and the fallback, holding neither `FS.mu` nor the commit gate, in `commitSealed` and `resolveRoot`, applying the outcome in a later hold; `FS.commitMu` serialises commits; so a change can be made while a commit is in flight (ADR 0023 §1, §2, §4) | exists, as of `d0fdcdf` |
 | `ClearIfUnchanged` | a commit's success clears `FS.dirty` only if nothing changed since the seal: `applyLocked` sets it to `FS.changes != s.changes`, so a change made during the flight is in the next commit; `markDirty` is the one site that advances `FS.changes` (ADR 0023 §3) | exists, as of `d0fdcdf` |
+| `InitOnlyEmpty` | `loadOrInit`, on a writable mount that finds no root pointer, lists the bucket once, `List(ctx, "", "", 1)`, and calls `initEmpty` only if that returns no object; otherwise `New` fails, having written nothing, wrapping `ErrBucketNotEmpty` when the `List` returned an object (ADR 0039 §1, §2) | exists, as of `b4e9846` |
 
 **Checked against rule 1.** Every name the CommitProtocol spec added here was
 checked against rule 1 and against the operators listed at the end of this
@@ -457,6 +479,12 @@ letters, none equals an operator above (none contains `Head`, `Any` or
 the variables are lowerCamel like every variable here. Its Go names, `seal`,
 `commitSealed`, `applyLocked`, `markDirty`, `sealedCommit`, `changes` and
 `commitMu`, are lowerCamel and none is a Go keyword or predeclared
+identifier. ADR 0039 added the bare names `InitOnlyEmpty`, `RefuseNonEmpty`,
+`BucketEmpty` and `LostSnapshotsKept`, and `Start`'s value `"Lost"`: each
+bare name is UpperCamel ASCII letters, none equals an operator above (none
+contains `Head`, `Any`, `Print`, `Len` or `Nat`), a Go keyword or
+predeclared identifier, or a TLA+ reserved word. Its Go name,
+`ErrBucketNotEmpty`, is UpperCamel, and no Go keyword or predeclared
 identifier.
 
 ## V4. Sync and file data

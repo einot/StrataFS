@@ -1,3 +1,7 @@
+An S3 bucket listing whose HTTP 200 body is a well-formed document but not a ListObjectsV2 result, such as a proxy's page, is an error, not a bucket holding nothing.
+On S3, a bucket listing follows the server's continuation tokens until it has every key it asks for, so the empty-bucket check of a first mount, snapshot pruning and -check no longer stop at a page the server returns short or empty.
+BREAKING: A writable mount creates a new filesystem only in a bucket or directory that holds nothing at all; where there is no root pointer but any object, including a lost filesystem's snapshots and chunks, what a cut-short first run left, an unrelated file or a -check probe, strata exits with an error naming one of the objects and writes nothing.
+A local bucket given as a symbolic link to a directory is listed through the link, so its superseded snapshots are now pruned.
 BREAKING: The bucket format is now version 2, in which a snapshot's key ends in the SHA-256 of its bytes; a writable mount's first commit upgrades a version-1 bucket, and earlier builds refuse to mount it afterwards.
 A mount verifies the snapshot it loads against the digest in its key and checks its epoch and filesystem id against the root pointer, refusing to mount and writing nothing on any mismatch.
 A mount of a version-1 bucket loads its snapshot unverified and logs a warning; a read-only mount leaves the bucket at version 1.
