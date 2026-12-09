@@ -11,16 +11,19 @@ This file says what the directory holds, how to read it and how to run it.
 - **`CommitProtocol.tla`**: how a mount reads the root pointer, commits,
   settles a root pointer in doubt, prunes snapshots and diverges, against
   other mounts, failing store calls and crashes (ADR 0013 §1, item 1). It is
-  checked against `7e1f2b9`, coder's commit for ADR 0038, for the
-  twenty-five rows that name the five functions that commit changed,
-  `FS.loadOrInit`, `decodeSnapshot`, `FS.seal`, `FS.commitSealed` and
+  checked against `b4e9846`, coder's commit for ADR 0039, for the six rows
+  that name `FS.loadOrInit`, the one traced function that commit changed
+  beyond its doc comment; against `7e1f2b9`, coder's commit for ADR 0038,
+  for the twenty rows that name the other four functions that commit
+  changed, `decodeSnapshot`, `FS.seal`, `FS.commitSealed` and
   `classifyRoot`; against `3141264`, coder's commit for ADR 0037, for the
   eighteen rows that name `internal/store/s3.go`, whose functions that
   commit changed; against `eaad27e`, coder's commit for ADR 0033, for every
   other row that names a function that commit changed or adds, and every
   other row whose locks name `Close`; the rest were read against `4bc9378`,
   coder's commit for ADR 0032's second check of a write's permission, and
-  name functions no later commit changed (ADR 0038 §11; ADR 0037 §6;
+  name functions no later commit changed beyond a doc comment (ADR 0039 §7;
+  ADR 0038 §11; ADR 0037 §6;
   ADR 0033, its `Revised` line;
   ADR 0023 Assumption 23; ADR 0024 §5, Assumption 29; ADR 0014 Assumption 49;
   ADR 0026 §9, Assumption 25; ADR 0027 §11, Assumption 25; ADR 0028 §9,
@@ -47,8 +50,10 @@ This file says what the directory holds, how to read it and how to run it.
   ADR 0039's member `InitOnlyEmpty` in them, the first as #79's
   configuration, since one ADR shows and closes that defect, and
   `CommitProtocol_NoInitOnlyEmpty` removes the member and shows the lost
-  filesystem's snapshot deleted (the module's J26). Those three rows are
-  not calibrated until the session's run (ADR 0039 §7). Each
+  filesystem's snapshot deleted (the module's J26). Those three rows were
+  calibrated from the session's runs of 2026-12-09, at tier smoke, since
+  the largest, `CommitProtocol_InitRaceOnlyEmpty`, finds 628 distinct
+  states (ADR 0039 §7). Each
   opens with a comment giving its expectation, its issue or the fix it
   removes, and the source of each `Fixes` member. One,
   `CommitProtocol_PruneTwoWriters`, also sets a state constraint,

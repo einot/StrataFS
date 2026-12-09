@@ -10,7 +10,7 @@
 \* Go symbols that perform each action, and docs/vocabulary.md, V3, gives
 \* every name.
 \*
-\* Checked against 7e1f2b9.
+\* Checked against b4e9846.
 \* Revised: 2026-10-24 -- ADR 0019 (#88): with the Fixes member
 \*   PruneBelowCurrent, a prune pass deletes only the keys that sort below the
 \*   one its commit swapped the root pointer to, and keeps the Retention newest
@@ -98,8 +98,8 @@
 \*   section 6). No action, variable, property or configuration moved, so
 \*   TLC's outcome cannot differ. The rows that name the five functions ADR
 \*   0038's code changed were read against coder's commit for it, 7e1f2b9,
-\*   on 2026-12-08, which the Checked against line names; docs/tla/README.md
-\*   gives the commit for every other row.
+\*   on 2026-12-08, which the Checked against line named until ADR 0039's
+\*   pass; docs/tla/README.md gives the commit for every other row.
 \* Revised: 2026-12-09 -- ADR 0039 (#79, #80): with the Fixes member
 \*   InitOnlyEmpty, a writable mount that finds no root pointer lists the
 \*   bucket, and InitEmpty is enabled only where the bucket holds no object
@@ -112,8 +112,12 @@
 \*   action and the objects the model does not track. Without the member, or
 \*   with Start "Empty" or "Loaded", the module describes loadOrInit as at
 \*   6f9e85c, as before, so no configuration on main changes its outcome.
-\*   The Checked against line moves for FS.loadOrInit's rows with the pass
-\*   ADR 0039 section 7 names, after coder's commit. Nothing else moved.
+\*   The six rows that name FS.loadOrInit were read against coder's commit
+\*   for ADR 0039, b4e9846, on 2026-12-09, which the Checked against line
+\*   names. The three rows that name New and FS.initEmpty, whose doc
+\*   comments it amended, were read at it too and still hold; they keep the
+\*   commit docs/tla/README.md gives them, as every other row does. Nothing
+\*   else moved.
 \*
 \* Scope
 \*   - One bucket, and the mount processes in Mounts.

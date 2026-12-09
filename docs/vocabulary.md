@@ -146,10 +146,12 @@ name the verdicts those branches take (ADR 0022 §3), and are no events.
 
 ## V3. Commit protocol
 
-`docs/tla/CommitProtocol.tla`, checked against `7e1f2b9`, coder's commit for
-ADR 0038, for the twenty-five rows of `trace.tsv` that name the five
-functions that commit changed, `loadOrInit`, `decodeSnapshot`, `seal`,
-`commitSealed` and `classifyRoot`; against `3141264`, coder's commit for
+`docs/tla/CommitProtocol.tla`, checked against `b4e9846`, coder's commit for
+ADR 0039, for the six rows of `trace.tsv` that name `loadOrInit`, the one
+traced function that commit changed beyond its doc comment; against
+`7e1f2b9`, coder's commit for ADR 0038, for the twenty rows of `trace.tsv`
+that name the other four functions that commit changed, `decodeSnapshot`,
+`seal`, `commitSealed` and `classifyRoot`; against `3141264`, coder's commit for
 ADR 0037, for the eighteen rows of `trace.tsv` that name
 `internal/store/s3.go`, whose functions `errorFor`, `S3.GetWithETag`,
 `S3.Put` and `S3.PutIfMatch` that commit changed; against `eaad27e`, coder's
@@ -158,7 +160,7 @@ function that commit changed or adds, `Sync`, `syncFirstPass`, `syncCommit`,
 `Close` and `mutable`, and every other row whose locks name `Close`; the
 rest were read against `4bc9378`, coder's commit for ADR 0032's second
 check of a write's permission, and name functions no later commit changed
-(ADR 0038 §11; ADR 0037 §6; ADR 0033, its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5,
+beyond a doc comment (ADR 0039 §7; ADR 0038 §11; ADR 0037 §6; ADR 0033, its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5,
 Assumption 29; ADR 0014 Assumption 49; ADR 0026 §9, Assumption 25; ADR 0027 §11,
 Assumption 25; ADR 0028 §9, Assumption 19; ADR 0029 §10, Assumption 24;
 ADR 0030 §10, Assumption 14; ADR 0031 §10, Assumption 19; ADR 0032 §9,
@@ -213,7 +215,18 @@ and `ClassifyRoot`, `classifyRoot`. The five actions have their Go sites,
 which `trace.tsv` gives, as every action here does, and their names stay the
 spec's, as the table below says. `Unresolved`, the `pc` string `"Probe"` and
 the two faults, which only the spec uses, stay reserved, ADR 0022, as `Below`
-is by ADR 0019.
+is by ADR 0019. ADR 0039 added `InitOnlyEmpty`, the action `RefuseNonEmpty`,
+the definition `BucketEmpty`, the property `LostSnapshotsKept` and `Start`'s
+value `"Lost"`. `InitOnlyEmpty` exists as of `b4e9846`, coder's commit for
+that ADR, having been reserved, ADR 0039, until it was on the branch:
+`loadOrInit`'s writable not-found branch makes one `List(ctx, "", "", 1)`,
+calls `initEmpty` only when it returns no object, and otherwise returns an
+error wrapping `ErrBucketNotEmpty` or the `List`'s error, as was confirmed
+by reading `internal/blobfs/commit.go` at that commit. `RefuseNonEmpty` has
+its Go site there, which `trace.tsv` gives, and its name stays the spec's,
+as every action's does. `BucketEmpty`, which stands for that `List`
+returning nothing but has no Go name, `LostSnapshotsKept` and `"Lost"`,
+which only the spec uses, stay reserved, ADR 0039.
 
 **Actions.** All reserved, ADR 0013: an action's name is the spec's, whatever
 Go performs it. The Go column is indicative, and `trace.tsv` is authoritative
@@ -226,7 +239,7 @@ Go performs it. The Go column is indicative, and `trace.tsv` is authoritative
 | `HeadRoot` | `loadOrInit`'s `Head(rootKey)`, without `AtomicLoad` only | the load-race window (#89), which `AtomicLoad` closes (ADR 0020): with the member the action is never enabled, and no Go symbol performs it, so `trace.tsv` has no row for it |
 | `GetSnapshot` | `loadOrInit`'s `Get` of the snapshot the root names, and `decodeSnapshot` | a missing snapshot makes `New` fail, and `pc[m]` becomes `"Failed"` |
 | `RefuseEmpty` | `loadOrInit`'s read-only branch | a read-only mount refuses a bucket with no root (ADR 0011 §2) |
-| `RefuseNonEmpty` | `loadOrInit`'s writable not-found branch, when its `List(ctx, "", "", 1)` returns an object | with `InitOnlyEmpty`, a writable mount refuses a bucket with no root that holds any object, writing nothing, and `pc[m]` becomes `"Failed"` (ADR 0039 §1; the module's R17); reserved, ADR 0039 |
+| `RefuseNonEmpty` | `loadOrInit`'s writable not-found branch, when its `List(ctx, "", "", 1)` returns an object | with `InitOnlyEmpty`, a writable mount refuses a bucket with no root that holds any object, writing nothing, and `pc[m]` becomes `"Failed"` (ADR 0039 §1; the module's R17). The name is ADR 0039's; its Go site is in the code as of `b4e9846` |
 | `InitEmpty` | `initEmpty`; and since ADR 0039 `loadOrInit`'s writable not-found branch, when its `List` returns nothing | then `PutSnapshot` and an If-None-Match swap. With `InitOnlyEmpty` only where `BucketEmpty` holds (ADR 0039 §1) |
 | `Mutate` | any namespace-changing `vfs.FS` method, and since ADR 0023 `markDirty`, the one site that sets `FS.dirty` and advances `FS.changes`; since ADR 0038 also `loadOrInit`'s call of it on a writable mount's load of a format-1 root pointer (ADR 0038 §4) | guarded by `Mutable`. With `UnlockedCommit` it is also enabled while a commit is in flight (`InFlight`), and then records `changedSinceSeal[m]` (ADR 0023 §3) |
 | `StrayDirty` | none | a path that dirties a read-only mount: ADR 0011 §7's seam, through which a test sets `FS.dirty` on a read-only FS. No path does so at `043927f` |
@@ -367,7 +380,7 @@ which ADR 0039 reserves.
 | `NoETag` | no ETag, as `""` is in `FS.rootETag` |
 | `ETags` | every ETag, `NoETag` included |
 | `LoadedKey`, `LoadedCommit` | the key and the commit of the filesystem at epoch 1 that `Start` `"Loaded"` begins with, and whose snapshot `"Lost"` begins with |
-| `BucketEmpty` | the bucket holds no object the model tracks: no root pointer, no snapshot and no chunk. With `InitOnlyEmpty`, what `loadOrInit`'s `List(ctx, "", "", 1)` shows when it returns nothing (ADR 0039 §1; the module's R17, J26); reserved, ADR 0039 |
+| `BucketEmpty` | the bucket holds no object the model tracks: no root pointer, no snapshot and no chunk. With `InitOnlyEmpty`, what `loadOrInit`'s `List(ctx, "", "", 1)` shows when it returns nothing (ADR 0039 §1; the module's R17, J26), which Go has as of `b4e9846` under no name of its own; reserved, ADR 0039 |
 | `InitialMode(m)` | the mode `New` gives a mount: `"ReadOnly"` or `"Writable"` |
 | `KeyLess(a, b)` | the order of snapshot keys, by epoch and then by nonce, in which `pruneSnapshots` sorts them |
 | `Kept(L)` | the keys of `L` that a prune pass keeps: the `Retention` that sort last |
@@ -418,7 +431,7 @@ is never deleted (ADR 0039 §5).
 | `RootProbe` | a write of the root pointer whose reply did not establish its ETag leaves the mount's knowledge of the root pointer in doubt, and the mount writes the root pointer no further until one read of it, `GetWithETag`, has shown it naming the attempt, which the mount adopts, the key its namespace descends from, whose ETag it takes, or another key, on which it diverges, naming the writer; so no swap's error alone is taken for a second writer (ADR 0022 §1 to §4) | exists, as of `71fee34` |
 | `UnlockedCommit` | a commit seals the namespace under `FS.mu`, in `seal`, and makes every store call, the snapshot `Put`, the swap, the probe's read, the reclaim and the fallback, holding neither `FS.mu` nor the commit gate, in `commitSealed` and `resolveRoot`, applying the outcome in a later hold; `FS.commitMu` serialises commits; so a change can be made while a commit is in flight (ADR 0023 §1, §2, §4) | exists, as of `d0fdcdf` |
 | `ClearIfUnchanged` | a commit's success clears `FS.dirty` only if nothing changed since the seal: `applyLocked` sets it to `FS.changes != s.changes`, so a change made during the flight is in the next commit; `markDirty` is the one site that advances `FS.changes` (ADR 0023 §3) | exists, as of `d0fdcdf` |
-| `InitOnlyEmpty` | `loadOrInit`, on a writable mount that finds no root pointer, lists the bucket once, `List(ctx, "", "", 1)`, and calls `initEmpty` only if that returns no object; otherwise `New` fails, having written nothing, wrapping `ErrBucketNotEmpty` when the `List` returned an object (ADR 0039 §1, §2) | reserved, ADR 0039 |
+| `InitOnlyEmpty` | `loadOrInit`, on a writable mount that finds no root pointer, lists the bucket once, `List(ctx, "", "", 1)`, and calls `initEmpty` only if that returns no object; otherwise `New` fails, having written nothing, wrapping `ErrBucketNotEmpty` when the `List` returned an object (ADR 0039 §1, §2) | exists, as of `b4e9846` |
 
 **Checked against rule 1.** Every name the CommitProtocol spec added here was
 checked against rule 1 and against the operators listed at the end of this

@@ -2,7 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-12-07
-**Revised:** 2026-12-09 — cross-references only, for ADR 0039 (Proposed),
+**Revised:** 2026-12-09 — cross-references only, for ADR 0039 (Accepted),
 which decides #79 and #80. §3's table gives a writable mount of an existing
 directory with no root pointer as creating a filesystem; since ADR 0039 it
 does so only when the directory holds no file, and a sentence after the

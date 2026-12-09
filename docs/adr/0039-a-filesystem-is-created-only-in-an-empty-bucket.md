@@ -1,7 +1,21 @@
 # 0039. A filesystem is created only in an empty bucket
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-09
+**Revised:** 2026-12-09 — after the tests (`0177a16`) and coder's commit
+(`b4e9846`). The owner confirmed on 2026-12-09, as the session relayed it,
+Assumptions 4, 5, 6, 8, 10 and 12: a failed `List` refuses; the sentinel
+`ErrBucketNotEmpty`, with the first key quoted; a first mount cut short
+leaves a bucket that is refused like any other that is not empty; the
+`Local.List` fix for a symbolic link at the root is in this change; and the
+`CHANGES` line is marked `BREAKING:`. So the status is Accepted, and
+Assumption 15 says why it was Proposed. §3 gains a sentence on a `Local`
+whose root is not a directory, which the coder disclosed. §7's three rows
+are calibrated from the session's runs, and its predicted counterexample of
+`CommitProtocol_NoInitOnlyEmpty` is replaced by the one TLC reported, which
+interleaves the same ten actions differently and has the same length; §7's
+trace pass is made against `b4e9846` (*The pass, made against `b4e9846`*).
+No decision of §1 to §6 moved.
 **Issue:** #79, #80
 
 ## Context
@@ -172,7 +186,15 @@ status 1, before strata listens or prints the mount instructions (ADR 0011
   empty, and, as a side effect, a prune pass in such a bucket lists the
   snapshots it was never shown (Assumption 10). How `Local.List` follows the
   root, for example by walking the root with a path separator appended, so
-  that the walk's own `os.Lstat` resolves the link, is the coder's.
+  that the walk's own `os.Lstat` resolves the link, is the coder's. With
+  that approach, a `Local` whose root is a regular file, not a directory,
+  gets an error from `List` where it used to get one key `"."`, since the
+  `os.Lstat` of a file's path with a separator appended fails. Neither
+  `NewLocal` nor `OpenLocal` returns a `Local` over such a root, so only a
+  directory replaced by a file after the `Local` was made reaches it; a
+  writable `New` then refuses, as for any `List` that fails (§1, item 3),
+  and a prune pass deletes nothing. The coder disclosed it; it was read,
+  not run.
 - **The walk is whole.** `Local.List` walks the entire tree before it sorts
   and truncates, so a writable run against a mistyped path that names a large
   directory reads all of it before refusing, or stops at the first
@@ -287,8 +309,9 @@ has every behaviour such a mount has; no property reads `pc`. So the refusals
 the model has no single instant for, those where a root pointer appeared
 between the two requests, are matched by stuttering.
 
-**The configurations**, three, each with `exit` and `log` `-` in
-`docs/tla/manifest.tsv` until the session's run calibrates them:
+**The configurations**, three, written with `exit` and `log` `-` in
+`docs/tla/manifest.tsv` and calibrated from the session's runs of
+2026-12-09 (*What the session ran*):
 
 | Configuration | Expect | Shows |
 |---|---|---|
@@ -301,24 +324,39 @@ fix in it, as `CommitProtocol_SwapNoETag` was for #103, since one ADR shows
 and closes the defect; `CommitProtocol_NoInitOnlyEmpty` shows the defect
 without it, and is the MustFail that removes the fix (ADR 0013 §7).
 
-The predicted counterexample of `CommitProtocol_NoInitOnlyEmpty`, ten steps
-after the initial state: `InitEmpty`; `PutSnapshot` of `[1, 1]`; `SwapOK`, which begins a pass
-for `[1, 1]`; `PruneList`, which dooms nothing, since `[1, 0]` is the one key
-below and retention keeps it; `PruneEnd`; `Mutate`; `PutSnapshot` of
-`[2, 1]`; `SwapOK`, which begins a pass for `[2, 1]`; `PruneList`, which
-dooms `[1, 0]`; `PruneDelete` of `[1, 0]`. TLC reports the shortest it finds.
+The counterexample of `CommitProtocol_NoInitOnlyEmpty` that TLC reported,
+ten steps after the initial state: `InitEmpty`; `PutSnapshot` of `[1, 1]`;
+`Mutate`, while that commit is in flight, as `UnlockedCommit` allows;
+`SwapOK`, which begins a pass for `[1, 1]`; `PutSnapshot` of `[2, 1]`;
+`PruneList`, which dooms nothing, since `[1, 0]` is the one key below
+`[1, 1]` and retention keeps it; `PruneEnd`; `SwapOK`, which begins a pass
+for `[2, 1]`; `PruneList`, which dooms `[1, 0]`; `PruneDelete` of `[1, 0]`.
+The session's report gave the action names; the keys and what each
+`PruneList` dooms follow from the configuration's bounds, one mount, nonce 1
+and epoch 2 at most. This ADR had predicted the same ten actions with
+`Mutate` and the second `PutSnapshot` after the first pass's `PruneEnd`.
+Both are ten steps long, so TLC's breadth-first search could report either;
+the difference is the order of independent steps, and what the row shows is
+unchanged: the second pass deletes the lost filesystem's snapshot.
 
-**What the session runs.** Each of the three with
-`bash scripts/tla.sh show <config>`, reporting TLC's exit status, its last
-lines and its distinct-state count. The architect then records `exit` and
-`log` (expected: `0` and `Model checking completed. No error has been found.`
-for the two MustHold rows; for the MustFail row, the exit status the other
-MustFail rows record, `12`, and
-`Error: Invariant LostSnapshotsKept is violated.`), and the PR's gate is
+**What the session ran.** Each of the three with
+`bash scripts/tla.sh show <config>` on 2026-12-09, against the module as
+this branch has it, which parsed, with `git status --porcelain` unchanged by
+the runs:
+
+| Configuration | TLC's exit status | Its result line | States generated, distinct, left on queue | Depth |
+|---|---|---|---|---|
+| `CommitProtocol_LostRoot` | 0 | `Model checking completed. No error has been found.` | 5, 4, 0 | 3 |
+| `CommitProtocol_NoInitOnlyEmpty` | 12 | `Error: Invariant LostSnapshotsKept is violated.` | 131, 78, 10 | 11 |
+| `CommitProtocol_InitRaceOnlyEmpty` | 0 | `Model checking completed. No error has been found.` | 1377, 628, 0 | 11 |
+
+Each outcome is the expected one, so `exit` and `log` are recorded as the
+other rows record theirs: `0` and
+`Model checking completed. No error has been found.` for the two MustHold
+rows, and `12` and `Error: Invariant LostSnapshotsKept is violated.` for
+the MustFail row. Each stays at tier smoke. The PR's gate is
 `bash scripts/tla.sh full`, unpiped, ending `tla.sh: 59 of 59 passed`, with
-`git status --porcelain` the same before and after. A run whose outcome
-differs from the expected one goes back to the architect, not into the
-manifest.
+`git status --porcelain` the same before and after.
 
 **The trace.** `docs/tla/trace.tsv` gains one row, `RefuseNonEmpty` performed
 by `FS.loadOrInit`, after `RefuseEmpty`'s, and `InitEmpty`'s `FS.loadOrInit`
@@ -333,11 +371,24 @@ and gets no row of its own for `S3.List` or `Local.List`, as `PruneList`'s
 and `initEmpty`'s stays `InitEmpty`. `docs/vocabulary.md` V3 gains the new
 names, reserved, ADR 0039.
 
-**The pass after coder's commit.** The architect reads `FS.loadOrInit`'s
-rows against coder's commit and moves the `Checked against` statements in
-the module's header, `docs/tla/README.md` and `docs/vocabulary.md` V3 for
-them, and marks `InitOnlyEmpty` as existing. `Local.List` is no traced
-symbol, so its change moves no row.
+**The pass, made against `b4e9846`.** The six rows of `trace.tsv` that
+name `FS.loadOrInit`, `GetRoot`, `RefuseEmpty`, `RefuseNonEmpty`,
+`InitEmpty`, `GetSnapshot` and `Mutate`, were read against coder's commit
+and stand unchanged: the read of the root pointer is the one
+`GetWithETag`; the read-only branch refuses before any `List`; the writable
+not-found branch makes one `List(ctx, "", "", 1)`, refuses with an error
+wrapping the `List`'s error or `ErrBucketNotEmpty`, and otherwise calls
+`initEmpty`; the load and the format-1 dirty mark follow as before; and
+`loadOrInit`'s `TLA+:` line is the one given above. The rows that name
+`New` and `FS.initEmpty`, whose doc comments that commit amended, were read
+too and stand. The `Checked against` statements in the module's header,
+`docs/tla/README.md` and `docs/vocabulary.md` V3 now name `b4e9846` for
+`FS.loadOrInit`'s six rows, and V3 marks `InitOnlyEmpty` as existing as of
+`b4e9846`. `RefuseNonEmpty` has its Go site there, and its name stays the
+spec's, as every action's does; `BucketEmpty`, which no Go name carries,
+`LostSnapshotsKept` and `Start`'s `"Lost"` stay reserved by this ADR, since
+only the spec uses them. `Local.List` is no traced symbol, so its change
+moves no row.
 
 ### 8. The test surface
 
@@ -435,7 +486,8 @@ that cannot make a symbolic link skips, naming why.
 ## Assumptions
 
 Each is my judgement, not something the issues, the owner or an earlier ADR
-required, except where it says so.
+required, except where it says so. The owner confirmed 4, 5, 6, 8, 10 and
+12 on 2026-12-09, as the session relayed it; each says so.
 
 1. **"Wholly empty" is what the store lists.** Every key the `List` returns
    counts, with no allow-list: not `-check`'s `strata-check/` probes, not an
@@ -452,16 +504,19 @@ required, except where it says so.
    with no `List` (ADR 0011 Assumption 2).
 4. **A failed `List` refuses.** Failing closed costs a retry; failing open
    would create a filesystem in a bucket nobody looked at, which is #79.
+   The owner confirmed it on 2026-12-09.
 5. **A sentinel, `ErrBucketNotEmpty`.** ADR 0011 Assumption 8 chose none for
    its refusal, since no caller needed to tell it apart. Here #10's tooling,
    an embedder and the tests need to tell this refusal from a failed `List`
-   and from ADR 0011's. Its name and text are mine.
+   and from ADR 0011's. Its name and text are mine. The owner confirmed it
+   on 2026-12-09.
 6. **The key named, and its quoting.** The first key the store lists, which
    on S3 and `Local` is the lowest in byte order: `chunks/…` sorts before
    `snapshots/…`, so a lost filesystem with data is named by a chunk. Naming
    a snapshot instead would need a second `List`. The key is quoted with
    `strconv.QuoteToASCII`, since it is bucket data printed on a terminal and
-   in a log; it is not truncated, since S3 caps a key at 1,024 bytes.
+   in a log; it is not truncated, since S3 caps a key at 1,024 bytes. The
+   owner confirmed it on 2026-12-09.
 7. **Nothing logged.** `New`'s other refusals log nothing either, and
    `cmd/strata` prints the error.
 8. **A first mount cut short is refused afterwards.** A crash or a failed
@@ -475,8 +530,8 @@ required, except where it says so.
    epoch-1 snapshot holds one empty root directory, since epoch 1 is the
    commit that creates a filesystem, so deleting one loses nothing; the
    README says so. ADR 0021's reclaim already leaves a bucket empty after a
-   first commit refused with 501. **This consequence needs the owner's
-   confirmation.**
+   first commit refused with 501. This consequence needed the owner's
+   confirmation, and **the owner confirmed it on 2026-12-09**.
 9. **A missing local directory is still created** by a writable run, and then
    gets a filesystem (ADR 0036 Assumption 8), so a mistyped path that names
    nothing still does. The owner ruled out the flag that could tell it apart.
@@ -486,7 +541,8 @@ required, except where it says so.
     supports for `-read-only` and `NewLocal` already accepts. It also makes
     pruning work in such a bucket, which it never has. A link below the root
     stays unfollowed, so the change is the smallest that fixes the root.
-    **This goes beyond the owner's decision and needs confirmation.**
+    This went beyond the owner's decision and needed confirmation, and
+    **the owner confirmed on 2026-12-09 that it is in this change**.
 11. **`Local.List`'s whole walk is kept.** `Local` is the demo and test
     backend; a refusal that takes a while on a mistyped large directory
     still writes nothing, and an early exit would break `List`'s contract of
@@ -495,8 +551,8 @@ required, except where it says so.
     One whose start worked before and now fails exists: a bucket shared with
     other objects in which strata created its filesystem afresh, or one whose
     first mount was cut short and which an automatic restart used to
-    initialise (Assumption 8). Each needs action, so the line is marked; the
-    owner may judge the case too rare to mark.
+    initialise (Assumption 8). Each needs action, so the line is marked.
+    The owner confirmed the mark on 2026-12-09.
 13. **A program other than strata writing between the `List` and the swap**
     is not seen (§4). A conditional write on an empty bucket does not exist
     in S3.
@@ -504,11 +560,17 @@ required, except where it says so.
     property, the action, the definition, and the three configurations'
     bounds, kept small enough for the smoke tier, are mine (the module's J12,
     J25, J26).
-15. **Status is Proposed.** The rule is the owner's. Assumptions 5, 6, 8, 10
-    and 12 are mine and go beyond it; 8 and 10 most of all.
+15. **Status.** The rule is the owner's. Assumptions 5, 6, 8, 10 and 12 were
+    mine and went beyond it, 8 and 10 most of all, so the ADR was Proposed
+    until the owner confirmed them, with 4, on 2026-12-09; it is Accepted
+    since.
 16. **Read, not run.** Both issues' accounts were checked by reading the
     code at `6f9e85c`; nothing was reproduced. `Local.List`'s behaviour at a
     symbolic link was read from Go's source and documentation, not run.
+    Since then test-author's tests (`0177a16`), §8's symbolic-link items
+    among them, passed on `b4e9846` in the session's run of the merge bar,
+    by the session's report; I ran nothing. §3's sentence on a root that is
+    a regular file is read, not run, and no test covers it.
 17. **ECS.** That a LIST on Dell ECS reflects a PUT that has returned, as AWS
     documents for S3, was not established.
 18. **Versioned buckets** (§4): that `ListObjectsV2` omits an object whose

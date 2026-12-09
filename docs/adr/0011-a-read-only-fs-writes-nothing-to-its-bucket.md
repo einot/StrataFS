@@ -22,7 +22,7 @@ no longer creates a missing local directory, and three bullets under *What
 this does not decide* (`-check` with `-read-only`, the directory
 `store.NewLocal` creates under `-read-only`, and `s3://bucket/prefix`) now
 end by saying that ADR 0036 decides them. The decision is unchanged.
-**Revised:** 2026-12-09 — cross-references only, for ADR 0039 (Proposed),
+**Revised:** 2026-12-09 — cross-references only, for ADR 0039 (Accepted),
 which decides #79 and #80. §1's table gives writable mounts as they were;
 since ADR 0039 a writable `New` that finds no root pointer creates a
 filesystem only in a bucket that holds no object, and refuses one that holds

@@ -44,7 +44,7 @@ snapshot's bytes as sixty-four lowercase hex digits, and `.json.gz`, so the
 still epoch order, then nonce order, since the digest follows both and every
 field has a fixed width, and §1's argument stands. The rule, the Go change and
 the configurations here are unchanged.
-**Revised:** 2026-12-09 — cross-reference only: ADR 0039 (Proposed) decides
+**Revised:** 2026-12-09 — cross-reference only: ADR 0039 (Accepted) decides
 what this ADR left of #79. A writable mount no longer creates a filesystem in
 a bucket that holds no root pointer but holds any object, so a lost root
 pointer's snapshots never meet a new filesystem's prune passes; the
