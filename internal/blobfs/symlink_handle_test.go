@@ -40,8 +40,9 @@ package blobfs
 // cheapest, a write at MaxFileSize() and a size of MaxFileSize() + 1, and a
 // wrong answer to either ends the test at once. A snapshot is changed by hand
 // only as ADR 0024 section 7's recipe says, after a Sync, on the inner store,
-// leaving the root pointer as it is; the mount that wrote it is never used
-// again, and every size set builds no chunk list.
+// with the last step ADR 0038 section 12 gives it: the bytes go under a key
+// naming their own digest and the root pointer is pointed at it; the mount
+// that wrote it is never used again, and every size set builds no chunk list.
 //
 // The callers are testCaller (vfs.Caller{UID: 501, GID: 20}), who owns the
 // root directory and what it makes (uc43Caller, which uc43Env's methods use,
@@ -355,12 +356,14 @@ type nrSize struct {
 }
 
 // nrDoctor is ADR 0024 section 7's recipe, as ADR 0029 section 9's facts
-// apply it to sizes: after a Sync, dg24Named on the inner *store.Local returns
-// the root pointer and the decoded snapshot it names; for each inode number
-// in sizes, the inode, which must be of the type given, gets the size given;
-// encodeSnapshot encodes the snapshot, and the bytes are Put under
-// rp.Snapshot on the inner store, leaving the root pointer as it is. The
-// mount that wrote the snapshot must not be used again; a test mounts afresh.
+// apply it to sizes, with its last step as ADR 0038 section 12 gives it: after
+// a Sync, dg24Named on the inner *store.Local returns the root pointer and the
+// decoded snapshot it names; for each inode number in sizes, the inode, which
+// must be of the type given, gets the size given; encodeSnapshot encodes the
+// snapshot; and dg24Rekey puts the bytes under the key with the old key's
+// epoch and nonce and their own SHA-256, points the root pointer at it, every
+// other field as it was, and deletes the old key. The mount that wrote the
+// snapshot must not be used again; a test mounts afresh.
 func nrDoctor(e *uc43Env, sizes map[uint64]nrSize, what, where string) {
 	e.t.Helper()
 	ctx, local := e.ctx, e.h.inner
@@ -383,10 +386,7 @@ func nrDoctor(e *uc43Env, sizes map[uint64]nrSize, what, where string) {
 		if err != nil {
 			return fmt.Errorf("encodeSnapshot: %w", err)
 		}
-		if err := local.Put(ctx, rp.Snapshot, body); err != nil {
-			return fmt.Errorf("Put(%q): %w", rp.Snapshot, err)
-		}
-		return nil
+		return dg24Rekey(ctx, local, rp, body)
 	}).wait(e.t, what, where)
 	if err != nil {
 		e.t.Fatalf("setup: %s, by ADR 0024 section 7's recipe: %v (ADR 0029 section 9, the facts; %s)", what, err,

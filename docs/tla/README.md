@@ -11,13 +11,17 @@ This file says what the directory holds, how to read it and how to run it.
 - **`CommitProtocol.tla`**: how a mount reads the root pointer, commits,
   settles a root pointer in doubt, prunes snapshots and diverges, against
   other mounts, failing store calls and crashes (ADR 0013 §1, item 1). It is
-  checked against `3141264`, coder's commit for ADR 0037, for the eighteen
-  rows that name `internal/store/s3.go`, whose functions that commit
-  changed; against `eaad27e`, coder's commit for ADR 0033, for every other
-  row that names a function that commit changed or adds, and every row whose
-  locks name `Close`; the rest were read against `4bc9378`, coder's commit
-  for ADR 0032's second check of a write's permission, and name functions
-  neither later commit changed (ADR 0037 §6; ADR 0033, its `Revised` line;
+  checked against `7e1f2b9`, coder's commit for ADR 0038, for the
+  twenty-five rows that name the five functions that commit changed,
+  `FS.loadOrInit`, `decodeSnapshot`, `FS.seal`, `FS.commitSealed` and
+  `classifyRoot`; against `3141264`, coder's commit for ADR 0037, for the
+  eighteen rows that name `internal/store/s3.go`, whose functions that
+  commit changed; against `eaad27e`, coder's commit for ADR 0033, for every
+  other row that names a function that commit changed or adds, and every
+  other row whose locks name `Close`; the rest were read against `4bc9378`,
+  coder's commit for ADR 0032's second check of a write's permission, and
+  name functions no later commit changed (ADR 0038 §11; ADR 0037 §6;
+  ADR 0033, its `Revised` line;
   ADR 0023 Assumption 23; ADR 0024 §5, Assumption 29; ADR 0014 Assumption 49;
   ADR 0026 §9, Assumption 25; ADR 0027 §11, Assumption 25; ADR 0028 §9,
   Assumption 19; ADR 0029 §10, Assumption 24; ADR 0030 §10,
@@ -109,12 +113,14 @@ Each module opens with a header comment that states:
   stand for a run of Go steps, and its **assumptions**: the judgement calls
   the model rests on, which no requirement made.
 
-`CommitProtocol.tla` has seven `Revised:` lines: for ADR 0019's fix of #88,
+`CommitProtocol.tla` has eight `Revised:` lines: for ADR 0019's fix of #88,
 for ADR 0020's fix of #89, two for ADR 0021's fix of #91, the second from
 its review, one for ADR 0014 §7's conversion of the mount mode, one for
 ADR 0022's fix of #5 and #103, the root-pointer knowledge machine and its
-probe, and one for ADR 0023's fix of #43, the commit's store calls off the
-lock and the guard on the dirty flag. `NfsDurability.tla` has one, for
+probe, one for ADR 0023's fix of #43, the commit's store calls off the
+lock and the guard on the dirty flag, and one for ADR 0038's fix of #31,
+the digest in a snapshot's key and the checks at load, which changed
+comments only. `NfsDurability.tla` has one, for
 ADR 0033's code, which its members describe. Each action's comment names the
 Go symbols that `trace.tsv` gives it.
 

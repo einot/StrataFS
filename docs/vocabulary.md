@@ -146,16 +146,19 @@ name the verdicts those branches take (ADR 0022 §3), and are no events.
 
 ## V3. Commit protocol
 
-`docs/tla/CommitProtocol.tla`, checked against `3141264`, coder's commit for
+`docs/tla/CommitProtocol.tla`, checked against `7e1f2b9`, coder's commit for
+ADR 0038, for the twenty-five rows of `trace.tsv` that name the five
+functions that commit changed, `loadOrInit`, `decodeSnapshot`, `seal`,
+`commitSealed` and `classifyRoot`; against `3141264`, coder's commit for
 ADR 0037, for the eighteen rows of `trace.tsv` that name
 `internal/store/s3.go`, whose functions `errorFor`, `S3.GetWithETag`,
 `S3.Put` and `S3.PutIfMatch` that commit changed; against `eaad27e`, coder's
-commit for ADR 0033, for every row of `trace.tsv` that names a function that
-commit changed or adds, `Sync`, `syncFirstPass`, `syncCommit`, `Close` and
-`mutable`, and every row whose locks name `Close`; the rest were read
-against `4bc9378`, coder's commit for ADR 0032's second check of a write's
-permission, and name functions neither later commit changed (ADR 0037 §6;
-ADR 0033, its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5,
+commit for ADR 0033, for every other row of `trace.tsv` that names a
+function that commit changed or adds, `Sync`, `syncFirstPass`, `syncCommit`,
+`Close` and `mutable`, and every other row whose locks name `Close`; the
+rest were read against `4bc9378`, coder's commit for ADR 0032's second
+check of a write's permission, and name functions no later commit changed
+(ADR 0038 §11; ADR 0037 §6; ADR 0033, its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5,
 Assumption 29; ADR 0014 Assumption 49; ADR 0026 §9, Assumption 25; ADR 0027 §11,
 Assumption 25; ADR 0028 §9, Assumption 19; ADR 0029 §10, Assumption 24;
 ADR 0030 §10, Assumption 14; ADR 0031 §10, Assumption 19; ADR 0032 §9,
@@ -224,7 +227,7 @@ Go performs it. The Go column is indicative, and `trace.tsv` is authoritative
 | `GetSnapshot` | `loadOrInit`'s `Get` of the snapshot the root names, and `decodeSnapshot` | a missing snapshot makes `New` fail, and `pc[m]` becomes `"Failed"` |
 | `RefuseEmpty` | `loadOrInit`'s read-only branch | a read-only mount refuses a bucket with no root (ADR 0011 §2) |
 | `InitEmpty` | `initEmpty` | then `PutSnapshot` and an If-None-Match swap |
-| `Mutate` | any namespace-changing `vfs.FS` method, and since ADR 0023 `markDirty`, the one site that sets `FS.dirty` and advances `FS.changes` | guarded by `Mutable`. With `UnlockedCommit` it is also enabled while a commit is in flight (`InFlight`), and then records `changedSinceSeal[m]` (ADR 0023 §3) |
+| `Mutate` | any namespace-changing `vfs.FS` method, and since ADR 0023 `markDirty`, the one site that sets `FS.dirty` and advances `FS.changes`; since ADR 0038 also `loadOrInit`'s call of it on a writable mount's load of a format-1 root pointer (ADR 0038 §4) | guarded by `Mutable`. With `UnlockedCommit` it is also enabled while a commit is in flight (`InFlight`), and then records `changedSinceSeal[m]` (ADR 0023 §3) |
 | `StrayDirty` | none | a path that dirties a read-only mount: ADR 0011 §7's seam, through which a test sets `FS.dirty` on a read-only FS. No path does so at `043927f` |
 | `Flush` | `Sync`'s `flushAll` and `settleAll`; `flushOpen`; `putChunk` | a step of its own only without `ChunksFirst`; with it, part of `PutSnapshot` |
 | `PutSnapshot` | the seal and the snapshot `Put`: `commitLocked`'s before ADR 0023, and since it `seal`'s encode under `FS.mu` and `commitSealed`'s `Put` holding no lock (the module's R15) | refused by `store.ReadOnly` when the mount is fenced; otherwise it reaches the bucket, and is applied, not applied (`"PutFailed"`), or applied with an error returned (`"SnapshotReplyLost"`). Every branch resets `changedSinceSeal[m]` |
@@ -352,7 +355,7 @@ ADR 0022 reserves, and `InFlight`, which ADR 0023 reserves.
 |---|---|
 | `AllFixes`, `AllFaults` | the ten `Fixes` members, and the eight `Faults` values |
 | `Writers` | `Mounts` and `""`, a writer outside the model |
-| `Keys` | the snapshot keys, `snapshots/<epoch>-<nonce>.json.gz`, as records `[epoch, nonce]` whose nonce is in `Nonces` or is 0 |
+| `Keys` | the snapshot keys, `snapshots/<epoch>-<nonce>-<sha256>.json.gz` since ADR 0038 and `snapshots/<epoch>-<nonce>.json.gz` before it, as records `[epoch, nonce]` whose nonce is in `Nonces` or is 0. The record still identifies a key and gives its order: the digest follows the nonce and is a function of the snapshot's bytes (ADR 0038 §1, §11) |
 | `NoKey` | no key: epoch 0, nonce 0 |
 | `CommitIds` | the commits, as records `[writer, epoch]`: the changes one mount committed at one epoch |
 | `ETagOf(k, w)` | the ETag that a write by `w` of a root pointer naming `k` gives it |

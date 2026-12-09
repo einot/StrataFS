@@ -36,6 +36,14 @@ conditions on the ETag copied at the seal, which §1's step 2 rests on as it
 rested on `FS.rootETag`. The rule, the Go change and the configurations here
 are unchanged, and `CommitProtocol_UnlockedPruneProbe` checks the rule with
 the store calls off the lock.
+**Revised:** 2026-12-08 — cross-reference only: ADR 0038 decided #31. A
+snapshot key of format version 2 is `snapshotPrefix`, the epoch as twenty
+digits, `-`, the nonce as twelve hex digits, `-`, the SHA-256 of the
+snapshot's bytes as sixty-four lowercase hex digits, and `.json.gz`, so the
+*Context*'s and §6's statements of the key describe format 1. String order is
+still epoch order, then nonce order, since the digest follows both and every
+field has a fixed width, and §1's argument stands. The rule, the Go change and
+the configurations here are unchanged.
 **Issue:** #88
 
 ## Context

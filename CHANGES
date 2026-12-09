@@ -1,3 +1,6 @@
+BREAKING: The bucket format is now version 2, in which a snapshot's key ends in the SHA-256 of its bytes; a writable mount's first commit upgrades a version-1 bucket, and earlier builds refuse to mount it afterwards.
+A mount verifies the snapshot it loads against the digest in its key and checks its epoch and filesystem id against the root pointer, refusing to mount and writing nothing on any mismatch.
+A mount of a version-1 bucket loads its snapshot unverified and logs a warning; a read-only mount leaves the bucket at version 1.
 An S3 error is reported by its HTTP status, error code, message and request IDs, never by the body the server sent; a field holding one of the credentials, signing material or a character that is not printable is shown as [redacted], and if the fields shown would spell a credential between them, the error gives only its status.
 An S3 error with no body, such as a failed HEAD, names the HTTP status text and the request IDs from the response headers.
 A bucket listing whose body does not parse is reported by its length in bytes, no longer by the XML parser's message.

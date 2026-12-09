@@ -110,12 +110,15 @@ package blobfs
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -626,11 +629,16 @@ func uc43ETag(body []byte) string {
 
 // uc43WriteForeignRoot writes, on local, a foreign root pointer, which is how a
 // test stands for another writer (ADR 0022 section 8, the facts): it reads
-// rootKey, decodes it as rootPointer, sets Writer to writer, Epoch to epoch and
-// Snapshot to a key under snapshotPrefix at that epoch with the nonce
-// ffffffffffff, copies the bytes of the snapshot the root pointer named to that
-// key, and puts the marshalled root pointer at rootKey. It touches no
-// *testing.T.
+// rootKey, decodes it as rootPointer, and sets Writer to writer and Epoch to
+// epoch. It re-encodes the snapshot the root pointer named with its "epoch"
+// set to epoch and every other field as it was, gzips it, puts it under the
+// well-formed format-2 key at that epoch with the nonce ffffffffffff and the
+// SHA-256 of the gzipped bytes, sets Snapshot to that key, and puts the
+// marshalled root pointer at rootKey. Since ADR 0038 a fresh mount checks the
+// key's shape, the digest and the epochs (ADR 0038 sections 3 and 12, the
+// foreign root pointer), and K7's second case in internal/blobfs/close_test.go
+// remounts after writing one, so the foreign root pointer must pass those
+// checks. It touches no *testing.T.
 func uc43WriteForeignRoot(ctx context.Context, local *store.Local, epoch uint64, writer string) (rootPointer, error) {
 	raw, err := local.Get(ctx, rootKey)
 	if err != nil {
@@ -640,13 +648,42 @@ func uc43WriteForeignRoot(ctx context.Context, local *store.Local, epoch uint64,
 	if err := json.Unmarshal(raw, &rp); err != nil {
 		return rootPointer{}, fmt.Errorf("decoding the root pointer %q as rootPointer: %w", raw, err)
 	}
-	snap, err := local.Get(ctx, rp.Snapshot)
+	stored, err := local.Get(ctx, rp.Snapshot)
 	if err != nil {
 		return rootPointer{}, fmt.Errorf("Get(%q), the snapshot the root pointer names: %w", rp.Snapshot, err)
 	}
+	zr, err := gzip.NewReader(bytes.NewReader(stored))
+	if err != nil {
+		return rootPointer{}, fmt.Errorf("gunzipping %q: %w", rp.Snapshot, err)
+	}
+	plain, err := io.ReadAll(zr)
+	if err != nil {
+		return rootPointer{}, fmt.Errorf("gunzipping %q: %w", rp.Snapshot, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(plain))
+	dec.UseNumber()
+	var fields map[string]any
+	if err := dec.Decode(&fields); err != nil {
+		return rootPointer{}, fmt.Errorf("decoding the snapshot %q as JSON: %w", rp.Snapshot, err)
+	}
+	fields["epoch"] = json.Number(strconv.FormatUint(epoch, 10))
+	plain, err = json.Marshal(fields)
+	if err != nil {
+		return rootPointer{}, fmt.Errorf("marshalling the foreign snapshot: %w", err)
+	}
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(plain); err != nil {
+		return rootPointer{}, fmt.Errorf("gzipping the foreign snapshot: %w", err)
+	}
+	if err := zw.Close(); err != nil {
+		return rootPointer{}, fmt.Errorf("gzipping the foreign snapshot: %w", err)
+	}
+	snap := buf.Bytes()
+	sum := sha256.Sum256(snap)
 	rp.Writer = writer
 	rp.Epoch = epoch
-	rp.Snapshot = fmt.Sprintf("%s%020d-ffffffffffff.json.gz", snapshotPrefix, epoch)
+	rp.Snapshot = fmt.Sprintf("%s%020d-ffffffffffff-%s.json.gz", snapshotPrefix, epoch, hex.EncodeToString(sum[:]))
 	if err := local.Put(ctx, rp.Snapshot, snap); err != nil {
 		return rootPointer{}, fmt.Errorf("Put(%q): %w", rp.Snapshot, err)
 	}

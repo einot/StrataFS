@@ -55,6 +55,15 @@ reading Assumption 31 made for `CommitProtocol_SwapNoETag` and its twin.
 Assumption 31 now cites that rule in place of its own argument, and drops
 the alternative it offered should the reading be refused. What was done to
 the two files, and why, is unchanged, and so is everything else.
+**Revised:** 2026-12-08 — cross-reference only: ADR 0038 decided #31. §3's
+rule 4 returns `probeFailed` for a body whose `Version` is neither 1 nor 2,
+where it named `snapshotVersion` alone, so that a mount descending from a
+format-1 root pointer can still read it as unchanged (ADR 0038 §6);
+`snapshotVersion` is now 2. Rules 5 to 7 still compare keys alone and check
+no key's shape. §8's foreign root pointer, which names a key without a
+digest, still diverges a running mount; a fresh mount of such a bucket is
+refused (ADR 0038, *Consequences*). The verdicts, the machine, the model and
+the K-tests are unchanged.
 **Issue:** #5
 
 ## Context

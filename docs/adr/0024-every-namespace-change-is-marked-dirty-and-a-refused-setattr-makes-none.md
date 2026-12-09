@@ -77,6 +77,16 @@ the ctime the call gives. S4 (ii) of §7 wants one `OpSetTimes` in place of
 two (ADR 0031 §11). §2 gains a sentence saying so. The rule, every other
 request, their order, the holds and every other test this ADR pins are
 unchanged, and the text of the replaced parts stays as the record.
+**Revised:** 2026-12-08 — cross-reference only: ADR 0038 decided #31, and
+replaces the last step of §7's recipe for a snapshot holding an entry that
+names no inode. Overwriting the object the root pointer names now makes the
+next `New` refuse the bucket, since the bytes no longer hash to the digest in
+the key; the re-encoded bytes go instead under a key of the same epoch and
+nonce with their own digest, the root pointer is rewritten to name it, and
+the old object is deleted (ADR 0038 §12, *The doctoring recipe*). So the root
+pointer and its ETag change, which Assumption 14's reason no longer needs:
+the first mount is dropped before the doctoring and never used again. The
+snapshot the recipe makes, and every test that uses it, are unchanged.
 **Issue:** #143, #144
 
 ## Context
