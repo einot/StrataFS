@@ -385,18 +385,74 @@ func TestS3ListTruncatedWithNoToken(t *testing.T) {
 	}
 }
 
-// TestS3ListTokenUnchanged is ADR 0039 section 10, test item 9, and step 8: a
-// token that comes back equal to the one just sent is an error of fixed text
-// that wraps nothing, after exactly two requests.
-func TestS3ListTokenUnchanged(t *testing.T) {
-	s, p := pgStart(t, map[string]pgPage{
-		"":   pgOK(pgXML(true, "t1", "a")),
-		"t1": pgOK(pgXML(true, "t1")),
+// TestS3ListTokenRepeats is ADR 0039 section 10, test item 9, and step 8: a
+// page whose NextContinuationToken is one List already sent in this call,
+// whether the one just sent or an earlier one, is an error of fixed text that
+// wraps nothing, and the repeated token is not sent again.
+func TestS3ListTokenRepeats(t *testing.T) {
+	const text = "store: listing did not advance: the server repeated a continuation token"
+
+	t.Run("unchanged", func(t *testing.T) {
+		s, p := pgStart(t, map[string]pgPage{
+			"":   pgOK(pgXML(true, "t1", "a")),
+			"t1": pgOK(pgXML(true, "t1")),
+		})
+		const what = `List(ctx, "", "", 0) over a token that comes back unchanged`
+		objs, err := s.List(erCtx(t), "", "", 0)
+		pgWantErr(t, what, objs, err, text)
+		reqs := pgWantRequests(t, what, p, 2)
+		if len(reqs) >= 1 {
+			pgWantNoParam(t, what, 0, reqs[0], "continuation-token")
+		}
+		if len(reqs) >= 2 {
+			pgWantParam(t, what, 1, reqs[1], "continuation-token", "t1")
+		}
 	})
-	const what = `List(ctx, "", "", 0) over a token that does not advance`
-	objs, err := s.List(erCtx(t), "", "", 0)
-	pgWantErr(t, what, objs, err, "store: listing did not advance: the continuation token came back unchanged")
-	pgWantRequests(t, what, p, 2)
+
+	t.Run("cycle of two", func(t *testing.T) {
+		s, p := pgStart(t, map[string]pgPage{
+			"":   pgOK(pgXML(true, "t1", "a")),
+			"t1": pgOK(pgXML(true, "t2", "b")),
+			"t2": pgOK(pgXML(true, "t1", "c")),
+		})
+		const what = `List(ctx, "", "", 0) over tokens t1, t2, t1`
+		objs, err := s.List(erCtx(t), "", "", 0)
+		pgWantErr(t, what, objs, err, text)
+		reqs := pgWantRequests(t, what, p, 3)
+		if len(reqs) >= 1 {
+			pgWantNoParam(t, what, 0, reqs[0], "continuation-token")
+		}
+		if len(reqs) >= 2 {
+			pgWantParam(t, what, 1, reqs[1], "continuation-token", "t1")
+		}
+		if len(reqs) >= 3 {
+			pgWantParam(t, what, 2, reqs[2], "continuation-token", "t2")
+		}
+	})
+
+	t.Run("cycle entered later", func(t *testing.T) {
+		s, p := pgStart(t, map[string]pgPage{
+			"":   pgOK(pgXML(true, "t1")),
+			"t1": pgOK(pgXML(true, "t2")),
+			"t2": pgOK(pgXML(true, "t3")),
+			"t3": pgOK(pgXML(true, "t2")),
+		})
+		const what = `List(ctx, "", "", 1) over tokens t1, t2, t3, t2`
+		objs, err := s.List(erCtx(t), "", "", 1)
+		pgWantErr(t, what, objs, err, text)
+		reqs := pgWantRequests(t, what, p, 4)
+		if len(reqs) >= 1 {
+			pgWantNoParam(t, what, 0, reqs[0], "continuation-token")
+		}
+		for i, tok := range []string{"t1", "t2", "t3"} {
+			if len(reqs) >= i+2 {
+				pgWantParam(t, what, i+1, reqs[i+1], "continuation-token", tok)
+			}
+		}
+		for i, r := range reqs {
+			pgWantParam(t, what, i, r, "max-keys", "1")
+		}
+	})
 }
 
 // TestS3ListLaterPageFails is ADR 0039 section 10, test item 10, and step 2,
@@ -571,18 +627,38 @@ func TestS3ListContinuationTransportErrorQuotesNoToken(t *testing.T) {
 }
 
 // TestS3ListFirstRequestTransportErrorQuotesNoQuery is ADR 0039 section 10,
-// test item 14: a first request whose dial is refused gives no objects and an
-// error that begins with the fixed label, wraps net/http's cause but not the
-// *url.Error, and quotes neither the prefix, the start-after key nor the
-// endpoint's URL. The same wait as item 13 applies.
+// test item 14: a first request whose connection is closed without a response
+// gives no objects and an error that begins with the fixed label, wraps
+// net/http's cause but not the *url.Error, and quotes neither the prefix, the
+// start-after key nor the server's URL; every request the server saw was that
+// first request. The same wait as item 13 applies. It no longer closes the
+// server to get a refused dial: another test binary could bind the freed port
+// during the backoff (ADR 0039 Assumption 33).
 func TestS3ListFirstRequestTransportErrorQuotesNoQuery(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		seen []pgReq
+	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
+		mu.Lock()
+		seen = append(seen, pgReq{method: r.Method, path: r.URL.Path, query: r.URL.Query()})
+		mu.Unlock()
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Errorf("fixture: the ResponseWriter is not an http.Hijacker")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("fixture: Hijack: %v", err)
+			return
+		}
+		_ = conn.Close()
 	}))
-	endpoint := srv.URL
-	srv.Close()
+	t.Cleanup(srv.Close)
 	s, err := NewS3(S3Config{
-		Endpoint:  endpoint,
+		Endpoint:  srv.URL,
 		Bucket:    "b",
 		Region:    "us-east-1",
 		Creds:     Credentials{AccessKeyID: erAccessKey, SecretAccessKey: erSecretKey},
@@ -591,7 +667,23 @@ func TestS3ListFirstRequestTransportErrorQuotesNoQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewS3: %v", err)
 	}
-	const what = `List(ctx, "pfx-4K/", "pfx-4K/after-9Z", 1) against a closed server`
+	const what = `List(ctx, "pfx-4K/", "pfx-4K/after-9Z", 1) whose first request gets no response`
 	objs, err := s.List(erCtx(t), "pfx-4K/", "pfx-4K/after-9Z", 1)
-	pgWantNoResponseErr(t, what, objs, err, []string{"pfx-4K", "after-9Z", endpoint})
+	pgWantNoResponseErr(t, what, objs, err, []string{"pfx-4K", "after-9Z", srv.URL})
+	mu.Lock()
+	reqs := append([]pgReq(nil), seen...)
+	mu.Unlock()
+	if len(reqs) < 1 {
+		t.Errorf("%s: the server received no request, want at least 1 (ADR 0039 section 10, test item 14)", what)
+	}
+	for i, r := range reqs {
+		if r.method != http.MethodGet || r.path != "/b" {
+			t.Errorf("%s: request %d is %v, want a GET of /b (ADR 0039 section 10, steps 1 and 9)", what, i+1, r)
+		}
+		pgWantParam(t, what, i, r, "list-type", "2")
+		pgWantParam(t, what, i, r, "prefix", "pfx-4K/")
+		pgWantParam(t, what, i, r, "start-after", "pfx-4K/after-9Z")
+		pgWantParam(t, what, i, r, "max-keys", "1")
+		pgWantNoParam(t, what, i, r, "continuation-token")
+	}
 }
