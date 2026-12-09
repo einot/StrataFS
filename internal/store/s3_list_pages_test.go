@@ -3,8 +3,8 @@ package store
 // Clean-room tests of ADR 0039 section 10, "What List promises, and how S3.List
 // keeps it" (docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md),
 // written from that section's contract, its steps 1 to 9 and its test surface,
-// items 1 to 11, without reading the implementation. Item 12, ADR 0037's E19
-// and its contrast, stays in TestEraListParse, unchanged.
+// items 1 to 11, 13 and 14, without reading the implementation. Item 12, ADR
+// 0037's E19 and its contrast, stays in TestEraListParse, unchanged.
 //
 // Every test drives S3.List over a real socket: an httptest.Server whose
 // handler answers each listing request with a page from a script, chosen by
@@ -15,7 +15,9 @@ package store
 // Safety: every server is closed by cleanup; no script answers 5xx or 429,
 // which the client retries after a wait; a request the script does not name is
 // answered 400 and recorded, so a wrong request shows up as a wrong count;
-// every List runs under erCtx's bounded context; there is no sleep.
+// every List runs under erCtx's bounded context; there is no sleep. Items 13
+// and 14 alone get no response, which the client retries with backoff, so
+// each of them takes about 1.4 s.
 
 import (
 	"errors"
@@ -457,4 +459,139 @@ func TestS3ListAnotherRoot(t *testing.T) {
 		pgWantKeys(t, what, objs, err, []string{"k"})
 		pgWantRequests(t, what, p, 1)
 	})
+}
+
+// pgNoResponseLabel is the fixed label that begins the error of a listing
+// request that got no response (ADR 0039 section 10, "A request that gets no
+// response").
+const pgNoResponseLabel = "store: GET ?list-type=2: "
+
+// pgWantNoResponseErr requires the error of a listing request that got no
+// response: no objects, a non-nil error whose text begins with
+// pgNoResponseLabel and holds none of forbidden, which wraps a cause, and in
+// whose chain errors.As finds no *url.Error.
+func pgWantNoResponseErr(t *testing.T, what string, objs []ObjectInfo, err error, forbidden []string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("%s returned %q and a nil error, want an error (ADR 0039 section 10, \"A request that gets no "+
+			"response\")", what, pgKeys(objs))
+	}
+	if len(objs) != 0 {
+		t.Errorf("%s returned %d objects with its error, want 0: on any error List returns no objects (ADR 0039 "+
+			"section 10)", what, len(objs))
+	}
+	text := err.Error()
+	if !strings.HasPrefix(text, pgNoResponseLabel) {
+		t.Errorf("%s: error %q, want it to begin %q (ADR 0039 section 10, \"A request that gets no response\")",
+			what, text, pgNoResponseLabel)
+	}
+	for _, f := range forbidden {
+		if strings.Contains(text, f) {
+			t.Errorf("%s: error %q holds %q, want it not to: the error quotes no part of the request's URL or "+
+				"query (ADR 0039 section 10, \"What an error of List can quote\")", what, text, f)
+		}
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("%s: error %q wraps nothing, want it to wrap net/http's cause (ADR 0039 section 10, \"A request "+
+			"that gets no response\")", what, text)
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		t.Errorf("%s: errors.As finds the *url.Error %q in error %q, want none: List wraps only its cause (ADR "+
+			"0039 section 10, \"A request that gets no response\")", what, ue.Error(), text)
+	}
+}
+
+// TestS3ListContinuationTransportErrorQuotesNoToken is ADR 0039 section 10,
+// test item 13: a continuation request whose connection is closed without a
+// response gives no objects and an error that begins with the fixed label,
+// wraps net/http's cause but not the *url.Error, and quotes neither the token
+// nor the server's URL. The client retries with backoff, so this takes about
+// 1.4 s; the number of retries is not pinned.
+func TestS3ListContinuationTransportErrorQuotesNoToken(t *testing.T) {
+	const tok = "tok-7Q2-secret"
+	var (
+		mu      sync.Mutex
+		tokReqs int
+	)
+	page1 := pgXML(true, tok, "a")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Has("continuation-token") {
+			if q.Get("continuation-token") == tok {
+				mu.Lock()
+				tokReqs++
+				mu.Unlock()
+			}
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Errorf("fixture: the ResponseWriter is not an http.Hijacker")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Errorf("fixture: Hijack: %v", err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		if r.Method != http.MethodGet || r.URL.Path != "/b" || q.Get("list-type") != "2" {
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(pgUnscripted))
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(page1))
+	}))
+	t.Cleanup(srv.Close)
+	s, err := NewS3(S3Config{
+		Endpoint:  srv.URL,
+		Bucket:    "b",
+		Region:    "us-east-1",
+		Creds:     Credentials{AccessKeyID: erAccessKey, SecretAccessKey: erSecretKey},
+		PathStyle: true,
+	})
+	if err != nil {
+		t.Fatalf("NewS3: %v", err)
+	}
+	const what = `List(ctx, "", "", 2) whose continuation request gets no response`
+	objs, err := s.List(erCtx(t), "", "", 2)
+	pgWantNoResponseErr(t, what, objs, err, []string{tok, "continuation-token", srv.URL})
+	mu.Lock()
+	n := tokReqs
+	mu.Unlock()
+	if n < 1 {
+		t.Errorf("%s: the server received %d request(s) carrying %s, want at least 1 (ADR 0039 section 10, "+
+			"test item 13)", what, n, tok)
+	}
+}
+
+// TestS3ListFirstRequestTransportErrorQuotesNoQuery is ADR 0039 section 10,
+// test item 14: a first request whose dial is refused gives no objects and an
+// error that begins with the fixed label, wraps net/http's cause but not the
+// *url.Error, and quotes neither the prefix, the start-after key nor the
+// endpoint's URL. The same wait as item 13 applies.
+func TestS3ListFirstRequestTransportErrorQuotesNoQuery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	endpoint := srv.URL
+	srv.Close()
+	s, err := NewS3(S3Config{
+		Endpoint:  endpoint,
+		Bucket:    "b",
+		Region:    "us-east-1",
+		Creds:     Credentials{AccessKeyID: erAccessKey, SecretAccessKey: erSecretKey},
+		PathStyle: true,
+	})
+	if err != nil {
+		t.Fatalf("NewS3: %v", err)
+	}
+	const what = `List(ctx, "pfx-4K/", "pfx-4K/after-9Z", 1) against a closed server`
+	objs, err := s.List(erCtx(t), "pfx-4K/", "pfx-4K/after-9Z", 1)
+	pgWantNoResponseErr(t, what, objs, err, []string{"pfx-4K", "after-9Z", endpoint})
 }
