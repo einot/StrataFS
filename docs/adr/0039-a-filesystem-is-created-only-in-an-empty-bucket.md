@@ -1,0 +1,631 @@
+# 0039. A filesystem is created only in an empty bucket
+
+**Status:** Proposed
+**Date:** 2026-12-09
+**Issue:** #79, #80
+
+## Context
+
+Every line number here is from `6f9e85c`, the commit this ADR's branch was
+cut from. Code is cited by symbol, in `internal/blobfs/commit.go` unless it
+says otherwise.
+
+**What happens now.** `loadOrInit` (`:39-182`) reads the root pointer with
+`GetWithETag(ctx, rootKey)` (`:55`). When that answers `store.ErrNotFound`,
+a read-only mount refuses the bucket, having written nothing (ADR 0011 §2;
+`:57-59`), and a writable one calls `initEmpty` (`:60`), whatever else the
+bucket holds. `initEmpty` (`:189-219`) builds a root directory and commits it
+at epoch 1 through `seal` and `commitSealed`; the commit's success path,
+`applyLocked`, calls `schedulePrune` with the key the root pointer now names
+(`:750`), and `pruneSnapshots` (`:976-1012`) lists `snapshots/` and deletes
+every key that sorts below that key but the newest `-snapshot-retention` of
+them (ADR 0019 §2; `prunable`, `:1022-1037`).
+
+**#79, checked against the code.** The issue's account holds, as ADR 0019
+narrowed it. A writable mount of a bucket whose root pointer is gone creates a
+new filesystem among the old one's objects, and serves it, empty, with nothing
+said. Its prune passes cannot tell its snapshots from the old filesystem's:
+the first pass, begun for the new filesystem's epoch-1 key, may delete the old
+filesystem's epoch-1 snapshots whose nonce sorts lower, and once the new
+filesystem's epoch passes the old filesystem's highest, every old snapshot but
+the newest `-snapshot-retention` below the current key is deleted. Old
+snapshots above the current key survive until then (ADR 0019, *Consequences*).
+Those snapshots are what a recovery would work from (#10).
+
+**#80, checked against the code.** Also as the issue says: there is no
+create step, so the first writable mount of any location initialises it: a
+mistyped bucket that exists, a mistyped local path, which `store.NewLocal`
+creates with its parents before `New` runs (ADR 0036 §3, Assumption 8), and
+a bucket that once held a filesystem. `README.md`'s quick start,
+`./strata -bucket /tmp/strata-demo`, relies on that.
+
+**The owner's decision.** From the release plan the owner approved on
+2026-12-06, as the session gave it: "#79 initialises only into a wholly empty
+bucket, no flag." So there is no `-init` flag, and a writable mount of a
+bucket with no root pointer creates a filesystem only if the bucket holds no
+object at all; otherwise it refuses, writes nothing, and says why. Breaking
+changes are allowed until the first release, and `CHANGES` still marks them
+`BREAKING:`. The owner asked on #79 that it be decided together with #88;
+ADR 0019 decided #88, and this ADR decides what that left of #79.
+
+**What the store gives.** `store.Store.List(ctx, prefix, after, max)`
+returns up to `max` objects under `prefix`, starting after `after`, in key
+order, and an empty slice when there are none (`internal/store/store.go:43-45`).
+
+- `S3.List` (`internal/store/s3.go:499-545`) sends `ListObjectsV2`, with
+  `max-keys` when `max` is positive and no `prefix` parameter when the prefix
+  is empty, so `List(ctx, "", "", 1)` asks for the first key of the whole
+  bucket. A bucket that does not exist answers `NoSuchBucket`, which
+  `errorFor` reports as `store.ErrNotFound` (`:205-207`). AWS documents that
+  a LIST begun after a PUT's success shows the object, and one begun after a
+  DELETE's does not (*Sources*).
+- `Local.List` (`internal/store/local.go:205-238`) walks its root with
+  `filepath.WalkDir`, skips directories and files whose names begin `.tmp-`
+  (the temporary files of its own `Put`), sorts the keys, and keeps the first
+  `max`. `filepath.WalkDir` takes its root with `os.Lstat` (*Sources*), so
+  when the root is a symbolic link to a directory, as ADR 0036 Assumption 9
+  allows, the walk does not descend: the callback sees the root itself as a
+  non-directory, and `Local.List` reports one object, keyed `"."`. Read, not
+  run. Today that only means a prune pass in such a bucket lists no snapshot
+  and deletes nothing; an emptiness check would read it as an object.
+
+**What already guards two first mounts.** `initEmpty` commits with an empty
+`rootETag`, so its swap is `If-None-Match: *` and two first mounts cannot both
+create a root pointer (the module's `IfNoneMatchInit`;
+`CommitProtocol_InitRace`). The loser's swap is refused, ADR 0022's read
+shows another writer's root pointer, and its `New` fails.
+
+## Decision
+
+### 1. A writable mount creates a filesystem only in a wholly empty bucket
+
+**The rule.** A bucket is *wholly empty* when `List(ctx, "", "", 1)` on the
+mount's store returns no object and no error. When the read of the root
+pointer answers `store.ErrNotFound`, `loadOrInit`:
+
+1. on a read-only mount, refuses as ADR 0011 §2 decides, unchanged, and makes
+   no `List`;
+2. on a writable mount, makes exactly one call, `List(ctx, "", "", 1)`, on
+   its store, after that read and before any write;
+3. if the `List` returns an error, refuses (§2);
+4. if it returns one object or more, refuses (§2), naming the first;
+5. if it returns none, calls `initEmpty`, which is unchanged.
+
+A refusal returns from `New` a nil `*FS` and a non-nil error, having made no
+call of `Put`, `Delete` or `PutIfMatch` on the store, started no goroutine,
+and changed nothing in the bucket.
+
+| What the bucket holds | Read of `root` | Writable `New` before | Writable `New` now | Read-only `New` (ADR 0011, unchanged) |
+|---|---|---|---|---|
+| nothing | not found | creates a filesystem | creates a filesystem | refused, `no filesystem` |
+| a filesystem whose root pointer is gone: snapshots, chunks | not found | creates a new filesystem among them, whose pruning can delete the old snapshots (#79) | refused, `ErrBucketNotEmpty`; nothing written or deleted | the same |
+| what a first mount cut short left: a snapshot at epoch 1, no root pointer | not found | creates a filesystem beside it | refused, `ErrBucketNotEmpty` (Assumption 8) | the same |
+| unrelated objects, `-check`'s leftover probes, an S3 console's folder object | not found | creates a filesystem among them | refused, `ErrBucketNotEmpty` | the same |
+| a root pointer and the snapshot it names | the pointer | mounts it; no `List` | mounts it; no `List` | mounts it |
+| anything, when the `List` fails, or the bucket does not exist | not found | the first `Put` fails | refused, wrapping the `List`'s error | refused, `no filesystem` |
+
+Only the writable column of the rows whose root pointer is missing changes.
+A mount of a bucket that holds a root pointer makes no `List` in `New`, so a
+running deployment's start costs nothing more.
+
+### 2. What a refusal returns, and what the operator sees
+
+**A bucket that is not empty.** `internal/blobfs` gains one exported name,
+beside `ErrNamespaceIntegrity`:
+
+```go
+// ErrBucketNotEmpty is wrapped by the error with which a writable New
+// refuses a bucket that holds no root pointer but holds some object: a
+// filesystem is created only in a bucket that holds nothing (ADR 0039 §1).
+var ErrBucketNotEmpty = errors.New("blobfs: bucket not empty")
+```
+
+The error `New` returns for row 4 of §1's rule:
+
+- wraps `ErrBucketNotEmpty`, so `errors.Is(err, blobfs.ErrBucketNotEmpty)`
+  holds;
+- contains `cfg.Store.Name()`, the store's name as the embedder gave it;
+- contains `strconv.QuoteToASCII(key)`, where `key` is the `Key` of the
+  first object the `List` returned. A key is the bucket's data, so it is
+  quoted, and every byte that is not printable ASCII is escaped (Assumption
+  6).
+
+Nothing else about the text is pinned. For example, as `main` prints it:
+
+```text
+strata: blobfs: bucket not empty: s3://my-filesystem holds no root pointer but holds "chunks/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", and a filesystem is created only in an empty bucket; nothing was written
+```
+
+**A `List` that fails.** The error wraps the `List`'s error with `%w`, so
+`errors.Is` reaches whatever it wraps (`store.ErrNotFound` for a bucket that
+does not exist), does not wrap `ErrBucketNotEmpty`, and contains
+`cfg.Store.Name()`. Nothing else is pinned. For example:
+
+```text
+strata: blobfs: s3://my-filesystm holds no root pointer, and listing it to see whether it is empty failed, so nothing was written: store: object not found
+```
+
+**What is logged.** `New` logs nothing for either refusal: no record with the
+message `initializing new filesystem`, which `initEmpty` logs, and no other
+record is required. `cmd/strata` is unchanged: `run` returns `New`'s error,
+and `main` prints `strata: ` and its text on standard error and exits with
+status 1, before strata listens or prints the mount instructions (ADR 0011
+§6).
+
+### 3. A local directory
+
+- **A missing directory is still created** by a writable run, with its
+  parents (ADR 0036 §3, Assumption 8). It then holds nothing, so the mount
+  creates a filesystem there: `README.md`'s quick start works as before.
+- **What counts as an object** is what `Local.List` lists, unchanged: every
+  file below the root, at any depth, keyed by its slash path relative to the
+  root, but no directory and no file whose name begins `.tmp-`. So a
+  directory holding only empty subdirectories, or only a `Put`'s leftover
+  temporary file, is empty; one holding any other file, a `.DS_Store`
+  included, is not.
+- **A root that is a symbolic link to a directory is listed through the
+  link.** `Local.List` walks the directory the link names, as `Get` and `Put`
+  already reach it, and lists the same keys it lists when given the
+  directory's own path. It never reports a key `"."`. A symbolic link *below*
+  the root is listed as before, as one object under its own key, and is not
+  descended into. So an empty directory reached through a symbolic link is
+  empty, and, as a side effect, a prune pass in such a bucket lists the
+  snapshots it was never shown (Assumption 10). How `Local.List` follows the
+  root, for example by walking the root with a path separator appended, so
+  that the walk's own `os.Lstat` resolves the link, is the coder's.
+- **The walk is whole.** `Local.List` walks the entire tree before it sorts
+  and truncates, so a writable run against a mistyped path that names a large
+  directory reads all of it before refusing, or stops at the first
+  subdirectory it cannot read, and refuses with that error (Assumption 11).
+  Either way nothing is written.
+
+### 4. Two mounts at once, and other writers
+
+**Two writable first mounts of one empty bucket.** The existing conditional
+create closes the race; this ADR adds nothing to close it. Whatever the
+order, at most one root pointer is created, since every `initEmpty` swap is
+`If-None-Match: *`, and the mount that does not create it fails its `New`:
+
+- if its `List` runs after the other's snapshot `Put` has taken effect, it
+  refuses, naming an object the other wrote;
+- if its `List` runs before, it creates a filesystem in memory, puts its own
+  snapshot, and its swap is refused or loses; ADR 0022's read then shows the
+  other's root pointer, and its `New` fails, as at `6f9e85c`. Its snapshot
+  stays as an orphan in the winner's bucket. It holds an empty root
+  directory, no root pointer names it, and the winner's prune passes delete
+  it once the winner's key passes it (ADR 0019 §2).
+
+A restart of the loser finds the winner's root pointer and mounts it.
+
+**A writer that is not strata.** The `List` and the swap are two requests,
+and S3 has no condition that makes a write depend on a bucket being empty.
+An object written by another program between this mount's `List` and its
+swap is not seen, and the filesystem is created beside it. That is outside
+what one `List` can close and is accepted (Assumption 13); a bucket shared
+with another writer is already outside what strata supports (`README.md`,
+*Single writer per bucket*).
+
+**A versioned bucket.** A bucket whose objects have all been deleted, leaving
+only delete markers and older versions, is taken here to list as empty, so a
+writable mount creates a filesystem there. Its prune passes then delete only
+its own keys, and a delete in a versioned bucket only adds a delete marker,
+so the older versions stay. This was not confirmed against a primary source
+for `ListObjectsV2` (Assumption 18).
+
+### 5. What this closes of #79 and #80
+
+**#79 is closed.** A writable mount now creates a filesystem only in a bucket
+whose `List` showed nothing. So every snapshot that a new filesystem's prune
+pass can reach was written after that `List`: by the filesystem itself, or by
+a strata mount that raced its creation and lost, whose orphan holds an empty
+root directory (§4), or by a program that is not strata racing it (§4,
+Assumption 13). A bucket that holds a lost filesystem's snapshots, chunks or
+anything else is refused, and nothing in it is written or deleted, on every
+start, automatic restarts included. `pruneSnapshots` and `prunable` are
+unchanged: the guarantee comes from where a filesystem may be created, not
+from pruning telling filesystems apart. The model states it as
+`LostSnapshotsKept` (§7).
+
+**What #79 leaves to #10.** Recovering a filesystem from the snapshots of a
+bucket whose root pointer is lost, and any tool that inspects such a bucket.
+The refusal keeps those snapshots for it.
+
+**#80 is decided.** Creating a filesystem needs no explicit step, by the
+owner's decision. A writable mount of a bucket with no root pointer creates
+one if the bucket is wholly empty, and otherwise refuses, writing nothing. A
+mistyped bucket or path that names something non-empty is now refused; one
+that names nothing, a missing local directory, which strata creates, or an
+existing empty bucket, still gets a new filesystem, since only an explicit
+create step could tell it from a deliberate first mount (*Consequences*).
+
+### 6. The state and policy rules
+
+- **The state rule** does not reach. `loadOrInit` decides once, at load, on
+  two store answers, and keeps no field for what it decided: a refusal
+  returns no `*FS`, and a creation goes on to `initEmpty` as before. The
+  mount mode and the root-knowledge machine are unchanged and are not fired
+  by the refusal, since no `FS` is returned. Nothing is exempted.
+- **The policy rule** does not reach. The check judges what the bucket
+  holds, and is the same for every operator: "a step the server takes on a
+  store's answer … comes from no caller" (ADR 0018 §2), as `classifyRoot`
+  and the format checks of ADR 0038 are not policies (ADR 0022 §6, ADR 0038
+  §10). The operator who names the bucket is a caller at that layer, but
+  the decision does not turn on who the operator is (ADR 0036 §6's reading).
+  Nothing is exempted, and no row is added to `exemptions.md`.
+
+### 7. TLA+ and the trace
+
+This changes a traced protocol's behaviour, so the spec goes first (ADR 0013
+§8): the model changes on this branch, TLC runs, then the code.
+
+**The module.** `docs/tla/CommitProtocol.tla` gains, with a `Revised:` line:
+
+- the `Fixes` member **`InitOnlyEmpty`**: with it, `InitEmpty` is enabled
+  only where **`BucketEmpty`** holds, a new definition: no root pointer, no
+  snapshot and no chunk; and the new action **`RefuseNonEmpty`**, enabled
+  for a writable mount at `"GetRoot"` that finds no root pointer and a bucket
+  that is not empty, sends it to `"Failed"` and changes nothing else. Without
+  the member both are as at `6f9e85c`, so no configuration on `main` changes
+  its outcome;
+- `Start`'s value **`"Lost"`**: the bucket #79 describes, holding the
+  snapshot `LoadedKey` of a filesystem written outside the model and no root
+  pointer, with every mount at `"GetRoot"`;
+- the property **`LostSnapshotsKept`**: with `Start = "Lost"`, `LoadedKey` is
+  never deleted;
+- **R17**, the reduction that folds the `List` into the action with the
+  `Get` before it, and **J25** and **J26**, the judgement calls; R1 is
+  reworded. *Leaves out* gains objects the model does not track, which can
+  only turn a creation into a refusal (R17).
+
+**R17's argument, in short.** Where the `List` finds the bucket empty, the
+root pointer is absent at the `List` too, so the `Get` returns what it would
+return there and moves right to it: `InitEmpty` at the `List`'s instant.
+Where the `List` finds an object, the mount refuses and writes nothing: its
+only effect is `pc` `"Failed"`, which only `Crash` leaves, and a mount that
+stays at `"GetRoot"` and takes no step until a `Crash`, as the model allows,
+has every behaviour such a mount has; no property reads `pc`. So the refusals
+the model has no single instant for, those where a root pointer appeared
+between the two requests, are matched by stuttering.
+
+**The configurations**, three, each with `exit` and `log` `-` in
+`docs/tla/manifest.tsv` until the session's run calibrates them:
+
+| Configuration | Expect | Shows |
+|---|---|---|
+| `CommitProtocol_LostRoot` | MustHold | #79 with the fix: one writer on a bucket whose root pointer is lost, retention 1, a crash, every fix; it refuses on every start, and every property holds, `LostSnapshotsKept` included |
+| `CommitProtocol_NoInitOnlyEmpty` | MustFail `LostSnapshotsKept` | removes `InitOnlyEmpty` from `CommitProtocol_LostRoot`: the mount creates a filesystem, commits at epoch 2, and its prune pass deletes the lost filesystem's snapshot |
+| `CommitProtocol_InitRaceOnlyEmpty` | MustHold | `CommitProtocol_InitRace` with every fix, `InitOnlyEmpty` included, a snapshot `Put` that takes effect and fails, and a crash: a second first mount, and a restart after a cut-short first commit, are refused, and every property holds |
+
+`CommitProtocol_LostRoot` is #79's configuration, written MustHold with the
+fix in it, as `CommitProtocol_SwapNoETag` was for #103, since one ADR shows
+and closes the defect; `CommitProtocol_NoInitOnlyEmpty` shows the defect
+without it, and is the MustFail that removes the fix (ADR 0013 §7).
+
+The predicted counterexample of `CommitProtocol_NoInitOnlyEmpty`, ten steps
+after the initial state: `InitEmpty`; `PutSnapshot` of `[1, 1]`; `SwapOK`, which begins a pass
+for `[1, 1]`; `PruneList`, which dooms nothing, since `[1, 0]` is the one key
+below and retention keeps it; `PruneEnd`; `Mutate`; `PutSnapshot` of
+`[2, 1]`; `SwapOK`, which begins a pass for `[2, 1]`; `PruneList`, which
+dooms `[1, 0]`; `PruneDelete` of `[1, 0]`. TLC reports the shortest it finds.
+
+**What the session runs.** Each of the three with
+`bash scripts/tla.sh show <config>`, reporting TLC's exit status, its last
+lines and its distinct-state count. The architect then records `exit` and
+`log` (expected: `0` and `Model checking completed. No error has been found.`
+for the two MustHold rows; for the MustFail row, the exit status the other
+MustFail rows record, `12`, and
+`Error: Invariant LostSnapshotsKept is violated.`), and the PR's gate is
+`bash scripts/tla.sh full`, unpiped, ending `tla.sh: 59 of 59 passed`, with
+`git status --porcelain` the same before and after. A run whose outcome
+differs from the expected one goes back to the architect, not into the
+manifest.
+
+**The trace.** `docs/tla/trace.tsv` gains one row, `RefuseNonEmpty` performed
+by `FS.loadOrInit`, after `RefuseEmpty`'s, and `InitEmpty`'s `FS.loadOrInit`
+row gains `ADR 0039 section 1`. The `List` is folded into those two actions,
+and gets no row of its own for `S3.List` or `Local.List`, as `PruneList`'s
+`List` has none. `loadOrInit`'s `TLA+:` line becomes
+
+```go
+// TLA+: docs/tla/CommitProtocol.tla GetRoot, RefuseEmpty, RefuseNonEmpty, InitEmpty, GetSnapshot, Mutate
+```
+
+and `initEmpty`'s stays `InitEmpty`. `docs/vocabulary.md` V3 gains the new
+names, reserved, ADR 0039.
+
+**The pass after coder's commit.** The architect reads `FS.loadOrInit`'s
+rows against coder's commit and moves the `Checked against` statements in
+the module's header, `docs/tla/README.md` and `docs/vocabulary.md` V3 for
+them, and marks `InitOnlyEmpty` as existing. `Local.List` is no traced
+symbol, so its change moves no row.
+
+### 8. The test surface
+
+**In package `blobfs`**, a test may rely on, besides what ADR 0011 §7 and
+ADR 0038 §12 already give:
+
+```go
+// internal/blobfs
+var ErrBucketNotEmpty error // §2
+func New(ctx context.Context, cfg Config) (*FS, error)
+func (f *FS) Close(ctx context.Context) error
+const rootKey = "root"; const snapshotPrefix = "snapshots/"; const chunkPrefix = "chunks/"
+```
+
+and on:
+
+1. **An empty bucket.** A writable `New` over a `store.NewLocal` of a fresh
+   directory, and over one of a path that did not exist, returns a non-nil
+   `*FS` and a nil error, logs `initializing new filesystem`, and the bucket
+   then holds an object at `rootKey`. Over a store that counts calls, the
+   calls before the first write include exactly one `List`, with arguments
+   `""`, `""` and `1`.
+2. **A lost root pointer (#79).** A bucket that held a filesystem, made by a
+   writable `New`, files created, several `Sync`s and a `Close`, with the
+   object at `rootKey` then deleted: a writable `New`, with
+   `Config.SnapshotRetention` `-1` and with `1`, returns a nil `*FS` and an
+   error for which `errors.Is(err, ErrBucketNotEmpty)` holds, whose text
+   contains `cfg.Store.Name()` and `strconv.QuoteToASCII` of the bucket's
+   lowest key, in byte order; it makes no call of `Put`, `Delete` or
+   `PutIfMatch`; no record `initializing new filesystem` is logged; and the
+   bucket afterwards holds exactly the files it held, with the same bytes,
+   and no root pointer.
+3. **Anything else.** The same for a bucket holding only one unrelated
+   object, only a `-check` probe under `strata-check/`, only a chunk, or only
+   a file `.DS_Store`.
+4. **A cut-short first mount.** A writable `New` over a store whose first
+   `PutIfMatch` of `rootKey` fails with an error that is not typed, and is
+   not applied, returns an error; a second writable `New` over the same
+   directory, through a store that does not fail, is then refused as in item
+   2, naming the snapshot key the first left.
+5. **The key named** is the first the `List` returned: with `b.txt` and
+   `a.txt` in the bucket, the text contains `"a.txt"`; with one object whose
+   key holds a tab, it contains the key quoted with `\t` and holds no raw
+   tab.
+6. **A `List` that fails.** Over a store whose `List` returns an injected
+   error, a writable `New` of an empty bucket returns a nil `*FS` and an
+   error for which `errors.Is(err, injected)` holds, `errors.Is(err,
+   ErrBucketNotEmpty)` does not, and whose text contains `cfg.Store.Name()`;
+   it makes no write, and the bucket holds no root pointer.
+7. **Read-only, unchanged.** A read-only `New` over each bucket of items 1
+   to 3 returns ADR 0011 §2's refusal, whose text contains `no filesystem`
+   and `cfg.Store.Name()`, for which `errors.Is(err, ErrBucketNotEmpty)`
+   does not hold, and makes no `List` and no write.
+8. **A bucket that holds a filesystem.** A writable `New` makes no `List`
+   before it returns.
+9. **A symbolic link.** A writable `New` over `store.NewLocal` of a symbolic
+   link to an empty directory creates a filesystem; over one to a directory
+   holding one file, it is refused, naming that file's key and not `"."`.
+10. **Two first mounts.** Over one empty directory, each through its own
+    wrapping store: (a) when B's `New` runs wholly after A's snapshot `Put`
+    has returned and before A's swap is let through, B is refused with
+    `ErrBucketNotEmpty`, naming A's snapshot key, and A's `New` then
+    succeeds; (b) when both `List`s have returned before either snapshot
+    `Put`, and B's swap is held until A's `New` has returned, A succeeds, B
+    fails with an error that does not wrap `ErrBucketNotEmpty`; in both, the
+    bucket then holds one root pointer, naming A's snapshot, and a third
+    writable `New` mounts it.
+
+**In package `store`**, on `Local.List`, with every path under the test's
+temporary directory: over `NewLocal` of a symbolic link to a directory,
+`List(ctx, "", "", 0)` returns exactly the keys it returns over `NewLocal`
+of the directory's own path, after the same `Put`s through either, and never
+a key `"."`; over a link to an empty directory, an empty slice; a symbolic
+link below the root, to a directory holding files, is listed as one object
+under its own key, and none of its target's files is listed under it. A test
+that cannot make a symbolic link skips, naming why.
+
+**What the tests cannot show** is left to review: that the `List` is on
+`loadOrInit`'s writable not-found branch and nowhere else; the `TLA+:` line;
+`New`'s doc comment; and `README.md`.
+
+### 9. Documents
+
+- `README.md`: *Running it* says that the first writable mount creates the
+  filesystem only in an empty bucket or directory and what a refusal means;
+  the S3 paragraph that the bucket must exist adds that it must be empty for
+  the first mount; *Honest limitations* gains a bullet on a lost root
+  pointer.
+- `CHANGES`, newest first: §1's refusal, `BREAKING:` (Assumption 12), and
+  §3's listing through a symbolic link.
+- `docs/DESIGN.md` §16 and `docs/adr/README.md` gain this ADR's row.
+- ADRs 0011, 0019 and 0036 gain `Revised` lines, cross-reference only.
+- `internal/vfs` does not change.
+
+## Assumptions
+
+Each is my judgement, not something the issues, the owner or an earlier ADR
+required, except where it says so.
+
+1. **"Wholly empty" is what the store lists.** Every key the `List` returns
+   counts, with no allow-list: not `-check`'s `strata-check/` probes, not an
+   S3 console's zero-byte folder object, not `.DS_Store`. The owner said
+   "wholly empty"; an allow-list is a judgement about which objects are
+   harmless that the owner did not make. The operator sees the key and can
+   delete it.
+2. **One `List`, no prefix, `max` 1.** One object is enough to refuse, so
+   nothing pages. A prefix would let a bucket holding only other prefixes
+   pass.
+3. **Where the check runs.** In `loadOrInit`, on the writable not-found
+   branch only, after the read of the root pointer. A bucket holding a root
+   pointer pays nothing, and the read-only branch stays as ADR 0011 left it,
+   with no `List` (ADR 0011 Assumption 2).
+4. **A failed `List` refuses.** Failing closed costs a retry; failing open
+   would create a filesystem in a bucket nobody looked at, which is #79.
+5. **A sentinel, `ErrBucketNotEmpty`.** ADR 0011 Assumption 8 chose none for
+   its refusal, since no caller needed to tell it apart. Here #10's tooling,
+   an embedder and the tests need to tell this refusal from a failed `List`
+   and from ADR 0011's. Its name and text are mine.
+6. **The key named, and its quoting.** The first key the store lists, which
+   on S3 and `Local` is the lowest in byte order: `chunks/…` sorts before
+   `snapshots/…`, so a lost filesystem with data is named by a chunk. Naming
+   a snapshot instead would need a second `List`. The key is quoted with
+   `strconv.QuoteToASCII`, since it is bucket data printed on a terminal and
+   in a log; it is not truncated, since S3 caps a key at 1,024 bytes.
+7. **Nothing logged.** `New`'s other refusals log nothing either, and
+   `cmd/strata` prints the error.
+8. **A first mount cut short is refused afterwards.** A crash or a failed
+   swap during the first commit leaves a snapshot at epoch 1 and no root
+   pointer, and every later writable mount refuses the bucket until someone
+   deletes that object. At `6f9e85c` the next start created a filesystem
+   beside it. I took the owner's "wholly empty" literally, and did not add a
+   reclaim of `initEmpty`'s snapshot on a failed first commit, nor
+   recognise a bucket holding only epoch-1 snapshots: the first would not
+   cover a crash, and the second is an allow-list (Assumption 1). Every
+   epoch-1 snapshot holds one empty root directory, since epoch 1 is the
+   commit that creates a filesystem, so deleting one loses nothing; the
+   README says so. ADR 0021's reclaim already leaves a bucket empty after a
+   first commit refused with 501. **This consequence needs the owner's
+   confirmation.**
+9. **A missing local directory is still created** by a writable run, and then
+   gets a filesystem (ADR 0036 Assumption 8), so a mistyped path that names
+   nothing still does. The owner ruled out the flag that could tell it apart.
+10. **`Local.List` follows a symbolic link at its root.** Found while
+    designing this, and in scope because without it the rule refuses an
+    empty directory reached through a link, which ADR 0036 Assumption 9
+    supports for `-read-only` and `NewLocal` already accepts. It also makes
+    pruning work in such a bucket, which it never has. A link below the root
+    stays unfollowed, so the change is the smallest that fixes the root.
+    **This goes beyond the owner's decision and needs confirmation.**
+11. **`Local.List`'s whole walk is kept.** `Local` is the demo and test
+    backend; a refusal that takes a while on a mistyped large directory
+    still writes nothing, and an early exit would break `List`'s contract of
+    returning the lowest keys.
+12. **`BREAKING:`.** No deployment whose bucket holds a filesystem changes.
+    One whose start worked before and now fails exists: a bucket shared with
+    other objects in which strata created its filesystem afresh, or one whose
+    first mount was cut short and which an automatic restart used to
+    initialise (Assumption 8). Each needs action, so the line is marked; the
+    owner may judge the case too rare to mark.
+13. **A program other than strata writing between the `List` and the swap**
+    is not seen (§4). A conditional write on an empty bucket does not exist
+    in S3.
+14. **The model's names and bounds** (§7): the member, `Start`'s value, the
+    property, the action, the definition, and the three configurations'
+    bounds, kept small enough for the smoke tier, are mine (the module's J12,
+    J25, J26).
+15. **Status is Proposed.** The rule is the owner's. Assumptions 5, 6, 8, 10
+    and 12 are mine and go beyond it; 8 and 10 most of all.
+16. **Read, not run.** Both issues' accounts were checked by reading the
+    code at `6f9e85c`; nothing was reproduced. `Local.List`'s behaviour at a
+    symbolic link was read from Go's source and documentation, not run.
+17. **ECS.** That a LIST on Dell ECS reflects a PUT that has returned, as AWS
+    documents for S3, was not established.
+18. **Versioned buckets** (§4): that `ListObjectsV2` omits an object whose
+    current version is a delete marker is my understanding, not a quotation
+    from a primary source. If it is wrong, such a bucket is refused, which
+    writes nothing.
+
+## Alternatives considered
+
+- **An `-init` flag**, or a separate create command, so that no mount ever
+  creates a filesystem implicitly. Ruled out by the owner. It would also
+  catch a mistyped name that names nothing.
+- **Refusing only a non-empty `snapshots/`**, as #79 suggested. It still
+  creates a filesystem among chunks, unrelated objects and a lost
+  filesystem whose snapshots a lifecycle rule removed; the owner chose a
+  wholly empty bucket.
+- **Pruning that deletes only its own filesystem's snapshots**, by fsid. It
+  needs every pass to read every snapshot, or the fsid in the key, and a new
+  filesystem would still be created and served empty over a lost one, which
+  hides the loss.
+- **A reclaim of `initEmpty`'s snapshot on a failed first commit**, or an
+  allow-list of epoch-1 snapshots (Assumption 8).
+- **A `List` on the read-only branch too**, so that ADR 0011's refusal could
+  say whether the bucket is empty. Reads are allowed there, but the issue
+  asked nothing of read-only mounts, and ADR 0011 keeps that branch
+  read-free beyond the root pointer.
+- **A marker object or bucket tag** naming the bucket as strata's, or, on
+  Dell ECS, object metadata and its index. A marker must be created by
+  something, which is the explicit step the owner ruled out; and a bucket
+  that is empty needs no marker to be told from one that is not. ECS
+  metadata search could find strata's objects, but not tell emptiness better
+  than `List`, and must stay optional.
+- **Excluding `strata-check/`** from the check (Assumption 1).
+- **Leaving `Local.List` as it is**, and documenting that a symbolic link
+  to a directory cannot hold a new filesystem (Assumption 10).
+
+## Consequences
+
+- A lost root pointer is reported, at every start, as a bucket that is not
+  empty, and its snapshots, chunks and everything else in the bucket stay as
+  they were; #10 can recover from them.
+- A mistyped bucket or path that names something non-empty is refused, where
+  it used to get a filesystem written into it: `-bucket ~` no longer puts
+  `snapshots/` and `root` in a home directory.
+- A mistyped name that names nothing still gets a new, empty filesystem.
+- A first mount cut short leaves a bucket that later mounts refuse until its
+  one epoch-1 snapshot is deleted (Assumption 8).
+- strata keeps its bucket to itself: a filesystem cannot be created in a
+  bucket that holds anything else.
+- A writable start of a bucket with no root pointer costs one `List`, which
+  needs `s3:ListBucket`. A credential without it already failed there, since
+  S3 answers a `GET` of a missing key with 403 to a caller who may not list
+  (ADR 0011 §6), and pruning already lists.
+- A local bucket given as a symbolic link to a directory is listed through
+  the link, and its superseded snapshots are pruned.
+- Hard to change later: that creation needs an empty bucket. A later
+  explicit create step can only narrow it.
+
+## What this does not decide
+
+- **Recovering a filesystem whose root pointer is lost**, and tooling that
+  inspects such a bucket (#10).
+- **A read-only refusal that says whether the bucket is empty** (ADR 0011,
+  *What this does not decide*).
+- **An explicit create step**, which would catch a mistyped name that names
+  nothing; ruled out for this release by the owner.
+- **Reclaiming what a failed first commit leaves** (Assumption 8).
+- **A writer that is not strata**, racing a creation (§4).
+- **A root pointer deleted under a running mount**, which ADR 0022 already
+  diverges at its next commit; this ADR is about `New`.
+
+## Sources
+
+Fetched on 2026-12-09 through a tool that summarises what it fetches, asked
+for verbatim text. Each was fetched once.
+
+- AWS, *Amazon S3 API Reference*, `ListObjectsV2`:
+  <https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html>.
+  `max-keys`: "Sets the maximum number of keys returned in the response. By
+  default, the action returns up to 1,000 key names. The response might
+  contain fewer keys but will never contain more." Permissions: "You must
+  have permission to perform the `s3:ListBucket` action." "For general
+  purpose buckets, `ListObjectsV2` returns objects in lexicographical order
+  based on their key names." "For general purpose buckets, `ListObjectsV2`
+  doesn't return prefixes that are related only to in-progress multipart
+  uploads." Errors: "NoSuchBucket The specified bucket does not exist. HTTP
+  Status Code: 404". And, of the S3 console, "you will see an additional
+  0-byte object with a key of `photos/2006/`". (*Context*; §1; Assumptions 1,
+  2, 6)
+- AWS, *Amazon S3 User Guide*, *Amazon S3 data consistency model*:
+  <https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html>. "Any
+  read (GET or LIST request) that is initiated following the receipt of a
+  successful PUT response will return the data written by the PUT request."
+  "A process deletes an existing object and immediately lists keys within
+  its bucket. The object does not appear in the listing." "Updates are
+  key-based. There is no way to make atomic updates across keys." (§4;
+  Assumptions 13, 17)
+- AWS, *Amazon S3 User Guide*, *Deleting object versions from a
+  versioning-enabled bucket*:
+  <https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html>.
+  "When versioning is enabled, a simple `DELETE` cannot permanently delete an
+  object." "Instead, Amazon S3 inserts a delete marker in the bucket, and
+  that marker becomes the current version of the object with a new ID."
+  "When you try to `GET` an object whose current version is a delete marker,
+  Amazon S3 behaves as though the object has been deleted (even though it
+  has not been erased) and returns a 404 error." It says nothing of
+  `ListObjectsV2`, which is why Assumption 18 is an assumption. (§4)
+- Go, package `path/filepath`, `WalkDir`:
+  <https://pkg.go.dev/path/filepath#WalkDir>. "WalkDir walks the file tree
+  rooted at root, calling fn for each file or directory in the tree,
+  including root." "WalkDir does not follow symbolic links." The page says
+  nothing more of a root that is itself a link. (*Context*; §3)
+- Go, `src/path/filepath/path.go` at `master`:
+  <https://go.googlesource.com/go/+/refs/heads/master/src/path/filepath/path.go>.
+  `WalkDir` begins `info, err := os.Lstat(root)` and, without an error,
+  calls `walkDir(root, fs.FileInfoToDirEntry(info), fn)`. So a root that is
+  a symbolic link reaches `fn` as a non-directory and is not descended into.
+  **Honesty note:** `master`, not the Go release `go.mod` names; the tool
+  quoted these lines from a base64 rendering it decoded, and the file was not
+  read whole. (*Context*; §3; Assumption 16)

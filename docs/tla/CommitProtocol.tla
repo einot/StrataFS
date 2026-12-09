@@ -100,10 +100,25 @@
 \*   0038's code changed were read against coder's commit for it, 7e1f2b9,
 \*   on 2026-12-08, which the Checked against line names; docs/tla/README.md
 \*   gives the commit for every other row.
+\* Revised: 2026-12-09 -- ADR 0039 (#79, #80): with the Fixes member
+\*   InitOnlyEmpty, a writable mount that finds no root pointer lists the
+\*   bucket, and InitEmpty is enabled only where the bucket holds no object
+\*   at all (BucketEmpty); where it holds one, the new action RefuseNonEmpty
+\*   makes New fail, having written nothing. Start gains the value "Lost",
+\*   #79's bucket: a filesystem's snapshot and no root pointer; the property
+\*   LostSnapshotsKept says that its snapshot is never deleted. R1 is
+\*   reworded, R17 folds the List into the action with the Get before it,
+\*   J25 and J26 are added, and the Scope and Leaves-out lists name the new
+\*   action and the objects the model does not track. Without the member, or
+\*   with Start "Empty" or "Loaded", the module describes loadOrInit as at
+\*   6f9e85c, as before, so no configuration on main changes its outcome.
+\*   The Checked against line moves for FS.loadOrInit's rows with the pass
+\*   ADR 0039 section 7 names, after coder's commit. Nothing else moved.
 \*
 \* Scope
 \*   - One bucket, and the mount processes in Mounts.
-\*   - Loading: GetRoot, HeadRoot, GetSnapshot, RefuseEmpty and InitEmpty.
+\*   - Loading: GetRoot, HeadRoot, GetSnapshot, RefuseEmpty, RefuseNonEmpty
+\*     and InitEmpty.
 \*   - Namespace changes: Mutate, and StrayDirty (Assumption J6).
 \*   - Commits: chunks, then the snapshot, then a conditional swap of the
 \*     root pointer, with six store outcomes (SwapOK, SwapReplyLost,
@@ -185,11 +200,17 @@
 \*     The ghost then records a change no acknowledged commit includes, the
 \*     upgrade, which the next commit acknowledges as it would any change. A
 \*     read-only mount's load marks nothing, as Mutate's guard requires.
+\*   - Objects the model does not track: a bucket's other objects, -check's
+\*     probes, and a failed List at load. With InitOnlyEmpty each can only
+\*     make loadOrInit refuse where the model would create, and a refusal
+\*     writes nothing, so it is the stuttering R17 describes.
 \*   - The Closed mode, which the lifecycle ADR adds.
 \*
 \* Reductions (ADR 0013 section 4)
-\*   R1.  InitEmpty and RefuseEmpty are outcomes of GetRoot's Get, and their
-\*        work is local, so each is one action with that Get.
+\*   R1.  InitEmpty, RefuseEmpty and RefuseNonEmpty are outcomes of GetRoot's
+\*        Get, and, with InitOnlyEmpty, InitEmpty and RefuseNonEmpty of the
+\*        List after it too (R17); their work is local, so each is one action
+\*        with the Get.
 \*   R2.  GetRoot, with AtomicLoad, or HeadRoot, without it, assigns
 \*        rootETag[m], which Go does at the end of loadOrInit. Nothing reads
 \*        FS.rootETag before New returns.
@@ -300,14 +321,29 @@
 \*        reads). The failure-site adoption is two holds in Go, resolveRoot's
 \*        and applyLocked's (ADR 0023 section 5); a change between them moves
 \*        before the read by the same argument.
+\*   R17. With InitOnlyEmpty, loadOrInit's List of the whole bucket, one key
+\*        at most, folds into the action with the Get of the root pointer
+\*        before it (ADR 0039 section 7). Where the List shows the bucket
+\*        empty, the root pointer is absent at the List too, so the Get
+\*        returns there what it returned, and moves right to the List:
+\*        InitEmpty is taken at the List's instant. Where the List shows an
+\*        object, the mount refuses and writes nothing; its one effect is pc
+\*        "Failed", which only Crash leaves, and a mount that stays at
+\*        "GetRoot" taking no step until a Crash, which the model allows, has
+\*        every behaviour such a mount has, since no property reads pc and no
+\*        action reads another mount's. So RefuseNonEmpty is taken where the
+\*        root pointer is still absent at the List, and a refusal whose List
+\*        saw a root pointer that a swap wrote after the Get, or saw an object
+\*        the model does not track, is that stuttering. A failed List is
+\*        stuttering in the same way.
 \*
 \* Assumptions (judgement calls, not requirements)
 \*   J1.  Commit ids are lineage ids, [writer, epoch]. They are unique,
 \*        because a mount commits at most once at each epoch above the one
 \*        it loaded. They collide only after the root pointer has gone back,
 \*        which happens only after a violation has already been reported.
-\*   J2.  An epoch-1 commit is initEmpty's, or with Start = "Loaded" the
-\*        outside writer's, and names no chunk. Every later commit names one
+\*   J2.  An epoch-1 commit is initEmpty's, or with Start = "Loaded" or
+\*        "Lost" the outside writer's, and names no chunk. Every later commit names one
 \*        chunk, which its commit id identifies.
 \*   J3.  An ETag is [key, writer]. With Nonce it is fresh, since every key
 \*        is (ADR 0013 section 4 and Assumption 6). Without Nonce, two
@@ -490,6 +526,28 @@
 \*        shortest, so a configuration meant for the adoption would report
 \*        the swap's route. The adoption's two holds in Go are pinned by test
 \*        and by review (ADR 0023 section 11, Assumption 13).
+\*   J25. Start = "Lost" is #79's bucket: the snapshot LoadedKey of a
+\*        filesystem written outside the model, with its commit LoadedCommit,
+\*        and no root pointer, lost to an operator, a partial restore or a
+\*        lifecycle rule; every mount is at loadOrInit's first read. One
+\*        snapshot at epoch 1 stands for all the old filesystem's: its nonce,
+\*        0, sorts below every key a mount writes at epoch 1 with Nonce, so it
+\*        is the first a new filesystem's pass can delete, and a defect that
+\*        deletes any old snapshot deletes it. It holds no chunk, as J2 has
+\*        every epoch-1 commit hold none. LostSnapshotsKept reads Start
+\*        itself, so it holds trivially under "Empty" and "Loaded".
+\*   J26. InitOnlyEmpty is one member for the guard on InitEmpty and the
+\*        action RefuseNonEmpty, which are one decision in Go, the List's
+\*        two outcomes (ADR 0039 section 1). BucketEmpty reads the three
+\*        kinds of object the model tracks; Go's List reads every key, which
+\*        the model's bucket has no more of (R17). CommitProtocol_LostRoot is
+\*        #79's configuration, written MustHold with the member, as
+\*        CommitProtocol_SwapNoETag was written for #103, and
+\*        CommitProtocol_NoInitOnlyEmpty removes the member from it (ADR 0013
+\*        section 7). CommitProtocol_InitRaceOnlyEmpty checks the member where
+\*        RefuseNonEmpty meets the other actions: a second first mount whose
+\*        List follows the first's snapshot Put, and a restart after a first
+\*        commit that failed or crashed after its snapshot Put.
 
 EXTENDS Naturals, FiniteSets
 
@@ -499,7 +557,8 @@ CONSTANTS
   Fixes,           \* the fixes a configuration includes (ADR 0013 section 7)
   Capability,      \* what the bucket does with a conditional write
   Faults,          \* the failure outcomes the bucket may give
-  Start,           \* "Empty" or "Loaded": the bucket as a behaviour begins
+  Start,           \* "Empty", "Loaded" or "Lost": the bucket as a behaviour
+                   \* begins
   Retention,       \* FS.retention; 0 turns pruning off
   MaxEpoch,        \* bound: the highest epoch a commit may reach
   Nonces,          \* bound: the nonces a snapshot key may carry
@@ -570,10 +629,16 @@ CONSTANTS
 \*     flight is in the next commit. Without it success clears the flag
 \*     unconditionally, as commitLocked's success path did; without
 \*     UnlockedCommit it is inert.
+\*   InitOnlyEmpty: ADR 0039 section 1. loadOrInit, on a writable mount that
+\*     finds no root pointer, lists the bucket and creates a filesystem only
+\*     where the bucket holds no object at all (InitEmpty, BucketEmpty), and
+\*     otherwise makes New fail, having written nothing (RefuseNonEmpty).
+\*     Without it loadOrInit creates a filesystem whatever the bucket holds,
+\*     as at 6f9e85c.
 
 AllFixes  == {"IfNoneMatchInit", "Nonce", "ChunksFirst", "ReadOnlyFence",
               "PruneBelowCurrent", "AtomicLoad", "FallbackOptIn", "RootProbe",
-              "UnlockedCommit", "ClearIfUnchanged"}
+              "UnlockedCommit", "ClearIfUnchanged", "InitOnlyEmpty"}
 AllFaults == {"SwapReplyLost", "SwapFailed", "SwapConflict409", "SwapNoETag",
               "PutFailed", "SnapshotReplyLost", "FallbackReplyLost",
               "ProbeFailed"}
@@ -585,7 +650,7 @@ ASSUME
   /\ Fixes \subseteq AllFixes
   /\ Faults \subseteq AllFaults
   /\ Capability \in {"Conditional", "Unconditional", "Flaky"}
-  /\ Start \in {"Empty", "Loaded"}
+  /\ Start \in {"Empty", "Loaded", "Lost"}
   /\ Retention \in Nat
   /\ MaxEpoch \in Nat
   /\ MaxEpoch > 0
@@ -656,8 +721,9 @@ NoETag == ETagOf(NoKey, "")
 
 ETags == {ETagOf(k, w) : k \in Keys, w \in Writers} \cup {NoETag}
 
-\* With Start = "Loaded", the key and the commit of the filesystem at epoch
-\* 1 that a writer outside the model wrote.
+\* With Start = "Loaded" or "Lost", the key and the commit of the filesystem
+\* at epoch 1 that a writer outside the model wrote; with "Lost" its root
+\* pointer is gone (J25).
 LoadedKey    == [epoch |-> 1, nonce |-> 0]
 LoadedCommit == [writer |-> "", epoch |-> 1]
 
@@ -699,6 +765,15 @@ Fenced(m) == m \in ReadOnlyMounts /\ "ReadOnlyFence" \in Fixes
 \* Config.AllowUnconditionalRoot, which behave alike (J17; ADR 0021 section
 \* 4). Go (trace.tsv): FS.fallbackAllowed, which reads the opt-in.
 FallbackAllowed == "FallbackOptIn" \notin Fixes
+
+\* The bucket holds no object at all: no root pointer, no snapshot and no
+\* chunk. With InitOnlyEmpty it is what loadOrInit's List of the whole
+\* bucket, one key at most, shows when it returns nothing (ADR 0039 section
+\* 1; R17, J26).
+BucketEmpty ==
+  /\ bucketRoot.key = NoKey
+  /\ DOMAIN snapshots = {}
+  /\ chunks = {}
 
 \* The commit that m makes at k's epoch.
 CommitIdOf(m, k) == [writer |-> m, epoch |-> k.epoch]
@@ -926,7 +1001,9 @@ TypeOK ==
 \* With Start = "Empty" the bucket is empty and every mount is at
 \* loadOrInit's first read. With Start = "Loaded" the bucket holds a
 \* filesystem at epoch 1, written outside the model, which every mount has
-\* loaded (Assumption J5).
+\* loaded (Assumption J5). With Start = "Lost" the bucket holds that
+\* filesystem's snapshot and no root pointer, and every mount is at
+\* loadOrInit's first read (Assumption J25).
 \* Go (trace.tsv): New.
 Init ==
   /\ chunks = {}
@@ -945,16 +1022,8 @@ Init ==
   /\ overtaken = [m \in Mounts |-> FALSE]
   /\ roWrites = {}
   /\ crashes = 0
-  /\ IF Start = "Empty"
-       THEN /\ bucketRoot = [key |-> NoKey, etag |-> NoETag, writer |-> ""]
-            /\ snapshots = [k \in {} |-> {}]
-            /\ used = {}
-            /\ pc = [m \in Mounts |-> "GetRoot"]
-            /\ rootETag = [m \in Mounts |-> NoETag]
-            /\ rootSnapshot = [m \in Mounts |-> NoKey]
-            /\ epoch = [m \in Mounts |-> 0]
-            /\ base = [m \in Mounts |-> {}]
-       ELSE /\ bucketRoot = [key |-> LoadedKey,
+  /\ IF Start = "Loaded"
+       THEN /\ bucketRoot = [key |-> LoadedKey,
                              etag |-> ETagOf(LoadedKey, ""),
                              writer |-> ""]
             /\ snapshots = [k \in {LoadedKey} |-> {LoadedCommit}]
@@ -964,6 +1033,17 @@ Init ==
             /\ rootSnapshot = [m \in Mounts |-> LoadedKey]
             /\ epoch = [m \in Mounts |-> 1]
             /\ base = [m \in Mounts |-> {LoadedCommit}]
+       ELSE /\ bucketRoot = [key |-> NoKey, etag |-> NoETag, writer |-> ""]
+            /\ IF Start = "Lost"
+                 THEN /\ snapshots = [k \in {LoadedKey} |-> {LoadedCommit}]
+                      /\ used = {LoadedKey}
+                 ELSE /\ snapshots = [k \in {} |-> {}]
+                      /\ used = {}
+            /\ pc = [m \in Mounts |-> "GetRoot"]
+            /\ rootETag = [m \in Mounts |-> NoETag]
+            /\ rootSnapshot = [m \in Mounts |-> NoKey]
+            /\ epoch = [m \in Mounts |-> 0]
+            /\ base = [m \in Mounts |-> {}]
 
 -----------------------------------------------------------------------------
 \* Loading.
@@ -1003,14 +1083,32 @@ RefuseEmpty(m) ==
                  rpSnapshot, base, rootKnowledge, doubtKey, rootSnapshot,
                  changedSinceSeal, PruneVars, GhostVars, crashes>>
 
+\* RefuseNonEmpty: with InitOnlyEmpty, loadOrInit's not-found branch on a
+\* writable mount whose List of the whole bucket shows an object, which
+\* makes New fail, having written nothing (ADR 0039 section 1; R17).
+\* Go (trace.tsv): FS.loadOrInit.
+RefuseNonEmpty(m) ==
+  /\ "InitOnlyEmpty" \in Fixes
+  /\ pc[m] = "GetRoot"
+  /\ bucketRoot.key = NoKey
+  /\ m \notin ReadOnlyMounts
+  /\ ~BucketEmpty
+  /\ pc' = [pc EXCEPT ![m] = "Failed"]
+  /\ UNCHANGED <<BucketVars, mode, rootETag, epoch, nsDirty, attempt,
+                 rpSnapshot, base, rootKnowledge, doubtKey, rootSnapshot,
+                 changedSinceSeal, PruneVars, GhostVars, crashes>>
+
 \* InitEmpty: loadOrInit's not-found branch on a writable mount, calling
 \* initEmpty, which sets epoch 0, an empty rootETag and no root snapshot, and
-\* then commits.
+\* then commits. With InitOnlyEmpty only where the List of the whole bucket
+\* shows nothing (ADR 0039 section 1; R17); without it whatever the bucket
+\* holds, as at 6f9e85c.
 \* Go (trace.tsv): FS.loadOrInit; FS.initEmpty.
 InitEmpty(m) ==
   /\ pc[m] = "GetRoot"
   /\ bucketRoot.key = NoKey
   /\ m \notin ReadOnlyMounts
+  /\ "InitOnlyEmpty" \in Fixes => BucketEmpty
   /\ pc' = [pc EXCEPT ![m] = FirstStep]
   /\ epoch' = [epoch EXCEPT ![m] = 0]
   /\ rootETag' = [rootETag EXCEPT ![m] = NoETag]
@@ -1516,6 +1614,7 @@ Next ==
   \E m \in Mounts :
     \/ GetRoot(m)
     \/ RefuseEmpty(m)
+    \/ RefuseNonEmpty(m)
     \/ InitEmpty(m)
     \/ HeadRoot(m)
     \/ GetSnapshot(m)
@@ -1575,6 +1674,13 @@ NoSelfDivergence ==
 \* made while it was in flight, and the change is carried by no commit.
 DirtyUntilCommitted ==
   \A m \in Mounts : uncommitted[m] => nsDirty[m]
+
+\* The snapshot of a filesystem whose root pointer was lost is never deleted,
+\* so a recovery can work from it (ADR 0039 section 5; #79; J25). Without
+\* InitOnlyEmpty a writable mount creates a new filesystem beside it, and
+\* that filesystem's prune pass deletes it once the new key passes it.
+LostSnapshotsKept ==
+  Start = "Lost" => LoadedKey \in DOMAIN snapshots
 
 -----------------------------------------------------------------------------
 \* State constraints.

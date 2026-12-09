@@ -27,8 +27,8 @@ This file says what the directory holds, how to read it and how to run it.
   Assumption 19; ADR 0029 §10, Assumption 24; ADR 0030 §10,
   Assumption 14; ADR 0031 §10, Assumption 19; ADR 0032 §9,
   Assumption 16).
-- **Its 45 configurations**, `CommitProtocol.cfg` and `CommitProtocol_*.cfg`:
-  thirty MustHold and fifteen MustFail. Every MustFail one removes a
+- **Its 48 configurations**, `CommitProtocol.cfg` and `CommitProtocol_*.cfg`:
+  thirty-two MustHold and sixteen MustFail. Every MustFail one removes a
   fix the code has, one of them,
   `CommitProtocol_UnconditionalTwoWriters`, stating besides what ADR 0021's
   opt-in gives up; none shows an open defect. Thirteen of the MustHold ones
@@ -42,7 +42,13 @@ This file says what the directory holds, how to read it and how to run it.
   with ADR 0023's two members, `UnlockedCommit` and `ClearIfUnchanged`, for
   #43, which is a latency and not a defect any property shows; and
   `CommitProtocol_NoClearIfUnchanged` removes the guard and shows the change
-  it would lose (the module's J21). Each
+  it would lose (the module's J21). Two more, `CommitProtocol_LostRoot`
+  and `CommitProtocol_InitRaceOnlyEmpty`, were written MustHold with
+  ADR 0039's member `InitOnlyEmpty` in them, the first as #79's
+  configuration, since one ADR shows and closes that defect, and
+  `CommitProtocol_NoInitOnlyEmpty` removes the member and shows the lost
+  filesystem's snapshot deleted (the module's J26). Those three rows are
+  not calibrated until the session's run (ADR 0039 §7). Each
   opens with a comment giving its expectation, its issue or the fix it
   removes, and the source of each `Fixes` member. One,
   `CommitProtocol_PruneTwoWriters`, also sets a state constraint,
@@ -113,14 +119,15 @@ Each module opens with a header comment that states:
   stand for a run of Go steps, and its **assumptions**: the judgement calls
   the model rests on, which no requirement made.
 
-`CommitProtocol.tla` has eight `Revised:` lines: for ADR 0019's fix of #88,
+`CommitProtocol.tla` has nine `Revised:` lines: for ADR 0019's fix of #88,
 for ADR 0020's fix of #89, two for ADR 0021's fix of #91, the second from
 its review, one for ADR 0014 §7's conversion of the mount mode, one for
 ADR 0022's fix of #5 and #103, the root-pointer knowledge machine and its
 probe, one for ADR 0023's fix of #43, the commit's store calls off the
 lock and the guard on the dirty flag, and one for ADR 0038's fix of #31,
 the digest in a snapshot's key and the checks at load, which changed
-comments only. `NfsDurability.tla` has one, for
+comments only, and one for ADR 0039's fix of #79, which creates a
+filesystem only in an empty bucket. `NfsDurability.tla` has one, for
 ADR 0033's code, which its members describe. Each action's comment names the
 Go symbols that `trace.tsv` gives it.
 
