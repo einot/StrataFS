@@ -51,6 +51,21 @@ surface gains items 13 and 14, Assumptions 27 to 30 are added, and the
 sources gain two Go files. Whether S3's other methods should drop the URL
 too is not decided here (*What this does not decide*). No other decision
 moved.
+**Revised:** 2026-12-09 — after the reviewer's re-check of `7a839e8`. The
+reviewer found two issues, both severity low, and the owner said on
+2026-12-09, as the session relayed it, to fix both. First, step 8 caught
+only a token that came back unchanged, which is a cycle of length one. A
+server that alternated two tokens made `List` loop until the process was
+stopped, and `New` and `-check` run under contexts with no deadline. Step 8
+now refuses any token that the call has already sent, with one new fixed
+text that replaces the old one. Test item 9 gains two cycles, Assumption 21
+is corrected, and Assumptions 31 and 32 are added. No limit on pages or on
+memory is added. Second, test item 14 relied on a closed server's loopback
+port staying unbound through the backoff, and another test binary running
+at the same time can bind it. Item 14 now uses a server that takes and
+closes every connection, so it no longer provokes a refused dial
+(Assumption 33). No other decision moved. `docs/tla/` does not change,
+because `S3.List` has no trace row.
 **Issue:** #79, #80
 
 ## Context
@@ -686,12 +701,18 @@ It works as follows:
    error whose text is exactly
    `store: listing truncated with no continuation token`. The error wraps
    nothing.
-8. **A token that does not advance.** If `NextContinuationToken` equals the
-   `continuation-token` the request just sent, `List` returns a nil slice
-   and an error whose text is exactly
-   `store: listing did not advance: the continuation token came back unchanged`.
-   The error wraps nothing. The first request sent no token, so this check
-   applies from the second request on.
+8. **A token that repeats.** `List` keeps the set of every
+   `continuation-token` it has sent in this call, each exactly as received.
+   If `NextContinuationToken` is in that set, `List` returns a nil slice and
+   an error whose text is exactly
+   `store: listing did not advance: the server repeated a continuation token`.
+   The error wraps nothing, and the repeated token is not sent again. A
+   token enters the set when step 9 sends it, and steps 5 to 7 are
+   checked before this one. The set holds the token the request just
+   sent, so a token that comes back unchanged is caught here too, with the
+   same text. So is a cycle of any length, wherever it starts, for example
+   `t1`, `t2`, then `t1` again. The first request sent no token, so the
+   set is empty when its page is read (Assumptions 21 and 31).
 9. **Otherwise the next request** is sent and the loop repeats from step 2.
    Its query is `list-type=2`, `prefix=<prefix>` only when `prefix` is not
    empty, `continuation-token=<NextContinuationToken>` exactly as received,
@@ -744,15 +765,19 @@ neither quotes the request's query:
   it (step 2).
 
 On any error `List` returns no objects, including the ones earlier pages
-gave. There is no limit on the number of pages. The caller's context and
-the client's per-request timeout bound the loop (Assumption 21). `List`
-does not check that keys ascend, are distinct, begin with `prefix` or sort
-after `after`. Strata already relies on the server's order (Assumption 6;
+gave. A server that repeats a token is refused (step 8). There is no limit
+on the number of pages, and none on the memory the set of tokens takes. So
+a server that sends a new token on every page keeps `List` going until the
+caller's context ends, and `New`'s and `-check`'s contexts have no deadline
+(Assumptions 21 and 32). `List` does not check that keys ascend, are
+distinct, begin with `prefix` or sort after `after`. Strata already relies on the server's order (Assumption 6;
 ADR 0019 §2's paging), and a check would refuse a server that today works.
 
 **The state and policy rules** do not reach. The token is a cursor of one
 loop inside one call, held in a local variable, with no named states and
 no transitions. It is the same kind of thing as `pruneSnapshots`'s `after`.
+The set of tokens sent is a local variable of the same call. It only
+grows, and it has no named states either.
 No caller's identity enters the decision. Nothing is exempted.
 
 **The test surface.** All of it is in package `store`, against an
@@ -799,11 +824,22 @@ optional `<NextContinuationToken>`. A test may rely on:
    slice of length 0 and an error whose text is exactly
    `store: listing truncated with no continuation token`, for which
    `errors.Unwrap` gives nil.
-9. **A token that does not advance.** Page 1 has token `t1`. The page for
-   `t1` holds no key, has `IsTruncated` true and the token `t1` again. The
-   result is a slice of length 0 and an error whose text is exactly
-   `store: listing did not advance: the continuation token came back unchanged`,
-   for which `errors.Unwrap` gives nil, after exactly two requests.
+9. **A token that repeats.** Each case below gives a slice of length 0 and
+   an error whose text is exactly
+   `store: listing did not advance: the server repeated a continuation token`,
+   for which `errors.Unwrap` gives nil. Every page has `IsTruncated` true.
+   - *Unchanged.* Page 1 holds `a` and has the token `t1`. The page for
+     `t1` holds no key and has the token `t1` again. `List(ctx, "", "", 0)`
+     makes exactly two requests, carrying no token and then `t1`.
+   - *A cycle of two.* Page 1 holds `a` and has the token `t1`. The page
+     for `t1` holds `b` and has the token `t2`. The page for `t2` holds `c`
+     and has the token `t1`. `List(ctx, "", "", 0)` makes exactly three
+     requests, carrying no token, `t1` and `t2`, in that order.
+   - *A cycle entered later.* Page 1 holds no key and has the token `t1`.
+     The page for `t1` has `t2`, the page for `t2` has `t3`, and the page
+     for `t3` has `t2`. None of them holds a key. `List(ctx, "", "", 1)`
+     makes exactly four requests, carrying no token, `t1`, `t2` and `t3`,
+     in that order, and each carries `max-keys` `1`.
 10. **A later page that fails.** Page 1 holds `a`, with `IsTruncated` true
     and the token `t1`. The request for `t1` is answered with 403 and an
     S3 error document whose `Code` is `AccessDenied`. The result is a
@@ -834,23 +870,37 @@ optional `<NextContinuationToken>`. A test may rely on:
     `net/http` may itself resend a `GET` whose reused connection was closed.
     `s.do`'s backoff makes the call take up to about 1.4 seconds
     (Assumption 30).
-14. **A first request that gets no response.** An `httptest.Server` is
-    started, its URL taken as the endpoint, and then closed, so a dial to
-    it is refused. `List(ctx, "pfx-4K/", "pfx-4K/after-9Z", 1)` returns a
-    slice of length 0 and a non-nil error, for which:
+14. **A first request that gets no response.** The handler records each
+    request's query and then answers every request, the first included,
+    by taking the connection with `http.Hijacker` and closing it without
+    writing anything. The server stays open until the test's cleanup.
+    `List(ctx, "pfx-4K/", "pfx-4K/after-9Z", 1)` returns a slice of length
+    0 and a non-nil error, for which:
     - the text begins `store: GET ?list-type=2: `;
-    - the text holds neither `pfx-4K` nor `after-9Z`, nor the closed
-      server's URL;
+    - the text holds neither `pfx-4K` nor `after-9Z`, nor the server's
+      URL, `srv.URL`;
     - `errors.Unwrap(err)` is not nil;
     - `errors.As(err, &ue)`, with `ue` a `*url.Error`, is false.
 
-    The same wait applies.
+    The server receives at least one request. Every request it receives
+    has `prefix` `pfx-4K/`, `start-after` `pfx-4K/after-9Z` and `max-keys`
+    `1`, and no `continuation-token`. So the error is that of the first
+    request, sent and retried, and not of a later one. The exact number of
+    requests is not pinned, and the same wait applies, for the reasons item
+    13 gives. *Revised:* this item first closed the server before the call,
+    so that the dial was refused. The port of a closed server can be bound
+    by another test binary during the backoff, and then the request gets a
+    response (Assumption 33).
 
 **What the tests cannot show** is left to review: that every request goes
 through `s.do` with retries, and that the doc comment of `Store.List` says
 what this section says. Also left to review: that an error from `s.do`
 that holds no `*url.Error` is returned unchanged. Items 13 and 14 reach
-only the `*url.Error` branch.
+only the `*url.Error` branch, and both provoke the same cause, a
+connection closed without a response. No test provokes a refused dial or a
+timeout. That `List` keeps every token it sent, rather than the last few,
+is shown only as far as item 9's cycles reach. No test shows the set's
+memory, which step 8 does not bound.
 
 ## Assumptions
 
@@ -970,15 +1020,25 @@ and 22 on 2026-12-09, as the session relayed it; each says so.
     server that dropped the prefix would list the whole bucket. `max-keys`
     is the number still wanted, so the last page is no larger than needed.
 21. **Two checks on the token, and no limit on pages.** A truncated page
-    with no token cannot continue, and a token that comes back unchanged
-    would loop forever. Both are errors, which fails closed (Assumption 4).
-    A server that invents a fresh token for every empty page is not
-    caught. The caller's context bounds it: `pruneSnapshots` runs under a
-    60 s context (ADR 0019 §2), and `New` under whatever `cmd/strata`
-    passes. So does the client's per-request timeout, 30 s by default. Any
-    page limit would be a number I chose with nothing to derive it from,
-    and a versioned bucket with many delete markers may legitimately need
-    many empty pages.
+    with no token cannot continue, and a token that the listing has already
+    sent would take it round the same pages again. Both are errors, which
+    fails closed (Assumption 4). A server that invents a fresh token for
+    every page is not caught. Only the caller's context ends that loop, and
+    each request is bounded by the client's per-request timeout, 30 s by
+    default. `pruneSnapshots` runs under a 60 s context (ADR 0019 §2). `New`
+    runs under `signal.NotifyContext` with no deadline
+    (`cmd/strata/main.go:152` at `7a839e8`), so an interrupt or `SIGTERM`
+    ends it. `-check` runs under `context.Background()` (`:149`), so only
+    killing the process does. Any page limit would be a number I chose with
+    nothing to derive it from, and a versioned bucket with many delete
+    markers may legitimately need many empty pages. *Revised:* the second
+    check first caught only a token that came back unchanged. The reviewer
+    found that a server alternating two tokens looped forever. The reason
+    given here, a server that invents a fresh token for every page, does not
+    cover a cycle, and the callers' contexts did not bound it as this
+    assumption claimed. "`New` under whatever `cmd/strata` passes" was true
+    but hid that what it passes has no deadline. Step 8 now catches every
+    cycle (Assumption 31).
 22. **A listing with another root is an error.** ADR 0037 left this open
     (its Assumption 24 and *What this does not decide*). It reaches §1 the
     same way the finding does. A 200 with a well-formed body that is not a
@@ -990,6 +1050,13 @@ and 22 on 2026-12-09, as the session relayed it; each says so.
     on 2026-12-09 that it is in this change**.
 23. **The two error texts** in §10 steps 7 and 8 are mine. They are fixed,
     and they quote nothing from the response, for ADR 0037's reason.
+    *Revised:* step 8's text was
+    `store: listing did not advance: the continuation token came back unchanged`.
+    It is now
+    `store: listing did not advance: the server repeated a continuation token`,
+    since the check now catches a token from any earlier page, not only
+    the last one. The opening `store: listing did not advance` is kept, so
+    an operator who searches for it finds both texts.
 24. **A `List` of several requests is not one instant.** §7's extension of
     R17 and J27 say what this costs the model. `LostSnapshotsKept` is
     argued without the single instant. The case the model lacks needs
@@ -1054,6 +1121,56 @@ and 22 on 2026-12-09, as the session relayed it; each says so.
     tests avoided waits by using no retried status, and that is not
     possible for a transport error.
 
+Added by the revision after the reviewer's re-check of `7a839e8`:
+
+31. **The set replaces the equality check, with one text.** The set holds
+    the token the request just sent, so `NextContinuationToken == token`
+    is one case of membership. Keeping both checks would need either two
+    texts for one fault or a branch whose outcome never differs. So step 8
+    has one check and one text, and test item 9's first case keeps its
+    script and changes only the text it expects. The set holds the tokens
+    that `List` sent, which are exactly the tokens earlier pages returned,
+    since every token that passes the check is sent. Take a server that
+    returns the same page for the same token. Every cycle among its tokens
+    is caught at the first token that repeats, whatever the cycle's length
+    and wherever it starts. Such a server can keep `List` going only by
+    never repeating a token, which is Assumption 21's case. The check runs
+    before the repeated token is sent, so a cycle costs one request per
+    distinct token plus the first, which test item 9 pins. The empty token
+    never enters the set: step 7 refuses it first.
+32. **No bound on pages or on memory.** The set keeps each token as
+    received, a string, so it grows by one token per page. That is the
+    same order as the requests already made. AWS's example token in
+    *Sources* is 44 bytes, so 100,000 pages hold about 4.4 MB of tokens,
+    plus the map's overhead. 100,000 pages is 10^8 keys at 1,000 a page;
+    10^8 files is the scale the owner set for the redesign. Against a
+    server that sends a fresh token on every page, the set grows until the
+    caller's context ends, and so does the loop (Assumption 21). Storing a
+    digest of each token would bound an entry at 32 bytes but not the
+    number of entries, and each page's body is already read whole with no
+    limit (step 2). So I did not store digests. `out` is bounded by `max`
+    plus one page's keys whenever `max` is positive, which is true of every
+    production caller (*Consequences*). With `max` 0, a cycle now ends at
+    the repeated token. A server that sends fresh tokens with keys still
+    grows `out` until the context ends. A limit on pages is still rejected,
+    for the reason Assumption 21 gives. The reviewer's finding asked for
+    cycle detection, not a limit, and the owner did not ask for one.
+33. **Test item 14 closes connections instead of refusing a dial.** The
+    reviewer's alternative was a server that takes and closes every
+    connection, as item 13's does for continuation requests, and I took
+    it. Item 14 still shows what it is for. The rule of *A request that
+    gets no response* applies to the first request, whose query holds the
+    prefix and `start-after`, and that request's error quotes neither. The
+    test also now checks that every request the server saw was a first
+    request, which the refused dial could not. What it no longer shows is
+    a refused dial's cause, `net/http`'s `dial tcp <address>: connect:
+    connection refused`, recalled and not checked. That cause names the
+    address the operator gave but not the query. No test now provokes it,
+    and *What the tests cannot show* says so. A dial that is refused for
+    certain would need an address that no process can bind, or a transport
+    the test surface does not expose. I found neither in the standard
+    library that is portable and free of the race.
+
 ## Alternatives considered
 
 - **An `-init` flag**, or a separate create command, so that no mount ever
@@ -1086,7 +1203,22 @@ and 22 on 2026-12-09, as the session relayed it; each says so.
   **a loop in `loadOrInit`** (Assumption 19).
 - **Resending `start-after` with the token**, as the SDKs are recalled to
   do (Assumption 20).
-- **A limit on pages** (Assumption 21).
+- **A limit on pages** (Assumptions 21 and 32).
+- **Keeping the check that a token came back unchanged, beside the set**,
+  each with its own text (Assumption 31).
+- **Cycle detection in constant memory**, such as Brent's algorithm, which
+  compares each token with one saved token and saves a new one at every
+  power of two. It catches every cycle of a server that returns the same
+  page for the same token, but only after up to about twice as many
+  requests as the pages before the cycle and in it together, from recall
+  and not checked. So it sends the repeated token and more besides. The
+  number of requests depends on where the powers of two fall, which makes
+  the tests harder to state. The set stops at the first repeat, before
+  sending it, and its memory is of the order of the requests made
+  (Assumption 32). This is my judgement.
+- **A set of token digests** instead of the tokens (Assumption 32).
+- **A refused dial in test item 14**, by an address that cannot be bound
+  (Assumption 33).
 - **Weakening the contract instead**, so that `max` is only a cap and
   callers must page. Every caller would need a token the interface does not
   have. `Local` has no pages to give.
@@ -1140,6 +1272,9 @@ and 22 on 2026-12-09, as the session relayed it; each says so.
 - **A root pointer deleted under a running mount**, which ADR 0022 already
   diverges at its next commit; this ADR is about `New`.
 - **A server that invents a fresh token for every page** (Assumption 21).
+  `List` follows it until the caller's context ends, and the set of tokens
+  sent grows with it (Assumption 32). `New` ends on an interrupt or
+  `SIGTERM`. `-check` ends only when the process is killed.
 - **How the query is encoded.** `url.Values.Encode` writes a space as `+`.
   The signer's `canonicalQuery` decodes only `%XX` and then encodes the `+`
   as `%2B`, while a server may read the `+` as a space. A value holding a
@@ -1260,5 +1395,7 @@ the `go 1.24` that `go.mod` names:
 
 That no other error `net/http`'s transport returns as a cause quotes the
 request's query is from recall of its source, not fetched. Items 13 and
-14 of §10's test surface check it only for the two causes they provoke, a
-connection closed without a response and a refused dial.
+14 of §10's test surface check it only for the one cause they provoke, a
+connection closed without a response, on a continuation request and on a
+first request. *Revised:* item 14 first provoked a refused dial
+(Assumption 33).
