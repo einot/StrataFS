@@ -278,9 +278,10 @@ const defaultMaxDirtyBytes = 256 << 20
 // FS implements the full mountable filesystem contract.
 var _ vfs.FS = (*FS)(nil)
 
-// New opens the filesystem in the bucket. Only a writable mount creates one in
-// a bucket that holds none; a read-only New refuses such a bucket instead
-// (ADR 0011 §2).
+// New opens the filesystem in the bucket. A writable New creates one only in a
+// bucket that holds no object at all, and refuses one that holds no root
+// pointer but holds anything else, writing nothing (ADR 0039 §1). A read-only
+// New refuses such a bucket (ADR 0011 §2).
 //
 // TLA+: docs/tla/CommitProtocol.tla Init, Crash
 func New(ctx context.Context, cfg Config) (*FS, error) {

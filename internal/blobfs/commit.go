@@ -21,9 +21,11 @@ import (
 )
 
 // loadOrInit reads the current namespace from the bucket. A bucket with no
-// root pointer holds no filesystem: a writable mount creates an empty one
-// there, and a read-only mount refuses it, having written nothing (ADR 0011
-// §1, §2).
+// root pointer holds no filesystem. A writable mount creates an empty one
+// there only if one List of the whole bucket shows no object at all;
+// otherwise it refuses, having written nothing, with an error that wraps
+// ErrBucketNotEmpty or the List's error. A read-only mount refuses without
+// listing (ADR 0011 §1, §2; ADR 0039 §1, §2).
 //
 // A root pointer of format version 2 is checked against what it names: its
 // key must carry a digest, the bytes read must hash to it, and the snapshot's
@@ -33,9 +35,9 @@ import (
 // format 2. A refused load adopts nothing and writes nothing (ADR 0038 §3,
 // §4).
 //
-// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §3, §4, §7
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §3, §4, §7; docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md §1, §2
 //
-// TLA+: docs/tla/CommitProtocol.tla GetRoot, RefuseEmpty, InitEmpty, GetSnapshot, Mutate
+// TLA+: docs/tla/CommitProtocol.tla GetRoot, RefuseEmpty, RefuseNonEmpty, InitEmpty, GetSnapshot, Mutate
 func (f *FS) loadOrInit(ctx context.Context) error {
 	// Name the store as the embedder gave it, not New's wrapper, whose name
 	// only adds " (read-only)" to it.
@@ -56,6 +58,19 @@ func (f *FS) loadOrInit(ctx context.Context) error {
 	if errors.Is(err, store.ErrNotFound) {
 		if f.mode.State() == mountReadOnly {
 			return fmt.Errorf("blobfs: %s holds no filesystem, and a read-only mount does not create one", storeName())
+		}
+		// No root pointer does not mean nothing is there: a bucket holding a
+		// stray object, or a filesystem whose root pointer was lost, must not
+		// have an empty filesystem laid over it (ADR 0039 §1). New runs this
+		// before the FS is shared, so no lock is needed.
+		objs, err := f.store.List(ctx, "", "", 1)
+		if err != nil {
+			return fmt.Errorf("blobfs: %s holds no root pointer, and listing it to see whether it is empty failed, so nothing was written: %w",
+				storeName(), err)
+		}
+		if len(objs) > 0 {
+			return fmt.Errorf("%w: %s holds no root pointer but holds %s, and a filesystem is created only in an empty bucket; nothing was written",
+				ErrBucketNotEmpty, storeName(), strconv.QuoteToASCII(objs[0].Key))
 		}
 		return f.initEmpty(ctx)
 	}
@@ -183,7 +198,8 @@ func (f *FS) loadOrInit(ctx context.Context) error {
 
 // initEmpty creates a brand-new filesystem: a single root directory, committed
 // with If-None-Match so that two processes racing to initialize the same bucket
-// cannot both win. Only a writable mount reaches it (ADR 0011 §2).
+// cannot both win. It is reached only by a writable mount, and only after
+// loadOrInit's List has shown the bucket empty (ADR 0011 §2; ADR 0039 §1).
 //
 // TLA+: docs/tla/CommitProtocol.tla InitEmpty
 func (f *FS) initEmpty(ctx context.Context) error {
@@ -1043,6 +1059,13 @@ func prunable(keys []string, current string, keep int) []string {
 //
 // Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §3, §8
 var ErrNamespaceIntegrity = errors.New("blobfs: the namespace failed its integrity check")
+
+// ErrBucketNotEmpty is wrapped by the error with which a writable New
+// refuses a bucket that holds no root pointer but holds some object: a
+// filesystem is created only in a bucket that holds nothing (ADR 0039 §1).
+//
+// Spec: docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md §1, §2
+var ErrBucketNotEmpty = errors.New("blobfs: bucket not empty")
 
 // readsVersion reports whether this build understands a root pointer of
 // format version v: 1, which it loads unverified, and 2, which it writes. The
