@@ -220,10 +220,14 @@ type FS struct {
 	cache    *chunkCache
 	writerID string
 
-	// knownChunks remembers hashes already present in the bucket so a
-	// rewrite of identical content costs nothing.
-	knownMu     sync.Mutex
-	knownChunks map[string]struct{}
+	// chunkKnowledge holds one state per chunk hash, a keyed machine over
+	// chunkStates: a hash absent from it is Unknown. It lets a rewrite of
+	// identical content cost nothing, and makes a hash whose fetch failed
+	// verification upload again. Only fireChunk writes it. knownMu is a leaf
+	// lock: nothing else is acquired, no store call is made and nothing is
+	// logged while it is held (ADR 0040 §4).
+	knownMu        sync.Mutex
+	chunkKnowledge map[string]chunkState
 
 	// writeVerf lets clients detect that the server restarted and that
 	// unstable writes must be replayed. It is regenerated every boot.
@@ -352,7 +356,7 @@ func New(ctx context.Context, cfg Config) (*FS, error) {
 		open:           make(map[uint64]*openFile),
 		budget:         newBudget(cfg.MaxDirtyBytes, cfg.Log),
 		cache:          newChunkCache(cfg.CacheBytes),
-		knownChunks:    make(map[string]struct{}),
+		chunkKnowledge: make(map[string]chunkState),
 		writerID:       fmt.Sprintf("%s/%d", host, os.Getpid()),
 	}
 	rand.Read(f.writeVerf[:])
@@ -1343,69 +1347,83 @@ func (f *FS) loadChunk(ctx context.Context, ref chunkRef) ([]byte, error) {
 	// The key is the SHA-256 of the contents, so checking what came back costs
 	// one hash of bytes already in memory and catches bit rot, a truncated
 	// transfer that still returned 200, and our own mixed-up references. With
-	// verification on, bad data must not reach the cache or the known-chunk
-	// set: a hash recorded as present would let a later putChunk of the correct
-	// content skip its upload, cementing the corruption. With verification off,
-	// the cache takes whatever the bucket returned (ADR 0004 §1), but the hash
-	// is not recorded as known, since nothing here knows the bytes are good.
-	// putChunk's Head can still skip that upload (#30).
-	if !f.skipVerify {
-		sum := sha256.Sum256(data)
-		got := hex.EncodeToString(sum[:])
-		if got != ref.Hash {
-			f.log.Error("chunk failed verification",
-				"key", chunkPrefix+ref.Hash,
-				"expected", ref.Hash,
-				"got", got,
-				"bytes", len(data))
-			return nil, fmt.Errorf("chunk %s failed verification: bucket returned %d bytes hashing to %s: %w", ref.Hash, len(data), got, vfs.ErrIO)
+	// verification on, bad data never reaches the cache, and a mismatch makes
+	// the hash Suspect, so that the next putChunk of the correct content uploads
+	// it with no Head and repairs the object, where a Head would only have shown
+	// that the bad one exists (ADR 0040 §2). With verification off, the cache
+	// takes whatever the bucket returned (ADR 0004 §1) and no event fires, since
+	// nothing here knows whether the bytes are good; a later upload of the hash
+	// replaces that cached copy (ADR 0040 §5).
+	if f.skipVerify {
+		f.cache.put(ref.Hash, data)
+		return data, nil
+	}
+	sum := sha256.Sum256(data)
+	got := hex.EncodeToString(sum[:])
+	if got != ref.Hash {
+		if from, _, ferr := f.fireChunk(ref.Hash, chunkVerifyFailed); ferr != nil {
+			f.chunkFireFailed(ref.Hash, from, chunkVerifyFailed, ferr)
 		}
+		f.log.Error("chunk failed verification",
+			"key", chunkPrefix+ref.Hash,
+			"expected", ref.Hash,
+			"got", got,
+			"bytes", len(data))
+		return nil, fmt.Errorf("chunk %s failed verification: bucket returned %d bytes hashing to %s: %w", ref.Hash, len(data), got, vfs.ErrIO)
 	}
 	f.cache.put(ref.Hash, data)
-	if !f.skipVerify {
-		f.markKnown(ref.Hash)
+	if from, _, err := f.fireChunk(ref.Hash, chunkVerified); err != nil {
+		return nil, f.chunkFireFailed(ref.Hash, from, chunkVerified, err)
 	}
 	return data, nil
 }
 
-func (f *FS) markKnown(hash string) {
-	f.knownMu.Lock()
-	f.knownChunks[hash] = struct{}{}
-	f.knownMu.Unlock()
-}
-
-func (f *FS) isKnown(hash string) bool {
-	f.knownMu.Lock()
-	defer f.knownMu.Unlock()
-	_, ok := f.knownChunks[hash]
-	return ok
-}
-
 // putChunk stores a chunk under its content hash, skipping the upload when the
-// bucket already holds that content.
+// mount knows the bucket holds that content.
+//
+// A Head shows only that an object exists under the key, not that its bytes
+// are the right ones, so it is trusted only for a hash the mount holds no
+// belief about. A hash whose fetch failed verification on this mount is
+// Suspect, and is uploaded with no Head, so that writing the correct bytes
+// repairs the object (ADR 0040 §2, §7). A successful upload replaces any
+// cached copy, which on a mount with verification off may be the bad bytes
+// (§3).
 //
 // The cache stores its own copy of what is uploaded (ADR 0004 §1), so data
 // stays the caller's. That matters because a flush that fails later leaves
 // data in of.dirty, where the next write changes it in place.
+//
+// Spec: docs/adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md §2, §3
 //
 // TLA+: docs/tla/CommitProtocol.tla Flush
 func (f *FS) putChunk(ctx context.Context, data []byte) (chunkRef, error) {
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
 	ref := chunkRef{Hash: hash, Size: uint32(len(data))}
-
-	if f.isKnown(hash) {
-		return ref, nil
-	}
 	key := chunkPrefix + hash
-	// A HEAD before the PUT turns a rewrite of identical content into one cheap
-	// round trip instead of re-uploading the bytes. Because the key is the hash
-	// of the contents, an object that exists is necessarily the right one.
-	if _, err := f.store.Head(ctx, key); err == nil {
-		f.markKnown(hash)
+
+	switch f.chunkStateOf(hash) {
+	case chunkKnown:
 		return ref, nil
-	} else if !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrUnsupported) {
-		f.log.Debug("chunk existence probe failed, uploading anyway", "hash", hash, "err", err)
+	case chunkUnknown:
+		// A HEAD before the PUT turns a rewrite of identical content into one
+		// cheap round trip instead of re-uploading the bytes. A fetch may fail
+		// verification while the Head is in flight, and then the event lands on
+		// Suspect and stays there, so the upload goes ahead.
+		if _, err := f.store.Head(ctx, key); err == nil {
+			from, to, ferr := f.fireChunk(hash, chunkHeadFound)
+			if ferr != nil {
+				return chunkRef{}, f.chunkFireFailed(hash, from, chunkHeadFound, ferr)
+			}
+			if to == chunkKnown {
+				return ref, nil
+			}
+		} else if !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrUnsupported) {
+			f.log.Debug("chunk existence probe failed, uploading anyway", "hash", hash, "err", err)
+		}
+	case chunkSuspect:
+		// No Head: the object under the key is the one that failed
+		// verification.
 	}
 
 	if err := f.store.Put(ctx, key, data); err != nil {
@@ -1414,8 +1432,14 @@ func (f *FS) putChunk(ctx context.Context, data []byte) (chunkRef, error) {
 		}
 		return chunkRef{}, fmt.Errorf("write chunk %s: %w", hash, err)
 	}
-	f.markKnown(hash)
-	f.cache.put(hash, data)
+	from, _, err := f.fireChunk(hash, chunkStored)
+	if err != nil {
+		return chunkRef{}, f.chunkFireFailed(hash, from, chunkStored, err)
+	}
+	f.cache.replace(hash, data)
+	if from == chunkSuspect {
+		f.log.Info("chunk repaired", "key", key, "bytes", len(data), "machine", "chunkKnowledge", "from", "Suspect", "to", "Known", "event", "Stored")
+	}
 	return ref, nil
 }
 
