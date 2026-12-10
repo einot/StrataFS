@@ -386,6 +386,19 @@ This is a proof of concept. What that means concretely:
   refuse it, and a `-read-only` mount leaves it as it is. A snapshot that
   fails its check stops the mount, and nothing repairs it yet
   ([ADR 0038](docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md)).
+- **A damaged chunk is repaired only after a read has found it.** Every
+  chunk fetched from the bucket is checked against the hash that names it,
+  and a mismatch fails the read with an I/O error. Writing the right
+  contents back, by restoring the file or copying an identical one onto the
+  mount, repairs the chunk only on a mount where a read of it has failed
+  since that mount started: its next commit uploads the chunk again and logs
+  `chunk repaired`. A mount that has not read the damaged chunk takes the
+  object already stored under its name for the right one and uploads
+  nothing, so read the damaged file first, on the mount you write to, and
+  write before it restarts. A mount with `-verify-chunks=false` checks
+  nothing, so finds nothing to repair. Nothing scans the bucket for damage
+  that no one reads
+  ([ADR 0040](docs/adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md)).
 - **A lost root pointer is not repaired.** If the object `root` is
   deleted, strata refuses the bucket from then on, because the bucket is not
   empty, and it deletes none of the snapshots and chunks that remain. No

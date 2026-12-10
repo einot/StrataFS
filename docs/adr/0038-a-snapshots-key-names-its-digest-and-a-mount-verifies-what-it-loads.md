@@ -16,6 +16,12 @@ holds no object, V6 the directory's `"cv":"0ff"`, and the doctoring recipe
 names `dg24Rekey`. §14 records that the architect applied the README edits,
 and gives the `CHANGES` lines as confirmed. The Consequences bullet on the
 foreign root pointer is corrected. No decision of §1 to §10 moved.
+**Revised:** 2026-12-09 — cross-reference only, for ADR 0040, which decides
+#30 and #150 for chunks: a write repairs a chunk whose fetch failed
+verification on the same mount. It does not decide repair of a snapshot that
+fails its check, which §8 and Assumption 9 give to #30; that stays open
+(ADR 0040, Assumption 1). §8 gains a sentence saying so. Nothing else
+changed.
 **Issue:** #31 (and the on-disk half of #7)
 
 ## Context
@@ -350,7 +356,8 @@ retains (`-snapshot-retention`, default 10) can be verified on its own, with
 no root pointer to vouch for it, so a repair can pick the newest retained
 snapshot that verifies. A format-1 key cannot be verified, so a bucket's
 retained format-1 snapshots are as unverifiable to #30 as they are to a
-mount.
+mount. ADR 0040 decided #30 for chunks only, and left repair of a snapshot
+open.
 
 ### 9. #7's field is defined now, so #7 adds no format version
 

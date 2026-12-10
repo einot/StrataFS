@@ -17,6 +17,15 @@ says a truncate's trim is applied by the next flush; and *What this does not
 decide* says ADR 0006 decides #40 and #56. The decision and every behaviour of
 the cache are unchanged, and *Context* and *Alternatives considered* are left
 as the history they are.
+**Revised:** 2026-12-09 — cross-references only, for ADR 0040, which decides
+#30 and #150 and replaces three parts of this ADR: §2's rule that a `put` of a
+present hash keeps the existing entry now holds of `put` alone, since the cache
+gains `replace`, which replaces it; §5's first bullet, since `putChunk` caches
+an upload through `replace`; and §7's test surface, which gains `replace`
+(ADR 0040 §3, §10). §5's "this `FS` has already stored or fetched that hash"
+reads, since ADR 0040, as the hash being `Known` in its chunk knowledge
+(ADR 0040 §1). §2, §5 and §7 each gain a sentence pointing there. Nothing else
+changed.
 **Issue:** #46, #47
 
 ## Context
@@ -115,6 +124,10 @@ Three existing behaviours are kept, and are now part of the contract:
 - Eviction removes the least recently used entry first, where an insertion, a
   `put` of a present hash and a hit each count as a use.
 
+Since ADR 0040 §3 the cache also has `replace`, which replaces a present
+entry, and which `putChunk` uses for every successful upload; the second rule
+above holds of `put`.
+
 Not charged: whatever the allocator rounds up beneath `cap`, and per-entry
 overhead — the map entry, the list element, the entry header and the hash
 string. ADR 0003 leaves map and slice-header overhead uncounted in the same
@@ -182,6 +195,11 @@ exist:
 - `New` leaves the cache empty: mounting reads the root pointer and the
   snapshot from the store directly.
 
+Since ADR 0040 §2 and §3, `putChunk` caches an upload through `replace`, so an
+upload displaces whatever was cached under its hash, and an upload is skipped
+for a hash its chunk knowledge holds `Known`, never for one it holds
+`Suspect`.
+
 The cache is keyed by the chunk's hash as it appears in the chunk's object key
 after `chunkPrefix`: the lowercase hex SHA-256 of its bytes. This agrees with
 ADR 0006 §8, which says how a test reaches a cached chunk.
@@ -235,7 +253,8 @@ func (c *chunkCache) stats() (hits, misses, bytes int64)
 ```
 
 A test may call all of them. It must never modify what `get` returns. Renaming
-any of them changes this ADR's interface. The cache's fields, its entry type and
+any of them changes this ADR's interface. ADR 0040 §10 adds
+`func (c *chunkCache) replace(hash string, data []byte)` to this surface. The cache's fields, its entry type and
 its eviction structure are not pinned. #47 asks for a test that caches a short
 buffer with a large capacity and checks the charge; `newChunkCache`, `put`,
 `get` and `stats` are enough for it.

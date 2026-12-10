@@ -807,6 +807,27 @@ from its first access to the charge or to `of.bytes` until its last, and a
   takes on a store's answer, which ADR 0018 §2 keeps outside the policy rule
   (ADR 0022 §6). Exists, as of `71fee34`.
 
+## V8. Chunk knowledge
+
+Go types `chunkState` and `chunkEvent`, in
+`internal/blobfs/chunkknowledge.go`. Table `chunkStates`, named
+`"chunkKnowledge"`, which is the `machine` value in log lines and the
+`Machine` of an `fsm.IllegalError`. Field `FS.chunkKnowledge`, a
+`map[string]chunkState` under `FS.knownMu`, holding one state per chunk hash:
+a keyed machine, each `Fire` made through `(*FS).fireChunk` (ADR 0040 §4). No
+TLA+ spec models it (ADR 0013 §1; ADR 0040 §11). Every entry is reserved,
+ADR 0040, until coder's commit for it is on the branch.
+
+| Name | Kind | Go | TLA+ | Meaning | Status |
+|---|---|---|---|---|---|
+| `Unknown` | state | `chunkUnknown` | none | the mount holds no belief about the hash's object; a hash absent from the map | reserved, ADR 0040 |
+| `Known` | state | `chunkKnown` | none | the mount stored the chunk, verified a fetch of it, or a `Head` found it, and no fetch has failed verification since | reserved, ADR 0040 |
+| `Suspect` | state | `chunkSuspect` | none | a fetch failed verification on this mount, and no upload of it by this mount has succeeded since | reserved, ADR 0040 |
+| `Stored` | event | `chunkStored` | none | `putChunk`'s `Put` succeeded: every state to `Known` | reserved, ADR 0040 |
+| `Verified` | event | `chunkVerified` | none | a verified fetch matched: `Unknown` and `Known` to `Known`; `Suspect` stays | reserved, ADR 0040 |
+| `HeadFound` | event | `chunkHeadFound` | none | `putChunk`'s `Head` found an object: `Unknown` and `Known` to `Known`; `Suspect` stays | reserved, ADR 0040 |
+| `VerifyFailed` | event | `chunkVerifyFailed` | none | a verified fetch did not match: every state to `Suspect` | reserved, ADR 0040 |
+
 ## Operators of the standard modules
 
 Rule 1 rules out a bare name equal to any of these, and ADR 0013 §3 a

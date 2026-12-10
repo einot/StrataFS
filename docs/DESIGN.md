@@ -164,12 +164,19 @@ contract:
 
 - **Storing is idempotent.** A block whose key already exists is not uploaded
   again. This is deduplication and crash-recovery reuse in one step (section 5,
-  step 3), and it is safe precisely because an existing object under that key
-  necessarily has those contents.
+  step 3). It is safe because an object under that key was written with those
+  contents, not because it still has them: an existence check cannot see bit
+  rot. So a block whose fetch has failed verification on this mount is
+  uploaded again by the next store of its contents, whatever an existence
+  check says, and only that upload restores the trust
+  ([ADR 0040](adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md)).
 - **Fetching verifies.** The body is hashed and compared against the key it was
-  asked for. A mismatch is corruption, not staleness: the object can never
-  become correct, so it is never cached and never retried as though the failure
-  were transient. This applies to data and metadata alike.
+  asked for. A mismatch is corruption, not staleness: the object will not
+  become correct by itself, so it is never cached and never retried as though
+  the failure were transient; it becomes correct only when its contents are
+  stored again, which the rule above provides. This applies to data and
+  metadata alike. A block that is never fetched is never checked, so
+  corruption in it is found only when something reads it.
 - **A block is a pure function of what it represents.** Reserved fields are
   zero; no timestamps, no writer identity, no uninitialised padding. A single
   incidental byte would give two identical subtrees two different hashes and
@@ -762,3 +769,4 @@ it is not this one.
 | [0037](adr/0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md) | An S3 error is reported by its named fields, never by its body: `internal/store`'s `errorFor` shows the error document's code, message, region, endpoint, server time, resource and request IDs, each withheld whole if it holds one of the mount's credentials, `AWS4-HMAC-SHA256` or a character that is not printable, and bounded in length, and all of them withheld if those shown one after another spell a credential; a body that is not an S3 error document, and a listing that does not parse, are shown only by their length; the classification into `ErrNotFound`, `ErrPrecondition` and `ErrUnsupported` is unchanged, and no flag shows the raw body | none — it constrains `internal/store`, which section 14 carries over unchanged |
 | [0038](adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md) | A snapshot's key names its digest, and a mount verifies what it loads: format version 2 ends every snapshot key in the SHA-256 of its stored bytes, after the epoch and the nonce, adds the filesystem id to the snapshot and an optional EXCLUSIVE-create verifier to a regular file's inode; a mount refuses a snapshot that does not hash to its key, a root pointer whose version and key disagree, and a snapshot whose version, epoch or filesystem id disagrees with the root pointer, with an error wrapping `blobfs.ErrNamespaceIntegrity` and nothing written; a format-1 root pointer is loaded unverified with a warning, and a writable mount's next commit upgrades the bucket; the probe and the reclaim read both versions | none — it constrains `internal/blobfs`, which section 14 replaces, bringing to its snapshots the rule of section 3 that fetching verifies metadata; `fsinfo`, which section 3 exempts from that rule, is left to its phase |
 | [0039](adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md) | A filesystem is created only in an empty bucket: a writable `blobfs.New` that finds no root pointer lists the bucket once, `List(ctx, "", "", 1)`, and creates a filesystem only if that shows nothing; a bucket holding any object, a lost filesystem's snapshots included, or one that cannot be listed, is refused with nothing written, the first with an error wrapping `blobfs.ErrBucketNotEmpty` that names the object; there is no create flag; `store.Local` lists through a symbolic link at its root | none — it constrains `internal/blobfs`, which section 14 replaces, and `internal/store`'s `Local`; the redesign's first mount inherits the rule that a filesystem is created only where nothing else is |
+| [0040](adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md) | A write repairs a chunk whose fetch failed verification on the same mount: the known-chunk set becomes chunk knowledge, a keyed machine whose states are `Unknown`, `Known` and `Suspect`; a fetch that fails verification makes a hash `Suspect`, and only that mount's own successful upload clears it; `putChunk` uploads a `Suspect` hash with no `Head`; every upload replaces the cached copy through `chunkCache.replace`; a corrupt chunk the mount has not read is not repaired by a write, which the README documents | 3 |
