@@ -389,15 +389,23 @@ This is a proof of concept. What that means concretely:
 - **A damaged chunk is repaired only after a read has found it.** Every
   chunk fetched from the bucket is checked against the hash that names it,
   and a mismatch fails the read with an I/O error. Writing the right
-  contents back, by restoring the file or copying an identical one onto the
-  mount, repairs the chunk only on a mount where a read of it has failed
-  since that mount started: its next commit uploads the chunk again and logs
-  `chunk repaired`. A mount that has not read the damaged chunk takes the
-  object already stored under its name for the right one and uploads
-  nothing, so read the damaged file first, on the mount you write to, and
-  write before it restarts. A mount with `-verify-chunks=false` checks
-  nothing, so finds nothing to repair. Nothing scans the bucket for damage
-  that no one reads
+  contents back repairs the chunk only on a mount where a read of it has
+  failed since that mount started: its next commit uploads the chunk again
+  and logs `chunk repaired`. A mount that has not read the damaged chunk
+  takes the object already stored under its name for the right one and
+  uploads nothing, so read the damaged file first, on the mount you write
+  to, and write before it restarts. Write so that nothing reads the damaged
+  chunk back: copy the right contents into a new file, and rename it over
+  the damaged one if you like, or truncate the damaged file to zero before
+  writing, as `cp` onto an existing file and a shell's `>` do. Writing in
+  place without truncating, as `dd conv=notrunc` or `rsync --inplace` do,
+  fails with an I/O error and repairs nothing, unless a single write
+  replaces each damaged chunk whole (`-chunk-size`, 1 MiB by default), which
+  clients rarely send and a short last chunk never allows. Truncating the
+  file to a length that ends inside a damaged chunk makes every commit on
+  the mount fail until the file is truncated to zero or removed. A mount
+  with `-verify-chunks=false` checks nothing, so finds nothing to repair.
+  Nothing scans the bucket for damage that no one reads
   ([ADR 0040](docs/adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md)).
 - **A lost root pointer is not repaired.** If the object `root` is
   deleted, strata refuses the bucket from then on, because the bucket is not

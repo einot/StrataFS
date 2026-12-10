@@ -2,6 +2,18 @@
 
 **Status:** Proposed
 **Date:** 2026-12-09
+**Revised:** 2026-12-10 — after review of the code at `f3d0791`. The reviewer
+found that §8's procedure, "write the file's correct contents, by restoring
+the file or copying an identical one", and the README with it, promised a
+repair that an in-place restore does not make: a write that covers less than
+a whole chunk fetches the damaged chunk, fails verification again, and
+returns `ErrIO`. §8 now says which writes repair (a new file, or a truncate
+to the chunk's start or less before writing), which fail with `EIO` (a write
+in place without truncating, unless it covers the chunk whole in one call),
+and that a truncate into the damaged chunk makes every commit on the mount
+fail; *What this does not decide* gains both gaps. The decision is
+unchanged: no table, event, state, operation or log record changes, and
+`docs/vocabulary.md` V8 now marks its names as existing as of `f3d0791`.
 **Issue:** #30, #150
 
 ## Context
@@ -331,8 +343,57 @@ it started. In particular:
 The procedure, which the README states: with verification on, read the
 damaged file on the mount that will be written to, so that the read fails;
 then, on that same mount and before it restarts, write the file's correct
-contents, by restoring the file or copying an identical one; the next commit
-uploads the chunks. The `Info` record of §9 confirms each chunk repaired.
+contents in a way that never fetches the damaged chunk, as below; the next
+commit uploads the chunks. The `Info` record of §9 confirms each chunk
+repaired.
+
+**Which writes repair.** A write into a chunk that the file does not already
+hold in a dirty buffer builds the chunk's new contents from the stored ones:
+`bufferWrite` fetches the stored chunk with `loadChunk` unless that one call
+starts at the chunk's first byte and covers `ChunkSize` bytes or more, or the
+chunk's index is at or past the end of the file's chunk list. A fetch of a
+damaged chunk fails verification, so such a write fails with `ErrIO`, and
+`EIO` at the client, and repairs nothing. For a damaged chunk at index `d` of
+a file, whose bytes begin at offset `d × ChunkSize`, read at `f3d0791`:
+
+- **Works: a new file.** Writing the correct contents into a new file, such
+  as a copy made beside the damaged one and renamed over it, or an identical
+  copy anywhere on the mount. A new file has no chunk list, so no write
+  fetches. The repair is by hash, so it mends the object for every file that
+  names the chunk.
+- **Works: truncating first.** Truncating the damaged file to a length of
+  `d × ChunkSize` or less, zero included, and then writing. Opening the file
+  with `O_TRUNC`, as `cp` does onto an existing file and a shell's `>`
+  redirection does, sends that truncate to zero (Assumption 18), and so does
+  `dd` without `conv=notrunc` or `seek=`. `truncate` drops the
+  damaged chunk from the file's chunk list (ADR 0006 §3(a)), so no later
+  write fetches it, however small the writes and in whatever order they
+  arrive. A flush part-way through uploads a partial buffer under a new hash,
+  which a later write into the same index reads back, from the cache or the
+  bucket, like any other chunk; when the chunk is whole again it hashes to
+  the damaged chunk's hash, which is `Suspect`, and is uploaded.
+- **Fails with `EIO`: writing in place without truncating**, such as
+  `dd conv=notrunc` or `rsync --inplace`, whenever the first write into the
+  damaged chunk since the file's last flush starts past the chunk's first
+  byte or covers less than `ChunkSize` bytes. Kernel clients commonly send
+  writes smaller than a chunk, and nothing aligns their writes with chunk
+  boundaries; the server's `wtmax` is 1 MiB, so with `-chunk-size` above
+  1024 KiB no single `WRITE` can cover a chunk. A file's last chunk, when it
+  is shorter than `ChunkSize`, can never be covered so, since a write that
+  covers `ChunkSize` bytes from its start makes the file longer. Such a write
+  repairs nothing, but the hash is `Suspect` after its failed fetch as after
+  a failed read, so a write that works, made next on the same mount, repairs
+  it.
+- **Makes every commit on the mount fail: truncating into the damaged
+  chunk**, to a length more than `d × ChunkSize` and less than the chunk's
+  end. The cut is kept as a pending trim (ADR 0006 §3(b)), and a flush applies
+  a trim by fetching the chunk (ADR 0006 §5), which fails; the trim stays, so
+  the file's every flush fails, and `flushAll` and `settleAll` return the
+  first failure, so every `Sync` on the mount fails, until the file is
+  truncated to `d × ChunkSize` or less, or its last name is removed or
+  renamed over. This behaviour predates this ADR, holds for a chunk whose
+  object is missing as much as for a damaged one, and is not changed here
+  (*What this does not decide*).
 
 ### 9. Observability
 
@@ -524,6 +585,21 @@ Each is a judgement call past the owner's decision, for confirmation.
     deployment has to act.
 17. **Status Proposed**, as the session asked, until the code and tests
     land.
+18. **What a client sends for a restore** (§8, revised 2026-12-10). NFSv3
+    has no open procedure (RFC 1813), so a client can carry `O_TRUNC` to the
+    server only as a `SETATTR` that sets the size, which §8 takes to be a
+    size of zero, before the writes; and §8 takes kernel clients to send
+    writes no larger than their negotiated `wsize`, often smaller than a
+    chunk and not aligned with one. Neither was checked against a client's
+    source or a packet trace. The behaviour §8 states for each kind of write
+    is read from the server's code at `f3d0791` and holds whatever the client
+    sends; only which kind a given tool produces rests on this assumption.
+19. **The revision changes no design** (§8, revised 2026-12-10). The session
+    asked that it change none. The gap the review found, a write in place
+    that covers a damaged chunk in pieces, and one found while reading the
+    code for the revision, a pending trim of a chunk that cannot be fetched,
+    are documented here and not fixed; whether to fix either is left to the
+    follow-up issues *What this does not decide* names.
 
 ## Alternatives considered
 
@@ -573,6 +649,17 @@ Each is a judgement call past the owner's decision, for confirmation.
 - **Bounding the chunk-knowledge map**, or the known set it replaces.
 - **Verifying cache hits** (ADR 0004 §4).
 - **Sharing a failure between mounts**, or keeping it across a restart.
+- **A write in place that covers a damaged chunk in pieces** (§8). Such a
+  write fetches the chunk to fill the bytes it does not cover, and fails.
+  Letting it through would need `bufferWrite` either to treat a single
+  write that covers every byte the stored chunk holds, shorter than
+  `ChunkSize`, as a whole overwrite, or to defer the fetch until a flush or a
+  read finds a byte no write has covered. Either changes what a write
+  fetches for every chunk, not only a `Suspect` one, and so ADR 0005 and
+  ADR 0006 with it; it is left to a follow-up issue.
+- **A pending trim of a chunk that cannot be fetched** (§8), which fails
+  every `Sync` on the mount until the file is truncated shorter or removed.
+  It predates this ADR (ADR 0006 §5) and is left to a follow-up issue.
 
 ## Sources
 
@@ -586,3 +673,28 @@ Each is a judgement call past the owner's decision, for confirmation.
   any mount, returns. The same page says S3 Object Lock can prevent an
   overwrite; a `Put` refused that way fails the flush, as any failed `Put`
   does. Other S3-compatible servers are not covered by this source.
+
+The four below were fetched on 2026-12-10 for §8's revision, and give only
+what the tools named there do to an existing file; what reaches the server
+is Assumption 18.
+
+- <https://pubs.opengroup.org/onlinepubs/9799919799/utilities/cp.html>, POSIX
+  `cp`, step 3.a.ii: an existing regular `dest_file` is opened with "the
+  bitwise-inclusive OR of O_WRONLY and O_TRUNC as the oflag argument".
+- <https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html>,
+  POSIX *Shell Command Language* §2.7.2, *Redirecting Output*: an existing
+  file named by `>` "shall be opened as if the open() function was called
+  with the O_TRUNC flag set".
+- <https://pubs.opengroup.org/onlinepubs/9799919799/utilities/dd.html>,
+  POSIX `dd`: `conv=notrunc` means "Do not truncate the output file.
+  Preserve blocks in the output file not explicitly written by this
+  invocation"; without it, and without `seek=`, "the output file shall be
+  truncated before the copy begins if an explicit of=file operand is
+  specified". So plain `dd of=file` truncates first, and is a write that
+  repairs.
+- <https://download.samba.org/pub/rsync/rsync.1>, the rsync manual page,
+  `--inplace`: "instead of the default method of creating a new copy of the
+  file and moving it into place when it is complete, rsync instead writes
+  the updated data directly to the destination file". Only the first part
+  of the page was read. So rsync's default is a new file, which repairs,
+  and `--inplace` writes in place.
