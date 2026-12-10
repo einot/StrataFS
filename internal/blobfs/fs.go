@@ -1326,6 +1326,8 @@ func (f *FS) getOpen(id uint64) *openFile {
 // from a miss, so every result falls under the cache's rule: a caller must not
 // modify it or append to it, directly or through a reslice, and must copy it
 // before changing it (ADR 0004 §3).
+//
+// Spec: docs/adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md §2, §5
 func (f *FS) loadChunk(ctx context.Context, ref chunkRef) ([]byte, error) {
 	if ref.isHole() {
 		return make([]byte, ref.Size), nil

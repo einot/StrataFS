@@ -93,16 +93,7 @@ func (c *chunkCache) put(hash string, data []byte) {
 	el := c.ll.PushFront(&cacheEntry{hash: hash, data: own})
 	c.items[hash] = el
 	c.curBytes += int64(len(own))
-	for c.curBytes > c.maxBytes {
-		back := c.ll.Back()
-		if back == nil {
-			break
-		}
-		ent := back.Value.(*cacheEntry)
-		c.ll.Remove(back)
-		delete(c.items, ent.hash)
-		c.curBytes -= int64(len(ent.data))
-	}
+	c.evictLocked()
 }
 
 // replace stores a copy of data under hash, replacing any entry present (ADR 0040 §3).
@@ -128,6 +119,15 @@ func (c *chunkCache) replace(hash string, data []byte) {
 	el := c.ll.PushFront(&cacheEntry{hash: hash, data: own})
 	c.items[hash] = el
 	c.curBytes += int64(len(own))
+	c.evictLocked()
+}
+
+// evictLocked drops entries from the back of the LRU, releasing each one's
+// charge, until the cache holds no more than maxBytes, so that put and replace
+// keep the bound the same way (ADR 0004 §2; ADR 0040 §3). An evicted slice may
+// still be held by a reader, so it is dropped, never written. c.mu must be
+// held.
+func (c *chunkCache) evictLocked() {
 	for c.curBytes > c.maxBytes {
 		back := c.ll.Back()
 		if back == nil {
