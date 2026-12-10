@@ -11,7 +11,11 @@ returns `ErrIO`. §8 now says which writes repair (a new file, or a truncate
 to the chunk's start or less before writing), which fail with `EIO` (a write
 in place without truncating, unless it covers the chunk whole in one call),
 and that a truncate into the damaged chunk makes every commit on the mount
-fail; *What this does not decide* gains both gaps. The decision is
+fail; *What this does not decide* gains both gaps. A second review, of
+`b936788`, found that §8 and the README listed the ways out of that stuck
+trim as complete and left out a single write covering the chunk whole; §8
+now lists all five, read from the code, and the README names the same five
+(Assumption 18 gains what it takes a client's `fsync` to send). The decision is
 unchanged: no table, event, state, operation or log record changes, and
 `docs/vocabulary.md` V8 now marks its names as existing as of `f3d0791`.
 **Issue:** #30, #150
@@ -389,11 +393,31 @@ a file, whose bytes begin at offset `d × ChunkSize`, read at `f3d0791`:
   end. The cut is kept as a pending trim (ADR 0006 §3(b)), and a flush applies
   a trim by fetching the chunk (ADR 0006 §5), which fails; the trim stays, so
   the file's every flush fails, and `flushAll` and `settleAll` return the
-  first failure, so every `Sync` on the mount fails, until the file is
-  truncated to `d × ChunkSize` or less, or its last name is removed or
-  renamed over. This behaviour predates this ADR, holds for a chunk whose
-  object is missing as much as for a damaged one, and is not changed here
-  (*What this does not decide*).
+  first failure, so every `Sync` on the mount fails. Read at `b936788`, from
+  every write of `openFile.pendingTrim` and every removal from `FS.open`,
+  these are all the ways the trim goes and commits succeed again:
+  - the file is truncated to `d × ChunkSize` or less, which drops the trim
+    with the chunk (ADR 0006 §3(a));
+  - one write covers the chunk whole, every byte from offset `d × ChunkSize`
+    to `(d + 1) × ChunkSize`: `bufferWrite` takes it as a whole overwrite,
+    fetches nothing, and replaces the trim with a dirty buffer (ADR 0006
+    §4). With `-chunk-size` above 1024 KiB no single `WRITE` can;
+  - the file's last name is removed, or another file is renamed over it,
+    which drops its buffers and its trims (`dropOpen`);
+  - the chunk becomes fetchable with its right bytes, so the next flush's
+    fetch succeeds: another mount uploads them, or this mount does, from
+    another file that holds them. The failed fetch has made the hash
+    `Suspect` (or, for a missing object, a `Head` misses), so that file's
+    flush uploads the chunk (§2) and caches it (§3). A `COMMIT` of that file
+    flushes it before its `Sync` (`Commit`), which then finds the chunk in
+    the cache; a plain `Sync` reaches it only if `flushAll` happens to
+    flush that file first;
+  - the mount restarts, which discards the trim with every change the mount
+    has not committed, all of them since the truncate included.
+
+  This behaviour predates this ADR, holds for a chunk whose object is
+  missing as much as for a damaged one, and is not changed here (*What this
+  does not decide*).
 
 ### 9. Observability
 
@@ -590,8 +614,11 @@ Each is a judgement call past the owner's decision, for confirmation.
     server only as a `SETATTR` that sets the size, which §8 takes to be a
     size of zero, before the writes; and §8 takes kernel clients to send
     writes no larger than their negotiated `wsize`, often smaller than a
-    chunk and not aligned with one. Neither was checked against a client's
-    source or a packet trace. The behaviour §8 states for each kind of write
+    chunk and not aligned with one. For the way out of a stuck trim that
+    uploads the chunk from another file, §8 and the README take a client to
+    send a `COMMIT` of a file when an application calls `fsync` on it after
+    unstable writes. None of these was checked against a client's source or
+    a packet trace. The behaviour §8 states for each kind of write
     is read from the server's code at `f3d0791` and holds whatever the client
     sends; only which kind a given tool produces rests on this assumption.
 19. **The revision changes no design** (§8, revised 2026-12-10). The session
@@ -658,7 +685,7 @@ Each is a judgement call past the owner's decision, for confirmation.
   fetches for every chunk, not only a `Suspect` one, and so ADR 0005 and
   ADR 0006 with it; it is left to a follow-up issue.
 - **A pending trim of a chunk that cannot be fetched** (§8), which fails
-  every `Sync` on the mount until the file is truncated shorter or removed.
+  every `Sync` on the mount until one of the five ways §8 lists clears it.
   It predates this ADR (ADR 0006 §5) and is left to a follow-up issue.
 
 ## Sources

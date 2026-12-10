@@ -403,7 +403,11 @@ This is a proof of concept. What that means concretely:
   replaces each damaged chunk whole (`-chunk-size`, 1 MiB by default), which
   clients rarely send and a short last chunk never allows. Truncating the
   file to a length that ends inside a damaged chunk makes every commit on
-  the mount fail until the file is truncated to zero or removed. A mount
+  the mount fail until the file is truncated to that chunk's start or less,
+  a single write replaces the chunk whole, the file is removed or renamed
+  over, the chunk is repaired (copy the right contents into a new file and
+  `fsync` it, or repair it on another mount as above), or strata restarts, which
+  loses every change the mount has not committed. A mount
   with `-verify-chunks=false` checks nothing, so finds nothing to repair.
   Nothing scans the bucket for damage that no one reads
   ([ADR 0040](docs/adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md)).
