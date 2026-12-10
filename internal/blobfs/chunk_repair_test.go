@@ -98,6 +98,9 @@ type cr30Store struct {
 	failPutKey  string // a Put of this key fails ...
 	failPutLeft int    // ... this many more times
 
+	failGetKey string // a Get or GetRange of this key fails ...
+	failGetErr error  // ... with this error, until disarmFailGet
+
 	holdHeadKey string // the first Head of this key waits for headRelease
 	holdUsed    bool
 	headEntered chan struct{} // closed when the held Head is entered
@@ -166,13 +169,46 @@ func (s *cr30Store) release() {
 	})
 }
 
+// armFailGet makes every Get and GetRange of key fail with err until
+// disarmFailGet. It fails every fetch, not only the first, so that a retry
+// inside one Read cannot mask the failure.
+func (s *cr30Store) armFailGet(key string, err error) {
+	s.mu.Lock()
+	s.failGetKey, s.failGetErr = key, err
+	s.mu.Unlock()
+}
+
+func (s *cr30Store) disarmFailGet() {
+	s.mu.Lock()
+	s.failGetKey, s.failGetErr = "", nil
+	s.mu.Unlock()
+}
+
+// injectedGet returns the error armed for a fetch of key, or nil.
+func (s *cr30Store) injectedGet(key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failGetKey != "" && key == s.failGetKey {
+		return s.failGetErr
+	}
+	return nil
+}
+
 func (s *cr30Store) Get(ctx context.Context, key string) ([]byte, error) {
+	if err := s.injectedGet(key); err != nil {
+		s.record("Get", key, err)
+		return nil, err
+	}
 	b, err := s.inner.Get(ctx, key)
 	s.record("Get", key, err)
 	return b, err
 }
 
 func (s *cr30Store) GetRange(ctx context.Context, key string, off int64, n int64) ([]byte, error) {
+	if err := s.injectedGet(key); err != nil {
+		s.record("GetRange", key, err)
+		return nil, err
+	}
 	b, err := s.inner.GetRange(ctx, key, off, n)
 	s.record("GetRange", key, err)
 	return b, err
@@ -620,6 +656,10 @@ func TestAFailedRepairingPutLeavesTheChunkSuspectAndTheNextSyncRetries(t *testin
 	orig := e.lookup(b, cr30Victim, where)
 	e.wantReadIO(b, orig, where+": read on B")
 	e.wantState(b, chunkSuspect, where+": after the failed read")
+	if got, ok := b.cache.get(cr30Hash()); ok {
+		t.Fatalf("%s: setup: cache.get(H) after the failed read = (%d bytes, present), want absent: a mismatch "+
+			"caches nothing (ADR 0040 section 2)", where, len(got))
+	}
 
 	e.st.armFailPut(cr30Key(), 1)
 	mark := e.st.mark()
@@ -633,6 +673,11 @@ func TestAFailedRepairingPutLeavesTheChunkSuspectAndTheNextSyncRetries(t *testin
 	}
 	e.wantState(b, chunkSuspect, where+": after the failed Put (no event fires)")
 	e.wantObject(false, where+": after the failed Put")
+	if got, ok := b.cache.get(cr30Hash()); ok {
+		t.Errorf("%s: cache.get(H) after the failed Put = (%d bytes, present, correct %v), want absent: a failed "+
+			"Put changes nothing in the cache (ADR 0040 section 2 step 5, section 3)", where, len(got),
+			bytes.Equal(got, cr30Chunk()))
+	}
 
 	mark = e.st.mark()
 	if err := b.Sync(e.ctx); err != nil {
@@ -818,4 +863,264 @@ func TestAFailedReadDuringTheHeadMakesTheWriteUpload(t *testing.T) {
 	}
 	e.wantObject(true, where+": after the Sync")
 	e.wantState(b, chunkKnown, where+": after the repairing Put")
+}
+
+// cr30Fetches returns the calls of calls that fetch cr30Key: a Get, GetRange
+// or GetWithETag of it.
+func cr30Fetches(calls []cr30Call) []cr30Call {
+	var out []cr30Call
+	for _, c := range calls {
+		if c.key == cr30Key() && (c.op == "Get" || c.op == "GetRange" || c.op == "GetWithETag") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// cr30PlainGetErr is the error a failed Get returns in the subtest that does
+// not use store.ErrNotFound: an ordinary transport failure.
+var cr30PlainGetErr = errors.New("cr30: injected failure of the chunk's Get")
+
+// TestAFailedGetFiresNothing pins ADR 0040 section 2's "A Get that fails,
+// store.ErrNotFound included, is unchanged and fires nothing: a missing object
+// is not a verification failure". A Read whose fetch of the chunk fails, with
+// store.ErrNotFound or with any other error, fails, and leaves chunkStateOf(H)
+// as it was, in particular not Suspect. A later write of the same bytes then
+// costs what that unchanged state costs (ADR 0040 section 7): from Known, no
+// Head and no Put; from Unknown, one Head, which finds the object, and no Put.
+//
+// The regression it catches: VerifyFailed fired on a failed Get would make the
+// hash Suspect, and every later write would upload with no Head instead of
+// deduplicating.
+func TestAFailedGetFiresNothing(t *testing.T) {
+	errs := []struct {
+		name string
+		err  error
+	}{
+		{"ErrNotFound", store.ErrNotFound},
+		{"OtherError", cr30PlainGetErr},
+	}
+	for _, from := range []chunkState{chunkKnown, chunkUnknown} {
+		for _, ge := range errs {
+			from, ge := from, ge
+			t.Run(fmt.Sprintf("From%v/%s", from, ge.name), func(t *testing.T) {
+				cr30FailedGet(t, from, ge.err)
+			})
+		}
+	}
+}
+
+// cr30FailedGet is one case of TestAFailedGetFiresNothing. The object at the
+// chunk's key is correct throughout; only the injected fetch fails.
+func cr30FailedGet(t *testing.T, from chunkState, getErr error) {
+	where := fmt.Sprintf("ADR 0040 section 2: a failed Get (%v) from %v fires nothing", getErr, from)
+	e := cr30NewEnv(t)
+
+	var fs *FS
+	var h vfs.Handle
+	switch from {
+	case chunkKnown:
+		// The mount stores the chunk itself, so the hash is Known. Its cache is
+		// smaller than the chunk, so it never holds it (ADR 0004: an entry
+		// longer than maxBytes is never stored) and the read reaches the store.
+		fs = e.mount(false, where+", the mount", func(c *Config) { c.CacheBytes = 1024 })
+		h = e.writeNew(fs, cr30Victim)
+		if err := fs.Sync(e.ctx); err != nil {
+			t.Fatalf("%s: setup Sync = %v, want nil", where, err)
+		}
+		if got, ok := fs.cache.get(cr30Hash()); ok {
+			t.Fatalf("%s: setup: cache.get(H) = (%d bytes, present), want absent with CacheBytes 1024", where, len(got))
+		}
+	case chunkUnknown:
+		// Mount A stores the chunk; a fresh mount B has no belief about it.
+		a := e.mount(false, where+", mount A")
+		e.writeNew(a, cr30Victim)
+		if err := a.Sync(e.ctx); err != nil {
+			t.Fatalf("%s: setup Sync on mount A = %v, want nil", where, err)
+		}
+		fs = e.mount(false, where+", mount B")
+		h = e.lookup(fs, cr30Victim, where)
+	default:
+		t.Fatalf("cr30FailedGet: unexpected starting state %v", from)
+	}
+	e.wantState(fs, from, where+": before the read")
+	if got := e.object(); !bytes.Equal(got, cr30Chunk()) {
+		t.Fatalf("%s: setup: the stored object is not the chunk", where)
+	}
+
+	e.st.armFailGet(cr30Key(), getErr)
+	mark := e.st.mark()
+	got, err := cr30ReadFile(e.ctx, fs, h)
+	calls := e.st.since(mark)
+	e.st.disarmFailGet()
+	if err == nil {
+		t.Fatalf("%s: Read = (%d bytes, nil), want an error: every fetch of %q failed; calls: %v",
+			where, len(got), cr30Key(), calls)
+	}
+	failed := 0
+	for _, c := range cr30Fetches(calls) {
+		if c.err != nil {
+			failed++
+		}
+	}
+	if failed == 0 {
+		t.Fatalf("%s: the Read made no failed fetch of %q, so the injected failure was never reached; calls: %v",
+			where, cr30Key(), calls)
+	}
+	if st := fs.chunkStateOf(cr30Hash()); st == chunkSuspect && from != chunkSuspect {
+		t.Errorf("%s: chunkStateOf(H) after the failed Get = Suspect, want %v: a failed Get is not a verification "+
+			"failure and fires no VerifyFailed (ADR 0040 section 2)", where, from)
+	}
+	e.wantState(fs, from, where+": after the failed Get (no event fires)")
+
+	mark = e.st.mark()
+	e.writeNew(fs, "again.bin")
+	if err := fs.Sync(e.ctx); err != nil {
+		t.Fatalf("%s: Sync of the further write = %v, want nil", where, err)
+	}
+	calls = e.st.since(mark)
+	switch from {
+	case chunkKnown:
+		if heads := cr30Of(calls, "Head"); len(heads) != 0 {
+			t.Errorf("%s: Heads %v of %q, want none: the hash is still Known, so the write makes no store call for "+
+				"it (ADR 0040 section 2 step 2)", where, heads, cr30Key())
+		}
+		if puts := cr30Of(calls, "Put"); len(puts) != 0 {
+			t.Errorf("%s: Puts %v of %q, want none: the hash is still Known (ADR 0040 section 2 step 2); a Put "+
+				"with no Head means the failed Get made it Suspect", where, puts, cr30Key())
+		}
+	case chunkUnknown:
+		e.wantHeadNoPut(calls, where+": the further write and Sync")
+	}
+	e.wantState(fs, chunkKnown, where+": after the further write")
+	e.wantObject(true, where+": after the further write")
+	e.wantRead(fs, h, cr30Chunk(), where+": read once the fetch no longer fails")
+}
+
+// TestACacheHitFiresNothing pins ADR 0040 section 2's "A hole and a cache hit
+// are unchanged: no store call, no event" and section 8's "A chunk this mount
+// stored, and still holds in its cache, reads back correctly from the cache
+// whatever has happened to the object". The object is corrupted after the
+// mount cached the chunk; a Read returns the cached bytes, makes no fetch of
+// the chunk's key, and leaves chunkStateOf(H) unchanged.
+func TestACacheHitFiresNothing(t *testing.T) {
+	t.Run("VerificationOnKnown", func(t *testing.T) {
+		const where = "ADR 0040 section 2: a cache hit fires nothing, verification on, Known"
+		e := cr30NewEnv(t)
+		m := e.mount(false, where+", the mount")
+		h := e.writeNew(m, cr30Victim)
+		if err := m.Sync(e.ctx); err != nil {
+			t.Fatalf("%s: setup Sync = %v, want nil", where, err)
+		}
+		e.wantState(m, chunkKnown, where+": after the mount stored the chunk")
+		if got, ok := m.cache.get(cr30Hash()); !ok || !bytes.Equal(got, cr30Chunk()) {
+			t.Fatalf("%s: setup: cache.get(H) after the upload = (%d bytes, present %v), want the uploaded bytes: "+
+				"putChunk caches every successful upload through replace (ADR 0040 section 2 step 6, section 3)",
+				where, len(got), ok)
+		}
+
+		e.corrupt()
+		mark := e.st.mark()
+		e.wantRead(m, h, cr30Chunk(), where+": read after the corruption, served from the cache")
+		if f := cr30Fetches(e.st.since(mark)); len(f) != 0 {
+			t.Errorf("%s: fetches %v of %q, want none: a cache hit makes no store call (ADR 0040 section 2)",
+				where, f, cr30Key())
+		}
+		e.wantState(m, chunkKnown, where+": after the cache hit (no event fires)")
+	})
+
+	t.Run("VerificationOffUnknown", func(t *testing.T) {
+		const where = "ADR 0040 section 2: a cache hit fires nothing, verification off, Unknown"
+		e := cr30NewEnv(t)
+		a := e.mount(false, where+", mount A")
+		e.writeNew(a, cr30Victim)
+		if err := a.Sync(e.ctx); err != nil {
+			t.Fatalf("%s: setup Sync on mount A = %v, want nil", where, err)
+		}
+
+		v := e.mount(true, where+", mount V")
+		h := e.lookup(v, cr30Victim, where)
+		e.wantRead(v, h, cr30Chunk(), where+": first, unverified read, which caches the chunk")
+		if got, ok := v.cache.get(cr30Hash()); !ok || !bytes.Equal(got, cr30Chunk()) {
+			t.Fatalf("%s: setup: cache.get(H) after the unverified read = (%d bytes, present %v), want the chunk "+
+				"(ADR 0040 section 2: verification off caches via put)", where, len(got), ok)
+		}
+		e.wantState(v, chunkUnknown, where+": after the unverified read (no event fires)")
+
+		e.corrupt()
+		mark := e.st.mark()
+		e.wantRead(v, h, cr30Chunk(), where+": read after the corruption, served from the cache")
+		if f := cr30Fetches(e.st.since(mark)); len(f) != 0 {
+			t.Errorf("%s: fetches %v of %q, want none: a cache hit makes no store call (ADR 0040 section 2)",
+				where, f, cr30Key())
+		}
+		e.wantState(v, chunkUnknown, where+": after the cache hit (no event fires)")
+	})
+}
+
+// TestWithVerificationOffAFailedUploadLeavesTheCachedCopy pins ADR 0040 section
+// 2 step 5, "fire nothing and change nothing in the cache", with section 3: on
+// a mount with verification off, whose cache holds the corrupt bytes B under H
+// from an unverified read, a write of the correct bytes G whose Head misses and
+// whose Put fails makes the Sync fail, and leaves cache.get(H) returning B and
+// the hash Unknown. The next Sync uploads, after which cache.get(H) returns G
+// and the hash is Known.
+//
+// The regression it catches: a cache.replace made before the Put succeeds
+// would change the cache on a failed upload.
+func TestWithVerificationOffAFailedUploadLeavesTheCachedCopy(t *testing.T) {
+	const where = "ADR 0040 section 2 step 5, section 3: a failed upload leaves the cache"
+	e := cr30Setup(t)
+	e.st.armHeadNotFound(cr30Key())
+	v := e.mount(true, where+", mount V")
+	h := e.lookup(v, cr30Victim, where)
+
+	e.wantRead(v, h, cr30Bad(), where+": unverified read of the corrupt chunk")
+	if got, ok := v.cache.get(cr30Hash()); !ok || !bytes.Equal(got, cr30Bad()) {
+		t.Fatalf("%s: setup: cache.get(H) after the unverified read = (%d bytes, present %v), want the corrupt "+
+			"bytes (ADR 0040 section 2: verification off caches via put)", where, len(got), ok)
+	}
+	e.wantState(v, chunkUnknown, where+": after the unverified read")
+
+	e.st.armFailPut(cr30Key(), 1)
+	mark := e.st.mark()
+	mustWrite(t, v, h, 0, cr30Chunk())
+	if err := v.Sync(e.ctx); err == nil {
+		t.Fatalf("%s: first Sync = nil, want an error: the Put of %q failed; calls: %v",
+			where, cr30Key(), e.st.since(mark))
+	}
+	if puts := cr30Of(e.st.since(mark), "Put"); len(puts) == 0 {
+		t.Fatalf("%s: the first Sync made no Put of %q, so the injected failure was never reached; calls: %v",
+			where, cr30Key(), e.st.since(mark))
+	}
+	if got, ok := v.cache.get(cr30Hash()); !ok || !bytes.Equal(got, cr30Bad()) {
+		t.Errorf("%s: cache.get(H) after the failed Put = (%d bytes, present %v, correct %v), want still the "+
+			"corrupt bytes: a failed Put changes nothing in the cache (ADR 0040 section 2 step 5)",
+			where, len(got), ok, bytes.Equal(got, cr30Chunk()))
+	}
+	e.wantState(v, chunkUnknown, where+": after the failed Put (no event fires)")
+	e.wantObject(false, where+": after the failed Put")
+
+	mark = e.st.mark()
+	if err := v.Sync(e.ctx); err != nil {
+		t.Fatalf("%s: second Sync = %v, want nil: the Put no longer fails; calls: %v", where, err, e.st.since(mark))
+	}
+	putOK := false
+	for _, p := range cr30Of(e.st.since(mark), "Put") {
+		if p.err == nil {
+			putOK = true
+		}
+	}
+	if !putOK {
+		t.Errorf("%s: the second Sync made no successful Put of %q, want one: the Head still misses (ADR 0040 "+
+			"section 2 step 4); calls: %v", where, cr30Key(), e.st.since(mark))
+	}
+	if got, ok := v.cache.get(cr30Hash()); !ok || !bytes.Equal(got, cr30Chunk()) {
+		t.Errorf("%s: cache.get(H) after the successful upload = (%d bytes, present %v, corrupt %v), want the "+
+			"uploaded bytes: an upload replaces the cached copy (ADR 0040 section 3)",
+			where, len(got), ok, bytes.Equal(got, cr30Bad()))
+	}
+	e.wantState(v, chunkKnown, where+": after the upload (Stored)")
+	e.wantObject(true, where+": after the second Sync")
+	e.wantRead(v, h, cr30Chunk(), where+": read on V after the upload")
 }
