@@ -1,6 +1,6 @@
 # 0040. A write repairs a chunk whose fetch failed verification, and an upload replaces the cached copy
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-09
 **Revised:** 2026-12-10 — after review of the code at `f3d0791`. The reviewer
 found that §8's procedure, "write the file's correct contents, by restoring
@@ -18,6 +18,12 @@ now lists all five, read from the code, and the README names the same five
 (Assumption 18 gains what it takes a client's `fsync` to send). The decision is
 unchanged: no table, event, state, operation or log record changes, and
 `docs/vocabulary.md` V8 now marks its names as existing as of `f3d0791`.
+**Revised:** 2026-12-10 — accepted. Asked, as the session relayed it,
+"Accept ADR 0040's assumptions and mark it Accepted?", the owner answered on
+2026-12-10 "Accept all": every numbered assumption, 1 to 19, as written, and
+the ADR with them. So the status is Accepted; *Assumptions* and its
+Assumption 17 say so, and *Context* no longer says the ADR claims no approval
+past the owner's decision of 2026-12-06. No decision moved.
 **Issue:** #30, #150
 
 ## Context
@@ -75,8 +81,8 @@ the upload is reflected in the cache; corruption in a chunk that has never
 been read, so never failed verification, is not repaired by the write path,
 and that limit is documented, not solved. No background scrubber, and no new
 flag unless one is indispensable. Breaking changes are allowed before v0.1.0.
-Standard library only. Nothing in this ADR claims any approval beyond that;
-every call it makes past it is numbered under *Assumptions*.
+Standard library only. Every call this ADR makes past that is numbered under
+*Assumptions*, and the owner accepted all of them on 2026-12-10.
 
 **What this constrains:** `putChunk`, `loadChunk`, the known-chunk set, which
 becomes a machine (§1, §4), and the chunk cache, which gains one operation
@@ -545,7 +551,9 @@ is on the branch; no spec uses them.
 
 ## Assumptions
 
-Each is a judgement call past the owner's decision, for confirmation.
+Each is a judgement call past the owner's decision. **The owner confirmed all
+nineteen, as written, on 2026-12-10**, as the session relayed it ("Accept
+all"), so none of them is any longer awaiting confirmation.
 
 1. **Chunks only.** ADR 0038 §8 and its Assumption 9 say that reading past a
    snapshot that fails its check "is #30's". #30's text and done-when are
@@ -608,7 +616,8 @@ Each is a judgement call past the owner's decision, for confirmation.
 16. **Not `BREAKING:`.** Nothing on disk or on the wire changes, and no
     deployment has to act.
 17. **Status Proposed**, as the session asked, until the code and tests
-    land.
+    land. The code and tests landed (`f3d0791`), and the owner accepted the
+    ADR, with every assumption here, on 2026-12-10; it is Accepted since.
 18. **What a client sends for a restore** (§8, revised 2026-12-10). NFSv3
     has no open procedure (RFC 1813), so a client can carry `O_TRUNC` to the
     server only as a `SETATTR` that sets the size, which §8 takes to be a
