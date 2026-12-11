@@ -22,6 +22,10 @@ package blobfs
 //   11 TestExclusiveCreateConcurrent
 //   12 TestExclusiveCreateLoadedVerifier
 //
+// And, beyond section 11's items:
+//   section 3, a refused SetAttr with a size: TestRefusedSizeSetAttrKeepsTheExclusiveVerifier
+//   section 2 step 2, an entry that names no inode: TestExclusiveCreateOfADanglingEntryIsExist
+//
 // "Changes nothing" is checked as ADR 0038 V1 allows: after a Sync, a call
 // that changes nothing marks nothing dirty, so a further Sync writes nothing
 // and the root pointer is byte-for-byte as it was; and the directory's mtime
@@ -32,6 +36,7 @@ package blobfs
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -839,4 +844,129 @@ func TestExclusiveCreateLoadedVerifier(t *testing.T) {
 		t.Errorf("CreateExclusive(hello.txt, 00..ff) handle = %x, want Lookup's %x (%s)", h, lh, where)
 	}
 	ev7Exists(t, fs, fs.Root(), "hello.txt", [8]byte{0, 0, 0, 0, 0, 0, 0, 0xfe}, where+", 00..fe")
+}
+
+// TestRefusedSizeSetAttrKeepsTheExclusiveVerifier pins ADR 0041 section 3 for
+// the path with a size: a SetAttr clears the verifier only if it returns nil
+// having set at least one attribute, so a SetAttr that sets a size and is
+// refused clears nothing (ADR 0041 section 3, "a call refused anywhere, at any
+// stage"; vfs.FS.SetAttr in internal/vfs/vfs.go). After each refusal a
+// retransmission of the CreateExclusive still matches, and after all of them
+// the snapshot still holds the verifier.
+//
+// The refusals: a size by a caller that is neither the owner nor root and has
+// no write permission under the file's mode 0o644 (the contract in vfs.go
+// does not name the error, so only a non-nil one is asserted); a size above
+// MaxFileSize (ErrFBig, vfs.go); and a size with a guard that does not match
+// the file's ctime, by the owner (ErrNotSync, vfs.go).
+func TestRefusedSizeSetAttrKeepsTheExclusiveVerifier(t *testing.T) {
+	base := "ADR 0041 section 3, a refused SetAttr with a size"
+	ctx := t.Context()
+	fs, local, _ := newTestFS(t)
+	root := fs.Root()
+	h, a := ev7Excl(t, fs, testCaller, root, "sized", ev7V, base)
+	if a.Mode != 0o644 || a.UID != testCaller.UID || a.GID != testCaller.GID {
+		t.Fatalf("setup: CreateExclusive made mode %o owner %d:%d, want 0644 owner %d:%d (%s)", a.Mode, a.UID, a.GID,
+			testCaller.UID, testCaller.GID, base)
+	}
+	maxSize := fs.MaxFileSize()
+	if maxSize == ^uint64(0) {
+		t.Fatalf("setup: MaxFileSize is the largest uint64, so no size is above it (%s)", base)
+	}
+	s10 := uint64(10)
+	over := maxSize + 1
+
+	steps := []struct {
+		name string
+		op   func(where string)
+	}{
+		{"a size 10 by a caller neither owner nor root", func(where string) {
+			if _, err := fs.SetAttr(ctx, ev7Other, h, vfs.SetAttr{Size: &s10}); err == nil {
+				t.Errorf("SetAttr({Size 10}) by 502:30 on 501:20's 0644 file = nil, want a refusal: it has no "+
+					"write permission (%s)", where)
+			}
+		}},
+		{"a size above MaxFileSize by the owner", func(where string) {
+			if _, err := fs.SetAttr(ctx, testCaller, h, vfs.SetAttr{Size: &over}); err != vfs.ErrFBig {
+				t.Errorf("SetAttr({Size MaxFileSize+1 = %d}) = %v, want ErrFBig (%s)", over, err, where)
+			}
+		}},
+		{"a size 10 with a guard that does not match, by the owner", func(where string) {
+			cur, err := fs.GetAttr(ctx, h)
+			if err != nil {
+				t.Fatalf("GetAttr = %v (%s)", err, where)
+			}
+			g := cur.CTime.Add(-time.Hour)
+			if _, err := fs.SetAttr(ctx, testCaller, h, vfs.SetAttr{Size: &s10, Guard: &g}); err != vfs.ErrNotSync {
+				t.Errorf("SetAttr({Size 10, wrong Guard}) = %v, want ErrNotSync (%s)", err, where)
+			}
+		}},
+	}
+	for _, s := range steps {
+		where := base + ", after " + s.name
+		s.op(where)
+		ev7Matches(t, fs, root, "sized", ev7V, h, where)
+	}
+	after, err := fs.GetAttr(ctx, h)
+	if err != nil {
+		t.Fatalf("GetAttr after the refusals = %v (%s)", err, base)
+	}
+	if after.Size != 0 {
+		t.Errorf("size after the refusals = %d, want 0: a refused SetAttr applies none of sa (%s)", after.Size, base)
+	}
+	ev7Sync(t, fs, base)
+	ev7HasCV(t, ctx, local, a.FileID, ev7VHex, base+", after every refusal")
+}
+
+// TestExclusiveCreateOfADanglingEntryIsExist pins ADR 0041 section 2 step 2
+// for an entry that names no inode (ADR 0024 section 3): CreateExclusive of
+// such a name fails with vfs.ErrExist, whatever the verifier, and changes
+// nothing. The bucket is ADR 0024 section 7's doctored one, built and mounted
+// behind the unarmed uc43Store by dg24Setup (dangling_entry_test.go), and
+// every FS call runs in uc43Go as that harness's safety rules require.
+// "Changes nothing" is checked as D1 there checks it: FS.dirty stays false and
+// FS.changes as it was after New, Lookup of the name still answers
+// vfs.ErrNoEnt, and a Sync makes no store call.
+func TestExclusiveCreateOfADanglingEntryIsExist(t *testing.T) {
+	const where = "ADR 0041 section 2 step 2, an entry that names no inode (ADR 0024 section 3)"
+	s := dg24Setup(t, where)
+	e, fs, root := s.e, s.fs, s.root
+	mark := len(e.h.records())
+	f0 := sa24Read(e, fs, "reading FS.dirty and FS.changes after New", where)
+	if f0.dirty {
+		t.Fatalf("setup: FS.dirty is true on a fresh mount that has changed nothing, want false (%s)", where)
+	}
+
+	for _, v := range [][8]byte{ev7V, ev7Zero} {
+		what := fmt.Sprintf("testCaller's CreateExclusive of %q with verifier %x", dg24Ghost, v)
+		err := dg24Do(e, what, where, func(ctx context.Context) error {
+			_, _, err := fs.CreateExclusive(ctx, testCaller, root, dg24Ghost, v)
+			return err
+		})
+		if err != vfs.ErrExist {
+			t.Errorf("%s = %v, want vfs.ErrExist: a name whose entry names no inode is not a regular file holding "+
+				"the verifier (%s)", what, err, where)
+		}
+	}
+
+	after := "after the CreateExclusive calls"
+	f := sa24Read(e, fs, "reading FS.dirty and FS.changes "+after, where)
+	if f.dirty {
+		t.Errorf("%s, FS.dirty is true, want false: a CreateExclusive that returns ErrExist changes nothing (%s)",
+			after, where)
+	}
+	if f.changes != f0.changes {
+		t.Errorf("%s, FS.changes is %d, want %d, its value after New (%s)", after, f.changes, f0.changes, where)
+	}
+	if l := e.lookup(fs, root, dg24Ghost, where); !errors.Is(l.err, vfs.ErrNoEnt) {
+		t.Errorf("Lookup of %q %s = %v, want vfs.ErrNoEnt: the entry still names no inode (%s)", dg24Ghost, after,
+			l.err, where)
+	}
+	if err := e.sync(fs, "the Sync "+after, where); err != nil {
+		t.Errorf("the Sync %s = %v, want nil (%s)", after, err, where)
+	}
+	if calls := e.h.records()[mark:]; len(calls) != 0 {
+		t.Errorf("the harness recorded %v since New returned, want no call: nothing changed, so the Sync makes no "+
+			"store call (%s)", calls, where)
+	}
 }
