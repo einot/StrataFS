@@ -28,6 +28,13 @@ wait, and makes there every change another call can see, so that hold is
 the one a transition tied to its change would use. §5 gains a sentence
 saying so. The rules, the register, the link and the definition of a
 security-relevant transition are unchanged.
+**Revised:** 2026-12-09 — cross-reference only, for ADR 0040, which decides
+#30 and #150. §2's list of what the rules do not reach names the known-chunk
+set, `FS.knownChunks`, as a cache. ADR 0040 §1 gives it named states, as
+§2 foresees, and replaces it with `FS.chunkKnowledge`, a keyed machine under
+the state rule, not security-relevant and with no exemption (ADR 0040 §4). The
+chunk cache stays where §2 puts it. §2 gains a sentence saying so. The rules,
+the register and the link are unchanged.
 **Issue:** #114
 
 ## Context
@@ -200,7 +207,8 @@ turn on who asks or on what the mount allows, brings it under the rules
   caller asked, so no caller's request reaches it as a decision. A caller's
   change is refused above it, at the mount gate (E11; ADR 0011 §3).
 - The chunk cache, `chunkCache`, and the known-chunk set, `FS.knownChunks`:
-  caches.
+  caches. Since ADR 0040 the known-chunk set is `FS.chunkKnowledge`, which
+  has named states and follows the state rule (ADR 0040 §4).
 - `COMMIT`'s lack of a permission check (`vfs.FS.Commit` has no `Caller`):
   there is no check to express. One added later is new code.
 

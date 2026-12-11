@@ -122,3 +122,4 @@ URL, and what was taken from it.
 | [0037](0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md) | An S3 error is reported by its named fields, never by its body | Accepted |
 | [0038](0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md) | A snapshot's key names its digest, and a mount verifies what it loads | Accepted |
 | [0039](0039-a-filesystem-is-created-only-in-an-empty-bucket.md) | A filesystem is created only in an empty bucket | Accepted |
+| [0040](0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md) | A write repairs a chunk whose fetch failed verification, and an upload replaces the cached copy | Accepted |

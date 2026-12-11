@@ -3,7 +3,7 @@ package blobfs
 // The chunk cache: a byte-bounded LRU of chunk contents keyed by hash, which
 // owns the bytes it holds and charges exactly what it holds.
 //
-// Spec: docs/adr/0004-chunk-cache-owns-its-bytes.md §1–§3, §7; docs/DESIGN.md §3
+// Spec: docs/adr/0004-chunk-cache-owns-its-bytes.md §1–§3, §7; docs/DESIGN.md §3; docs/adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md §3
 
 import (
 	"container/list"
@@ -93,6 +93,41 @@ func (c *chunkCache) put(hash string, data []byte) {
 	el := c.ll.PushFront(&cacheEntry{hash: hash, data: own})
 	c.items[hash] = el
 	c.curBytes += int64(len(own))
+	c.evictLocked()
+}
+
+// replace stores a copy of data under hash, replacing any entry present (ADR 0040 §3).
+//
+// put keeps an entry it finds, which is right while every entry holds its
+// hash's bytes; with verification off a fetch can cache bytes that do not, and
+// only an upload of the correct ones knows to displace them. A chunk too large
+// to cache still removes the old entry, so the bad bytes cannot outlive the
+// upload. The removed slice may still be held by a reader, so it is dropped,
+// never written.
+func (c *chunkCache) replace(hash string, data []byte) {
+	if int64(len(data)) > c.maxBytes {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.removeLocked(hash)
+		return
+	}
+	own := make([]byte, len(data))
+	copy(own, data)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.removeLocked(hash)
+	el := c.ll.PushFront(&cacheEntry{hash: hash, data: own})
+	c.items[hash] = el
+	c.curBytes += int64(len(own))
+	c.evictLocked()
+}
+
+// evictLocked drops entries from the back of the LRU, releasing each one's
+// charge, until the cache holds no more than maxBytes, so that put and replace
+// keep the bound the same way (ADR 0004 §2; ADR 0040 §3). An evicted slice may
+// still be held by a reader, so it is dropped, never written. c.mu must be
+// held.
+func (c *chunkCache) evictLocked() {
 	for c.curBytes > c.maxBytes {
 		back := c.ll.Back()
 		if back == nil {
@@ -103,6 +138,19 @@ func (c *chunkCache) put(hash string, data []byte) {
 		delete(c.items, ent.hash)
 		c.curBytes -= int64(len(ent.data))
 	}
+}
+
+// removeLocked drops hash's entry, if any, and releases its charge. c.mu must
+// be held.
+func (c *chunkCache) removeLocked(hash string) {
+	el, ok := c.items[hash]
+	if !ok {
+		return
+	}
+	old := el.Value.(*cacheEntry)
+	c.ll.Remove(el)
+	delete(c.items, hash)
+	c.curBytes -= int64(len(old.data))
 }
 
 // stats returns hit/miss counters for the status line.

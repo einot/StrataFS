@@ -206,6 +206,15 @@ mode as well as `resolveRoot`, holding `FS.mu` for writing. §11's M2 and M9
 are rewritten by ADR 0033 §10 to match. §7 and §8 each gain a sentence
 pointing to ADR 0033. Every other test this ADR pins is unchanged, and the
 text of the replaced parts stays as the record.
+**Revised:** 2026-12-09 — cross-reference only, for ADR 0040, which decides
+#30 and #150 and makes the known-chunk set a machine, chunk knowledge, of one
+state per chunk hash. It is a keyed machine: its states are values in a map
+under `knownMu`, and each `Fire` runs through a `Machine` made over the stored
+state for that `Fire` alone. That replaces one part of §3 for a keyed family,
+the bullet that a `Machine` "is made once, by the constructor of what owns it,
+and is never reassigned" (ADR 0040 §4); every other convention of §3 holds
+for it. `knownMu` stays a leaf lock, as §4 says. §3 gains a sentence pointing
+to ADR 0040. Nothing else changed.
 **Issue:** #114
 
 ## Context
@@ -479,6 +488,8 @@ These bind owners; `fsm` does not check them.
   after that field (`"mode"` for `FS.mode`).
 - Every write of the state goes through `Fire`. The `Machine` or `Atomic` is
   made once, by the constructor of what owns it, and is never reassigned.
+  A keyed family of machines, one state per key in a map, makes a `Machine`
+  per `Fire` instead, as ADR 0040 §4 decides for chunk knowledge.
 - Guards belong to the caller: it fires an event only when the condition the
   event names holds. Side effects follow a successful `Fire`, under the same
   lock. ADR 0018 §5 says where the owner asks its policy for a
