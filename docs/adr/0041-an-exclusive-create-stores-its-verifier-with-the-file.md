@@ -1,6 +1,6 @@
 # 0041. An EXCLUSIVE create stores its verifier with the file, and a retransmission that presents it gets that file
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-11
 **Revised:** 2026-12-11 — the reviewer found that §5 said `Rename` "changes no
 attribute of the file", where `(*FS).Rename` sets the moved file's change time
@@ -12,6 +12,12 @@ now name the clearing calls directly instead of "the first call that changes
 it", which a `Rename` touching ctime also strained, and say that a call
 changing only the ctime does not clear the verifier. The decision does not
 change: the same calls clear the verifier, and `Rename` still does not.
+**Revised:** 2026-12-11 — accepted. Asked, as the session relayed it,
+"Accept ADR 0041's assumptions and mark it Accepted?", the owner answered on
+2026-12-11 "Accept all": every numbered assumption, 1 to 20, as written, and
+the ADR with them. So the status is Accepted; *Assumptions* and its
+Assumption 20 say so, and *Context* no longer says that nothing here claims
+any approval beyond the owner's decisions of 2026-12-06. No decision moved.
 **Issue:** #7
 
 ## Context
@@ -73,7 +79,8 @@ it, is accepted until the redesign and documented by an ADR of its own, not
 fixed, with a crash bound of about one commit interval; ADR 0033 records
 that this means no ADR may "make every synchronous procedure wait for a
 commit". Breaking changes are allowed until v0.1.0, and are still marked
-`BREAKING:` in `CHANGES`. Nothing here claims any approval beyond these.
+`BREAKING:` in `CHANGES`. Every call this ADR makes past these is numbered
+under *Assumptions*, and the owner accepted all of them on 2026-12-11.
 
 **#7's done-when:** a retransmitted EXCLUSIVE create with the same verifier
 succeeds; a genuinely conflicting create with a different verifier returns
@@ -491,7 +498,9 @@ they did but for clearing a field nothing else sets.
 ## Assumptions
 
 Each is a judgement call past the issue, ADR 0038 §9 and the owner's
-decisions in *Context*, for the owner to confirm or reject.
+decisions in *Context*. **The owner confirmed all twenty, as written, on
+2026-12-11**, as the session relayed it ("Accept all"), so none of them is
+any longer awaiting confirmation.
 
 1. **A new method, `CreateExclusive`**, rather than a verifier parameter on
    `Create` or a `createhow3`-shaped argument (§1). It keeps `Create` and its
@@ -566,7 +575,9 @@ decisions in *Context*, for the owner to confirm or reject.
     (§1). There is one backend, and the redesign's must implement it too
     (§10).
 20. **Status Proposed**, until the owner confirms these and the code and
-    tests land.
+    tests land. The code (`ac04782`) and its tests (`5a9687c`, `2f767ae`)
+    landed on this ADR's branch, and the owner accepted the ADR, with every
+    assumption here, on 2026-12-11; it is Accepted since.
 
 ## Alternatives considered
 
