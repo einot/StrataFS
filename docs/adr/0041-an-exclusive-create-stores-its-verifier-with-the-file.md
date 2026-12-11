@@ -2,6 +2,16 @@
 
 **Status:** Proposed
 **Date:** 2026-12-11
+**Revised:** 2026-12-11 — the reviewer found that §5 said `Rename` "changes no
+attribute of the file", where `(*FS).Rename` sets the moved file's change time
+(`moving.touchC(time.Now())`, `internal/blobfs/fs.go:1212` at `ac04782`). §5 now
+says so, and that a matching retransmission's attributes are those `GetAttr`
+reports then, which after a `Rename` differ from the first reply's in ctime.
+§1's contract, and the doc comment in `internal/vfs/vfs.go` that applies it,
+now name the clearing calls directly instead of "the first call that changes
+it", which a `Rename` touching ctime also strained, and say that a call
+changing only the ctime does not clear the verifier. The decision does not
+change: the same calls clear the verifier, and `Rename` still does not.
 **Issue:** #7
 
 ## Context
@@ -99,14 +109,16 @@ of them. Its doc comment is the contract, and reads:
 // with ErrExist and changes nothing. Every eight bytes are a verifier,
 // all zeros included.
 //
-// A file holds the verifier it was made with until the first call that
-// changes it: a SetAttr that returns nil having set at least one
-// attribute, or a Write that returns nil having written at least one byte.
-// From then on it holds none, and no verifier matches it. The verifier
-// belongs to the file, not to the name: Rename neither clears it nor
-// leaves it behind. Create, Mkdir and Symlink store none. A method added
-// later that changes a regular file's contents, size or attributes clears
-// it too, and says so.
+// A file holds the verifier it was made with until the first SetAttr that
+// returns nil having set at least one attribute, or the first Write that
+// returns nil having written at least one byte, whichever comes first.
+// From then on it holds none, and no verifier matches it. No other call
+// clears it, a call that changes only the file's ctime included. The
+// verifier belongs to the file, not to the name: Rename, which sets the
+// file's ctime, neither clears it nor leaves it behind. Create, Mkdir and
+// Symlink store none. A method added later that, as SetAttr or Write does,
+// sets an attribute of a regular file or writes its contents clears it
+// too, and says so.
 //
 // The verifier is stored in the same change that makes the file, so it
 // lasts exactly as long as the file does, across a restart included.
@@ -253,10 +265,16 @@ The verifier has its own field, so no attribute is overloaded to hold it
 and the attributes a reply carries are the file's own: type regular, mode
 `0o644`, owner `c.UID`, group `c.GID`, size 0, link count 1, and access,
 modification and change times all equal to the server's clock at its
-making. A matching retransmission carries the file's attributes as they
-stand then, which are the same unless something has since changed the file
-in a way §3 does not count, such as a `Rename`, which changes no attribute
-of the file. Nothing special is done for the window before the client's
+making. A matching retransmission carries the file's attributes as
+`GetAttr` reports them when it is answered, not those of the first reply.
+They differ from the first reply's wherever something has since changed the
+file without clearing its verifier (§3). `Rename` is such a change: it sets
+the moved file's change time to the server's clock (`moving.touchC` in
+`(*FS).Rename`), so after a `Rename` of `a` to `b`, a matching
+`CreateExclusive` of `b` returns attributes whose ctime differs from the
+first reply's. RFC 1813 §3.3.8 tells the client not to rely on the
+attributes of an exclusive create's reply until its `SETATTR`, so nothing
+is lost by it. Nothing special is done for the window before the client's
 `SETATTR` (Assumption 9).
 
 ### 6. The NFS layer

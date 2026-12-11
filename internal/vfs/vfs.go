@@ -352,14 +352,16 @@ type FS interface {
 	// with ErrExist and changes nothing. Every eight bytes are a verifier,
 	// all zeros included.
 	//
-	// A file holds the verifier it was made with until the first call that
-	// changes it: a SetAttr that returns nil having set at least one
-	// attribute, or a Write that returns nil having written at least one byte.
-	// From then on it holds none, and no verifier matches it. The verifier
-	// belongs to the file, not to the name: Rename neither clears it nor
-	// leaves it behind. Create, Mkdir and Symlink store none. A method added
-	// later that changes a regular file's contents, size or attributes clears
-	// it too, and says so.
+	// A file holds the verifier it was made with until the first SetAttr that
+	// returns nil having set at least one attribute, or the first Write that
+	// returns nil having written at least one byte, whichever comes first.
+	// From then on it holds none, and no verifier matches it. No other call
+	// clears it, a call that changes only the file's ctime included. The
+	// verifier belongs to the file, not to the name: Rename, which sets the
+	// file's ctime, neither clears it nor leaves it behind. Create, Mkdir and
+	// Symlink store none. A method added later that, as SetAttr or Write does,
+	// sets an attribute of a regular file or writes its contents clears it
+	// too, and says so.
 	//
 	// The verifier is stored in the same change that makes the file, so it
 	// lasts exactly as long as the file does, across a restart included.
