@@ -22,6 +22,11 @@ verification on the same mount. It does not decide repair of a snapshot that
 fails its check, which §8 and Assumption 9 give to #30; that stays open
 (ADR 0040, Assumption 1). §8 gains a sentence saying so. Nothing else
 changed.
+**Revised:** 2026-12-11 — cross-reference only, for ADR 0041 (Proposed),
+which decides what §9 leaves to #7: setting `"cv"` on an EXCLUSIVE create,
+comparing it on a retransmission, clearing it, and not committing the create
+before its reply. §9 gains a sentence saying so. The field, its encoding and
+the decode checks are as §1 and §9 decided them; nothing else changed.
 **Issue:** #31 (and the on-disk half of #7)
 
 ## Context
@@ -380,7 +385,8 @@ What is decided here:
 
 What is #7's: setting the field on an EXCLUSIVE create, comparing it on a
 retransmission, clearing it on the first `SETATTR`, and whether the create is
-committed before its reply (RFC 1813 asks for stable storage).
+committed before its reply (RFC 1813 asks for stable storage). ADR 0041
+decides them.
 
 ### 10. The state and policy rules
 

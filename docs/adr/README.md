@@ -123,3 +123,4 @@ URL, and what was taken from it.
 | [0038](0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md) | A snapshot's key names its digest, and a mount verifies what it loads | Accepted |
 | [0039](0039-a-filesystem-is-created-only-in-an-empty-bucket.md) | A filesystem is created only in an empty bucket | Accepted |
 | [0040](0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md) | A write repairs a chunk whose fetch failed verification, and an upload replaces the cached copy | Accepted |
+| [0041](0041-an-exclusive-create-stores-its-verifier-with-the-file.md) | An EXCLUSIVE create stores its verifier with the file, and a retransmission that presents it gets that file | Proposed |
