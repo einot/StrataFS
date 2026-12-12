@@ -247,9 +247,10 @@ entry is deleted until the thing is genuinely running again. Prefer a
 tripwire that fails the build when the condition is met over a note that
 relies on someone remembering.
 
-Nothing is switched off at present. `ci.yml`'s `lint` job fails if no workflow
-runs the Linux mount smoke any more (ADR 0034 §8), so switching that job off
-means removing that step too, and adding an entry here.
+Nothing is switched off at present. `ci.yml`'s `lint` job fails if the line
+that runs the Linux mount smoke is removed from every workflow (ADR 0034 §8).
+It does not notice a job or step that is kept but switched off by a condition,
+or whose failure is ignored: that needs an entry here, made by hand.
 
 ## Merge bar
 
