@@ -15,6 +15,10 @@ decision, bound or assumption moved.
 **Revised:** 2026-12-12 — cross-reference only: issue #208 now covers the limit
 on log records that *What this does not decide* said no issue covered. That
 bullet names it. Nothing else changed.
+**Revised:** 2026-12-12 — cross-reference only: a Linux client has now mounted
+strata too (README, *Verified against*), so macOS is no longer the only one, as
+*Context* says it was. What *Context* says of macOS and the mount table stands,
+and no decision moved.
 **Issue:** #95
 
 ## Context

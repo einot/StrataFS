@@ -18,6 +18,20 @@ with `-allow-root`, and for every other uid as written. ADR 0043 §6 also answer
 *What this does not decide* on a reserved source port: not required in v0.1.0.
 Every mount command still carries `nosuid` and `nodev`, for the reasons given
 here.
+**Revised:** 2026-12-12 — cross-reference only: a Linux kernel client has now
+mounted strata, the first mount that §7 leaves to a person. With the repo
+owner's explicit go-ahead, the session mounted it twice: in a container on the
+kernel of Docker Desktop's virtual machine, and on a full Ubuntu 26.04.1 virtual
+machine with Ubuntu's own kernel, there with the printed command as it was (ADR
+0034 §9). Both times `/proc/mounts` showed `nosuid` and `nodev`, and the mount
+went on working when strata was stopped, or killed, and started again on the same
+port, as Assumption 13 expects of a `hard` mount. On Ubuntu the kernel honoured
+`nosuid`. A copy of `id`, owned by uid 501 with mode 4755, was run by uid 65534:
+from the local disk it ran with effective uid 501, and from the strata mount with
+65534. `nodev` is shown only as accepted. strata refuses `MKNOD`, so there was no
+device node to try, and that Linux honours it still rests on *Sources* and
+Assumption 14. A CI job now mounts strata with the printed command on every pull
+request (ADR 0034 §9). No decision moved.
 **Issue:** #90
 
 ## Context
@@ -302,7 +316,9 @@ checks every line that contains it (§7).
   `mountOptions`' list; that every script branch carries both options; that the
   README text matches §5, and the `Cred` comment matches §8; and that the
   printed command mounts, and honours `nosuid` and `nodev`, on macOS and Linux,
-  which needs a human (#90).
+  which needs a human (#90). On Linux it has since been shown to mount, which CI
+  checks too, and to honour `nosuid`. `nodev` is shown there only as accepted
+  (*Revised*, 2026-12-12; ADR 0034 §9).
 
 ### 8. The `Cred` doc comment and "loopback by default"
 

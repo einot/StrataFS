@@ -9,6 +9,16 @@ mount. *Context* and §9, which say that it does not run there, stay as the reco
 of the script before that change, and the last bullet of *What this does not
 decide* says it is done. The decision does not move: no job mounts strata until a
 person has mounted it on Linux (§9, #90).
+**Revised:** 2026-12-12 — in place: the deferred mount smoke is switched on. A
+Linux kernel has now mounted strata, which was the condition §9 waited for, so
+§9 now describes the two runs of that day, in a container and on a full Ubuntu
+virtual machine, and the job `mount (linux/amd64)` in place of the deferral.
+With it change §1, §2, §3 and §4 (the job, its Go version, its `sudo` and the
+packages it installs), §8 (the mount tripwire no longer looks at the README and only keeps
+the job from being removed) and §10 (the job blocks a merge). Assumptions 13 to
+19 are new, and *Alternatives considered*, *Consequences*, *What this does not
+decide* and *Sources* follow. *Context*, §11 and §12 stay as the record of the
+first version. Nothing else moved.
 **Issue:** #11
 
 ## Context
@@ -117,7 +127,7 @@ and changes no repository setting, so it leaves CodeQL as it was.
 ### 1. Two workflows
 
 - **`.github/workflows/ci.yml`**: jobs `lint`, `test` (a matrix of two),
-  `gomod` and `s3`.
+  `gomod`, `s3` and `mount`.
 - **`.github/workflows/tla.yml`**: job `tlc`.
 
 Both run on `push` to `main`, on every `pull_request` whatever its base, so a
@@ -129,7 +139,7 @@ uses `pull_request_target`, `workflow_run` or any other trigger.
 
 ### 2. Go versions
 
-- `lint`, `test` and `s3` use `go-version: '1.27.x'`, the major release the
+- `lint`, `test`, `s3` and `mount` use `go-version: '1.27.x'`, the major release the
   owner's machine runs, taking its patch releases as they come.
 - `gomod` uses `go-version-file: go.mod`, so `go 1.24` today, and runs
   `go build ./...` and `go vet ./...`, which compiles the tests too. A build
@@ -148,6 +158,7 @@ uses `pull_request_target`, `workflow_run` or any other trigger.
 | `test (darwin/arm64)` | `macos-15` | the same, asserting `darwin/arm64` | 30 min |
 | `build (go.mod go version)` | `ubuntu-24.04` | `go version`; `go build ./...`; `go vet ./...` | 15 min |
 | `s3 (minio)` | `ubuntu-24.04` | §6 | 30 min |
+| `mount (linux/amd64)` | `ubuntu-24.04` | §9 | 20 min |
 
 `test`'s commands are the merge bar's, unchanged: no `-p`, `-count` or
 `-shuffle`. The runner labels are pinned versions, not `-latest`, and the
@@ -175,8 +186,14 @@ the other's result.
   Values reach a step through `env:` and are used as quoted shell variables;
   the only expressions are of matrix values, `runner.temp`, and the
   concurrency group.
-- Every multi-line `run:` sets `shell: bash`, which GitHub runs as
-  `bash -eo pipefail`, so a failing command inside a pipe fails its step.
+- Every multi-line `run:`, and every one with a pipe, sets `shell: bash`, which
+  GitHub runs as `bash -eo pipefail`, so a failing command inside a pipe fails
+  its step.
+- Only `mount` uses `sudo`, which needs no password on the runner, and only to
+  install two packages, mount, unmount, drop the kernel's caches and read its
+  log. It installs `nfs-common` and `netbase` from Ubuntu's archive, whose
+  signatures `apt` checks, at the versions the archive has that day. strata
+  itself runs as the runner's own user.
 
 ### 5. Concurrency
 
@@ -244,31 +261,91 @@ Both are steps of `lint`.
 - **No dependency.** `go list -m all` must print exactly `strata`, so a module
   added to `go.mod` fails CI, since adding one is the owner's decision
   (CLAUDE.md, *Dependencies*).
-- **The deferred mount smoke** (§9). The step passes while README.md has a
-  table row matching `^\| Linux kernel NFS client \|.*Not yet tested`, or while
-  some workflow has a line matching
-  `^[[:space:]]*run:[[:space:]]*bash scripts/smoke-test[.]sh`, and fails
-  otherwise. So the PR that records a tested Linux mount in the README fails
-  until it, or one before it, adds the job. The pattern is written so that
-  the step's own text cannot match it, and only a `run:` line counts, not a
-  comment or another mention.
+- **The mount smoke stays** (§9). The step fails unless some workflow has a line
+  matching `^[[:space:]]*run:[[:space:]]*bash scripts/smoke-test[.]sh`. So the
+  job cannot be dropped, nor its smoke step, without this step failing. The
+  pattern is written so that the step's own text cannot match it, and only a
+  `run:` line counts, not a comment or another mention. While the job was
+  deferred the step also passed as long as the README said that no Linux client
+  had been tested; with the job there, that has nothing left to wait for.
 
-### 9. The Linux mount smoke is deferred
+### 9. The Linux mount smoke (`mount (linux/amd64)`)
 
-No job mounts strata. It would be the first Linux mount ever, which ADR 0015
-§7 leaves to a human under #90; the smoke script does not yet run under GNU
-coreutils; and its first failure would be a finding about the product, not
-about CI, which should not hold up CI landing first. CLAUDE.md's
-*Disabled CI coverage* records it, with the condition for switching it on and
-§8's tripwire.
+**Until 2026-12-12 it was deferred.** The job would have made the first Linux
+mount ever, which ADR 0015 §7 leaves to a human under #90; the smoke script did
+not run under GNU coreutils; and a first failure would have been a finding about
+the product, which should not hold up CI. CLAUDE.md's *Disabled CI coverage*
+recorded it, with a tripwire.
+
+**The first mount**, as the session reported it, on 2026-12-12 with the owner's
+explicit go-ahead: strata built from `381e158` for `linux/arm64`, run by uid 1000
+on a local directory, and mounted by root with the options strata prints. The
+kernel was 7.0.14-linuxkit, that of Docker Desktop's virtual machine, and the
+client `nfs-common` 1:2.8.5 in an `ubuntu:26.04` container. One thing went wrong,
+and not in strata: `mount.nfs` first failed with "Protocol not supported" before
+it reached strata, because the image had no `/etc/protocols`, where it looks up
+`tcp`. The file comes with the package `netbase`. The tests, in order:
+
+- the smoke test on a new filesystem: 15 of 15, with the `documents/` check
+  skipped;
+- a clean stop and start of strata under the mount: 6 of 6 read-back checks;
+- strata killed with `SIGKILL` and started again: a 5 MB file just `fsync`ed, and
+  an earlier file, intact;
+- the smoke test again, with `documents/` there: 16 of 16.
+
+The kernel's caches were dropped after each restart. Root in the container could
+not read another user's file of mode 0640.
+
+**The second mount**, as the session reported it, the same day and at the owner's
+request, was on a full install: Ubuntu 26.04.1 LTS on arm64 in a Lima virtual
+machine, with Ubuntu's own kernel, 7.0.0-44-generic, and `nfs-common`
+1:2.8.5-1ubuntu1. `/etc/protocols` was there already. strata was built in the
+machine from the source of `9c46820`, run by uid 501 on a local directory, and
+mounted with the command it printed, run as it was. The same tests gave the same
+results. One more showed that the kernel honours `nosuid` (ADR 0015 §7).
+
+**The job** runs on the runner's own kernel, so it adds amd64 to those runs:
+
+1. Install `nfs-common` and `netbase`.
+2. Build strata, and start it as the runner's user on a new local directory, on
+   its default port.
+3. Mount with the command strata **prints**. The step takes the line from
+   strata's output, refuses it unless it has the one form expected, option list
+   included, and runs it without giving it to a shell to evaluate. So CI tests
+   what a user copies, and a change to `mountOptions` is tested without a change
+   to the workflow.
+4. Check in `/proc/mounts` that the mount is `nfs`, with `vers=3`, `nosuid` and
+   `nodev`.
+5. Write one 5 MB file three times under `documents/`. Stop strata with
+   `SIGTERM` while it is mounted, wait for its `clean shutdown` record, and start
+   it on the same bucket. Drop the kernel's caches, and compare a file with its
+   source.
+6. Run `scripts/smoke-test.sh`. The `documents/` directory lets its first check
+   run, so all 16 do, and the job requires the line `16 passed, 0 failed`: a run
+   that skipped a check, or checked nothing, cannot pass.
+7. Unmount, stop strata, and wait for `clean shutdown` again.
+8. Whatever failed, unmount by force if the mount is still there. On a failure,
+   print strata's logs and the end of the kernel's.
+
+**A dead server must not hang the job**, since a `hard` mount waits for ever.
+Each step that touches the mount has a `timeout-minutes` of its own; each
+`mount` and `umount` runs under `timeout`, inside `sudo`, because the runner's
+user may not signal root's process; the forced unmount is `umount -f -l`, and
+runs also after a timeout or a cancelled run; and strata is never stopped before
+the unmount, except in step 5, which starts it again.
+
+The job does not kill strata with `SIGKILL`, mount an S3 bucket, mount
+read-only, or try a set-id program or a device node.
 
 ### 10. Which checks block a merge
 
 The session treats every check on a PR as blocking, as CLAUDE.md's merge rule
 already says: `lint`, `test (linux/amd64)`, `test (darwin/arm64)`,
-`build (go.mod go version)` and `s3 (minio)` on every PR, and `tlc full` on a
-PR that touches its paths. The owner will make the first five required checks
-in branch protection after their first green run (decision 2, Q4). `tlc full`
+`build (go.mod go version)`, `s3 (minio)` and `mount (linux/amd64)` on every PR,
+and `tlc full` on a PR that touches its paths. The owner will make the first
+five required checks in branch protection after their first green run
+(decision 2, Q4). `mount (linux/amd64)` came later, so whether it becomes one is
+for the owner to say; this ADR recommends it, after its first green run. `tlc full`
 is not made required, because a path-filtered required check never reports on
 a PR outside its paths and holds that PR at "Expected" for good. CI does not
 replace the merge bar, which the session still runs.
@@ -356,6 +433,29 @@ Each is mine unless it says otherwise. The owner's decisions are in
 12. **CI does not replace the merge bar.** The session still runs it, as
     CLAUDE.md says. Whether a green CI run may one day stand in for it is the
     owner's, and is not decided here.
+13. **The runner's kernel has the NFS client.** For Ubuntu 24.04's 6.8 Azure
+    kernel, `nfs.ko` and `nfsv3.ko` are in the base package `linux-modules`
+    (*Sources*). The runner's kernel is 7.0, whose file list could not be
+    fetched, so for it this is inferred, and the first run shows it.
+14. **`netbase` is installed by name** (§9). The runner image's list names
+    neither package, and `nfs-common` does not depend on `netbase`. Where it is
+    there already, asking for it changes nothing.
+15. **One restart and one smoke run, in that order** (§9). Writing `documents/`
+    first gives all 16 checks in one run, and the restart tests what only a
+    kernel client can: that a `hard` mount carries on, with the same file
+    handles, when strata comes back. A crash is left out to keep the job small.
+    The plain suite covers durability after one, without a kernel client.
+16. **The count 16 is written in the workflow.** A check added to the smoke test
+    fails the job until the number is raised. That is deliberate.
+17. **The restart drops the kernel's caches**, so that the comparison reads from
+    strata and not from memory.
+18. **The bounds**: 20 minutes for the job, 5 for each long step, 60 s for
+    strata to start and for each `mount` or `umount`, and 90 s for a clean
+    shutdown, which may take 10 s to drain and 60 s to commit (ADR 0016 §3,
+    ADR 0033 §2). They were chosen before any run.
+19. **A tripwire of one line is worth keeping** (§8), though a required check
+    would also stop the job from being removed. The requirement is a setting
+    outside the repository, which the owner has not made.
 
 ## Alternatives considered
 
@@ -383,7 +483,13 @@ Each is mine unless it says otherwise. The owner's decisions are in
   owner's own darwin runs: a clean machine.
 - **`actions/setup-java` for TLC.** One more action to pin, for a JDK the image
   already has.
-- **The mount smoke now.** §9.
+- **The mount smoke from the start.** Deferred at first, and added on 2026-12-12
+  (§9).
+- **The mount options written in the workflow**, or `scripts/mount.sh` in place
+  of the printed command. Simpler, but either can drift from what strata prints,
+  which is what a user copies.
+- **Dropping the mount tripwire** once the job exists. The coverage could then go
+  in a diff that says nothing of it (Assumption 19).
 - **Dependabot for the action pins.** The owner declined it (Q7).
 
 ## Consequences
@@ -393,9 +499,16 @@ Each is mine unless it says otherwise. The owner's decisions are in
   model-checked in CI as well as by the session.
 - The live S3 suites and `-check` run against MinIO on every PR, where before
   they ran only when someone set `STRATA_S3_ENDPOINT` by hand.
+- A Linux kernel client mounts strata on every PR, with the printed command, and
+  a change that breaks the mount, a restart under it or the smoke test fails CI.
+  The job can also fail for reasons outside this repository: Ubuntu's archive,
+  or a new kernel on the runner image.
+- Changing the form of the line strata prints, its mount point or the text of its
+  `clean shutdown` record means changing the `mount` job with it.
 - A module added to `go.mod`, or a `go.mod` version the code no longer builds
   with, fails CI.
-- Each PR costs about three minutes of wall time, bounded by the `s3` job.
+- Each PR costs about three minutes of wall time, bounded by the `s3` job. That
+  was measured before the `mount` job.
 - The pins have to be moved by hand: the two action SHAs, `1.27.x`, the
   runner labels, and nothing for MinIO, which is frozen.
 - Hard to change later: the check names, once the owner has made them
@@ -404,14 +517,17 @@ Each is mine unless it says otherwise. The owner's decisions are in
 
 ## What this does not decide
 
-- **The Linux mount smoke** (§9): #90, and the entry in CLAUDE.md that switches
-  it on.
+- **What the `mount` job leaves out** (§9): a crash under a mount, an S3 bucket
+  under one, and whether the kernel honours `nosuid` and `nodev`. The runs by
+  hand covered a crash after an `fsync`, and `nosuid` on Linux (ADR 0015 §7,
+  #90).
+- **A mount on macOS in CI.** Not looked into.
 - **Whether a green CI run may stand in for the session's merge bar**
   (Assumption 12).
 - **Branch protection itself**, which is the owner's setting (§10).
 - **Raising `go.mod`'s `go` line** (Assumption 3).
-- **Making `smoke-test.sh` portable**, which the mount job will need. Done since,
-  on 2026-12-12, but not yet tried on a strata mount on Linux.
+- **Making `smoke-test.sh` portable**, which the mount job needs. Done since, on
+  2026-12-12, and it has run on a strata mount on Linux (§9).
 
 ## Sources
 
@@ -480,3 +596,31 @@ confirmed again.
   <https://www.gigazine.net/gsc_news/en/20251023-minio-stops-distributing-free-docker-images>
   and <https://www.chainguard.dev/unchained/secure-and-free-minio-chainguard-containers>.
   The registries' own answers above are the evidence.
+
+Fetched on 2026-12-12 for §9, through the same kind of tool:
+
+- **The runner image**, the same page at the same image version: "Kernel Version:
+  7.0.0-1020-azure", and neither `nfs-common` nor `netbase` among the packages
+  it lists. (Assumptions 13 and 14)
+- **The NFS modules**:
+  <https://packages.ubuntu.com/noble/amd64/linux-modules-6.8.0-1007-azure/filelist>
+  lists `kernel/fs/nfs/nfs.ko.zst` and `kernel/fs/nfs/nfsv3.ko.zst`. The list for
+  `linux-modules-7.0.0-1020-azure` did not load. (Assumption 13)
+- **`nfs-common`**: <https://packages.ubuntu.com/noble/nfs-common> does not name
+  `netbase` among what it depends on, recommends or suggests. (Assumption 14)
+- **GitHub-hosted runners**:
+  <https://docs.github.com/en/actions/reference/runners/github-hosted-runners>:
+  "The Linux and macOS virtual machines both run using passwordless `sudo`."
+  (§4)
+- **Workflow syntax and expressions**:
+  <https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax>,
+  of a step's `timeout-minutes`: "The maximum number of minutes to run the step
+  before killing the process."; and
+  <https://docs.github.com/en/actions/reference/workflows-and-actions/expressions>,
+  of `always()`: "Causes the step to always execute, and returns `true`, even
+  when canceled." (§9)
+- **umount(8)**: <https://man7.org/linux/man-pages/man8/umount.8.html>, of `-f`:
+  "Force an unmount (in case of an unreachable NFS system)." and "Note that this
+  option does not guarantee that umount command does not hang.", which is why it
+  runs under `timeout`; and of `-l`: "Detach the filesystem from the file
+  hierarchy now". (§9)

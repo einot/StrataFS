@@ -16,6 +16,11 @@ all": every numbered assumption, 1 to 10, as written. So the status is Accepted,
 and *Assumptions* says that they are confirmed. The answer covers nothing more:
 whether #95 is done in v0.1, and whether #155 is widened, stay undecided.
 *Context* now says what has been run since the design. No decision moved.
+**Revised:** 2026-12-12 — cross-reference only: a Linux client has now mounted
+strata (README, *Verified against*), where *Context* says that nothing was tried
+on a real mount. It mounted with the squash on, and root in the client could not
+read another user's file of mode 0640, as §4 says. The rest of §4 was not tried
+in that run. No decision or assumption moved.
 **Issue:** #6
 
 ## Context

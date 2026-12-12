@@ -19,6 +19,11 @@ all": every numbered assumption, 1 to 15, as written. So the status is
 Accepted, and *Assumptions* and §4 say that they are confirmed. The answer
 covers nothing more: the two issues *What this does not decide* recommends,
 `SIGHUP` and the flushing of a local bucket, stay undecided. No decision moved.
+**Revised:** 2026-12-12 — cross-reference only: a Linux client has now mounted
+strata (README, *Verified against*), which Assumption 14 says none had. In that
+run a file written and `fsync`ed was whole after strata was killed and started
+again, as §3 expects. No trace was taken, so what the client sends is still from
+its source. The assumption stays as the owner confirmed it.
 **Issue:** #83
 
 ## Context

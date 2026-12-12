@@ -83,8 +83,9 @@ A filesystem needs a kernel interface. On macOS the options are:
   before a single line runs.
 - **FSKit** — Apple's kext-free framework, but macOS 15+ only and it needs a
   signed app extension, so the Linux half would need a second implementation.
-- **Loopback NFS** — needs nothing. Both kernels have shipped an NFSv3 client
-  for decades. One `mount` command, same code path on both platforms.
+- **Loopback NFS** — needs only the system's own NFS client. Both kernels have
+  shipped an NFSv3 client for decades. One `mount` command, same code path on
+  both platforms.
 
 The cost is that NFSv3 is not perfectly POSIX: no `O_APPEND` atomicity, and
 close-to-open consistency rather than strict coherence. What strata itself
@@ -153,7 +154,8 @@ What to do about it depends on what the bucket holds:
 
 Once it is listening, strata prints the exact mount command for your system. In
 another terminal, on macOS (on Linux, put `nolock` in place of
-`nolocks,locallocks`):
+`nolocks,locallocks`, and on Debian or Ubuntu install the package `nfs-common`
+first, since `mount` needs its `mount.nfs`):
 
 ```bash
 mkdir -p /tmp/strata-mnt
@@ -293,7 +295,7 @@ copy of the source that is not a checkout, says `commit=unknown` and
 | MinIO | `-check` plus the full conformance and filesystem suites | All pass |
 | **Dell ECS** (`Server: ViPR/1.0`) | `-check` plus the conformance suite, against a live university cluster | **10/10 and 7/7** |
 | macOS kernel NFS client (27.2.1, arm64) | A real mount, with a local directory as the bucket: `scripts/smoke-test.sh` on a new filesystem; a one-off script after a clean stop and start of strata under the mount; then the smoke test again | 15/15 with one check skipped, 6/6, then 16/16. A crash and a mount on an S3 bucket are not yet tested |
-| Linux kernel NFS client | — | **Not yet tested** |
+| Linux kernel NFS client (Ubuntu 26.04.1, kernel 7.0.0-44-generic, arm64) | A real mount in a virtual machine, with a local directory as the bucket: `scripts/smoke-test.sh` on a new filesystem; a one-off script after a clean stop and start of strata under the mount; a read of two files, one just `fsync`ed, after a `SIGKILL` and a start; then the smoke test again | 15/15 with one check skipped, 6/6, both files intact, then 16/16. The kernel honoured `nosuid`. A crash during writes not yet `fsync`ed and a mount on an S3 bucket are not yet tested |
 
 The result that matters on any new endpoint is **`stale If-Match is
 REJECTED`**. An endpoint can implement conditional writes well enough to pass
@@ -382,7 +384,9 @@ contain "test".
 CI runs the same commands on every pull request and every push to `main`, on
 Linux (amd64) and macOS (arm64), builds with the Go version `go.mod` declares,
 and runs both live suites and `-check` against a MinIO it builds and starts
-itself: see [`.github/workflows/ci.yml`](.github/workflows/ci.yml). A change
+itself. It also mounts strata on Linux (amd64), on a local bucket, with the
+command strata prints, restarts strata under the mount, and runs the smoke test
+below: see [`.github/workflows/ci.yml`](.github/workflows/ci.yml). A change
 to `docs/tla/` or `scripts/tla.sh` also runs the TLC model checks
 ([`.github/workflows/tla.yml`](.github/workflows/tla.yml)).
 
