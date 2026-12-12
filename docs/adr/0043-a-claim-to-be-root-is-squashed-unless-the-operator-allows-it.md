@@ -2,6 +2,14 @@
 
 **Status:** Proposed
 **Date:** 2026-12-12
+**Revised:** 2026-12-12 — in place, for low-severity findings of the review and
+the security audit of #6. §5 claimed too much: the squash keeps new objects from
+root, and does not protect what root or group 0 already owns. §4 now says what
+can be left behind by a run with `-allow-root`, and how to look for it. §6 now
+rests the rejection of peer credentials on the peer not being the caller, and no
+longer says that only a Unix-domain socket could tell who the peer is. §1's
+case of a filesystem that uid 65534 owns is now Assumption 10. No decision, log
+record or signature moved.
 **Issue:** #6
 
 ## Context
@@ -56,8 +64,10 @@ root keeps its other groups. That gives nothing away, since any client can
 claim any other group.
 
 65534 is what a call with no AUTH_SYS credential already acts as
-(`readCred`), so both are the same "nobody". With `-uid 65534` that nobody
-owns the filesystem. strata does not refuse it.
+(`readCred`), so both are the same "nobody". With `-uid 65534`, or when strata
+creates the filesystem while running as that uid, nobody owns the filesystem,
+and a claim to be root then acts as its owner. strata serves it all the same
+(Assumption 10).
 
 ### 2. Where it happens
 
@@ -157,7 +167,16 @@ func logRootSquash(log *slog.Logger, allowRoot bool, rootOwner uint32)
   strata warns (§3) and serves it. Refusing would stop a read that works.
 - **The way back** from each of these: stop strata, start it with
   `-allow-root`, mount, `sudo chown` what needs it, stop, and start without the
-  flag.
+  flag. Do it only while no other user can reach the port, because what is made
+  in that window outlasts it. Another local user can make a set-user-ID file
+  that root owns, in a directory `chown -R` has already passed. Once the squash
+  is back nobody can change that file's mode or owner. The owner of its
+  directory can only rename or remove it, and if root owns the directory too,
+  perhaps not even that. And strata keeps the set-id bits when an owner changes
+  (`applySetAttr`), so a set-user-ID program of root's that the `chown` reaches
+  can become one of the operator's. Whether a client clears the bits itself was not checked. So after
+  the restart the README has the operator look for what uid 0 or gid 0 still
+  owns and for set-id bits.
 - **The user's own writes** keep the user's uid, even when the kernel sends
   them later: by their source, the Linux client sends the credential the file
   was opened with, and Apple's the one stored with the buffer. For a mapped
@@ -180,28 +199,49 @@ squash does give:
 
 - a client can no longer pass every permission check by claiming one id that
   needs no guessing;
-- it can no longer have strata store a set-user-ID or set-group-ID program
-  that root owns. The mount commands keep `nosuid` and `nodev`: a program can
-  still be made as any other user, and whoever takes over the port after strata
-  exits serves what it likes (ADR 0015).
+- it can no longer make a new object that uid 0 or gid 0 owns, a set-user-ID or
+  set-group-ID program included (§1).
+
+**What root or group 0 already owns is not protected by this.** Such a file
+may be older than the squash, or left by a run with `-allow-root`. Two ways to
+misuse one remain:
+
+- A client that claims the uid of a file in group 0 can give it mode 02755.
+  `OpChmod` asks only who owns the file, and `applySetAttr` keeps every bit of
+  the mode.
+- A client that the mode lets write a set-user-ID file of root's, through its
+  group's or the others' bits, can replace the contents, and the bits stay.
+
+The second is open issue #155, "A WRITE or a size change leaves a file's
+set-user-ID and set-group-ID bits set". #155 covers only those two operations:
+not the first way above, and not the bits that outlive a change of owner (§4).
+
+The mount commands therefore keep `nosuid` and `nodev`. A set-id program can
+also still be made as any other user, and whoever takes over the port after
+strata exits serves what it likes (ADR 0015).
 
 ### 6. The issue's other suggestions
 
 **Peer credentials: rejected**, by the owner. The reasons:
 
-- The check reads nothing on the sockets in use. `SO_PEERCRED` works only on
-  Unix-domain sockets, and macOS documents `LOCAL_PEERCRED` for the same. An NFS
-  mount here is TCP, and the Linux client has no other transport that would
-  do: its list is TCP, UDP and RDMA.
-- Where it did work, it would name the wrong party. A kernel client carries
-  every local user's calls over a connection it makes itself. Linux creates
-  that socket in the kernel, from a work item. So "refuse a credential that
-  disagrees with the peer", which #6 proposes, would refuse honest calls.
+- **The peer is not the caller.** This is the main reason, and it holds however
+  the peer is looked up. A kernel client carries every local user's calls over a
+  connection it makes itself. Linux creates that socket in the kernel, from a
+  work item. So "refuse a credential that disagrees with the peer", which #6
+  proposes, would refuse honest calls.
+- **The two options named do not work here.** `SO_PEERCRED` is for Unix-domain
+  sockets, macOS documents `LOCAL_PEERCRED` for the same, and a mount of strata
+  is TCP. Other ways to find the peer of a loopback TCP connection may exist on
+  each platform. On Linux, `/proc/net/tcp` lists the uid that created each
+  socket, and `sock_diag` reports a socket's owner. They were not pursued,
+  nothing was tried, and macOS was not looked into.
 
 A different rule could help: trust the kernel's connection, and hold any other
-process to its own uid. So the rejection is not that nothing could ever work.
-It is that this needs a transport both kernels lack, to protect users from
-each other, whom v0.1.0 does not promise to serve.
+process to its own uid. It would need such a lookup on each platform, and a way
+to know the kernel's connection. So the rejection is not that nothing could
+ever work. It is that the check proposed is wrong for a real mount, and that a
+right one would protect users from each other, whom v0.1.0 does not promise to
+serve.
 
 **A Unix-domain socket instead of TCP: not done.** Linux could not mount it.
 Apple's `mount_nfs` source handles such addresses, but its manual page does not
@@ -255,6 +295,13 @@ to confirm**.
    pages**, through a tool that summarises what it fetches. A run of
    `scripts/smoke-test.sh` on macOS with the squash on is worth making before
    the release. It does not hold this change up.
+10. **A filesystem that uid 65534 owns is served without a warning** (§1). It is
+    what strata makes by default when it runs as the `nobody` account, as some
+    services and containers do. There every claim to be root, and every call
+    with no AUTH_SYS credential, acts as the owner, so `sudo` does gain
+    something inside the mount, and the log does not say so. No warning is recommended: it opens
+    nothing new, since any client can claim an owner's uid anyway, unless that
+    is 0 (§5). The README says it in one sentence.
 
 ## Alternatives considered
 
@@ -284,6 +331,8 @@ to confirm**.
 ## What this does not decide
 
 - **#95**: bounds on credentials and on the mount table.
+- **When set-id bits are cleared**: #155 for a `WRITE` and a size change, and
+  the two cases it does not cover (§5).
 - **Serving several users who do not trust each other** (§6).
 - **A `-listen` address off loopback**, where every host that reaches the port
   can claim any uid but 0 (ADR 0015).
@@ -317,6 +366,16 @@ passages. Code was read that way too, not line by line.
   https://raw.githubusercontent.com/apple-oss-distributions/xnu/main/bsd/man/man4/unix.4:
   `LOCAL_PEERCRED` gives the effective credentials of the peer of a
   `SOCK_STREAM` socket, as of its `connect` or `listen`.
+- proc_pid_net(5), https://man7.org/linux/man-pages/man5/proc_pid_net.5.html, of
+  `/proc/net/tcp`: "The "uid" field holds the effective UID of the creator of
+  the socket."
+- sock_diag(7), https://man7.org/linux/man-pages/man7/sock_diag.7.html, of
+  `idiag_uid`: "This is the socket owner UID."
+- GNU find(1), https://man7.org/linux/man-pages/man1/find.1.html, and Apple
+  find(1),
+  https://raw.githubusercontent.com/apple-oss-distributions/shell_cmds/main/find/find.1:
+  both have `-uid`, `-gid`, parentheses and `-perm -mode` with an octal mode,
+  which the README's command uses. The command was not run.
 - Linux `fs/nfs/fs_context.c`,
   https://raw.githubusercontent.com/torvalds/linux/master/fs/nfs/fs_context.c:
   `nfs_xprt_protocol_tokens` lists rdma, tcp and udp and their IPv6 forms.
