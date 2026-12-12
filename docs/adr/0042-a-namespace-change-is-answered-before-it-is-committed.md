@@ -2,15 +2,17 @@
 
 **Status:** Proposed
 **Date:** 2026-12-12
-**Revised:** 2026-12-12 — in place, for five findings of the reviewer. §2 now
-says that an `UNSTABLE` `WRITE` held at the `-max-dirty` budget reports a
-failed commit too. §3 says that waiting out the bound shows a rename durable
-only while commits succeed, and ties what `fsync` sends to the Linux client;
-the README does the same, and says that macOS is unchecked. §4 and
-`docs/DESIGN.md` limit the opt-out flag to the namespace procedures, which is
-the new Assumption 15. `vfs.Commit`'s comment no longer says that the loss of
-an `Unstable` `Write` goes unreported. Assumption 3 no longer says that one log
-message is all an operator has. The decision to accept the gap is unchanged.
+**Revised:** 2026-12-12 — in place, for five findings of the reviewer, and one
+more on the first fix. §2 now says that at the `-max-dirty` budget the `WRITE`
+that runs the drain, and every one still waiting when the drain fails, report
+a failed commit too, `UNSTABLE` ones included. §3 says that waiting out the
+bound shows a rename durable only while commits succeed, and ties what `fsync`
+sends to the Linux client; the README does the same, and says that macOS is
+unchecked. §4 and `docs/DESIGN.md` limit the opt-out flag to the namespace
+procedures, which is the new Assumption 15. `vfs.Commit`'s comment no longer
+says that the loss of an `Unstable` `Write` goes unreported. Assumption 3 no
+longer says that one log message is all an operator has. The decision to accept
+the gap is unchanged.
 **Issue:** #83
 
 ## Context
@@ -99,10 +101,11 @@ root pointer in doubt, or a file's data impossible to flush (ADR 0040). The
 mount stays `Writable`: the committer logs `periodic commit failed` at Error
 and tries again at the next tick, and namespace changes are still answered
 with success. Three kinds of call report the failure, as an I/O error: a
-`COMMIT`, a stable `WRITE`, and any `WRITE`, `UNSTABLE` included, that is held
-at the `-max-dirty` budget, since the write that runs the drain and every
-write waiting on it get the drain's error (ADR 0003 §4). A crash then loses
-everything since the last commit that succeeded.
+`COMMIT`, a stable `WRITE`, and, at the `-max-dirty` budget, the `WRITE` that
+runs the drain and every `WRITE` still waiting when that drain fails,
+`UNSTABLE` ones included (ADR 0003 §4). A waiting `WRITE` that finds room
+before then is admitted, and an `UNSTABLE` one is answered with success. A
+crash then loses everything since the last commit that succeeded.
 
 **After divergence** (another writer's root pointer), every change is refused
 with `NFS3ERR_STALE`. The changes answered since the last commit that
