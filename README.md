@@ -220,8 +220,9 @@ with a tool of your own
 `mount` and `umount` need `sudo`. Inside the mount `sudo` does not help: strata
 treats a request from uid 0 or gid 0 as coming from 65534, nobody, as NFS
 servers do by default. So `sudo cp` into a directory that only you may write is
-refused, and nobody can change a file's owner. (If strata made the filesystem
-while running as uid 65534 itself, nobody owns it, and `sudo` acts as the owner.)
+refused, and nobody can change a file's owner. If uid 65534 owns the filesystem,
+because strata created it while running as that uid or with `-uid 65534`, `sudo`
+acts as its owner.
 
 To act as root, start strata with `-allow-root`. You need it once if a bucket
 holds files that root owns, or if strata created the filesystem while running as

@@ -174,9 +174,9 @@ func logRootSquash(log *slog.Logger, allowRoot bool, rootOwner uint32)
   directory can only rename or remove it, and if root owns the directory too,
   perhaps not even that. And strata keeps the set-id bits when an owner changes
   (`applySetAttr`), so a set-user-ID program of root's that the `chown` reaches
-  can become one of the operator's. Whether a client clears the bits itself was not checked. So after
-  the restart the README has the operator look for what uid 0 or gid 0 still
-  owns and for set-id bits.
+  can become one of the operator's. Whether a client clears the bits itself was
+  not checked. So after the restart the README has the operator look for what
+  uid 0 or gid 0 still owns and for set-id bits.
 - **The user's own writes** keep the user's uid, even when the kernel sends
   them later: by their source, the Linux client sends the credential the file
   was opened with, and Apple's the one stored with the buffer. For a mapped
@@ -299,9 +299,9 @@ to confirm**.
     what strata makes by default when it runs as the `nobody` account, as some
     services and containers do. There every claim to be root, and every call
     with no AUTH_SYS credential, acts as the owner, so `sudo` does gain
-    something inside the mount, and the log does not say so. No warning is recommended: it opens
-    nothing new, since any client can claim an owner's uid anyway, unless that
-    is 0 (§5). The README says it in one sentence.
+    something inside the mount, and the log does not say so. No warning is
+    recommended: it opens nothing new, since any client can claim an owner's uid
+    anyway, unless that is 0 (§5). The README says it in one sentence.
 
 ## Alternatives considered
 
@@ -375,7 +375,10 @@ passages. Code was read that way too, not line by line.
   find(1),
   https://raw.githubusercontent.com/apple-oss-distributions/shell_cmds/main/find/find.1:
   both have `-uid`, `-gid`, parentheses and `-perm -mode` with an octal mode,
-  which the README's command uses. The command was not run.
+  which the README's command uses. The session ran that command on 2026-12-12 on
+  macOS (Darwin 27.2.0), on a scratch directory and not on a mount: it works as
+  written, and listed a set-user-ID file, a set-group-ID file and files whose
+  gid is 0. It was not run on Linux.
 - Linux `fs/nfs/fs_context.c`,
   https://raw.githubusercontent.com/torvalds/linux/master/fs/nfs/fs_context.c:
   `nfs_xprt_protocol_tokens` lists rdma, tcp and udp and their IPv6 forms.
