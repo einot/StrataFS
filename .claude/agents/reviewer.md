@@ -39,6 +39,14 @@ after it:
 
 ```json
 {
+  "answers": {
+    "spec-match": "One sentence: does it match the cited spec sections?",
+    "interface": "One sentence: does it satisfy the interface or protocol doc?",
+    "correctness": "One sentence: what you checked and what you found.",
+    "reuse": "One sentence: any duplication of shared code?",
+    "test-coverage": "One sentence: do the tests exercise what the spec requires?",
+    "state-and-policy": "One sentence: does it follow the state machine and policy rules?"
+  },
   "findings": [
     {
       "file": "internal/blobfs/fs.go",
@@ -57,6 +65,11 @@ after it:
 - `category` is a short kebab-case slug (`correctness`, `spec-drift`,
   `simplification`, `test-coverage`, etc.).
 - Omit `line`/`spec_ref` when not applicable rather than guessing.
-- If you find nothing, output `{"findings": []}` — don't manufacture
-  low-value findings to have something to say.
+- `answers` is required, with exactly one key per item under "What to
+  review" (`spec-match`, `interface`, `correctness`, `reuse`,
+  `test-coverage`, `state-and-policy`), each a one-sentence answer —
+  "not applicable: no interface covers this change" is an answer. It is how
+  the dispatcher tells a clean review from one that did not look.
+- If you find nothing, `findings` is `[]` — don't manufacture low-value
+  findings to have something to say. `answers` is still required.
 - Order findings most-severe first.

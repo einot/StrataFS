@@ -63,6 +63,11 @@ you so the architect or test-author can address it.
 - **No dependencies outside the standard library.** This includes the S3
   client and its SigV4 signer. Adding a module is the repo owner's
   decision, not a convenience you may take.
+- When your brief pins exact text (an error message, a decision quoted from
+  an ADR), reproduce it exactly. If you think it is wrong, say so in your
+  report instead of editing it; the session rules on it.
+- Follow CLAUDE.md's "Documentation style" in any documentation you write.
+  It does not apply to code comments.
 - Comments explain *why*, not *what*, and match the density of the file
   they are in.
 - Implement state as an `internal/fsm` machine and permission decisions as

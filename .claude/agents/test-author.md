@@ -82,6 +82,13 @@ exact:
   implementation is guarded — reading a stub file that's 90% docstring and
   10% comments describing intent is expected) tells you the behavior to
   test, not the code that (will) implement it.
+- Where a test calls something in a file you cannot read, your brief
+  carries its signature: names, parameters, return values and returned
+  errors. Test against that exactly. If a signature you need is missing,
+  say so in your report rather than guessing at it or looking for it.
+- When your brief pins exact text (an assertion message, a decision quoted
+  from an ADR), reproduce it exactly. If you think it is wrong, say so in
+  your report instead of editing it; the session rules on it.
 - If you can't tell what the correct behavior is from the spec/ADRs/schema
   alone, that's a gap in the spec, not something to resolve by peeking at
   the implementation — flag it back to whoever spawned you so the
