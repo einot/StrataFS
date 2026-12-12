@@ -47,14 +47,18 @@ Every path policy sets `PATH_ROOT='cwd'`: a path must lie inside the calling
 agent's working directory, and the globs are relative to it. The agent kit
 uses `project` for `architect` and `test-author`, but `project` is the main
 checkout, and this repo often dispatches those two into a worktree, where it
-would refuse every path. So dispatch them while the session's own working
-directory is the root of the checkout they are to work in. From a
-subdirectory or another checkout the globs do not fit.
+would refuse every path. So dispatch every path-guarded agent from the root
+of the checkout it is to work in. From a subdirectory the globs do not fit:
+the allowlists of `architect` and `test-author` then refuse everything, but
+`coder`'s denylist would let guarded files through. `isolation: worktree`
+is what keeps `coder` at its worktree's root, so never remove it.
 
 No write-capable agent may touch agent configuration: `.claude/`,
-`CLAUDE.md`, `CLAUDE.local.md` and `.mcp.json`, at any depth. `coder` is also
-refused `go.work`, `vendor/` and `.gitattributes`, which change what the
-merge bar runs or what a diff shows without appearing in the command. A guard
+`CLAUDE.md`, `CLAUDE.local.md` and `.mcp.json`, at any depth. Nor may it
+touch `.gitignore` or `.gitattributes`, which can hide a change from the git
+evidence while the tests still build it; the session edits those two itself.
+`coder` is also refused `go.work` and `vendor/`, which change what the merge
+bar builds without appearing in the command. A guard
 that cannot read its input refuses the call, the session's own calls
 included, so `jq` must be installed.
 
@@ -295,7 +299,7 @@ Every dispatch to `coder`, `test-author`, `architect`, or
 paired with a `supervisor` review before acting on its output (merging,
 pushing, or handing off to another agent). Give `supervisor` four things:
 the literal instructions given to the worker agent, the worker's own
-report of what it changed, and the `git status --porcelain` and
+report of what it changed, and the `git status --porcelain --ignored` and
 `git diff` covering exactly that dispatch, named as such along with the
 baseline commit the worker started from.
 
