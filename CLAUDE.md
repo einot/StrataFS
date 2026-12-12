@@ -247,17 +247,9 @@ entry is deleted until the thing is genuinely running again. Prefer a
 tripwire that fails the build when the condition is met over a note that
 relies on someone remembering.
 
-- **Linux kernel NFS mount smoke (#11, #90).** No CI job mounts strata.
-  No Linux kernel client has mounted it yet (README, *Verified against*),
-  ADR 0015 §7 leaves that first mount to a human under #90, and the runner
-  image lacks `nfs-common`. `scripts/smoke-test.sh` itself works with GNU
-  tools. Switch it on once #90 has mounted strata on Linux and
-  the README says so: the job installs `nfs-common`, starts strata on a
-  local bucket, mounts it with the Linux options `mountOptions` prints, and
-  runs the smoke script. Tripwire: `ci.yml`'s
-  `lint` job fails once README.md's "Linux kernel NFS client" row no longer
-  reads "Not yet tested" while no workflow step's `run:` line runs the
-  smoke script.
+Nothing is switched off at present. `ci.yml`'s `lint` job fails if no workflow
+runs the Linux mount smoke any more (ADR 0034 §8), so switching that job off
+means removing that step too, and adding an entry here.
 
 ## Merge bar
 

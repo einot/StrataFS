@@ -11,9 +11,10 @@ decide* says it is done. The decision does not move: no job mounts strata until 
 person has mounted it on Linux (§9, #90).
 **Revised:** 2026-12-12 — in place: the deferred mount smoke is switched on. A
 Linux kernel has now mounted strata, which was the condition §9 waited for, so
-§9 now describes the run and the job `mount (linux/amd64)` in place of the
-deferral. With it change §1, §3 and §4 (the job, its `sudo` and the packages it
-installs), §8 (the mount tripwire no longer looks at the README and only keeps
+§9 now describes the two runs of that day, in a container and on a full Ubuntu
+virtual machine, and the job `mount (linux/amd64)` in place of the deferral.
+With it change §1, §2, §3 and §4 (the job, its Go version, its `sudo` and the
+packages it installs), §8 (the mount tripwire no longer looks at the README and only keeps
 the job from being removed) and §10 (the job blocks a merge). Assumptions 13 to
 19 are new, and *Alternatives considered*, *Consequences*, *What this does not
 decide* and *Sources* follow. *Context*, §11 and §12 stay as the record of the
@@ -280,14 +281,30 @@ recorded it, with a tripwire.
 explicit go-ahead: strata built from `381e158` for `linux/arm64`, run by uid 1000
 on a local directory, and mounted by root with the options strata prints. The
 kernel was 7.0.14-linuxkit, that of Docker Desktop's virtual machine, and the
-client `nfs-common` 1:2.8.5 in an `ubuntu:26.04` container. The README
-(*Verified against*) has the results. One thing went wrong, and not in strata:
-`mount.nfs` first failed with "Protocol not supported" before it reached strata,
-because the image had no `/etc/protocols`, where it looks up `tcp`. The file
-comes with the package `netbase`.
+client `nfs-common` 1:2.8.5 in an `ubuntu:26.04` container. One thing went wrong,
+and not in strata: `mount.nfs` first failed with "Protocol not supported" before
+it reached strata, because the image had no `/etc/protocols`, where it looks up
+`tcp`. The file comes with the package `netbase`. The tests, in order:
 
-**The job** runs on the runner's own kernel, so it adds amd64 and a
-distribution's kernel to that run:
+- the smoke test on a new filesystem: 15 of 15, with the `documents/` check
+  skipped;
+- a clean stop and start of strata under the mount: 6 of 6 read-back checks;
+- strata killed with `SIGKILL` and started again: a 5 MB file just `fsync`ed, and
+  an earlier file, intact;
+- the smoke test again, with `documents/` there: 16 of 16.
+
+The kernel's caches were dropped after each restart. Root in the container could
+not read another user's file of mode 0640.
+
+**The second mount**, as the session reported it, the same day and at the owner's
+request, was on a full install: Ubuntu 26.04.1 LTS on arm64 in a Lima virtual
+machine, with Ubuntu's own kernel, 7.0.0-44-generic, and `nfs-common`
+1:2.8.5-1ubuntu1. `/etc/protocols` was there already. strata was built in the
+machine from the source of `9c46820`, run by uid 501 on a local directory, and
+mounted with the command it printed, run as it was. The same tests gave the same
+results. One more showed that the kernel honours `nosuid` (ADR 0015 §7).
+
+**The job** runs on the runner's own kernel, so it adds amd64 to those runs:
 
 1. Install `nfs-common` and `netbase`.
 2. Build strata, and start it as the runner's user on a new local directory, on
@@ -501,7 +518,8 @@ Each is mine unless it says otherwise. The owner's decisions are in
 ## What this does not decide
 
 - **What the `mount` job leaves out** (§9): a crash under a mount, an S3 bucket
-  under one, and whether a kernel honours `nosuid` and `nodev` (ADR 0015 §7,
+  under one, and whether the kernel honours `nosuid` and `nodev`. The runs by
+  hand covered a crash after an `fsync`, and `nosuid` on Linux (ADR 0015 §7,
   #90).
 - **A mount on macOS in CI.** Not looked into.
 - **Whether a green CI run may stand in for the session's merge bar**
