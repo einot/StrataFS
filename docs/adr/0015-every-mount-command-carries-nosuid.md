@@ -8,6 +8,16 @@ impostor-server route; added §8 correcting the `Cred` doc comment and the
 README to say the loopback binding is the *default*, not a guarantee (the
 auditor's findings 3 and 4). The decision to carry `nosuid` did not change, and
 nothing on the wire changed.
+**Revised:** 2026-12-12 — cross-reference only, for ADR 0043, which decides #6.
+Two corrections. This ADR calls #95 root squash, and it is not: root squash is
+part of #6, and #95 is about credentials and a mount table without bounds. And
+strata now squashes root unless it runs with `-allow-root`, so ADR 0043 replaces
+two texts given here: the README's first limitation (§5) and the `Cred` doc
+comment (§8). In *Context*, the chain's links 1 and 2 now hold for uid 0 only
+with `-allow-root`, and for every other uid as written. ADR 0043 §6 also answers
+*What this does not decide* on a reserved source port: not required in v0.1.0.
+Every mount command still carries `nosuid` and `nodev`, for the reasons given
+here.
 **Issue:** #90
 
 ## Context

@@ -134,9 +134,10 @@ func stkClient(t *testing.T, addr string, uid, gid uint32) *rpcClient {
 //
 // Then REMOVE of tmp/a from 502:30, the entry's owner, RMDIR of tmp/da from
 // 501:20, the directory's owner, and REMOVE of tmp/a2 from a client sending
-// uid 0 each answer NFS3_OK.
+// uid 0 each answer NFS3_OK. It expects uid 0 to be root, so its server is made
+// with AllowRoot(true) (ADR 0043 section 7).
 func TestNFSAStickyDirectoryRefusesWithNFS3ERRPERM(t *testing.T) {
-	addr, _, _ := startServer(t)
+	addr, _, _ := startServerWith(t, AllowRoot(true))
 	owner := dial(t, addr)
 	root := mountRoot(t, owner)
 

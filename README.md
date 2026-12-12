@@ -157,7 +157,9 @@ sudo mount -t nfs -o vers=3,tcp,port=20490,mountport=20490,noresvport,nosuid,nod
 default binds to loopback (`-listen` defaults to `127.0.0.1:20490`), which keeps
 other machines out but not the other users of this one; a `-listen` address off
 loopback drops even that and exposes the server to every host that can reach the
-port (see *Honest limitations*).
+port. strata does not check who is calling: any local user can claim your uid and
+reach all your files in it, so use it only on a machine whose users you trust
+(see *Honest limitations*).
 
 Against AWS S3:
 
@@ -212,6 +214,41 @@ is shown as `[redacted]`. So a `SignatureDoesNotMatch` names its code but not
 the string to sign the server computed; to see that, capture the exchange
 with a tool of your own
 ([ADR 0037](docs/adr/0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md)).
+
+### Root inside the mount
+
+`mount` and `umount` need `sudo`. Inside the mount `sudo` does not help: strata
+treats a request from uid 0 or gid 0 as coming from 65534, nobody, as NFS
+servers do by default. So `sudo cp` into a directory that only you may write is
+refused, and nobody can change a file's owner. If uid 65534 owns the filesystem,
+because strata created it while running as that uid or with `-uid 65534`, `sudo`
+acts as its owner.
+
+To act as root, start strata with `-allow-root`. You need it once if a bucket
+holds files that root owns, or if strata created the filesystem while running as
+root or with `-uid 0`, when its top directory belongs to root. strata warns
+about the second at startup.
+
+While the flag is on, any local user can act as root in the filesystem, and what
+they make as root stays after you turn it off. So do this only while no other
+user is logged in or running anything on the machine. Stop strata, start it with
+`-allow-root`, mount, and give the files to yourself:
+
+```bash
+sudo chown -R "$(id -u):$(id -g)" /tmp/strata-mnt
+```
+
+Then start strata without the flag again, and look, without `sudo`, for anything
+root still owns and for set-user-ID and set-group-ID files:
+
+```bash
+find /tmp/strata-mnt \( -uid 0 -o -gid 0 -o -perm -4000 -o -perm -2000 \)
+```
+
+Remove what you did not put there, and distrust any directory `find` may not
+enter. What you cannot remove needs another run with `-allow-root`. The flag has
+nothing to do with `-allow-unconditional-root`, which is about the store
+([ADR 0043](docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md)).
 
 ### Which build is running
 
@@ -348,23 +385,32 @@ own permissions say, which looks alarming but has nothing to do with the mount.
 
 This is a proof of concept. What that means concretely:
 
-- **Any local user can act as any user, root included.** strata believes the
-  uid and gid a client puts in its AUTH_SYS credential, as NFSv3 servers do.
-  Unlike a default Linux `nfsd` export — which squashes a client's root to an
-  anonymous id and, through its `secure` export option, requires requests to
-  come from a reserved port — strata neither squashes root nor requires a
-  reserved source port; every mount command above even passes `noresvport`.
-  Its loopback port is open to every process on the machine, so any local user
-  who speaks the protocol can read anything in the filesystem and,
-  unless strata runs with `-read-only`, change or delete it too, whatever its
-  permissions say. The mount commands above carry `nosuid` and `nodev`:
-  `nosuid` stops a set-user-ID or set-group-ID program made through the protocol
-  from running with its owner's or group's rights through the mount, and `nodev`
-  stops a device node from being opened through it — which matters most if the
-  mount outlives the server, since any local user can then bind its unprivileged
-  port and serve a planted set-id or device-node file. A mount without these can
-  give any local user root. Neither option stops the access itself: run strata
-  only where every local user may be trusted with the whole filesystem
+- **Any local user can act as you. Run strata only on a machine whose every
+  user you trust with the whole filesystem.** strata is for a single user. It
+  believes the uid and gid a client puts in its AUTH_SYS credential and does not
+  check them, and its loopback port is open to every process on the machine. So
+  any local user who speaks the protocol can claim your uid, read everything you
+  can and, unless strata runs with `-read-only`, change or delete it too,
+  whatever its permissions say. Requests need not come from a reserved port, and
+  strata does not ask which process is connecting: the connection of a real
+  mount is made by the kernel, not by the user whose request it carries
+  ([ADR 0043](docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md)).
+- **Root is nobody, and that does not protect your files from other users.** A
+  request that claims uid or gid 0 is treated as 65534 instead, unless strata
+  runs with `-allow-root` (see *Root inside the mount*). That stops a client
+  from passing every permission check by claiming to be root, and from making new
+  files that root or its group owns. It does not stop one from claiming your
+  uid, as above, or from misusing a file that root or its group already owns
+  where the file's owner or permissions let it: such a file can still be given
+  a set-group-ID bit, or keep its set-user-ID bit when its contents are replaced
+  (#155).
+- **Mount with `nosuid` and `nodev`**, as the commands above do. `nosuid` stops
+  a set-user-ID or set-group-ID program made through the protocol from running
+  with its owner's or group's rights through the mount, and `nodev` stops a
+  device node from being opened through it. Both matter most if the mount
+  outlives the server, since any local user can then bind its unprivileged port
+  and serve a planted set-id or device-node file. A mount without these can
+  give any local user root. Neither option stops the access described above
   ([ADR 0015](docs/adr/0015-every-mount-command-carries-nosuid.md)).
 - **The namespace is held in memory and written whole on every commit.** One GET
   gives a mounting client a consistent view and there is no log to replay, but a

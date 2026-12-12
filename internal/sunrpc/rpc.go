@@ -56,18 +56,15 @@ const maxRecord = 8 << 20
 // users or providers of a service, in itself". By default the server binds
 // loopback (-listen defaults to 127.0.0.1:20490), which keeps other machines
 // out but not other local users: any local process can connect and claim any
-// uid, root included, so every local user can act as any user through it. A
-// -listen address off loopback drops even that, exposing the server to every
-// host that can reach the port (README.md, "Honest limitations"; ADR 0015).
+// uid. A -listen address off loopback drops even that, exposing the server to
+// every host that can reach the port. A Cred is the claim as sent, uid and gid
+// 0 included; internal/nfs squashes those when it makes a vfs.Caller of it
+// (README.md, "Honest limitations"; ADR 0015, ADR 0043).
 type Cred struct {
 	UID, GID uint32
 	GIDs     []uint32
 	Machine  string
 }
-
-// Root reports whether the caller claims uid 0, which NFS servers conventionally
-// treat specially.
-func (c Cred) Root() bool { return c.UID == 0 }
 
 // Handler serves one procedure of one program version. It decodes arguments
 // from args and writes its reply body into res. Returning ErrGarbageArgs makes

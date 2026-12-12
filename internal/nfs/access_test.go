@@ -83,9 +83,10 @@ func accWantAccess(t *testing.T, c *rpcClient, fh []byte, name string, mask, wan
 //   - a GUARDED CREATE in wo answers 13, and in ok, NFS3_OK.
 //
 // From the owner, ACCESS of rd answers 0x1f and of x.bin 0x2d. From a client
-// sending uid 0, ACCESS of none answers 0x1f.
+// sending uid 0, ACCESS of none answers 0x1f. It expects uid 0 to be root, so
+// its server is made with AllowRoot(true) (ADR 0043 section 7).
 func TestNFSAccessReportsWhatTheOperationsAllow(t *testing.T) {
-	addr, _, _ := startServer(t)
+	addr, _, _ := startServerWith(t, AllowRoot(true))
 	owner := dial(t, addr)
 	root := mountRoot(t, owner)
 
