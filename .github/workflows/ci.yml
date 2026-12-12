@@ -249,7 +249,8 @@ jobs:
         timeout-minutes: 5
         shell: bash
         run: |
-          # The smoke test runs its first check only if documents/ has these.
+          # The smoke test skips its first check without documents/, and fails it
+          # without these files.
           head -c 5242880 /dev/urandom > "$RUNNER_TEMP/large.txt"
           mkdir /tmp/strata-mnt/documents
           for f in large duplicate triplicate; do
