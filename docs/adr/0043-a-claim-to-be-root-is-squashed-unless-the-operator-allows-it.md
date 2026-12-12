@@ -1,6 +1,6 @@
 # 0043. A client's claim to be root is squashed unless the operator allows it
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-12
 **Revised:** 2026-12-12 — in place, for low-severity findings of the review and
 the security audit of #6. §5 claimed too much: the squash keeps new objects from
@@ -10,12 +10,19 @@ rests the rejection of peer credentials on the peer not being the caller, and no
 longer says that only a Unix-domain socket could tell who the peer is. §1's
 case of a filesystem that uid 65534 owns is now Assumption 10. No decision, log
 record or signature moved.
+**Revised:** 2026-12-12 — accepted. Asked, as the session relayed it, "Do you
+accept ADR 0043's 10 assumptions?", the owner answered on 2026-12-12 "Accept
+all": every numbered assumption, 1 to 10, as written. So the status is Accepted,
+and *Assumptions* says that they are confirmed. The answer covers nothing more:
+whether #95 is done in v0.1, and whether #155 is widened, stay undecided.
+*Context* now says what has been run since the design. No decision moved.
 **Issue:** #6
 
 ## Context
 
-Statements about the code were checked by reading it at `f8050a1`. Nothing was
-run, and nothing here was tried on a real mount.
+Statements about the code were checked by reading it at `f8050a1`. No strata code
+was run for the design. The session has since run the tests (§7) and the
+README's `find` command (*Sources*). Nothing here was tried on a real mount.
 
 **The defect.** strata takes the uid and gids in an AUTH_SYS credential as
 sent, and `internal/policy` lets uid 0 past every permission check. Any program
@@ -273,8 +280,9 @@ person that §4 holds on macOS and Linux.
 
 ## Assumptions
 
-Each is a judgement call past the owner's decisions above, and is **the owner's
-to confirm**.
+Each is a judgement call past the owner's decisions in *Context*. **The owner
+confirmed all ten, as written, on 2026-12-12**, as the session relayed it
+("Accept all"), so none of them is any longer awaiting confirmation.
 
 1. **Linux's rule, not Apple's** (§1): gid 0 is squashed for every caller, and
    a squashed root keeps its other groups.
