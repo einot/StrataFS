@@ -1,14 +1,24 @@
 # 0044. A credential past RFC 5531's bounds is refused, and MOUNT keeps no table
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-12
+**Revised:** 2026-12-12 — accepted. Asked, as the session relayed it, "Do you
+accept ADR 0044's 8 assumptions?", the owner answered on 2026-12-12 "Accept
+all": every numbered assumption, 1 to 8, as written. The session had listed all
+eight, and put the first as the only real trade-off: "The mount table is
+removed, not limited. `showmount -a` will list nobody; the log still records
+each successful mount. This goes further than the issue asked." So the status is
+Accepted, and *Assumptions* says that they are confirmed. *Context* now says
+which tests have been run. *Context* and §2 now say that only a successful `MNT`
+is logged with the name and uid it claimed, and B6 that they are a claim. No
+decision, bound or assumption moved.
 **Issue:** #95
 
 ## Context
 
 Statements about the code were checked by reading it at `679077d`. The design was
 made without running anything. The session reports that it has since run tests B1
-to B5 (§5), and that they pass. Nothing here was tried on a real mount.
+to B7 (§5), and that they pass. Nothing here was tried on a real mount.
 
 At `679077d`, what a client sends has too few bounds, or none but the 8 MiB RPC
 record:
@@ -35,8 +45,8 @@ mounted strata:
   only and answers `PROG_MISMATCH`, so an unmount on macOS leaves that entry.
 
 On any system the name is only a claim, so any client can add or remove an entry
-under any name. The log already records each `MNT`, with the name and uid it
-claimed.
+under any name. The log already records each successful `MNT`, with the name and
+uid it claimed.
 
 The owner decided on 2026-12-12, as the session gave it, that #95 is done in
 v0.1.0 as its own small pull request. Breaking changes are allowed until the
@@ -106,7 +116,8 @@ strata sees them.
 
 `MountServer` loses its table and the lock on it, so it holds no state:
 
-- `MNT` answers as before, and keeps its log record `mounted`.
+- `MNT` answers as before, and keeps its log records: `mounted` when it succeeds,
+  and a warning with the path asked for when that is not the export.
 - `UMNT` answers as before, and keeps its log record `unmounted`. It records
   nothing else.
 - `UMNTALL` succeeds and does nothing.
@@ -156,14 +167,16 @@ machine.
   `GARBAGE_ARGS` and leaves no record, for `MNT` and for `UMNT`.
 - **B6.** A successful `MNT` leaves exactly one record, `mounted`, with the path,
   the client's name and the uid as claimed. With the table gone, this record is
-  what says who mounted.
+  what says who claimed to mount.
 - **B7.** A refused credential, and a refused verifier, leave nothing in the log.
 
 Only a mount by a person can show that macOS and Linux still mount.
 
 ## Assumptions
 
-Each is a judgement call that neither the issue nor the owner gave.
+Each is a judgement call that neither the issue nor the owner gave. **The owner
+has since accepted all eight, as written, on 2026-12-12**, as the session
+relayed it ("Accept all"), so none of them is any longer awaiting confirmation.
 
 1. **The table is dropped, not bounded** (§2). The issue asks that it be bounded
    and that `UMNTALL` remove only the caller's entries. With no table, both hold
