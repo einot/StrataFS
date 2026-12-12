@@ -2,6 +2,15 @@
 
 **Status:** Proposed
 **Date:** 2026-12-12
+**Revised:** 2026-12-12 — in place, for five findings of the reviewer. §2 now
+says that an `UNSTABLE` `WRITE` held at the `-max-dirty` budget reports a
+failed commit too. §3 says that waiting out the bound shows a rename durable
+only while commits succeed, and ties what `fsync` sends to the Linux client;
+the README does the same, and says that macOS is unchecked. §4 and
+`docs/DESIGN.md` limit the opt-out flag to the namespace procedures, which is
+the new Assumption 15. `vfs.Commit`'s comment no longer says that the loss of
+an `Unstable` `Write` goes unreported. Assumption 3 no longer says that one log
+message is all an operator has. The decision to accept the gap is unchanged.
 **Issue:** #83
 
 ## Context
@@ -88,9 +97,12 @@ before it began.
 **While commits fail there is no bound.** The store may be unreachable, the
 root pointer in doubt, or a file's data impossible to flush (ADR 0040). The
 mount stays `Writable`: the committer logs `periodic commit failed` at Error
-and tries again at the next tick, namespace changes are still answered with
-success, and only a `COMMIT` or a stable `WRITE` reports the failure, as an
-I/O error. A crash then loses everything since the last commit that succeeded.
+and tries again at the next tick, and namespace changes are still answered
+with success. Three kinds of call report the failure, as an I/O error: a
+`COMMIT`, a stable `WRITE`, and any `WRITE`, `UNSTABLE` included, that is held
+at the `-max-dirty` budget, since the write that runs the drain and every
+write waiting on it get the drain's error (ADR 0003 §4). A crash then loses
+everything since the last commit that succeeded.
 
 **After divergence** (another writer's root pointer), every change is refused
 with `NFS3ERR_STALE`. The changes answered since the last commit that
@@ -111,26 +123,30 @@ survives a crash, so does every earlier one. Two things look like exceptions:
 - *An `UNCHECKED` `CREATE` that carries a size* is two changes, a `Create` and
   a `SetAttr`, and a commit can fall between them (ADR 0012 §6).
 
-**`fsync` helps, when it reaches strata.** It reaches strata as a `COMMIT` or
-a stable `WRITE`, so only when the file has data the server has not yet
-confirmed as stable. It then returns only after a commit that holds every
-change answered before it, on any file. It sends nothing:
+**`fsync` helps, when it reaches strata.** NFSv3 has no `fsync` call: it can
+reach strata only as a `COMMIT` or a stable `WRITE`. One that does succeeds
+only after a commit that holds every change answered before it, on any file.
+What a client sends is the client's choice. The Linux client's source shows
+that it sends one of the two when the file has data the server has not yet
+confirmed as stable, and nothing:
 
 - for a file with no such data;
-- for a directory: Linux's `nfs_fsync_dir` returns 0 and sends nothing, with
-  the comment "All directory operations under NFS are synchronous, so fsync()
-  is a dummy operation." It relies on exactly the promise strata does not
-  keep.
+- for a directory: `nfs_fsync_dir` returns 0 and sends nothing, with the
+  comment "All directory operations under NFS are synchronous, so fsync() is a
+  dummy operation." It relies on exactly the promise strata does not keep.
 
-On Linux, closing a file opened for writing flushes it the same way
-(`nfs_file_flush`). The macOS client was not checked.
+Closing a file opened for writing flushes it the same way there
+(`nfs_file_flush`). What the macOS client sends was not checked
+(Assumption 14).
 
-**Write a temporary file, `fsync` it, rename it over the old one.** The
-`fsync` makes the whole temporary file durable, its name included. The rename
-is then one change: after a crash the name holds the old file or the new one,
-each whole. But the program can be told that the rename succeeded and find it
-undone. To know that a rename is durable, a program can write and `fsync` a
-file afterwards, any file with new data, or wait out §2's bound.
+**Write a temporary file, `fsync` it, rename it over the old one.** Where the
+`fsync` reaches strata, it makes the whole temporary file durable, its name
+included. The rename is then one change: after a crash the name holds the old
+file or the new one, each whole. But the program can be told that the rename
+succeeded and find it undone. To know that a rename is durable, a program can
+afterwards write new data to any file and `fsync` it: once an `fsync` that
+reaches strata has succeeded, the rename is stored. Waiting out §2's bound is
+enough only while commits succeed, which a program on the mount cannot see.
 
 **What counts as a crash.** Only `SIGINT` and `SIGTERM` start a clean shutdown
 (`cmd/strata/main.go`). Any other end of the process is a crash, and that
@@ -151,8 +167,12 @@ authority:
 - They get there by **group commit on the consistency point** (`docs/DESIGN.md`
   §5): a call waits for a consistency point that holds its change, and one
   consistency point answers every call waiting for it.
-- A **flag opts out** of the wait. Its name and its default are the redesign's
-  to decide.
+- A **flag opts out** of the wait, for the namespace procedures only:
+  `CREATE`, `MKDIR`, `SYMLINK`, `REMOVE`, `RMDIR` and `RENAME`. `COMMIT` and a
+  stable `WRITE`, which the RFC's list also holds, always wait, as
+  `docs/DESIGN.md` §9 and `vfs.Commit`'s contract (§6) require. The owner's
+  words do not state this scope (Assumption 15). The flag's name and default
+  are the redesign's to decide.
 - An **intent log** is revisited only on measured latency.
 
 `docs/DESIGN.md` §5 and §9 now say so. Section 9's argument that the client's
@@ -199,10 +219,12 @@ there is no new action, and a property or a member without Go has no row.
 
 - `README.md`, *Honest limitations*, gains one bullet.
 - `internal/vfs/vfs.go`: `Commit`, which had no doc comment, gains one. It
-  says which methods may return before their change is durable, and that a
-  `Commit`, or a stable `Write` of at least one byte, that returns nil has made
-  every earlier change durable. That is today's behaviour, and the redesign's
-  backend must keep it.
+  says which methods may return before their change is durable, that no later
+  call reports the loss of a namespace or attribute change, where the write
+  verifier reports that of an `Unstable` `Write`, and that a `Commit`, or a
+  stable `Write` of at least one byte, that returns nil has made every earlier
+  change durable. That is today's behaviour, and the redesign's backend must
+  keep it.
 - `docs/DESIGN.md` §5, §9 and §16; `docs/tla/README.md`;
   `docs/vocabulary.md` V5.
 - ADRs 0012, 0013, 0033 and 0041 each gain a pointer to this one.
@@ -244,8 +266,8 @@ None of these was given by the issue, the owner's decisions or an earlier ADR.
    where a commit takes longer than the interval. The owner's "≈ commit
    interval" is this for a small tree and little buffered data. It is derived
    by reading, not measured.
-3. **No warning, metric or flag is added** to show uncommitted changes. The
-   log's `periodic commit failed` is all an operator has.
+3. **No warning, metric or flag is added** to show uncommitted changes. An
+   operator has the log, `periodic commit failed` above all.
 4. **The model has no crash action** (§5), and `SyncOpsDurable` counts every
    answered call as one of the synchronous procedures (the module's J13 and
    J14).
@@ -269,7 +291,13 @@ None of these was given by the issue, the owner's decisions or an earlier ADR.
     carries the target from §4.
 14. **The clients.** Linux's behaviour is from its `master` source as fetched
     on 2026-12-12, not from a trace, and no Linux client has mounted strata
-    yet (README, *Verified against*). macOS's is unchecked.
+    yet (README, *Verified against*). macOS's is unchecked, though it is the
+    one kernel client the README lists as tested, and the README says so.
+15. **The opt-out flag covers the namespace procedures only** (§4), never
+    `COMMIT` or a stable `WRITE`. The owner's decision of 2026-11-05 says
+    "synchronous NFS procedures", a list that in RFC 1813 §1.6 includes both.
+    Read literally, the flag would let a `COMMIT` be answered before its data
+    is stored.
 
 ## Alternatives considered
 

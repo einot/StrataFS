@@ -303,8 +303,11 @@ type FS interface {
 
 	// Commit makes changes durable. SetAttr, Create, CreateExclusive, Mkdir,
 	// Symlink, Remove, Rmdir and Rename may each return nil before their
-	// change is durable, and so may a Write that reports Unstable; a crash
-	// before the change is durable undoes it, and no later call reports that.
+	// change is durable; a crash before then undoes it, and no later call
+	// reports that. A Write that reports Unstable may return before its bytes
+	// are durable too, but a client learns of their loss from the write
+	// verifier in a later WRITE or COMMIT reply (RFC 1813 §3.3.7), and sends
+	// them again.
 	//
 	// A Commit that returns nil has made durable every change, to any object,
 	// whose call returned nil before the Commit began, whatever h, off and
