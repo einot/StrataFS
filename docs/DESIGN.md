@@ -86,8 +86,8 @@ release). "S3-compatible" is a spectrum, and the behaviour this design leans on
 hardest — conditional writes on PUT, which make the consistency point atomic —
 is exactly the kind of thing implementations differ on.
 
-**This has now been confirmed on the target cluster.** `strata -check` was run
-against a live ECS endpoint and passed all ten probes, including the one that
+**This was confirmed on the target cluster in September 2026.** `strata -check`,
+from an earlier build than v0.1.0, was run against a live ECS endpoint and passed all ten probes, including the one that
 matters: a PUT conditioned on a superseded ETag is *rejected*. The
 compare-and-swap this design commits through is therefore sound there, and a
 second writer is detected rather than silently overwriting the first. The
@@ -774,12 +774,12 @@ Phases 1–4 give a filesystem strictly better than the PoC. 5 and 6 are the
 features the PoC cannot have at all.
 
 **Buckets in the PoC's format.** Releases from v0.1.0 write them, so users can
-have them. Whether this design mounts or converts such a bucket is not decided.
-If it does neither, it refuses the bucket, writes nothing to it, and its release
-text says how to move the files. If it converts one, the object `root` must not
-stay behind as a root pointer of format version 1 or 2. A PoC build that found
-one would mount the old namespace and write to it
-([ADR 0045](adr/0045-format-2-and-the-flags-are-kept-until-the-redesign.md)).
+have them. Whether this design mounts or converts such a bucket is not decided,
+and no release promises that it does. If it does neither, it refuses the bucket
+and writes nothing to it. If it converts one, the object `root` must not stay
+behind as a root pointer of format version 1 or 2. A PoC build that found one
+would mount the old namespace and write to it
+([ADR 0045](adr/0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md)).
 
 **Hard links come after phase 4.** The repo owner decided on 2026-12-12 that
 strata will support them (#14). None of the phases above builds `LINK`, and it
@@ -884,4 +884,4 @@ it is not this one.
 | [0042](adr/0042-a-namespace-change-is-answered-before-it-is-committed.md) | A namespace change is answered before it is committed, until the redesign: `CREATE`, `MKDIR`, `SYMLINK`, `REMOVE`, `RMDIR`, `RENAME` and `SETATTR` are answered once the change is in memory, so a crash can undo what was answered within one commit interval plus one commit, and without limit while commits fail, which the README documents; the redesign answers the namespace procedures only after a consistency point that holds them, by group commit, with a flag that opts those procedures alone out of the wait | 5, 9 — a namespace procedure waits for a consistency point; it also adds to the `vfs.FS` contract that a `Commit` that returns nil has made every earlier change durable, which the backend replacing `blobfs` (section 14) implements too |
 | [0043](adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md) | A client's claim to be root is squashed unless the operator allows it: `policy.EffectiveCaller` replaces each uid, gid and supplementary gid of 0 in a call's credential with 65534, and `internal/nfs` asks it in the one place that makes a `vfs.Caller`, unless strata runs with `-allow-root`; peer credentials are not checked, so any local user can still claim any other uid, which the README says first | none — it constrains `internal/nfs` and `cmd/strata`, which section 14 carries over unchanged, and adds to `internal/policy`, which the backend replacing `blobfs` reuses |
 | [0044](adr/0044-a-credential-past-rfc-5531s-bounds-is-refused-and-mount-keeps-no-table.md) | A credential or verifier past RFC 5531's bounds is refused: a body over 400 bytes, a machine name over 255 or more than 16 gids is answered `AUTH_BADCRED`, or `AUTH_BADVERF` for the verifier, before the call is executed; MOUNT keeps no table of clients, so `DUMP` answers an empty list and `UMNTALL` does nothing, and a mount path over 1024 bytes is `GARBAGE_ARGS` | none — it constrains `internal/sunrpc` and `internal/nfs`, which section 14 carries over unchanged |
-| [0045](adr/0045-format-2-and-the-flags-are-kept-until-the-redesign.md) | Bucket format 2 and the flags are kept until the redesign: every release before it reads format 2 and keeps v0.1.0's flags, but for a fix of a security problem or of data loss; any change to the format takes a new version number, and a release refuses a format it does not know and writes nothing | 14 — what the redesign may do with a bucket in the PoC's format; otherwise `internal/blobfs` and `cmd/strata` until then |
+| [0045](adr/0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md) | A breaking change is marked, and an unknown bucket format is refused: any release may break the bucket format or a flag, and `CHANGES` marks it `BREAKING:`; any change to the format takes a new version number, and a release refuses a format it does not know and writes nothing; nothing else is promised | 14 — what the redesign may do with a bucket in the PoC's format; otherwise `internal/blobfs`, which section 14 replaces, and `CHANGES` |

@@ -27,9 +27,9 @@ which decides what §9 leaves to #7: setting `"cv"` on an EXCLUSIVE create,
 comparing it on a retransmission, clearing it, and not committing the create
 before its reply. §9 gains a sentence saying so. The field, its encoding and
 the decode checks are as §1 and §9 decided them; nothing else changed.
-**Revised:** 2026-12-12 — cross-reference only, for ADR 0045 (Proposed), which
-words the compatibility promise that *Context*, decision 3, and *Consequences*
-anticipate. The last bullet of *Consequences* gains a sentence saying so.
+**Revised:** 2026-12-12 — cross-reference only, for ADR 0045, which records the
+compatibility promise that *Context*, decision 3, and *Consequences* anticipate.
+The last bullet of *Consequences* now says what it is.
 **Issue:** #31 (and the on-disk half of #7)
 
 ## Context
@@ -857,7 +857,9 @@ A mount of a version-1 bucket loads its snapshot unverified and logs a warning; 
 - Editing a snapshot behind the filesystem's back now means writing a new
   key and a new root pointer, for a test as for an operator (§12, *The
   doctoring recipe*).
-- After v0.1, format 2 is under the compatibility promise. ADR 0045 words it.
+- After v0.1, format 2 is under the compatibility promise. ADR 0045 says what
+  that is: a breaking change is marked, and an unknown format is refused. It
+  does not promise that later releases read format 2.
 
 ## What this does not decide
 

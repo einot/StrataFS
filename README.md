@@ -23,8 +23,8 @@ These are the macOS mount options; *Running it* gives the Linux ones.
 **Status:** v0.1.0 is the first release. It is a proof of concept for one user,
 on a machine whose every user you trust. Keep another copy of anything that you
 cannot lose, because no tool yet repairs a damaged snapshot or a lost root
-pointer. Read *Honest limitations* before you use it. *Compatibility* says what
-later releases keep.
+pointer. Read *Honest limitations* before you use it, and *Compatibility* before
+you upgrade it.
 
 ## The idea
 
@@ -119,8 +119,9 @@ suite.
 
 ## Running it
 
-Building needs git and Go 1.24 or newer. Build from a clone: `go install` with
-the repository's URL does not work, because the Go module is named `strata`.
+v0.1.0 has no prebuilt binaries. Building needs git and Go 1.24 or newer. Build
+from a clone: `go install` with the repository's URL does not work, because the
+Go module is named `strata`.
 
 1. Clone the repository and check out the release:
 
@@ -316,7 +317,7 @@ copy of the source that is not a checkout, says `commit=unknown` and
 | --- | --- | --- |
 | AWS SigV4 spec | The published `get-vanilla` test vector, in `internal/store/sigv4_test.go` | Signature matches byte for byte |
 | MinIO | `-check` plus the full conformance and filesystem suites | All pass |
-| **Dell ECS** (`Server: ViPR/1.0`) | `-check` plus the conformance suite, against a live university cluster | **10/10 and 7/7** |
+| **Dell ECS** (`Server: ViPR/1.0`) | `-check` plus the conformance suite, against a live university cluster, in September 2026 on an earlier build | **10/10 and 7/7** |
 | macOS kernel NFS client (27.2.1, arm64) | A real mount, with a local directory as the bucket: `scripts/smoke-test.sh` on a new filesystem; a one-off script after a clean stop and start of strata under the mount; then the smoke test again | 15/15 with one check skipped, 6/6, then 16/16. A crash and a mount on an S3 bucket are not yet tested |
 | Linux kernel NFS client (Ubuntu 26.04.1, kernel 7.0.0-44-generic, arm64) | A real mount in a virtual machine, with a local directory as the bucket: `scripts/smoke-test.sh` on a new filesystem; a one-off script after a clean stop and start of strata under the mount; a read of two files, one just `fsync`ed, after a `SIGKILL` and a start; then the smoke test again | 15/15 with one check skipped, 6/6, both files intact, then 16/16. The kernel honoured `nosuid`. A crash during writes not yet `fsync`ed and a mount on an S3 bucket are not yet tested |
 
@@ -324,11 +325,11 @@ The result that matters on any new endpoint is **`stale If-Match is
 REJECTED`**. An endpoint can implement conditional writes well enough to pass
 the two checks before it and still *accept* a write conditioned on a superseded
 ETag — which looks like working conditional writes while providing no
-protection for the root pointer at all. ECS rejects it correctly, so a second
-writer there is detected rather than silently overwriting the first.
+protection for the root pointer at all. ECS rejected it correctly in that run, so
+a second writer there is detected rather than silently overwriting the first.
 
-Notes from the ECS run, which are likely to generalise to other on-premise
-clusters:
+Notes from the ECS run of September 2026, which are likely to generalise to
+other on-premise clusters:
 
 - **Virtual-host addressing was unavailable**; `-path-style` was mandatory.
 - **TLS verified against the system trust store.** strata has no CA-bundle or
@@ -584,29 +585,23 @@ This is a proof of concept. What that means concretely:
 
 ## Compatibility
 
-Until the release that brings the redesign in [docs/DESIGN.md](docs/DESIGN.md):
+> **Caution:** Any release can make a breaking change. Read [CHANGES](CHANGES)
+> before you upgrade, and keep another copy of your files outside strata.
 
-- **Buckets.** Every release reads the bucket format that v0.1.0 writes, format
-  version 2, and the format of every release between.
-- **Flags.** Every flag of v0.1.0 keeps its name, its meaning and its default.
-  There is one exception. A fix for a security problem or for data loss may
-  change a default, or refuse a value that was accepted before.
+A breaking change is one that can stop an existing bucket from mounting, or an
+existing command line from working as before. Every release keeps two promises:
 
-In every release, the redesign's included:
+- **Breaking changes are marked.** `CHANGES` marks every breaking change to the
+  bucket format or to a flag with `BREAKING:`.
+- **Unknown formats are refused.** A change to the bucket format gets a new
+  version number. A release that does not know a bucket's format refuses to
+  mount the bucket, and writes nothing to it.
 
-- **Format versions.** A change to the bucket format gets a new version number.
-  A release that does not know a bucket's format refuses to mount the bucket,
-  and writes nothing to it.
-- **Notice.** [CHANGES](CHANGES) marks a change to the format, and a change to a
-  flag that can break a command line, with `BREAKING:`.
-
-The redesign uses a new bucket format and can change the flags. It may not be
-able to mount a bucket from an earlier release. If so, its release text says how
-to move your files.
-
-There is no promise that you can go back. A newer release may upgrade a bucket
-when it first writes to it, and older releases then refuse that bucket
-([ADR 0045](docs/adr/0045-format-2-and-the-flags-are-kept-until-the-redesign.md)).
+Nothing else is promised. A later release may not mount a bucket that v0.1.0
+wrote, and the redesign in [docs/DESIGN.md](docs/DESIGN.md) plans a new format.
+An older release may refuse a bucket that a newer one has written to. A flag may
+change its name, its meaning or its default, or be removed
+([ADR 0045](docs/adr/0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md)).
 
 ## License
 
