@@ -20,6 +20,12 @@ These are the macOS mount options; *Running it* gives the Linux ones.
 > snapshots under `.snapshot/`, and exact garbage collection. The code in this
 > repository is still the proof of concept described here.
 
+**Status:** v0.1.0 is the first release. It is a proof of concept for one user,
+on a machine whose every user you trust. Keep another copy of anything that you
+cannot lose, because no tool yet repairs a damaged snapshot or a lost root
+pointer. Read *Honest limitations* before you use it. *Compatibility* says what
+later releases keep.
+
 ## The idea
 
 Everything lives in one bucket, in three kinds of object:
@@ -113,11 +119,28 @@ suite.
 
 ## Running it
 
-Building needs Go 1.24 or newer. No credentials needed — a local directory
-stands in for a bucket:
+Building needs git and Go 1.24 or newer. Build from a clone: `go install` with
+the repository's URL does not work, because the Go module is named `strata`.
+
+1. Clone the repository and check out the release:
+
+   ```bash
+   git clone https://github.com/einot/StrataFS.git
+   cd StrataFS
+   git checkout v0.1.0
+   ```
+
+2. Build strata:
+
+   ```bash
+   go build ./cmd/strata
+   ```
+
+3. Make sure that `./strata -version` prints `version=v0.1.0` and `dirty=false`.
+
+Then start it. No credentials needed — a local directory stands in for a bucket:
 
 ```bash
-go build ./cmd/strata
 ./strata -bucket /tmp/strata-demo
 ```
 
@@ -558,6 +581,32 @@ This is a proof of concept. What that means concretely:
   overshoot it, by an amount [ADR 0003](docs/adr/0003-write-backpressure.md)
   §6 quantifies.
 - **No encryption.** Chunks are stored as-is.
+
+## Compatibility
+
+Until the release that brings the redesign in [docs/DESIGN.md](docs/DESIGN.md):
+
+- **Buckets.** Every release reads the bucket format that v0.1.0 writes, format
+  version 2, and the format of every release between.
+- **Flags.** Every flag of v0.1.0 keeps its name, its meaning and its default.
+  There is one exception. A fix for a security problem or for data loss may
+  change a default, or refuse a value that was accepted before.
+
+In every release, the redesign's included:
+
+- **Format versions.** A change to the bucket format gets a new version number.
+  A release that does not know a bucket's format refuses to mount the bucket,
+  and writes nothing to it.
+- **Notice.** [CHANGES](CHANGES) marks a change to the format, and a change to a
+  flag that can break a command line, with `BREAKING:`.
+
+The redesign uses a new bucket format and can change the flags. It may not be
+able to mount a bucket from an earlier release. If so, its release text says how
+to move your files.
+
+There is no promise that you can go back. A newer release may upgrade a bucket
+when it first writes to it, and older releases then refuse that bucket
+([ADR 0045](docs/adr/0045-format-2-and-the-flags-are-kept-until-the-redesign.md)).
 
 ## License
 

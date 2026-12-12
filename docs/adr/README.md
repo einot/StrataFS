@@ -127,3 +127,4 @@ URL, and what was taken from it.
 | [0042](0042-a-namespace-change-is-answered-before-it-is-committed.md) | A namespace change is answered before it is committed, until the redesign commits before it replies | Accepted |
 | [0043](0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md) | A client's claim to be root is squashed to nobody unless the operator allows it with `-allow-root`, and peer credentials are not checked | Accepted |
 | [0044](0044-a-credential-past-rfc-5531s-bounds-is-refused-and-mount-keeps-no-table.md) | A credential or verifier past RFC 5531's bounds is refused, and MOUNT keeps no table of clients | Accepted |
+| [0045](0045-format-2-and-the-flags-are-kept-until-the-redesign.md) | Bucket format 2 and the flags are kept until the redesign | Proposed |
