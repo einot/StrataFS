@@ -292,7 +292,7 @@ copy of the source that is not a checkout, says `commit=unknown` and
 | AWS SigV4 spec | The published `get-vanilla` test vector, in `internal/store/sigv4_test.go` | Signature matches byte for byte |
 | MinIO | `-check` plus the full conformance and filesystem suites | All pass |
 | **Dell ECS** (`Server: ViPR/1.0`) | `-check` plus the conformance suite, against a live university cluster | **10/10 and 7/7** |
-| macOS kernel NFS client | A real mount driven by `scripts/smoke-test.sh` | 16/16 |
+| macOS kernel NFS client (27.2.1, arm64) | A real mount, with a local directory as the bucket: `scripts/smoke-test.sh` on a new filesystem; a one-off script after a clean stop and start of strata under the mount; then the smoke test again | 15/15 with one check skipped, 6/6, then 16/16. A crash and a mount on an S3 bucket are not yet tested |
 | Linux kernel NFS client | — | **Not yet tested** |
 
 The result that matters on any new endpoint is **`stale If-Match is

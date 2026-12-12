@@ -336,6 +336,8 @@ offset size field
 108    148  inline          file data or symlink target when it fits
 ```
 
+All integers in the record are big-endian, as in an indirect block.
+
 `used` is in bytes rather than blocks because there is no fixed block to count
 once chunk sizes vary, and because it feeds NFSv3's `fattr3.used`, which RFC
 1813 defines in bytes. It is the sum of the spans of the non-hole leaves.
@@ -478,6 +480,9 @@ A consistency point is:
    write for this rule: it changes the inode's size and the file tree that
    size describes together, so a consistency point holds both or neither
    ([ADR 0012](adr/0012-a-commit-stores-a-truncate-whole-or-not-at-all.md)).
+   A namespace change is one write for this rule too: it changes directory
+   entries and inode records together, link counts included, so a consistency
+   point holds every entry and record the change touches or none of them.
 2. **Hash bottom-up.** Compute hashes leaves first, so each parent is hashed
    only once its children's names are final. This pass is pure computation and
    touches no network.
