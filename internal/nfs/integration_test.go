@@ -120,8 +120,15 @@ func (c *rpcClient) readRecord() []byte {
 	}
 }
 
-// startServer brings up the full stack on a random loopback port.
+// startServer brings up the full stack on a random loopback port, with an NFS
+// server made with no option.
 func startServer(t *testing.T) (addr string, bucketDir string, fs *blobfs.FS) {
+	t.Helper()
+	return startServerWith(t)
+}
+
+// startServerWith is startServer with an NFS server made with opts.
+func startServerWith(t *testing.T, opts ...Option) (addr string, bucketDir string, fs *blobfs.FS) {
 	t.Helper()
 	dir := t.TempDir()
 	bucketDir = filepath.Join(dir, "bucket")
@@ -144,7 +151,7 @@ func startServer(t *testing.T) (addr string, bucketDir string, fs *blobfs.FS) {
 	}
 
 	rpc := sunrpc.NewServer(log)
-	rpc.Register(ProgramNFS, VersionNFS, NewServer(fs, fs.WriteVerf(), log))
+	rpc.Register(ProgramNFS, VersionNFS, NewServer(fs, fs.WriteVerf(), log, opts...))
 	rpc.Register(ProgramMount, VersionMount, NewMountServer(fs, "/", log))
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

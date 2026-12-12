@@ -247,9 +247,10 @@ func cgGetAttr(t *testing.T, c *rpcClient, fh []byte, what string) (uint32, cgAt
 // with gid 20 gives 504:30. From a client sending 0:0: a GUARDED CREATE of
 // pub/r with mode 0o644 and gid 20 gives 0:20. And from the client sending
 // 502:30, an UNCHECKED CREATE of pub/r, which exists, with gid 30, still
-// reports 0:20.
+// reports 0:20. It expects uid 0 to be root, so its server is made with
+// AllowRoot(true) (ADR 0043 section 7).
 func TestNFSAGroupAskedForAtCreationIsAppliedOnlyForRootOrAMember(t *testing.T) {
-	addr, _, _ := startServer(t)
+	addr, _, _ := startServerWith(t, AllowRoot(true))
 	owner := dial(t, addr)
 	root := mountRoot(t, owner)
 
