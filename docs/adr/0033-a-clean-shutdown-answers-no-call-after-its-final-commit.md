@@ -26,6 +26,8 @@ and a `Sync` queued behind it. §4 gains one sentence for coder's fix of a
 third: a call whose goroutine reaches its handler only after the calls'
 context is cancelled does not call it. The decision and every other
 assertion are unchanged.
+**Revised:** 2026-12-12 — cross-reference only: ADR 0042 is the ADR for #83
+that *What this does not decide* anticipates, and that bullet now names it.
 **Issue:** #82
 
 ## Context
@@ -866,7 +868,7 @@ says otherwise.
 ## What this does not decide
 
 - **#83**, a namespace change answered before a commit holds it, outside
-  shutdown. Its ADR states that gap in NfsDurability's terms.
+  shutdown. Its ADR states that gap in NfsDurability's terms: ADR 0042, §5.
 - **#44** and the rest of NfsDurability: the write verifier, and `UNSTABLE`
   writes against `COMMIT`.
 - **A failed final commit** still loses what was answered before it, and

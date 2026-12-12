@@ -29,6 +29,10 @@ calls it admitted, and makes one final commit after them, which `Run`'s
 committer no longer duplicates. That bullet gains a sentence saying so; the
 table row and *Context* on the shutdown `Sync`s stay as the record of the
 code at `48aa23a`, and the decision and everything else are unchanged.
+**Revised:** 2026-12-12 — cross-reference only: ADR 0042 takes up #83, the
+namespace operations answered before they are committed, which *What this does
+not decide* left to an issue. That bullet gains a sentence saying so; nothing
+else changes.
 **Issue:** #64
 
 ## Context
@@ -665,7 +669,8 @@ architect's recommendation, and say so: Assumptions 1 to 6.
   recommended. It became #82, which ADR 0033 decides.
 - **Namespace operations answered before they are committed,** against
   RFC 1813 §1.6, which lists `CREATE`, `MKDIR`, `REMOVE`, `RENAME` and others
-  as synchronous. An issue is recommended.
+  as synchronous. An issue is recommended. It became #83, which ADR 0042
+  decides: accepted and documented until the redesign.
 - **Repairing, or warning at mount about, pairings earlier builds committed.**
   A warning is recommended as an issue.
 - **#43.** Once it is fixed, a `Sync` can release the gate as soon as the

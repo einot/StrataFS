@@ -60,26 +60,43 @@ This file says what the directory holds, how to read it and how to run it.
   `PassApartFromOwnCommits`, for the reason its comment and the module's
   Assumption J15 give, and `CommitProtocol_PruneOverlapTwoWriters` is its
   twin without one (*Configuration files*).
-- **`NfsDurability.tla`**: the shutdown slice of the module ADR 0013 §1
-  names, which the owner's decision of 2026-12-06 put second (ADR 0013's
-  `Revised` line of that date): what a clean shutdown does to the calls
-  strata is serving and to the commits around them, for #82. It was written
-  against `37be4f6`, the code before the fix, and is checked against
-  `eaad27e`, coder's commit for ADR 0033, the lifecycle ADR, whose fix its
-  six `Fixes` members are (`docs/vocabulary.md`, V5). Its eleven rows were
-  calibrated from the session's runs of 2026-12-06, every one at tier smoke,
-  since the largest, `NfsDurability_TwoConns`, finds 32,652 distinct states
-  in about a second; the four that named #82 flip with the fix, and are
-  calibrated again (*MustHold and MustFail*).
-- **Its 11 configurations**, `NfsDurability.cfg` and `NfsDurability_*.cfg`:
-  six MustHold and five MustFail. `NfsDurability` and
-  `NfsDurability_TwoConns` hold the whole fix and list every property.
+- **`NfsDurability.tla`**: two slices of the module ADR 0013 §1 names, which
+  the owner's decision of 2026-12-06 put second (ADR 0013's `Revised` line of
+  that date). It is checked against `a78089a`, read whole.
+  - The shutdown slice: what a clean shutdown does to the calls strata is
+    serving and to the commits around them, for #82. It was written against
+    `37be4f6`, the code before the fix, and checked against `eaad27e`,
+    coder's commit for ADR 0033, the lifecycle ADR, whose fix six of the
+    `Fixes` members are (`docs/vocabulary.md`, V5). Its eleven rows were
+    calibrated from the session's runs of 2026-12-06, every one at tier
+    smoke, since the largest, `NfsDurability_TwoConns`, finds 32,652 distinct
+    states in about a second; the four that named #82 flip with the fix, and
+    are calibrated again (*MustHold and MustFail*).
+  - The slice for the synchronous procedures, for #83, by ADR 0042: the
+    property `SyncOpsDurable`, which today's design violates, a gap that ADR
+    accepts until the redesign, and the member `CommitBeforeReply`, the
+    redesign's, which no code has and with which the property holds. It adds
+    no variable and no action, so the eleven rows above keep their outcomes
+    and their states: the session ran them before and after it, and each had
+    the same exit status, generated count and distinct-state count. Its two
+    rows were calibrated from the session's runs of 2026-12-12:
+    `NfsDurability_AnsweredBeforeCommit` fails by `Admit`, `Apply`, `Reply`,
+    and `NfsDurability_CommitBeforeReply` finds 540 distinct states.
+- **Its 13 configurations**, `NfsDurability.cfg` and `NfsDurability_*.cfg`:
+  seven MustHold and six MustFail. `NfsDurability` and
+  `NfsDurability_TwoConns` hold ADR 0033's whole fix and list every property
+  of the shutdown slice.
   Four, `NfsDurability_AnsweredAfterFinal`, `NfsDurability_LateDispatch`,
   `NfsDurability_CancelledCall` and `NfsDurability_CommitAfterFinal`, showed
   #82 with no member, each by one of its four properties, and flipped to
   MustHold with all six when ADR 0033's code landed, keeping their two
   invariants. Five remove one member each from `NfsDurability`.
   `OneFinalCommit` has none, for the reason the module's J7 gives.
+  `NfsDurability_AnsweredBeforeCommit` is `NfsDurability`'s constants, so
+  today's design, with `SyncOpsDurable`, and shows #83's gap: it must fail
+  until the redesign's commit before the reply lands and flips it.
+  `NfsDurability_CommitBeforeReply` adds that member and lists every
+  property of the module.
 - **The three tables** (*Tables*): `trace.tsv`, `manifest.tsv` and
   `tools.tsv`. A row of `manifest.tsv` whose `exit` and `log` are `-` is not
   calibrated yet (*Running*).
@@ -92,11 +109,9 @@ This file says what the directory holds, how to read it and how to run it.
 - **More modules and slices**, in the order ADR 0013 §1 sets, as the
   owner's decision of 2026-12-06 amended it (ADR 0013's `Revised` line of
   that date):
-  - before the first release, `NfsDurability.tla`'s slice for the
-    synchronous procedures, which #83's ADR adds to state that gap in the
-    module's terms. The rest ADR 0013 §1 lists for the module, the write
-    verifier and unstable writes against `COMMIT` (#44), that decision
-    leaves unscheduled;
+  - unscheduled by that decision, the rest ADR 0013 §1 lists for
+    `NfsDurability.tla`: the write verifier and unstable writes against
+    `COMMIT` (#44);
   - after the first release, `FileData.tla`: one file's bytes through
     writes, truncates, reads, flushes and commits (ADR 0005, ADR 0006,
     ADR 0012), for one mount, with no prune goroutine and no removal of the
@@ -132,8 +147,9 @@ probe, one for ADR 0023's fix of #43, the commit's store calls off the
 lock and the guard on the dirty flag, and one for ADR 0038's fix of #31,
 the digest in a snapshot's key and the checks at load, which changed
 comments only, and one for ADR 0039's fix of #79, which creates a
-filesystem only in an empty bucket. `NfsDurability.tla` has one, for
-ADR 0033's code, which its members describe. Each action's comment names the
+filesystem only in an empty bucket. `NfsDurability.tla` has two, one for
+ADR 0033's code, which six of its members describe, and one for ADR 0042's
+slice for the synchronous procedures. Each action's comment names the
 Go symbols that `trace.tsv` gives it.
 
 Every module declares the constant `Fixes`, the set of fixes a configuration
@@ -161,7 +177,9 @@ comment, apart from its `Spec:` line, for example:
   no violation, a violation of `TypeOK` or of anything else, or an error.
   A MustFail configuration either removes, from `Fixes`, a fix the code has,
   which shows that the fix is needed, or names an open defect's issue, which
-  shows the defect in the model.
+  shows the defect in the model. A defect an ADR accepts and documents is
+  open in this sense, as #83 is in `NfsDurability_AnsweredBeforeCommit`
+  (ADR 0042 §5).
 
 When a fix lands, its defect's configuration flips to MustHold, with the fix
 added to its `Fixes`, and a MustFail configuration that removes the fix is
@@ -224,13 +242,15 @@ all three:
   The runner asks no more, because a defect's configuration keeps its two
   invariants when it flips, and the flip may change nothing else (ADR 0013
   §7). A configuration written as MustHold lists every property its module
-  defines, as the thirteen here do; review holds it to that, since the runner
+  defines at that time, as every one here does; review holds it to that, since the runner
   cannot tell the two kinds apart. A property added later is listed by the
   configurations written with or after its ADR, and not by those already on
   `main`, which are append-only (ADR 0013 §7): `DirtyUntilCommitted`, which
   ADR 0023 added, is listed by `CommitProtocol_Unlocked` and its three
   siblings, and holds in every older configuration, where the member it
-  guards is absent (the module's J22).
+  guards is absent (the module's J22). `SyncOpsDurable`, which ADR 0042
+  added, is listed by that ADR's two configurations alone, and would fail in
+  every older one of `NfsDurability`'s, since none has `CommitBeforeReply`.
 - **A MustHold configuration with a state constraint has a twin.** A
   constraint stops TLC taking a step from a state that breaks it
   (*Sources*), so it narrows what a configuration checks inside its bounds,

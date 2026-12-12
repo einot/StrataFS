@@ -18,6 +18,9 @@ change: the same calls clear the verifier, and `Rename` still does not.
 the ADR with them. So the status is Accepted; *Assumptions* and its
 Assumption 20 say so, and *Context* no longer says that nothing here claims
 any approval beyond the owner's decisions of 2026-12-06. No decision moved.
+**Revised:** 2026-12-12 — cross-reference only: ADR 0042 is the ADR for #83
+that §4 and *What this does not decide* anticipate, and the bullet there now
+names it.
 **Issue:** #7
 
 ## Context
@@ -621,7 +624,8 @@ any longer awaiting confirmation.
 
 - **#83**, a namespace change answered before a commit holds it. Its ADR
   should name `CREATE EXCLUSIVE` among the creations its gap covers, with
-  §4's argument that a crash cannot separate the file from its verifier.
+  §4's argument that a crash cannot separate the file from its verifier. ADR
+  0042 §1 does.
 - **NFSv4's `EXCLUSIVE4` and `EXCLUSIVE4_1`**, which carry a verifier, and
   for `EXCLUSIVE4_1` attributes too. `docs/nfsv4-assessment.md` is not
   changed.

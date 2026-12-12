@@ -1,11 +1,19 @@
 ---------------------------- MODULE NfsDurability ----------------------------
-\* What a clean shutdown of strata does to the NFS and MOUNT calls it is
-\* serving, and to the commits around them. This is the shutdown slice of the
-\* module ADR 0013 section 1 names, which the owner's decision of 2026-12-06
-\* put before FileData and Budget (ADR 0013, its Revised line of that date).
-\* It is written for #82, "A clean shutdown answers calls after its last
-\* commit, and then loses them", before the lifecycle ADR that fixes it, as
-\* ADR 0013 section 8 has a change of behaviour go spec first. It must show:
+\* When the NFS and MOUNT calls strata answers are in the bucket: across a
+\* clean shutdown, and at any moment a crash may come. These are two slices of
+\* the module ADR 0013 section 1 names, which the owner's decision of
+\* 2026-12-06 put before FileData and Budget (ADR 0013, its Revised line of
+\* that date).
+\*
+\* The second slice, the synchronous procedures, is ADR 0042's, for #83. It
+\* must show that today's design answers a call before the bucket holds its
+\* change, the gap that ADR accepts, and that a design that commits before it
+\* replies does not (SyncOpsDurable, CommitBeforeReply).
+\*
+\* The first slice, shutdown, is written for #82, "A clean shutdown answers
+\* calls after its last commit, and then loses them", before the lifecycle
+\* ADR that fixes it, as ADR 0013 section 8 has a change of behaviour go spec
+\* first. It must show:
 \*   - that a clean shutdown answers no call whose change the final commit
 \*     does not hold (ShutdownLosesNothing);
 \*   - that no record read after shutdown begins is executed
@@ -15,11 +23,21 @@
 \*   - and that the final commit is the last commit, so that the process's
 \*     exit cuts none (FinalIsLast).
 \* docs/tla/trace.tsv gives the Go symbols that perform each action at the
-\* commit below, and docs/vocabulary.md, V5, gives every name. The Fixes
-\* members are the fix ADR 0033, the lifecycle ADR, decides, and a
-\* configuration without them describes the code as it was at 37be4f6.
+\* commit below, and docs/vocabulary.md, V5, gives every name. Six of the
+\* Fixes members are the fix ADR 0033, the lifecycle ADR, decides, and a
+\* configuration without them describes the code as it was at 37be4f6. The
+\* seventh, CommitBeforeReply, no code has: it is the redesign's (ADR 0042
+\* section 4).
 \*
-\* Checked against eaad27e.
+\* Checked against a78089a.
+\* Revised: 2026-12-12 -- ADR 0042's slice for the synchronous procedures
+\*   (#83): the property SyncOpsDurable, the member CommitBeforeReply, which
+\*   Apply consults, and Assumptions J13 to J15. No variable, action,
+\*   constant or reduction is added, and Apply is as it was in a
+\*   configuration without the member, so each earlier configuration has the
+\*   states and the outcome it had, as the session's runs of the eleven
+\*   before and after the change showed. The trace was read again, whole, at
+\*   a78089a: no row of trace.tsv changes.
 \* Revised: 2026-12-06 -- ADR 0033's code (coder's eaad27e): the six members
 \*   now exist, and each action's Go line names the symbols trace.tsv gives
 \*   it in that code, where it named those of 37be4f6. The four
@@ -32,7 +50,8 @@
 \*     Conns, each carrying CallsPerConn calls.
 \*   - Two kinds of call, by how strata answers them (Assumption J2): a
 \*     memory call is answered once its change is in memory, and a sync call
-\*     makes a commit of its own before it is answered.
+\*     makes a commit of its own before it is answered. With
+\*     CommitBeforeReply a memory call does too.
 \*   - The server's lifecycle (serverState: Serving, Draining, Stopped), each
 \*     connection's (connState: Open, Draining, Closed), and the mount mode's
 \*     Closed state.
@@ -55,13 +74,14 @@
 \*   - A failed final commit. Go's run returns it as an error and exits with
 \*     status 1 (ADR 0016 section 3), so that shutdown is not clean, and
 \*     what it loses is what a failed commit loses (Assumption J4).
-\*   - Crashes, and so the gap of #83, a namespace change answered before a
-\*     commit holds it: its ADR is to state that gap in this module's terms,
-\*     callPc's "Answered" against committed, and decides what it adds here
-\*     (Assumption J2).
+\*   - A crash as an action, and the mount after it. A crash in any state
+\*     leaves the bucket as committed has it there, so SyncOpsDurable, which
+\*     every state must meet, speaks of a crash at each of them (J14).
+\*   - Time, and so how long a change waits for its commit. ADR 0042 section
+\*     2 derives that bound from the code; nothing here checks it.
 \*   - The write verifier, UNSTABLE writes against COMMIT, and a client's
-\*     resend: the slices of #44 and #83, with V5's FreshVerifier,
-\*     ClientResend, StableWritesDurable and SyncOpsDurable.
+\*     resend: the slice of #44, with V5's FreshVerifier, ClientResend and
+\*     StableWritesDurable.
 \*   - The duplicate request cache (ADR 0002): a refused record never
 \*     reaches dispatch, so it never makes an entry.
 \*   - The budget's wait (ADR 0003 section 4): a Write it holds is a call
@@ -129,8 +149,8 @@
 \*        syncFileAndNamespace, and COMMIT, which Commit commits through
 \*        Sync. RFC 1813 section 1.6 counts the namespace procedures among
 \*        the synchronous ones; that they are memory calls here is #83's
-\*        gap, which its ADR states in these terms (the owner's decision 2
-\*        of 2026-12-06 accepted it until the redesign).
+\*        gap, which ADR 0042 section 5 states in these terms (the owner's
+\*        decision 2 of 2026-12-06 accepted it until the redesign).
 \*   J3.  Contexts. A memory call reads no context. A sync call's own commit
 \*        under a cancelled context may fail, as every S3 call does, or
 \*        succeed, as on a Local bucket, whose methods do not read their
@@ -170,6 +190,25 @@
 \*   J11. NFS, MOUNT and NULL calls alike: admission and the drain are the
 \*        RPC layer's, and do not read the program.
 \*   J12. The configurations' bounds and tiers are judgement calls.
+\*   J13. SyncOpsDurable reads every call as one of the procedures RFC 1813
+\*        section 1.6 calls synchronous, so a memory call stands there for a
+\*        namespace procedure alone. An UNSTABLE WRITE and a SETATTR are
+\*        memory calls too (J2), but the RFC promises neither on stable
+\*        storage, and the property says nothing of them. No constant tells
+\*        them apart, since every configuration on main would then need it,
+\*        and they are append-only (ADR 0013 section 7).
+\*   J14. A crash needs no action. It loses memory and keeps every store call
+\*        that took effect (ADR 0013 section 4), and one in the middle of a
+\*        commit leaves the bucket as before or after it (R1). So the bucket
+\*        after a crash in a state is that state's committed, and a call
+\*        answered by then and not in it is the change the crash undoes.
+\*   J15. CommitBeforeReply is one commit per call, OwnCommit, though the
+\*        redesign's is a group commit, in which one consistency point
+\*        answers every call waiting for it. The difference changes no
+\*        property: under either, a call is answered only after a commit
+\*        sealed since its change has taken effect, and committed never
+\*        shrinks. How such a call ends when its commit fails is
+\*        OwnCommitFails's: an error, with its change still in memory.
 
 EXTENDS Naturals
 
@@ -180,7 +219,7 @@ CONSTANTS
   Fixes          \* the fixes a configuration includes (ADR 0013 section 7)
 
 \* What the Fixes members mean (docs/vocabulary.md, V5, gives each one's
-\* status; each exists since ADR 0033's code, eaad27e):
+\* status; each but CommitBeforeReply exists since ADR 0033's code, eaad27e):
 \*   StopAdmission: a record is admitted to execution only while the server
 \*     is Serving, decided in one hold of the lock StopDispatch holds, so
 \*     every record read is either admitted before shutdown begins or
@@ -212,9 +251,14 @@ CONSTANTS
 \*     top, holding FS.commitMu, as it refuses a Diverged one; so no commit
 \*     follows the final one. Without it the mode stays Writable, as at
 \*     37be4f6.
+\*   CommitBeforeReply: every call waits, between its change and its reply,
+\*     for a commit that holds the change, as only a sync call does without
+\*     it (J15). No code has it: it is the redesign's commit before the reply
+\*     (ADR 0042 section 4), and without it a memory call is answered from
+\*     memory, as at a78089a.
 
 AllFixes == {"StopAdmission", "CallCtxAtBound", "DrainFirst", "CloseAtBound",
-             "OneFinalCommit", "CloseAfterFinal"}
+             "OneFinalCommit", "CloseAfterFinal", "CommitBeforeReply"}
 
 ASSUME
   /\ Conns # {}
@@ -257,8 +301,8 @@ IsSync(x) == x[2] \in SyncSeqs
 \* Where a call can be:
 \*   "Sent":     its record is on its connection, not yet read (J1).
 \*   "Running":  admitted, its change not yet made.
-\*   "Applied":  a sync call whose change is made and whose own commit is
-\*               due.
+\*   "Applied":  a sync call, or with CommitBeforeReply any call, whose
+\*               change is made and whose own commit is due.
 \*   "Done":     due to be answered with success.
 \*   "Failed":   due to be answered with an error that shutdown caused.
 \*   "Answered": answered with success.
@@ -389,19 +433,25 @@ StopRead(c) ==
 -----------------------------------------------------------------------------
 \* Executing and answering a call.
 
-\* Apply(x): x's change is made in memory (R2). The mode is not read (J5).
+\* Apply(x): x's change is made in memory (R2). The mode is not read (J5). A
+\* sync call's own commit is then due, and with CommitBeforeReply every
+\* call's is; any other call is due to be answered at once, which is #83's
+\* gap (ADR 0042 section 1).
 \* Go (trace.tsv): the changing vfs.FS methods' holds.
 Apply(x) ==
   /\ ~exited
   /\ callPc[x] = "Running"
   /\ mem' = mem \cup {x}
-  /\ callPc' = [callPc EXCEPT ![x] = IF IsSync(x) THEN "Applied" ELSE "Done"]
+  /\ callPc' = [callPc EXCEPT ![x] =
+                  IF IsSync(x) \/ "CommitBeforeReply" \in Fixes
+                    THEN "Applied"
+                    ELSE "Done"]
   /\ UNCHANGED <<LifeVars, committed, GhostVars>>
 
-\* OwnCommit(x): a sync call's own commit takes effect, carrying every
-\* change in memory (R1), whatever its context (J3); Sync refuses a Closed
-\* mount at its top. A commit after the final one is recorded in
-\* lateCommit.
+\* OwnCommit(x): the commit an "Applied" call waits for takes effect,
+\* carrying every change in memory, whichever call made it (R1), whatever its
+\* context (J3); Sync refuses a Closed mount at its top. A commit after the
+\* final one is recorded in lateCommit.
 \* Go (trace.tsv): FS.Commit, FS.syncFileAndNamespace, FS.Sync,
 \* FS.syncCommit.
 OwnCommit(x) ==
@@ -413,8 +463,9 @@ OwnCommit(x) ==
   /\ callPc' = [callPc EXCEPT ![x] = "Done"]
   /\ UNCHANGED <<LifeVars, mem, lateAdmits>>
 
-\* OwnCommitFails(x): a sync call's own commit fails because shutdown
-\* cancelled its context, as on S3 (J3), or because the mount is Closed. The
+\* OwnCommitFails(x): the commit an "Applied" call waits for fails because
+\* shutdown cancelled its context, as on S3 (J3), or because the mount is
+\* Closed; its change stays in memory. The
 \* call is due to be answered with an error: NFS3ERR_IO, or for a Closed
 \* mount NFS3ERR_JUKEBOX (ADR 0033 section 5).
 \* Go (trace.tsv): FS.Commit, FS.syncFileAndNamespace, FS.Sync,
@@ -595,5 +646,15 @@ ShutdownFailsNoCall == \A x \in Calls : callPc[x] # "Errored"
 \* No commit took effect after the final commit, so the final commit is the
 \* last write of the bucket and the exit cuts no commit (#82).
 FinalIsLast == ~lateCommit
+
+\* In every state, every call answered with success has its change in the
+\* bucket, so that a crash then undoes none of them (J14): what RFC 1813
+\* section 1.6 lets a client assume of the procedures it calls synchronous,
+\* which every call stands for here (J13); SyncOps means those, not this
+\* module's sync calls (J2). Today's design violates it, through a memory
+\* call answered before any commit has taken it: #83's gap, which ADR 0042
+\* accepts until the redesign. With CommitBeforeReply it holds.
+\* ShutdownLosesNothing asks the same of one state only, after a clean exit.
+SyncOpsDurable == AnsweredCalls \subseteq committed
 
 =============================================================================
