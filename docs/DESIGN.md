@@ -253,7 +253,7 @@ verifying a block's hash means fetching all of it, so the largest chunk is the
 read amplification of the smallest random read.
 
 WAFL stores very small files in the inode itself in place of block pointers
-(§3.1). We keep that: up to 152 bytes of file data, or a symlink target, live
+(§3.1). We keep that: up to 148 bytes of file data, or a symlink target, live
 inline, so a small file costs zero extra objects.
 
 ### Indirect blocks
@@ -292,8 +292,8 @@ root hash and therefore always deduplicates:
    smallest *d* ≥ 1 with *n* ≤ 1638^*d*, and `root` names the single block of
    level *d*−1 — unless rule 3 applies.
 3. **`depth` 0 is the small-file case.** Either the data is inline (`size` ≤
-   152) and `root` is the zero hash, or the file is exactly one stored chunk and
-   `root` is that chunk's hash. A file over 152 bytes that is entirely a hole is
+   148) and `root` is the zero hash, or the file is exactly one stored chunk and
+   `root` is that chunk's hash. A file over 148 bytes that is entirely a hole is
    depth 1 with a single hole entry.
 4. **Spans sum to `size`.** At every level the entries' spans sum to their
    parent's span, and at the root to the inode's `size`. Extending a file by
@@ -332,7 +332,8 @@ offset size field
 60     4    depth           levels of indirection below this inode
 64     32   root            hash of this file's top block
 96     8    change          version stamp; changes whenever this inode does
-104    152  inline          file data or symlink target when it fits
+104    4    nlink           link count, as NFSv3 reports it
+108    148  inline          file data or symlink target when it fits
 ```
 
 `used` is in bytes rather than blocks because there is no fixed block to count
@@ -345,11 +346,11 @@ one new top block whose single entry is the old root. It is also *authoritative*
 rather than a cross-check — with variable-length leaves the number of leaves
 depends on the data, so `depth` cannot be recomputed from `size`.
 
-`change` is here for a protocol this server does not yet speak, and is the one
-field in the record that is far cheaper to allocate now than to add later.
-**Nothing reads it today** — NFSv3 has no use for it — so it needs a reason on
-the record rather than in someone's memory, or it will be reclaimed as dead
-space by the next person to want eight bytes.
+`change` is here for a protocol this server does not yet speak, and is far
+cheaper to allocate now than to add later. **Nothing reads it today** — NFSv3
+has no use for it — so it needs a reason on the record rather than in someone's
+memory, or it will be reclaimed as dead space by the next person to want eight
+bytes.
 
 NFSv4 requires a per-object *change attribute*: a value that differs whenever
 the object's data or metadata changes, which clients use for cache validation in
@@ -369,16 +370,55 @@ reserved field is deleted as unused and is wrong the first time it is read;
 writing it costs one counter increment on a path that is already rewriting the
 record.
 
-The eight bytes come out of the inline area, which drops from 160 to 152. The
-record cannot grow instead: 256 bytes is what puts inode *n* at offset
-*n* × 256 and fits 256 inodes in one metadata block. The inline threshold was
-always this project's number rather than a derived one — the WAFL paper sets
-none — so moving it costs nothing but the handful of files between 153 and 160
-bytes, which gain one object each.
+The eight bytes, and the four of `nlink` below, come out of the inline area,
+which drops from 160 to 148. The record cannot grow instead: 256 bytes is what
+puts inode *n* at offset *n* × 256 and fits 256 inodes in one metadata block.
+The inline threshold was always this project's number rather than a derived
+one — the WAFL paper sets none — so moving it costs nothing but the handful of
+files between 149 and 160 bytes, which gain one object each.
 
-[nfsv4-assessment.md](nfsv4-assessment.md) records why this field is here now
+[nfsv4-assessment.md](nfsv4-assessment.md) records why `change` is here now
 rather than when an NFSv4 server is actually written, and what else such a
 server would need.
+
+`nlink` is the count that NFSv3 reports in `fattr3.nlink`. It holds:
+
+| Object | `nlink` |
+|---|---|
+| A regular file or a symlink | The number of directory entries that name it, which is 1 until `LINK` exists |
+| A directory, the root directory included | 2, plus 1 for each subdirectory |
+| The inode file | 0, because no directory entry names it |
+
+The values for files, symlinks and directories are those of
+[ADR 0017](adr/0017-removing-a-directory-removes-its-inode.md) §3. The field is
+here for two reasons. Every NFSv3 reply that carries attributes carries a
+count, and without the field a directory's count would mean reading all its
+entries. And strata will support hard links (section 14), after which a file's
+count could not be found without reading every directory.
+
+**It is written from the first implementation, not reserved as zeros**, since
+NFSv3 reads it from the start. These procedures change it:
+
+- `CREATE` and `SYMLINK` write 1 in the new record. `MKDIR` writes 2 there and
+  adds 1 to the parent's count.
+- `REMOVE` takes 1 from the count, and the object is gone when that leaves 0.
+- `RMDIR` takes 1 from the parent's count. The directory itself is gone
+  whatever its own count says, because its one name is gone.
+- `RENAME` of a directory to another parent takes 1 from the old parent's
+  count and adds 1 to the new parent's. An object that `RENAME` replaces loses
+  its name as `REMOVE` or `RMDIR` would take it.
+
+As ADR 0017 §2 requires of the PoC, one function makes every count change of
+`REMOVE`, `RMDIR` and `RENAME`, and says whether the object is gone. A change
+to a directory entry and the count changes that go with it are stored by the
+same consistency point. So a crash never leaves a count that disagrees with
+the names.
+
+`nlink` is an unsigned integer of four bytes, the width of `fattr3.nlink`. It
+follows `change` so that the fixed fields stay together, and offset 104 is a
+multiple of four. `inline` then starts at 108, which is not a multiple of
+eight. That does not matter, because `inline` is plain bytes, and `size`,
+`used` and the times are not at multiples of eight either.
 
 **The create verifier lives in `inline` while the file is empty.** An
 EXCLUSIVE `CREATE` stores the client's eight-byte verifier with the regular
@@ -391,7 +431,7 @@ no field of its own: while a regular file's `size` is 0, `inline` bytes 0–7
 hold its verifier in wire order and byte 8 is 1; with no verifier, byte 8 is
 0. Every change that makes `size` non-zero is a `WRITE` or a `SETATTR`,
 which clears the verifier in the same step, so the two uses of `inline`
-never overlap, and the inline threshold stays at 152 bytes. The presence
+never overlap, and the inline threshold stays at 148 bytes. The presence
 byte keeps the all-zero verifier distinct from none.
 
 ### Directories
@@ -728,6 +768,29 @@ carry over unchanged — only `blobfs` is replaced.
 Phases 1–4 give a filesystem strictly better than the PoC. 5 and 6 are the
 features the PoC cannot have at all.
 
+**Hard links come after phase 4.** The repo owner decided on 2026-12-12 that
+strata will support them (#14). None of the phases above builds `LINK`, and it
+stays refused until it is built. Whether it comes before or after phases 5 and
+6 is not decided. The format is ready for it: in section 4 a name is already
+separate from its inode, and phase 3 writes the link count in every inode
+record. So a hard link is one more directory entry and a higher count, which
+one consistency point stores together. Deduplication and snapshots can do the
+job of `rsync --link-dest`, but not what Maildir and package managers use hard
+links for.
+
+`LINK` needs an ADR of its own before it is built. That ADR decides:
+
+- its `vfs.FS` method;
+- its policy, which says who may link to what;
+- its limit, the largest count a file may have;
+- how it refuses a link to a directory. It must refuse one, because
+  [ADR 0017](adr/0017-removing-a-directory-removes-its-inode.md) relies on a
+  directory having one name;
+- what `RENAME` and the sticky bit do with an entry whose object has another
+  name, which
+  [ADR 0026](adr/0026-in-a-sticky-directory-only-an-owner-removes-or-renames-an-entry.md)
+  leaves open for the sticky bit.
+
 ---
 
 ## 15. Open questions
@@ -747,21 +810,6 @@ features the PoC cannot have at all.
   larger design.
 - **Where does the snapshot schedule live?** Policy in the daemon, but the names
   and rotation have to survive restarts, so something must persist in `fsinfo`.
-- **Hard links?** *Recommended: yes, after phase 4 of section 14. Awaiting the
-  repo owner's answer (#14); not decided.* The PoC refuses `LINK`. In section 4
-  a name is already separate from its inode, so a hard link is one more
-  directory entry and a higher count, which one consistency point stores
-  together. Deduplication and snapshots can do the job of `rsync --link-dest`,
-  but not what Maildir and package managers use hard links for. What it asks of
-  the format now is a link count in the inode record, before any build writes
-  one: four bytes, which can come out of `inline` as `change`'s eight did (152
-  to 148, and the inline threshold with it). The record lacks the count even
-  without hard links: NFSv3's `fattr3` has an `nlink` field for every object,
-  and a directory's, which the PoC keeps as 2 plus its subdirectories, would
-  otherwise mean reading all its entries. `LINK` itself then needs an ADR, for
-  its `vfs.FS` method, its policy and its limit. If the answer is no, `LINK`
-  stays refused and a file's count is always 1, but section 4 must still say
-  what a directory reports. Section 4 stays as it is until the owner answers.
 - **Should a read update atime?** *Recommended: no, as today.* It would no
   longer rewrite the whole namespace, but reads would still cause consistency
   points. The inode record has the field already, so nothing in the format waits
@@ -795,7 +843,7 @@ it is not this one.
 | [0014](adr/0014-state-machines-are-tables-and-permission-checks-are-policies.md) | State machines are explicit transition tables run by `internal/fsm`, and every check of what a caller may do is a pure policy in `internal/policy`, whose Unix rules reproduce today's checks; the mount mode becomes the first machine; ADR 0018 replaces its fixed scope for new and changed code | none — it constrains how `internal/blobfs`, `internal/sunrpc`, `internal/nfs` and `cmd/strata` express state and permission checks, and adds `internal/fsm` and `internal/policy`, which the backend replacing `blobfs` (section 14) can reuse |
 | [0015](adr/0015-every-mount-command-carries-nosuid.md) | Every mount command strata prints, documents or scripts carries `nosuid` and `nodev`, since any local user can reach the server as any uid but root's, and as root's too under `-allow-root` (ADR 0043), and an impostor can bind the port if the mount outlives strata; `cmd/strata`'s `mountOptions` builds the printed one | none — it constrains `cmd/strata`, `scripts/`, `README.md`, the docs' mount commands and the `Cred` doc comment in `internal/sunrpc` |
 | [0016](adr/0016-a-failed-accept-is-retried-or-ends-in-the-final-commit.md) | A temporary Accept error is retried with net/http's bounded backoff, and every way out of `run` once `New` has returned makes the final commit | none — it constrains `internal/sunrpc` and `cmd/strata`, which section 14 carries over unchanged |
-| [0017](adr/0017-removing-a-directory-removes-its-inode.md) | Removing a directory's name removes the directory, whatever its count; every link-count change `unlink` and `Rename` make goes through one function; buckets earlier builds wrote are not repaired | none — it constrains `internal/blobfs`, which section 14 replaces, and adds to the `vfs.FS` contract that an object left with no name is gone, which the backend replacing `blobfs` implements too |
+| [0017](adr/0017-removing-a-directory-removes-its-inode.md) | Removing a directory's name removes the directory, whatever its count; every link-count change `unlink` and `Rename` make goes through one function; buckets earlier builds wrote are not repaired | 4 — the inode record's link count holds and changes as its §1 to §3 say; otherwise `internal/blobfs`, which section 14 replaces, and it adds to the `vfs.FS` contract that an object left with no name is gone, which the backend replacing `blobfs` implements too |
 | [0018](adr/0018-state-machines-and-policies-are-a-standing-rule.md) | New and changed stateful code expresses its state as an explicit transition table run by `internal/fsm`, and every decision about whether a caller may do something is a pure policy in `internal/policy`, unless an ADR exempts the code, and the register `docs/adr/exemptions.md` lists every exemption; a security-relevant transition fires only once its policy permits it, in one hold that holds the lock serializing its machine exclusively | 14 — the code of every phase is new code under these rules; otherwise it constrains how every package expresses state and decisions about callers, and replaces ADR 0014's fixed scope |
 | [0019](adr/0019-a-prune-pass-deletes-only-below-its-own-commit.md) | A prune pass deletes only snapshots whose keys sort below the one its commit swapped the root pointer to, keeping the newest `-snapshot-retention` of them, and never reads the root pointer, so the snapshot the root pointer names is never deleted; `prunable` in `internal/blobfs` is the one place that decides what a pass deletes | none — it constrains `internal/blobfs`, which section 14 replaces; the sweeper of section 8, specified before its code (ADR 0013), inherits the rule that nothing the active root names is deleted |
 | [0020](adr/0020-a-mount-loads-the-root-pointer-and-its-etag-in-one-read.md) | A mount loads the root pointer and its ETag in one read: `loadOrInit` takes both from one store call, `GetWithETag`, never from a separate `Head`, so the ETag its first commit compare-and-swaps against is the ETag of the namespace it loaded, and a root pointer read that returns no ETag fails the mount | 5 — step 4's `If-Match` ETag, which the `fsinfo` load inherits; otherwise `internal/store`'s `Store` interface and `internal/blobfs`, which section 14 replaces |

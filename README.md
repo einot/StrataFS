@@ -404,9 +404,9 @@ Four things a POSIX program may expect are left out on purpose:
 - **Hard links.** `ln` without `-s` fails: strata answers `LINK` with
   `NFS3ERR_NOTSUPP`, and FSINFO does not advertise hard links. This affects
   programs that use them to share or replace files, such as
-  `rsync --link-dest`, Maildir and some package managers. Whether the redesign
-  adds them is an open question
-  ([docs/DESIGN.md](docs/DESIGN.md), section 15).
+  `rsync --link-dest`, Maildir and some package managers. This version refuses
+  hard links, and they are planned with the redesign
+  ([docs/DESIGN.md](docs/DESIGN.md), section 14).
 - **Device nodes, sockets and FIFOs.** `MKNOD` is answered with
   `NFS3ERR_NOTSUPP` for all of them, since a device node has no meaning in an
   object store. An archive that holds one does not extract completely, a program
