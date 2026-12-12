@@ -1,8 +1,8 @@
 # CI for StrataFS (issue #11; ADR 0034): the merge bar's Go commands
 # (CLAUDE.md, "Merge bar") on linux/amd64 and darwin/arm64, a build with the
 # Go version go.mod declares, the live S3 suites against a MinIO built from
-# source, and the tripwires for coverage that CLAUDE.md's "Disabled CI
-# coverage" records as switched off.
+# source, the smoke test on a mount by the Linux kernel's NFS client, and the
+# tripwires of ADR 0034 §8.
 name: ci
 
 on:
@@ -50,21 +50,16 @@ jobs:
             printf 'go list -m all lists more than the main module; adding a module is the owner'"'"'s decision:\n%s\n' "$mods"
             exit 1
           fi
-      - name: Tripwire for the Linux mount smoke (CLAUDE.md, Disabled CI coverage)
+      - name: The Linux mount smoke is still run (ADR 0034)
         shell: bash
         run: |
-          # Fires once README.md no longer says the Linux kernel client is not
-          # yet tested (#90) while no workflow runs the mount smoke. Only a step
-          # whose run: line starts with the smoke command counts, not a comment
-          # or other mention, and this step's own text cannot match the pattern.
-          if grep -Eq '^\| Linux kernel NFS client \|.*Not yet tested' README.md; then
-            exit 0
+          # Only a step whose run: line starts with the smoke command counts, not
+          # a comment or other mention, and this step's own text cannot match the
+          # pattern.
+          if ! grep -Eq '^[[:space:]]*run:[[:space:]]*bash scripts/smoke-test[.]sh' .github/workflows/*.yml; then
+            echo "no workflow runs scripts/smoke-test.sh on a mount: restore the job, or record in CLAUDE.md's Disabled CI coverage why it is off and remove this step"
+            exit 1
           fi
-          if grep -Eq '^[[:space:]]*run:[[:space:]]*bash scripts/smoke-test[.]sh' .github/workflows/*.yml; then
-            exit 0
-          fi
-          echo "README.md says a Linux kernel NFS mount has been tested, but no workflow runs the mount smoke: add the job and remove its entry from CLAUDE.md's Disabled CI coverage."
-          exit 1
 
   test:
     name: test (${{ matrix.target }})
@@ -196,3 +191,112 @@ jobs:
         if: failure()
         shell: bash
         run: cat "$RUNNER_TEMP/minio.log" || true
+
+  mount:
+    name: mount (linux/amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: Install the NFS client
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          # mount.nfs comes with nfs-common. It looks up tcp in /etc/protocols,
+          # which comes with netbase.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nfs-common netbase
+          uname -srm
+          dpkg-query -W nfs-common
+      - name: go build ./cmd/strata
+        run: go build -o "$RUNNER_TEMP/strata" ./cmd/strata
+      - name: Mount strata with the command it prints
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/strata-1.log"
+          nohup "$RUNNER_TEMP/strata" -bucket "$RUNNER_TEMP/bucket" > "$log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/strata.pid"
+          timeout 60 bash -c 'until grep -qs "strata is serving NFSv3" "$1"; do sleep 1; done' _ "$log" \
+            || { echo "strata did not start serving within 60 s"; exit 1; }
+          # Taken from strata's output, so that the command tested is the one a
+          # user copies. Only this exact form is run, and no shell evaluates it.
+          line=$(grep -Ex '  sudo mount -t nfs -o [a-z0-9,=]+ 127\.0\.0\.1:/ /tmp/strata-mnt' "$log") \
+            || { echo "strata did not print a mount command of the form this job expects"; exit 1; }
+          read -r -a cmd <<< "$line"
+          echo "running: ${cmd[*]}"
+          mkdir -p /tmp/strata-mnt
+          # timeout goes inside sudo: this user may not signal root's process.
+          sudo timeout -k 10 60 "${cmd[@]:1}"
+      - name: The mount is NFSv3 with nosuid and nodev
+        shell: bash
+        run: |
+          grep ' /tmp/strata-mnt ' /proc/mounts || true
+          opts=$(awk '$2 == "/tmp/strata-mnt" && $3 == "nfs" { print $4 }' /proc/mounts)
+          for want in vers=3 nosuid nodev; do
+            case ",$opts," in
+              *",$want,"*) ;;
+              *) echo "/proc/mounts shows no nfs mount with $want at /tmp/strata-mnt"; exit 1 ;;
+            esac
+          done
+      - name: Restart strata under the mount
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          # The smoke test runs its first check only if documents/ has these.
+          head -c 5242880 /dev/urandom > "$RUNNER_TEMP/large.txt"
+          mkdir /tmp/strata-mnt/documents
+          for f in large duplicate triplicate; do
+            cp "$RUNNER_TEMP/large.txt" "/tmp/strata-mnt/documents/$f.txt"
+          done
+          kill -TERM "$(cat "$RUNNER_TEMP/strata.pid")"
+          timeout 90 bash -c 'until grep -q "msg=\"clean shutdown\"" "$1"; do sleep 1; done' _ "$RUNNER_TEMP/strata-1.log" \
+            || { echo "strata did not shut down cleanly within 90 s"; exit 1; }
+          log="$RUNNER_TEMP/strata-2.log"
+          nohup "$RUNNER_TEMP/strata" -bucket "$RUNNER_TEMP/bucket" > "$log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/strata.pid"
+          timeout 60 bash -c 'until grep -qs "strata is serving NFSv3" "$1"; do sleep 1; done' _ "$log" \
+            || { echo "strata did not start serving again within 60 s"; exit 1; }
+          # Otherwise the file could be read back from the kernel's memory.
+          echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+          cmp "$RUNNER_TEMP/large.txt" /tmp/strata-mnt/documents/large.txt
+      - name: scripts/smoke-test.sh
+        timeout-minutes: 5
+        shell: bash
+        run: bash scripts/smoke-test.sh /tmp/strata-mnt | tee "$RUNNER_TEMP/smoke.out"
+      - name: All 16 smoke checks ran
+        shell: bash
+        run: |
+          grep -q '16 passed, 0 failed' "$RUNNER_TEMP/smoke.out" \
+            || { echo "the smoke test did not report 16 passed, 0 failed: it skipped a check, or its number of checks changed"; exit 1; }
+      - name: Unmount, then stop strata
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          sudo timeout -k 10 60 umount /tmp/strata-mnt
+          kill -TERM "$(cat "$RUNNER_TEMP/strata.pid")"
+          timeout 90 bash -c 'until grep -q "msg=\"clean shutdown\"" "$1"; do sleep 1; done' _ "$RUNNER_TEMP/strata-2.log" \
+            || { echo "strata did not shut down cleanly within 90 s"; exit 1; }
+      - name: Force the unmount if a step above failed
+        if: always()
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          # A hard mount waits for ever for a dead server, so this is forced,
+          # lazy and bounded.
+          if grep -q ' /tmp/strata-mnt nfs ' /proc/mounts; then
+            sudo timeout -k 10 60 umount -f -l /tmp/strata-mnt
+          fi
+      - name: strata and kernel logs on failure
+        if: failure()
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          cat "$RUNNER_TEMP"/strata-*.log || true
+          sudo dmesg | tail -n 50 || true
