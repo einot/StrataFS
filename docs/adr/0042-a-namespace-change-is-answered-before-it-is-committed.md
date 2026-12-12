@@ -8,7 +8,8 @@
 
 Every statement about the code here was checked by reading it at `a78089a`,
 the commit this ADR's branch was cut from. Code is cited by symbol, in
-`internal/blobfs/fs.go` unless it says otherwise. Nothing was run.
+`internal/blobfs/fs.go` unless it says otherwise. No Go code was run; §5's TLC
+results are from the session's runs.
 
 **What happens now.** `Create`, `CreateExclusive`, `Mkdir` and `Symlink`
 (through `createEntry`), `Remove` and `Rmdir` (through `unlink`), and `Rename`
@@ -182,12 +183,16 @@ its change.
 
 Both have the constants of `NfsDurability.cfg` and run at tier smoke. The
 first stays MustFail for as long as the gap is accepted, and flips when the
-redesign commits before it replies (ADR 0013 §7). Both rows are in
-`manifest.tsv` without an exit status or a log line until the session has run
-them, and `scripts/tla.sh full` fails until then.
+redesign commits before it replies (ADR 0013 §7). Both rows of `manifest.tsv`
+are calibrated from the session's runs of 2026-12-12, and each came out as
+expected. The first stops at the violation after `Admit`, `Apply` and
+`Reply`, with exit status 12. The second finds no error in 540 distinct
+states, its whole space.
 
 The existing configurations do not change. They lack the member, so `Apply` is
-what it was, and they do not list the property. `trace.tsv` does not change:
+what it was, and they do not list the property. The session ran the module's
+eleven at `a78089a` and again with this change, and each kept its exit status
+and its counts of generated and distinct states. `trace.tsv` does not change:
 there is no new action, and a property or a member without Go has no row.
 
 ### 6. The documents
@@ -298,8 +303,7 @@ None of these was given by the issue, the owner's decisions or an earlier ADR.
 - A user can read what a crash loses before trusting strata with data.
 - strata still breaks RFC 1813 §1.6 for six procedures, and a Linux client's
   `fsync` of a directory still reports a durability that strata does not give.
-- `docs/tla/` has 61 configurations, and two wait for calibration before the
-  merge bar can pass.
+- `docs/tla/` has 61 configurations, two more than before.
 - No state machine, policy or exemption is added, as no code is.
 
 ## What this does not decide

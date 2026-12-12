@@ -35,7 +35,8 @@
 \*   Apply consults, and Assumptions J13 to J15. No variable, action,
 \*   constant or reduction is added, and Apply is as it was in a
 \*   configuration without the member, so each earlier configuration has the
-\*   states and the outcome it had. The trace was read again, whole, at
+\*   states and the outcome it had, as the session's runs of the eleven
+\*   before and after the change showed. The trace was read again, whole, at
 \*   a78089a: no row of trace.tsv changes.
 \* Revised: 2026-12-06 -- ADR 0033's code (coder's eaad27e): the six members
 \*   now exist, and each action's Go line names the symbols trace.tsv gives

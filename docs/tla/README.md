@@ -77,7 +77,11 @@ This file says what the directory holds, how to read it and how to run it.
     accepts until the redesign, and the member `CommitBeforeReply`, the
     redesign's, which no code has and with which the property holds. It adds
     no variable and no action, so the eleven rows above keep their outcomes
-    and their states. Its two rows are not calibrated yet.
+    and their states: the session ran them before and after it, and each had
+    the same exit status, generated count and distinct-state count. Its two
+    rows were calibrated from the session's runs of 2026-12-12:
+    `NfsDurability_AnsweredBeforeCommit` fails by `Admit`, `Apply`, `Reply`,
+    and `NfsDurability_CommitBeforeReply` finds 540 distinct states.
 - **Its 13 configurations**, `NfsDurability.cfg` and `NfsDurability_*.cfg`:
   seven MustHold and six MustFail. `NfsDurability` and
   `NfsDurability_TwoConns` hold ADR 0033's whole fix and list every property
