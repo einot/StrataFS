@@ -12,6 +12,9 @@ Accepted, and *Assumptions* says that they are confirmed. *Context* now says
 which tests have been run. *Context* and §2 now say that only a successful `MNT`
 is logged with the name and uid it claimed, and B6 that they are a claim. No
 decision, bound or assumption moved.
+**Revised:** 2026-12-12 — cross-reference only: issue #208 now covers the limit
+on log records that *What this does not decide* said no issue covered. That
+bullet names it. Nothing else changed.
 **Issue:** #95
 
 ## Context
@@ -238,8 +241,8 @@ relayed it ("Accept all"), so none of them is any longer awaiting confirmation.
   before cutting it to 1 MiB, so a large one takes a second buffer. Connections
   are not limited. Open issues cover this: #119 for bounding connections and
   closing idle ones, and #58 for measuring a stalled `WRITE`'s record buffer.
-- **A limit on how many log records a client can cause** (§3). No issue covers
-  it.
+- **A limit on how many log records a client can cause** (§3). Open issue #208
+  covers it.
 - **MOUNT version 1**, so macOS's `UMNT` still gets `PROG_MISMATCH`, which that
   client ignores.
 

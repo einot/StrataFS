@@ -747,6 +747,25 @@ features the PoC cannot have at all.
   larger design.
 - **Where does the snapshot schedule live?** Policy in the daemon, but the names
   and rotation have to survive restarts, so something must persist in `fsinfo`.
+- **Hard links?** *Recommended: yes, after phase 4 of section 14. Awaiting the
+  repo owner's answer (#14); not decided.* The PoC refuses `LINK`. In section 4
+  a name is already separate from its inode, so a hard link is one more
+  directory entry and a higher count, which one consistency point stores
+  together. Deduplication and snapshots can do the job of `rsync --link-dest`,
+  but not what Maildir and package managers use hard links for. What it asks of
+  the format now is a link count in the inode record, before any build writes
+  one: four bytes, which can come out of `inline` as `change`'s eight did (152
+  to 148, and the inline threshold with it). The record lacks the count even
+  without hard links: NFSv3's `fattr3` has an `nlink` field for every object,
+  and a directory's, which the PoC keeps as 2 plus its subdirectories, would
+  otherwise mean reading all its entries. `LINK` itself then needs an ADR, for
+  its `vfs.FS` method, its policy and its limit. If the answer is no, `LINK`
+  stays refused and a file's count is always 1, but section 4 must still say
+  what a directory reports. Section 4 stays as it is until the owner answers.
+- **Should a read update atime?** *Recommended: no, as today.* It would no
+  longer rewrite the whole namespace, but reads would still cause consistency
+  points. The inode record has the field already, so nothing in the format waits
+  on this.
 
 ---
 

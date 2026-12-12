@@ -3,7 +3,7 @@
 set -euo pipefail
 
 port="${1:-20490}"
-mountpoint="${2:-/tmp/strata}"
+mountpoint="${2:-/tmp/strata-mnt}"
 
 mkdir -p "$mountpoint"
 

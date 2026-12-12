@@ -8,9 +8,11 @@ no FUSE, no admin install.
 
 ```
 $ strata -bucket s3://my-filesystem -endpoint https://objectscale.example.net -path-style
-$ sudo mount -t nfs -o vers=3,tcp,port=20490,mountport=20490,noresvport,nosuid,nodev,nolocks 127.0.0.1:/ /tmp/strata-mnt
+$ sudo mount -t nfs -o vers=3,tcp,port=20490,mountport=20490,noresvport,nosuid,nodev,nolocks,locallocks 127.0.0.1:/ /tmp/strata-mnt
 $ cp ~/big-video.mov /tmp/strata-mnt/
 ```
+
+These are the macOS mount options; *Running it* gives the Linux ones.
 
 > **Where this is going:** [docs/DESIGN.md](docs/DESIGN.md) describes the
 > WAFL-derived redesign that replaces the monolithic namespace below with a
@@ -84,10 +86,10 @@ A filesystem needs a kernel interface. On macOS the options are:
 - **Loopback NFS** — needs nothing. Both kernels have shipped an NFSv3 client
   for decades. One `mount` command, same code path on both platforms.
 
-The cost is that NFSv3 is not perfectly POSIX: no hard links, no `O_APPEND`
-atomicity, and close-to-open consistency rather than strict coherence. The
-server is a hand-written ONC RPC + XDR + NFSv3 implementation with no
-dependencies.
+The cost is that NFSv3 is not perfectly POSIX: no `O_APPEND` atomicity, and
+close-to-open consistency rather than strict coherence. What strata itself
+leaves out is under *What this does not do*. The server is a hand-written ONC
+RPC + XDR + NFSv3 implementation with no dependencies.
 
 ## Layout
 
@@ -99,6 +101,8 @@ internal/nfs/        NFSv3 and MOUNTv3 programs (RFC 1813)
 internal/vfs/        the filesystem contract the protocol talks to
 internal/store/      object store: S3 client with hand-rolled SigV4, plus a local backend
 internal/blobfs/     the filesystem itself: inodes, chunking, commits
+internal/policy/     who may do what: permission checks as pure functions
+internal/fsm/        state machines as tables: a transition not listed is refused
 ```
 
 Nothing outside the standard library is used, including for S3: the SigV4
@@ -108,7 +112,8 @@ suite.
 
 ## Running it
 
-No credentials needed — a local directory stands in for a bucket:
+Building needs Go 1.24 or newer. No credentials needed — a local directory
+stands in for a bucket:
 
 ```bash
 go build ./cmd/strata
@@ -146,12 +151,23 @@ What to do about it depends on what the bucket holds:
   strata has no recovery tool yet (#10); restore `root` from a backup or
   object version if you have one.
 
-It prints the exact mount command. In another terminal:
+Once it is listening, strata prints the exact mount command for your system. In
+another terminal, on macOS (on Linux, put `nolock` in place of
+`nolocks,locallocks`):
 
 ```bash
 mkdir -p /tmp/strata-mnt
 sudo mount -t nfs -o vers=3,tcp,port=20490,mountport=20490,noresvport,nosuid,nodev,nolocks,locallocks 127.0.0.1:/ /tmp/strata-mnt
 ```
+
+When you are done, unmount before you stop strata:
+
+```bash
+sudo umount /tmp/strata-mnt
+```
+
+If strata stops first, programs that use the mount hang, because a hard mount,
+which is the default, waits for its server for as long as it takes.
 
 `mount` needs root on both macOS and Linux; the server itself does not, and by
 default binds to loopback (`-listen` defaults to `127.0.0.1:20490`), which keeps
@@ -381,6 +397,30 @@ It must run in a shell allowed to touch network volumes. On macOS a sandboxed or
 non-interactive process is refused with `EPERM` no matter what the filesystem's
 own permissions say, which looks alarming but has nothing to do with the mount.
 
+## What this does not do
+
+Four things a POSIX program may expect are left out on purpose:
+
+- **Hard links.** `ln` without `-s` fails: strata answers `LINK` with
+  `NFS3ERR_NOTSUPP`, and FSINFO does not advertise hard links. This affects
+  programs that use them to share or replace files, such as
+  `rsync --link-dest`, Maildir and some package managers. Whether the redesign
+  adds them is an open question
+  ([docs/DESIGN.md](docs/DESIGN.md), section 15).
+- **Device nodes, sockets and FIFOs.** `MKNOD` is answered with
+  `NFS3ERR_NOTSUPP` for all of them, since a device node has no meaning in an
+  object store. An archive that holds one does not extract completely, a program
+  cannot create a socket or a FIFO in the mount, and the mount cannot serve as a
+  root filesystem. This is not expected to change.
+- **Access times on read.** Reading a file does not change its atime. Writing to
+  it does, and so does setting the time, as `touch -a` does. The namespace is
+  stored whole, so if reads changed atime, a mount that is only read would still
+  rewrite all of it at every commit. Do not use atime to find files nobody reads.
+- **File locks between clients.** strata serves NFS but not its separate lock
+  protocol, NLM, so the mount commands above keep locks on the client. A lock
+  works between programs using the same mount, and another machine's mount does
+  not see it.
+
 ## Honest limitations
 
 This is a proof of concept. What that means concretely:
@@ -395,6 +435,14 @@ This is a proof of concept. What that means concretely:
   strata does not ask which process is connecting: the connection of a real
   mount is made by the kernel, not by the user whose request it carries
   ([ADR 0043](docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md)).
+- **Any local user can also stop strata from answering.** It accepts
+  connections without limit and never closes an idle one, so a local process can
+  use up its file descriptors, and then no new connection gets in, a remount
+  included. A local process can also exhaust its memory, since a connection that
+  stalls partway through a request can hold up to 8 MiB and any number may do
+  so, and fill its log, since mount requests are logged however many come.
+  Nothing bounds these yet (#119, #208), so the advice is the same: run strata
+  only on a machine whose every user you trust.
 - **Root is nobody, and that does not protect your files from other users.** A
   request that claims uid or gid 0 is treated as 65534 instead, unless strata
   runs with `-allow-root` (see *Root inside the mount*). That stops a client
@@ -491,7 +539,6 @@ This is a proof of concept. What that means concretely:
   ([ADR 0039](docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md)).
 - **No garbage collection of chunks.** Superseded *snapshots* are pruned, but
   deleting a file only unlinks it from the namespace; its chunks stay.
-- **No hard links**, and MKNOD is refused. FSINFO advertises both absences.
 - **Fixed-size chunking**, so inserting a byte at the front of a large file
   rewrites every chunk.
 - **A file is at most 2^20 chunks long**: 1 TiB at the default 1 MiB chunk
@@ -507,8 +554,6 @@ This is a proof of concept. What that means concretely:
   overshoot it, by an amount [ADR 0003](docs/adr/0003-write-backpressure.md)
   §6 quantifies.
 - **No encryption.** Chunks are stored as-is.
-- **atime is not updated on read**, deliberately: doing so would dirty the
-  namespace on every read.
 
 ## License
 
