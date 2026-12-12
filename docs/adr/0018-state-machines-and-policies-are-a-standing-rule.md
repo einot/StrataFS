@@ -35,6 +35,11 @@ set, `FS.knownChunks`, as a cache. ADR 0040 §1 gives it named states, as
 the state rule, not security-relevant and with no exemption (ADR 0040 §4). The
 chunk cache stays where §2 puts it. §2 gains a sentence saying so. The rules,
 the register and the link are unchanged.
+**Revised:** 2026-12-12 — cross-reference only, for ADR 0043, which decides #6.
+§2 leaves root squash undecided where it puts credential parsing outside the
+rules. ADR 0043 decides it, as a policy: `policy.EffectiveCaller`, which
+`callerFrom` asks. `readCred` stays where §2 puts it. §2 gains a sentence saying
+so. The rules, the register and the link are unchanged.
 **Issue:** #114
 
 ## Context
@@ -194,7 +199,8 @@ turn on who asks or on what the mount allows, brings it under the rules
 - Credential parsing, `readCred` in `internal/sunrpc/rpc.go` and
   `callerFrom` in `internal/nfs/nfs3.go`: who a call says it comes from. It
   decides nothing about what that caller may do. Root squash is not decided
-  here (*What this does not decide*).
+  here (*What this does not decide*). Since ADR 0043 `callerFrom` asks
+  `policy.EffectiveCaller`, which decides it.
 - The export match, `(*MountServer).accepts` in `internal/nfs/mount.go`: a
   path that names no export gets `MNT3ERR_NOENT`, whoever asks.
 - RPC admission, `(*Server).dispatch`'s checks of the RPC version, the

@@ -125,3 +125,4 @@ URL, and what was taken from it.
 | [0040](0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md) | A write repairs a chunk whose fetch failed verification, and an upload replaces the cached copy | Accepted |
 | [0041](0041-an-exclusive-create-stores-its-verifier-with-the-file.md) | An EXCLUSIVE create stores its verifier with the file, and a retransmission that presents it gets that file | Accepted |
 | [0042](0042-a-namespace-change-is-answered-before-it-is-committed.md) | A namespace change is answered before it is committed, until the redesign commits before it replies | Accepted |
+| [0043](0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md) | A client's claim to be root is squashed to nobody unless the operator allows it with `-allow-root`, and peer credentials are not checked | Proposed |
