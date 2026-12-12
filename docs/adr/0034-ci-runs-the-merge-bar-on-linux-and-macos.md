@@ -2,6 +2,13 @@
 
 **Status:** Accepted
 **Date:** 2026-12-06
+**Revised:** 2026-12-12 — cross-reference only: `scripts/smoke-test.sh` now works
+with GNU tools as well as BSD ones. The session reports that it ran the script
+on 2026-12-12 in Debian and Ubuntu containers, on a tmpfs and not on a strata
+mount. *Context* and §9, which say that it does not run there, stay as the record
+of the script before that change, and the last bullet of *What this does not
+decide* says it is done. The decision does not move: no job mounts strata until a
+person has mounted it on Linux (§9, #90).
 **Issue:** #11
 
 ## Context
@@ -403,7 +410,8 @@ Each is mine unless it says otherwise. The owner's decisions are in
   (Assumption 12).
 - **Branch protection itself**, which is the owner's setting (§10).
 - **Raising `go.mod`'s `go` line** (Assumption 3).
-- **Making `smoke-test.sh` portable**, which the mount job will need.
+- **Making `smoke-test.sh` portable**, which the mount job will need. Done since,
+  on 2026-12-12, but not yet tried on a strata mount on Linux.
 
 ## Sources
 

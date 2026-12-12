@@ -1,3 +1,4 @@
+With no directory given, scripts/mount.sh mounts on, and scripts/smoke-test.sh tests, /tmp/strata-mnt, where before it was /tmp/strata, the directory strata's usage text gives as an example bucket.
 A call whose credential or verifier is past RFC 5531's bounds, a body over 400 bytes, a machine name over 255 or more than 16 groups, is refused with AUTH_BADCRED, or AUTH_BADVERF for the verifier, where before it was served and groups past 16 were dropped; a verifier cut short now gets AUTH_BADVERF, not AUTH_BADCRED.
 strata no longer keeps a list of the clients that mounted it, which any local process could grow without limit or wipe: the MOUNT protocol's DUMP, which showmount -a sends, answers an empty list, and the log still records each mount and unmount request it serves.
 A mount or unmount request whose path is over 1024 bytes is refused with GARBAGE_ARGS and not logged.
