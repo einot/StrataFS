@@ -11,8 +11,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"log/slog"
+	"net"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -274,5 +277,73 @@ func TestVerifierPastTheBoundIsRefused(t *testing.T) {
 			}
 			cbExpectStillServed(t, send, xid, seen)
 		})
+	}
+}
+
+// cbLogBuffer is a log destination the server's goroutines write while the
+// test reads it.
+type cbLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *cbLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *cbLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestRefusedCallIsNotLogged is B7: a refused call leaves nothing in the log,
+// at any level (ADR 0044 section 1). The log is compared from after one good
+// call to after another on the same connection, so what the server may log when
+// it starts or accepts a connection does not count.
+func TestRefusedCallIsNotLogged(t *testing.T) {
+	seen := make(chan Cred, 8)
+	h := &testHandler{
+		idempotent: func(uint32) bool { return false },
+		call: func(_ context.Context, _ uint32, cred Cred, _ *xdr.Reader, _ *xdr.Writer) error {
+			seen <- cred
+			return nil
+		},
+	}
+
+	// As testServe, which discards the log.
+	var logged cbLogBuffer
+	s := NewServer(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	s.Register(testProg, testVers, h)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); ln.Close() })
+	go s.Serve(ctx, ln)
+
+	conn := testDial(t, ln.Addr().String())
+	send := func(rec []byte) []byte {
+		t.Helper()
+		testSend(t, conn, rec)
+		return testReadReply(t, conn, 5*time.Second)
+	}
+
+	cbExpectStillServed(t, send, 1, seen)
+	before := logged.String()
+
+	longName := cbSysBody(strings.Repeat("m", 256), 501, 20, 0, nil)
+	manyGIDs := cbSysBody("", 501, 20, 17, cbGIDs(17))
+	cbExpectRefused(t, send(cbRecord(2, testProg, cbAuthSys, longName, cbAuthNone, nil)), 2, cbBadCred, seen)
+	cbExpectRefused(t, send(cbRecord(3, testProg, cbAuthSys, manyGIDs, cbAuthNone, nil)), 3, cbBadCred, seen)
+	cbExpectRefused(t, send(cbRecord(4, testProg, cbAuthSys, cbGoodBody(), cbAuthNone, cbPad(nil, 401))), 4, cbBadVerf, seen)
+
+	// Read before the connection closes, which may log a line of its own.
+	cbExpectStillServed(t, send, 5, seen)
+	if after := logged.String(); after != before {
+		t.Errorf("the log went from %q to %q over three refused calls, want no change: ADR 0044 section 1 logs nothing", before, after)
 	}
 }

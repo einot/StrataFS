@@ -134,3 +134,43 @@ func TestMountPathIsBounded(t *testing.T) {
 		})
 	}
 }
+
+// TestMountedIsLogged is B6: with no table, the log is the only record of who
+// mounted, so a MNT and a UMNT that succeed leave one line each (ADR 0044
+// section 2).
+func TestMountedIsLogged(t *testing.T) {
+	// Only the filesystem is used, for the root's handle. The MountServer under
+	// test is this goroutine's own, so its log needs no lock.
+	_, _, fs := startServer(t)
+	var buf bytes.Buffer
+	s := NewMountServer(fs, "/", slog.New(slog.NewTextHandler(&buf, nil)))
+	cred := sunrpc.Cred{UID: 501, GID: 20, Machine: "test-client"}
+
+	call := func(name string, proc uint32, wantFields ...string) []byte {
+		t.Helper()
+		buf.Reset()
+		args := xdr.NewWriter()
+		args.String("/")
+		w := xdr.NewWriter()
+		if err := s.Call(context.Background(), proc, cred, xdr.NewReader(args.Bytes()), w); err != nil {
+			t.Fatalf("%s: error = %v, want nil", name, err)
+		}
+		logged := buf.String()
+		if strings.Count(logged, "\n") != 1 || !strings.HasSuffix(logged, "\n") {
+			t.Fatalf("%s: log = %q, want exactly one line", name, logged)
+		}
+		fields := strings.Fields(logged)
+		for _, want := range wantFields {
+			if !slices.Contains(fields, want) {
+				t.Errorf("%s: the log line has no field %s: %q", name, want, logged)
+			}
+		}
+		return w.Bytes()
+	}
+
+	r := xdr.NewReader(call("MNT", msProcMnt, "level=INFO", "msg=mounted", "path=/", "client=test-client", "uid=501"))
+	if stat := r.Uint32(); stat != 0 || r.Err() != nil {
+		t.Errorf("MNT status = %d (decoding error %v), want 0 (MNT3_OK)", stat, r.Err())
+	}
+	call("UMNT", msProcUmnt, "msg=unmounted", "path=/", "client=test-client")
+}

@@ -73,6 +73,10 @@ session's own run stays the gate.
 NfsDurability's slice for the synchronous procedures, which §1's *The order
 since 2026-12-06* puts before the first release, arrives with it. A sentence
 there says so; the order is unchanged.
+**Revised:** 2026-12-12 — in place, for ADR 0044, which removes the MOUNT
+server's table of clients: the row of §1's *Not in TLA+* table that read
+"Permissions, `AUTH_SYS`, the mount table" no longer names the mount table. Its
+tool and its reason are unchanged, and so is everything else.
 **Issue:** #109
 
 ## Context
@@ -285,7 +289,7 @@ it:
 | Area | Tool | Why not TLA+ |
 |---|---|---|
 | The duplicate request cache (ADR 0002) | Go tests | every transition is one hold of `replyCache.mu`, which `begin`, `finish` and `abandon` each take for their whole run, so its behaviours are orders of whole transitions, which tests enumerate; and its decisive property, that an entry is returned only to the connection that made it, is in the key (ADR 0002 §2) |
-| Permissions, `AUTH_SYS`, the mount table | exhaustive tests of ADR 0014's policy; security review | per-request rules, not interleavings |
+| Permissions, `AUTH_SYS` | exhaustive tests of ADR 0014's policy; security review | per-request rules, not interleavings |
 | SigV4, and what the logs carry (#21) | test vectors, log capture, review | per-request computations |
 | XDR and RPC records | fuzzing | functions of untrusted bytes |
 | Chunk-cache ownership (ADR 0004) | tests under `-race` | a rule about who may write a buffer, not a protocol between processes |
