@@ -1,6 +1,6 @@
 # 0042. A namespace change is answered before it is committed, until the redesign commits before it replies
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-12
 **Revised:** 2026-12-12 — in place, for five findings of the reviewer, and one
 more on the first fix. §2 now says that at the `-max-dirty` budget the `WRITE`
@@ -13,6 +13,12 @@ procedures, which is the new Assumption 15. `vfs.Commit`'s comment no longer
 says that the loss of an `Unstable` `Write` goes unreported. Assumption 3 no
 longer says that one log message is all an operator has. The decision to accept
 the gap is unchanged.
+**Revised:** 2026-12-12 — accepted. Asked, as the session relayed it, "Do you
+accept ADR 0042's 15 assumptions?", the owner answered on 2026-12-12 "Accept
+all": every numbered assumption, 1 to 15, as written. So the status is
+Accepted, and *Assumptions* and §4 say that they are confirmed. The answer
+covers nothing more: the two issues *What this does not decide* recommends,
+`SIGHUP` and the flushing of a local bucket, stay undecided. No decision moved.
 **Issue:** #83
 
 ## Context
@@ -173,9 +179,9 @@ authority:
 - A **flag opts out** of the wait, for the namespace procedures only:
   `CREATE`, `MKDIR`, `SYMLINK`, `REMOVE`, `RMDIR` and `RENAME`. `COMMIT` and a
   stable `WRITE`, which the RFC's list also holds, always wait, as
-  `docs/DESIGN.md` §9 and `vfs.Commit`'s contract (§6) require. The owner's
-  words do not state this scope (Assumption 15). The flag's name and default
-  are the redesign's to decide.
+  `docs/DESIGN.md` §9 and `vfs.Commit`'s contract (§6) require. The decision of
+  2026-11-05 does not state this scope; the owner confirmed it on 2026-12-12
+  (Assumption 15). The flag's name and default are the redesign's to decide.
 - An **intent log** is revisited only on measured latency.
 
 `docs/DESIGN.md` §5 and §9 now say so. Section 9's argument that the client's
@@ -261,7 +267,10 @@ configuration does.
 
 ## Assumptions
 
-None of these was given by the issue, the owner's decisions or an earlier ADR.
+Each is a judgement call past the issue, the owner's decisions in *Context* and
+the earlier ADRs. **The owner confirmed all fifteen, as written, on
+2026-12-12**, as the session relayed it ("Accept all"), so none of them is any
+longer awaiting confirmation.
 
 1. **`SETATTR` is documented with the six procedures** (§1), though the RFC
    does not call it synchronous, because a user sees the same loss.
