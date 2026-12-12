@@ -9,6 +9,11 @@ or replaced as now": `unlink` now leaves such an entry as it is and answers
 replaces one it is given as a target. §2's bullet gains a sentence saying
 so. The rule, `relink`, the counts, §5's no repair and §6's tests are
 unchanged.
+**Revised:** 2026-12-12 — cross-reference only: `docs/DESIGN.md` §4 gives the
+redesign's inode record a link count, `nlink`, which holds and changes as §1 to
+§3 say, and §14 says that hard links come after phase 4, with an ADR of their
+own (#14). Assumption 7, which said that the record has no count field, and two
+bullets of *What this does not decide* each say so. The decision is unchanged.
 **Issue:** #50
 
 ## Context
@@ -228,7 +233,8 @@ Each is mine unless it says otherwise.
    exists.
 7. The counts and FSSTAT are pinned for blobfs, not in `vfs`, so that a later
    backend may report directory counts differently. The redesign's inode
-   record (`docs/DESIGN.md` §4) has no count field.
+   record (`docs/DESIGN.md` §4) had no count field when this was written.
+   Since 2026-12-12 it has one, `nlink`, which follows §3.
 8. Keeping the refusal of a non-empty `Rmdir` as a rule (§1), though RFC 1813
    allows otherwise.
 9. L5 is where ADR 0013 §1's model-based tests for the namespace tree begin.
@@ -291,9 +297,11 @@ Each is mine unless it says otherwise.
 - Repairing old buckets (§5).
 - The mount-time warning (Assumption 10).
 - Pinner's states (ADR 0014 §8).
-- Hard links, which `vfs.FS` has no method for.
+- Hard links, which `vfs.FS` has no method for. Since 2026-12-12
+  `docs/DESIGN.md` §14 plans them after phase 4, with an ADR of their own.
 - FSSTAT's other fields (§4).
-- The redesign's link counts (Assumption 7).
+- The redesign's link counts (Assumption 7). Since 2026-12-12
+  `docs/DESIGN.md` §4 decides them.
 - Which error codes RENAME's refusals should use (Assumption 9).
 
 ## Sources

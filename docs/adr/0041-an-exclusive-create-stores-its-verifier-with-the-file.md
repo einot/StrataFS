@@ -21,6 +21,11 @@ any approval beyond the owner's decisions of 2026-12-06. No decision moved.
 **Revised:** 2026-12-12 — cross-reference only: ADR 0042 is the ADR for #83
 that §4 and *What this does not decide* anticipate, and the bullet there now
 names it.
+**Revised:** 2026-12-12 — cross-reference only: `docs/DESIGN.md` §4 took four
+bytes of `inline` for a link count (#14), so `inline` is now 148 bytes and the
+inline threshold with it, and §10 gains a sentence saying so. §10's use of
+`inline` bytes 0 to 8 is unchanged. Assumption 14's 144 bytes was counted from
+152, and stays as the record of that choice.
 **Issue:** #7
 
 ## Context
@@ -394,7 +399,9 @@ order and byte 8 is 1; with no verifier, byte 8 is 0. Every change that
 makes `size` non-zero is a `Write` or a `SetAttr`, which clears the
 verifier in the same step, so the two uses of `inline` never overlap. The
 record's layout, the inline threshold of 152 bytes and ADR 0001 do not
-change. §4 says so in a paragraph after the one on `change`.
+change. §4 says so in a paragraph after the one on `change`. Since 2026-12-12
+the threshold is 148 bytes, because §4 gives the record a link count; the
+verifier's place in `inline` is as above.
 
 ### 11. The test surface
 
