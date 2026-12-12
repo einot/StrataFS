@@ -22,8 +22,7 @@ Every entry has a status (ADR 0013 §5):
 
 A status given to a group, a list or a section holds for every entry in it.
 The lifecycle ADR is ADR 0033, for #82; its Go names exist as of `eaad27e`,
-coder's commit for it, and `docs/tla/NfsDurability.tla`'s shutdown slice
-uses them (V1, V5).
+coder's commit for it, and `docs/tla/NfsDurability.tla` uses them (V1, V5).
 The load-race ADR is ADR 0020, and the ADR for #5 is ADR 0022. The operators
 of the standard modules, listed at the end, are not entries: they are the
 names rule 1 rules out.
@@ -561,16 +560,19 @@ which are in `internal/blobfs/commit.go`.
 
 `docs/tla/NfsDurability.tla`. Its first slice, shutdown (#82), was written
 against `37be4f6`, the code before #82's fix, before the lifecycle ADR, as
-ADR 0013 §8 has a change of behaviour go spec first, and is checked against
-`eaad27e`, coder's commit for ADR 0033, the lifecycle ADR. Every entry with
-a Go name, the two machines' states and events, their Go types, tables and
-fields, and every `Fixes` member exists, as of `eaad27e`, where ADR 0033 §4
-and §5 pin them; and `FreshVerifier` exists. Every name only the spec uses
-is reserved by ADR 0013. Entries marked *later slice* are reserved
-for the slices that follow, #83's ADR for the synchronous procedures and
-the slice for #44, and the shutdown slice does not use them. V5 named the
-two machines' TLA+ variables `server` and `conn[c]` until this slice, which
-renamed them `serverState` and `connState[c]` so that each is named after
+ADR 0013 §8 has a change of behaviour go spec first, and was checked against
+`eaad27e`, coder's commit for ADR 0033, the lifecycle ADR. Its second slice,
+the synchronous procedures (#83), is ADR 0042's, and uses two names the
+first does not: the property `SyncOpsDurable` and the member
+`CommitBeforeReply`. The module is checked against `a78089a`. Every entry
+with a Go name, the two machines' states and events, their Go types, tables
+and fields, and the six `Fixes` members of ADR 0033 exist, as of `eaad27e`,
+where ADR 0033 §4 and §5 pin them; and `FreshVerifier` exists. Every name
+only the spec uses is reserved by ADR 0013, but `CommitBeforeReply`, which
+ADR 0042 reserves. Entries marked *later slice* are reserved for the slice
+that follows, for #44, and neither slice here uses them. V5 named the
+two machines' TLA+ variables `server` and `conn[c]` until the first slice,
+which renamed them `serverState` and `connState[c]` so that each is named after
 the Go field that will hold it (rule 3).
 
 **Server machine.** Go: types `serverPhase` and `serverEvent`, table
@@ -614,7 +616,7 @@ action's symbols as of `eaad27e`, among them `Server.Shutdown`,
 | `Refuse` | `serveConn`'s return on a done context | a record read after shutdown began is dropped, never executed or answered, and the connection stops reading |
 | `StopRead` | none | with `StopAdmission`, a connection stops reading without a record |
 | `Apply` | the changing `vfs.FS` methods' holds | a call's change enters memory |
-| `OwnCommit` | `Commit`, `syncFileAndNamespace`, `Sync` | a sync call's own commit takes effect |
+| `OwnCommit` | `Commit`, `syncFileAndNamespace`, `Sync` | a sync call's own commit takes effect; with `CommitBeforeReply`, any call's |
 | `OwnCommitFails` | the same | it fails, under a cancelled context or on a `Closed` mount |
 | `Reply` | `serveConn`'s write under `writeMu` | a reply is written to a connection that is not `Closed` |
 | `Hangup` | `serveConn`'s deferred `Close`, after its `Wait` | a connection that stopped reading closes once its calls are answered |
@@ -625,11 +627,12 @@ action's symbols as of `eaad27e`, among them `Server.Shutdown`,
 | `FinalCommit` | `finalCommit` | run's final commit; with `CloseAfterFinal` it closes the mount |
 | `Exit` | `main` returning | the process ends |
 
-*Later slice:* `Signal`, `AcceptFail`, which this slice folds into
-`StopDispatch`; `Crash`; `UnstableWrite`, `FileSyncWrite`, `NfsCommit`,
-`NamespaceOp` and `SetAttrSize`, which this slice folds into `Apply` and
-`OwnCommit` by how strata answers each (the module's J2); and
-`ClientResend`.
+*Later slice:* `Signal`, `AcceptFail`, which the first slice folds into
+`StopDispatch`; `Crash`, which the second needs no action for, since
+`committed` is what a crash leaves (the module's J14); `UnstableWrite`,
+`FileSyncWrite`, `NfsCommit`, `NamespaceOp` and `SetAttrSize`, which both
+slices fold into `Apply` and `OwnCommit` by how strata answers each (the
+module's J2); and `ClientResend`.
 
 **Variables.** `serverState` and `connState[c]` hold the machines' states
 (rule 3), and `mode` V1's. The rest are named here.
@@ -650,7 +653,8 @@ action's symbols as of `eaad27e`, among them `Server.Shutdown`,
 
 **`callPc[x]`'s strings.** All reserved, ADR 0013; no machine's states
 (rule 3): `"Sent"`, its record on its connection, not yet read; `"Running"`,
-admitted; `"Applied"`, a sync call's change made, its own commit due;
+admitted; `"Applied"`, a sync call's change made, or with
+`CommitBeforeReply` any call's, its own commit due;
 `"Done"`, due to be answered with success; `"Failed"`, due to be answered
 with an error shutdown caused; `"Answered"`; `"Errored"`; `"Dropped"`, read
 and refused.
@@ -670,8 +674,10 @@ connection's calls, by number, are sync calls; and `Fixes`.
 every call answered with success is in the bucket; `NoLateDispatch`, no
 record read after shutdown began was executed; `ShutdownFailsNoCall`, no call
 was answered with an error shutdown caused; and `FinalIsLast`, no commit took
-effect after the final one. *Later slice:* `StableWritesDurable`,
-`SyncOpsDurable`.
+effect after the final one. And one for #83, reserved, ADR 0013, and defined
+by ADR 0042 §5: `SyncOpsDurable`, in every state, every call answered with
+success is in the bucket, so that a crash undoes none. Today's design
+violates it. *Later slice:* `StableWritesDurable`.
 
 **Fixes.**
 
@@ -684,8 +690,13 @@ effect after the final one. *Later slice:* `StableWritesDurable`,
 | `CloseAtBound` | at the drain's bound every connection is closed, so a call still running is never answered | exists, as of `eaad27e` |
 | `OneFinalCommit` | Run's committer stops without a commit of its own, and the final commit waits until it has stopped | exists, as of `eaad27e` |
 | `CloseAfterFinal` | the final commit and the mount mode's `Close` are made in one hold of `FS.commitMu`, and `Sync` refuses a `Closed` mount, so no commit follows the final one | exists, as of `eaad27e` |
+| `CommitBeforeReply` | every call waits, between its change and its reply, for a commit that holds the change: the redesign's commit before the reply (ADR 0042 §4) | reserved, ADR 0042 |
 
-**Checked against rule 1.** The bare names this slice added are `Halt`,
+**Checked against rule 1.** ADR 0042's slice added one bare name,
+`CommitBeforeReply`: UpperCamel ASCII letters, equal to no operator of the
+four modules, no Go keyword or predeclared identifier and no TLA+ reserved
+word; `SyncOpsDurable` was reserved already, and passes the same test. The
+bare names the first slice added are `Halt`,
 `StopRead`, `Hangup`, `Admit`, `Refuse`, `Apply`, `OwnCommit`,
 `OwnCommitFails`, `Reply`, `DrainTimeout`, `CommitterStop`,
 `ShutdownFailsNoCall`, `NoLateDispatch`, `FinalIsLast`, the six members,

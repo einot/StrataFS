@@ -69,6 +69,10 @@ which *What this does not decide* left open. CI now also runs
 `bash scripts/tla.sh full` on every change to `docs/tla/`, `scripts/tla.sh`
 or its workflow; a sentence there says so. §9 and §10 are unchanged: the
 session's own run stays the gate.
+**Revised:** 2026-12-12 — cross-reference only: ADR 0042 is #83's ADR, and
+NfsDurability's slice for the synchronous procedures, which §1's *The order
+since 2026-12-06* puts before the first release, arrives with it. A sentence
+there says so; the order is unchanged.
 **Issue:** #109
 
 ## Context
@@ -262,6 +266,7 @@ wait until after the first release. So the order is CommitProtocol; then
 NfsDurability's shutdown slice, for #82, written before the lifecycle ADR
 (`docs/tla/NfsDurability.tla`), and its slice for the synchronous
 procedures, for #83's ADR; then, after the release, FileData and Budget.
+ADR 0042 is #83's ADR, and its §5 defines that slice.
 The rest of item 3, the write verifier and `UNSTABLE` and `FILE_SYNC` writes
 against `COMMIT` (#44), the decision does not schedule. The numbers in the
 list above stay as they were, the order of 2026-10-10, which Assumption 1

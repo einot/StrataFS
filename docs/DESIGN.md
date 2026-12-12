@@ -421,6 +421,13 @@ state exceeds a threshold. WAFL's §3.4 point applies unchanged: batching means
 hot blocks like the inode file and upper indirect levels are written once per
 consistency point rather than once per request.
 
+A procedure RFC 1813 §1.6 calls synchronous, such as CREATE, REMOVE or RENAME,
+is answered only after a consistency point that holds its change. One
+consistency point answers every call waiting for it (group commit), and a flag
+opts out of the wait. The PoC answers these calls from memory, a gap it
+documents
+([ADR 0042](adr/0042-a-namespace-change-is-answered-before-it-is-committed.md)).
+
 A consistency point is:
 
 1. **Seal.** Mark every dirty block `IN_CP`. New writes that would modify an
@@ -598,6 +605,13 @@ consistency-point filesystem and NFSv3 fit together as neatly as they do. The
 one obligation is absolute: **the write verifier must be freshly random on every
 process start**, or a client will assume unacknowledged writes survived when
 they did not.
+
+That argument covers the data of UNSTABLE writes and nothing else. A client
+never re-sends a CREATE, REMOVE or RENAME that was answered, so those calls
+wait for a consistency point before the reply (section 5). A log of them, the
+part of WAFL's NVRAM this leaves out, is revisited only if the latency of that
+wait, once measured, calls for it
+([ADR 0042](adr/0042-a-namespace-change-is-answered-before-it-is-committed.md)).
 
 For workloads that will not tolerate losing uncommitted writes on a crash, an
 optional local journal on SSD is a well-understood addition, but it buys
@@ -785,3 +799,4 @@ it is not this one.
 | [0039](adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md) | A filesystem is created only in an empty bucket: a writable `blobfs.New` that finds no root pointer lists the bucket once, `List(ctx, "", "", 1)`, and creates a filesystem only if that shows nothing; a bucket holding any object, a lost filesystem's snapshots included, or one that cannot be listed, is refused with nothing written, the first with an error wrapping `blobfs.ErrBucketNotEmpty` that names the object; there is no create flag; `store.Local` lists through a symbolic link at its root | none — it constrains `internal/blobfs`, which section 14 replaces, and `internal/store`'s `Local`; the redesign's first mount inherits the rule that a filesystem is created only where nothing else is |
 | [0040](adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md) | A write repairs a chunk whose fetch failed verification on the same mount: the known-chunk set becomes chunk knowledge, a keyed machine whose states are `Unknown`, `Known` and `Suspect`; a fetch that fails verification makes a hash `Suspect`, and only that mount's own successful upload clears it; `putChunk` uploads a `Suspect` hash with no `Head`; every upload replaces the cached copy through `chunkCache.replace`; a corrupt chunk the mount has not read is not repaired by a write, which the README documents | 3 |
 | [0041](adr/0041-an-exclusive-create-stores-its-verifier-with-the-file.md) | An EXCLUSIVE create stores its verifier with the file: `vfs.FS` gains `CreateExclusive`, which makes a regular file holding the client's verifier, or answers a create of a name whose regular file holds an equal verifier with that file and changes nothing, and otherwise fails with `vfs.ErrExist`; the first `SetAttr` that sets something, or `Write` of at least one byte, clears the verifier; it is stored in the same change as the file and the create is not committed before its reply; `blobfs` keeps it in format 2's `"cv"`, with no format change | 4 — the inode record keeps the verifier in `inline` while the file is empty; otherwise `internal/blobfs`, which section 14 replaces, and `internal/nfs`, and it adds `CreateExclusive` to the `vfs.FS` contract, which the backend replacing `blobfs` implements too |
+| [0042](adr/0042-a-namespace-change-is-answered-before-it-is-committed.md) | A namespace change is answered before it is committed, until the redesign: `CREATE`, `MKDIR`, `SYMLINK`, `REMOVE`, `RMDIR`, `RENAME` and `SETATTR` are answered once the change is in memory, so a crash can undo what was answered within one commit interval plus one commit, and without limit while commits fail, which the README documents; the redesign answers the synchronous procedures only after a consistency point that holds them, by group commit, with an opt-out flag | 5, 9 — a synchronous procedure waits for a consistency point; it also adds to the `vfs.FS` contract that a `Commit` that returns nil has made every earlier change durable, which the backend replacing `blobfs` (section 14) implements too |

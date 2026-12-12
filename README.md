@@ -370,6 +370,31 @@ This is a proof of concept. What that means concretely:
   gives a mounting client a consistent view and there is no log to replay, but a
   tree of millions of files would make commits expensive. This is the limitation
   [docs/DESIGN.md](docs/DESIGN.md) exists to remove.
+- **A crash can undo changes strata has already confirmed.** Creating,
+  removing or renaming a file, directory or symbolic link, or changing its
+  attributes, is confirmed as soon as the change is in memory, and is stored
+  by the next commit. If strata is killed or the machine stops before that, a
+  file just created is gone, one just removed is back, a rename is undone, and
+  no program gets an error. NFS asks a server to store names before it
+  confirms them; strata does not yet. The window is at most one
+  `-commit-interval` (5 s by default) plus the time one commit takes, or two
+  commits where a commit takes longer than the interval. While commits fail,
+  as when the bucket cannot be reached, it has no limit: strata goes on
+  confirming changes and logs `periodic commit failed`. What a crash leaves is
+  always the namespace as one commit stored it, so if a change survives, every
+  earlier one does too.
+  `fsync` of a file with newly written data returns only once a commit holds
+  that data and every change confirmed before it. `fsync` of a directory does
+  not help, nor of a file with nothing new to store: the Linux client answers
+  both without asking strata. So a program that writes a temporary file,
+  `fsync`s it and renames it over the old one finds one or the other whole
+  after a crash, but can have been told of a rename that the crash undid.
+  Stopping strata with Ctrl-C (`SIGINT`) or `SIGTERM` loses nothing it has
+  confirmed, unless its final commit fails, which it reports by exiting with
+  status 1. Any other signal counts as a crash, the `SIGHUP` of a closing
+  terminal included. A bucket in a local directory is not flushed to the disk,
+  so there a power failure can lose even committed changes
+  ([ADR 0042](docs/adr/0042-a-namespace-change-is-answered-before-it-is-committed.md)).
 - **Single writer per bucket.** Concurrent writers are detected, not merged.
   On a store without conditional writes they cannot be detected at all, so
   strata refuses to commit there unless started with

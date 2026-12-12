@@ -301,6 +301,17 @@ type FS interface {
 	// any verifier CreateExclusive stored with the file.
 	Write(ctx context.Context, c Caller, h Handle, off uint64, data []byte, how Stability) (uint32, Stability, error)
 
+	// Commit makes changes durable. SetAttr, Create, CreateExclusive, Mkdir,
+	// Symlink, Remove, Rmdir and Rename may each return nil before their
+	// change is durable, and so may a Write that reports Unstable; a crash
+	// before the change is durable undoes it, and no later call reports that.
+	//
+	// A Commit that returns nil has made durable every change, to any object,
+	// whose call returned nil before the Commit began, whatever h, off and
+	// count name. So has a Write of at least one byte asked for with DataSync
+	// or FileSync that returns nil, its own bytes included. One of either that
+	// fails promises nothing about those changes, which stay in effect and may
+	// still become durable later.
 	Commit(ctx context.Context, h Handle, off uint64, count uint32) error
 
 	// Create serves RFC 1813's UNCHECKED creation, with excl false, and
