@@ -18,6 +18,16 @@ with `-allow-root`, and for every other uid as written. ADR 0043 §6 also answer
 *What this does not decide* on a reserved source port: not required in v0.1.0.
 Every mount command still carries `nosuid` and `nodev`, for the reasons given
 here.
+**Revised:** 2026-12-12 — cross-reference only: a Linux kernel client has now
+mounted strata, the first mount that §7 leaves to a person. With the repo
+owner's explicit go-ahead, the session mounted it with the options strata
+prints, on the kernel of Docker Desktop's virtual machine (README, *Verified
+against*). `/proc/mounts` showed `nosuid` and `nodev`. The mount also went on
+working when strata was stopped, or killed, and started again on the same port,
+as Assumption 13 expects of a `hard` mount. The run did not try a set-id program
+or a device node, so that Linux honours the two options still rests on *Sources*
+and Assumption 14. A CI job now mounts strata with the printed command on every
+pull request (ADR 0034 §9). No decision moved.
 **Issue:** #90
 
 ## Context
@@ -302,7 +312,8 @@ checks every line that contains it (§7).
   `mountOptions`' list; that every script branch carries both options; that the
   README text matches §5, and the `Cred` comment matches §8; and that the
   printed command mounts, and honours `nosuid` and `nodev`, on macOS and Linux,
-  which needs a human (#90).
+  which needs a human (#90). That it mounts on Linux has since been shown, and
+  CI checks it (*Revised*, 2026-12-12; ADR 0034 §9).
 
 ### 8. The `Cred` doc comment and "loopback by default"
 

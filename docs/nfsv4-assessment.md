@@ -595,9 +595,9 @@ Five arguments, in order of weight:
 2. **The client story does not reward it yet.** macOS — the platform this project
    chose NFS *for* — cannot speak 4.2 at all, and speaks 4.1 only on the newest
    release. A 4.2 port buys nothing on older macOS and none of the 4.2 operations
-   on any macOS. Linux gains, and Linux is the platform the README records as
-   not yet tested. The cheapest available win there is testing the v3 server that
-   already exists.
+   on any macOS. Linux gains. When this was written no Linux client had been
+   tested, and the cheapest win there was to test the v3 server that already
+   exists. That was done on 2026-12-12 (README, *Verified against*).
 
 3. **The cost is not in the operations, it is in the state.** Roughly 60% of the
    new code is clientid, session, stateid, lock, lease and grace machinery that
