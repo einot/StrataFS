@@ -107,9 +107,9 @@ func TestServerIdempotentDefaultsToFalse(t *testing.T) {
 }
 
 // TestMountServerIdempotentIsAlwaysTrue covers §4's last paragraph and
-// Assumption 5: MOUNT keeps only an informational client list, so replaying
-// MNT, UMNT or UMNTALL changes nothing a client can observe. The asymmetry
-// with nfs.Server is deliberate.
+// Assumption 5: MOUNT keeps no client list (ADR 0044 §2), so replaying MNT,
+// UMNT or UMNTALL changes nothing but the log. The asymmetry with nfs.Server
+// is deliberate.
 func TestMountServerIdempotentIsAlwaysTrue(t *testing.T) {
 	names := map[uint32]string{
 		0: "NULL",
@@ -127,7 +127,7 @@ func TestMountServerIdempotentIsAlwaysTrue(t *testing.T) {
 			name = "an undefined procedure"
 		}
 		if got := testIdempotent(t, "nfs.MountServer", proc, s.Idempotent); !got {
-			t.Errorf("MountServer.Idempotent(%d) for %s = false, want true: ADR 0002 §4 says MOUNT is idempotent for every procedure, because the mount table is informational (Assumption 5)", proc, name)
+			t.Errorf("MountServer.Idempotent(%d) for %s = false, want true: ADR 0002 §4 says MOUNT is idempotent for every procedure, because a replay changes nothing a client can observe (Assumption 5; ADR 0044 §2)", proc, name)
 		}
 	}
 }

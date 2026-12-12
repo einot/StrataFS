@@ -50,6 +50,18 @@ const (
 // anything larger is a malformed or hostile client.
 const maxRecord = 8 << 20
 
+// The bounds RFC 5531 §8.2 and Appendix A set on a call's credential and
+// verifier, and the auth_stat values that refuse a call past them
+// (ADR 0044 §1).
+const (
+	maxAuthBody    = 400 // opaque_auth body, every flavor, credential and verifier
+	maxMachineName = 255 // authsys_parms machinename
+	maxGIDs        = 16  // authsys_parms gids
+
+	authBadCred = 1 // AUTH_BADCRED
+	authBadVerf = 3 // AUTH_BADVERF
+)
+
 // Cred carries the AUTH_SYS identity a client asserts. NFS auth is advisory by
 // design: the client states who it is and the server believes it, and RFC 5531
 // Appendix A warns that this flavor "does not guarantee any security for the
@@ -59,7 +71,9 @@ const maxRecord = 8 << 20
 // uid. A -listen address off loopback drops even that, exposing the server to
 // every host that can reach the port. A Cred is the claim as sent, uid and gid
 // 0 included; internal/nfs squashes those when it makes a vfs.Caller of it
-// (README.md, "Honest limitations"; ADR 0015, ADR 0043).
+// (README.md, "Honest limitations"; ADR 0015, ADR 0043). GIDs holds at most 16
+// groups and Machine at most 255 bytes, since a call past either is refused
+// (ADR 0044 §1).
 type Cred struct {
 	UID, GID uint32
 	GIDs     []uint32
@@ -494,12 +508,13 @@ func (s *Server) dispatch(ctx context.Context, connID uint64, rec []byte) (reply
 
 	cred, err := readCred(r)
 	if err != nil {
-		return rejectAuth(xid)
+		return rejectAuth(xid, authBadCred)
 	}
-	// Verifier: we accept whatever the client sends. AUTH_SYS has no real
-	// verifier, and we do not support RPCSEC_GSS.
-	if _, err := readOpaqueAuth(r); err != nil {
-		return rejectAuth(xid)
+	// Verifier: any within the bound is accepted, and its contents are not
+	// checked. AUTH_SYS has no real verifier, and we do not support
+	// RPCSEC_GSS.
+	if _, _, err := readOpaqueAuth(r); err != nil {
+		return rejectAuth(xid, authBadVerf)
 	}
 
 	s.mu.RLock()
@@ -601,13 +616,13 @@ func acceptedErr(xid, stat uint32, extra func(*xdr.Writer)) []byte {
 	return w.Bytes()
 }
 
-func rejectAuth(xid uint32) []byte {
+func rejectAuth(xid, stat uint32) []byte {
 	w := xdr.NewWriter()
 	w.Uint32(xid)
 	w.Uint32(replyMsg)
 	w.Uint32(msgDenied)
 	w.Uint32(authError)
-	w.Uint32(1) // AUTH_BADCRED
+	w.Uint32(stat)
 	return w.Bytes()
 }
 
@@ -622,21 +637,26 @@ func rejectMismatch(xid, lo, hi uint32) []byte {
 	return w.Bytes()
 }
 
-func readOpaqueAuth(r *xdr.Reader) (flavor uint32, err error) {
+// readOpaqueAuth reads a credential or a verifier. It checks the body's length
+// before copying it, so a body past the bound costs no allocation
+// (ADR 0044 §1).
+func readOpaqueAuth(r *xdr.Reader) (flavor uint32, body []byte, err error) {
 	flavor = r.Uint32()
-	body := r.Opaque()
+	n := r.Uint32()
 	if r.Err() != nil {
-		return 0, r.Err()
+		return 0, nil, r.Err()
 	}
-	_ = body
-	return flavor, nil
+	if err := xdr.CheckLen(n, maxAuthBody); err != nil {
+		return 0, nil, err
+	}
+	body = r.Fixed(int(n))
+	return flavor, body, r.Err()
 }
 
 func readCred(r *xdr.Reader) (Cred, error) {
-	flavor := r.Uint32()
-	body := r.Opaque()
-	if r.Err() != nil {
-		return Cred{}, r.Err()
+	flavor, body, err := readOpaqueAuth(r)
+	if err != nil {
+		return Cred{}, err
 	}
 	if flavor != authSys {
 		// AUTH_NONE and anything else map to nobody; the mount is still usable
@@ -652,8 +672,11 @@ func readCred(r *xdr.Reader) (Cred, error) {
 	if br.Err() != nil {
 		return Cred{}, br.Err()
 	}
-	if n > 16 { // RFC 5531 caps the auxiliary group list at 16
-		n = 16
+	if len(machine) > maxMachineName {
+		return Cred{}, xdr.ErrTooLong
+	}
+	if err := xdr.CheckLen(n, maxGIDs); err != nil {
+		return Cred{}, err
 	}
 	gids := make([]uint32, 0, n)
 	for i := uint32(0); i < n; i++ {

@@ -168,6 +168,9 @@
   `SETATTR` waits for the commit gate only until the snapshot is encoded.
   Those sentences stay as the record of the code before it. The decision,
   §2's key, §6's states and §7's bounds are unchanged.
+- **Revised:** 2026-12-12 — cross-reference only: ADR 0044 removes the mount
+  table that §4 and Assumption 5 call informational. §4 gains a sentence saying
+  so. MOUNT stays idempotent for every procedure. Status stays `Accepted`.
 - **Issue:** #2 — *Retransmitted requests are re-executed: no duplicate request cache*
 - **Affects:** `internal/sunrpc`, `internal/nfs`
 
@@ -349,7 +352,8 @@ practice is `SETATTR`, `CREATE`, `MKDIR`, `SYMLINK`, `MKNOD`, `REMOVE`, `RMDIR`,
 
 `nfs.MountServer.Idempotent` returns **true for every procedure**. MOUNT keeps
 only an informational client list; replaying `MNT`, `UMNT` or `UMNTALL` changes
-nothing a client can observe.
+nothing a client can observe. Since ADR 0044 it keeps no list at all, so a
+replay changes nothing but the log.
 
 ### 5. The cached artefact is the complete encoded reply record
 
