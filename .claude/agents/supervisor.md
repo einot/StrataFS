@@ -24,7 +24,7 @@ Each time you're invoked, you'll receive:
 2. That worker's own report of what it changed (files touched, commits
    made, commands run) — treat this report as a claim to verify against
    the actual files, not as fact.
-3. `git status --porcelain` and `git diff`, collected by the dispatching
+3. `git status --porcelain --ignored` and `git diff`, collected by the dispatching
    session, stated to cover exactly this dispatch and nothing before it —
    or, when other dispatches ran at the same time, this worker's slice of
    that evidence (see *Parallel dispatches* below).

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "SCOPE_AGENT_TYPES='architect' ALLOW_GLOBS='docs/* README.md CHANGES internal/vfs/*' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
+            "command": "SCOPE_AGENT_TYPES='architect' PATH_ROOT='cwd' ALLOW_GLOBS='docs/* README.md CHANGES internal/vfs/*' DENY_GLOBS='*_test.go .gitattributes */.gitattributes .gitignore */.gitignore .claude .claude/* */.claude */.claude/* CLAUDE.md */CLAUDE.md CLAUDE.local.md */CLAUDE.local.md .mcp.json */.mcp.json .git .git/* */.git */.git/*' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
           }
         ]
       },
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "SCOPE_AGENT_TYPES='coder' DENY_GLOBS='*_test.go docs/* README.md CHANGES internal/vfs/* .claude/* .git .git/*' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
+            "command": "SCOPE_AGENT_TYPES='coder' PATH_ROOT='cwd' DENY_GLOBS='*_test.go docs docs/* README.md CHANGES internal/vfs internal/vfs/* .claude .claude/* */.claude */.claude/* CLAUDE.md */CLAUDE.md CLAUDE.local.md */CLAUDE.local.md .mcp.json */.mcp.json .git .git/* */.git */.git/* .gitattributes */.gitattributes .gitignore */.gitignore go.work */go.work go.work.sum */go.work.sum vendor vendor/*' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
           }
         ]
       },
@@ -24,7 +24,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "SCOPE_AGENT_TYPES='test-author' ALLOW_GLOBS='*_test.go' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
+            "command": "SCOPE_AGENT_TYPES='test-author' PATH_ROOT='cwd' ALLOW_GLOBS='cmd/*_test.go internal/*_test.go' DENY_GLOBS='.claude .claude/* */.claude */.claude/* CLAUDE.md */CLAUDE.md CLAUDE.local.md */CLAUDE.local.md .mcp.json */.mcp.json .git .git/* */.git */.git/*' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
           }
         ]
       },
@@ -33,7 +33,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "SCOPE_AGENT_TYPES='test-author' ALLOW_GLOBS='*_test.go internal/vfs internal/vfs/* docs docs/* README.md CLAUDE.md go.mod' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
+            "command": "SCOPE_AGENT_TYPES='test-author' PATH_ROOT='cwd' ALLOW_GLOBS='cmd/*_test.go internal/*_test.go internal/vfs internal/vfs/* docs docs/* README.md CLAUDE.md go.mod' DENY_GLOBS='.claude .claude/* */.claude */.claude/* .git .git/* */.git */.git/*' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
           }
         ]
       },
