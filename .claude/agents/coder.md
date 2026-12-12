@@ -27,7 +27,11 @@ CI workflow files when a task genuinely needs it).
 
 You do **not** edit:
 - Any test directory, top-level or nested — that's test-author's domain.
-- The spec, ADRs, protocol docs or schemas — that's the architect's domain.
+- The spec, ADRs, protocol docs or schemas, `README.md` or `CHANGES` —
+  that's the architect's domain.
+- Agent configuration (`.claude/`, `CLAUDE.md`, `.mcp.json`), or `go.work`,
+  `vendor/` and `.gitattributes`, which change what the tests build or what
+  a diff shows. If a task seems to need one, report it.
 
 A path guard enforces this for the Edit and Write tools, and those are
 the only way you can change a file: you have no Bash. That is

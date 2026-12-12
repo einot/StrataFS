@@ -34,18 +34,22 @@ hide, so denying only the leaf paths made the guard trivially bypassable.
 An unscoped `Grep`/`Glob` with no `path` at all, or one pointing at the
 project root, is refused for the same reason.
 
+Both guards judge a path as written, so give it without `.`, `..`, `//` or a
+leading `~`. A Glob pattern or a Grep `glob` may hold only letters, digits
+and `_ - . / * ?`. Grep's own `pattern` is not limited.
+
 You **can read**:
 - `docs/`, the spec and protocol docs, including `docs/adr/` (the wire
   protocols themselves are RFC 1813 and RFC 5531), and `internal/vfs/`,
   since in Go the interface contract is code and this package is it: your
   actual source of truth. `README.md`, `CLAUDE.md` and `go.mod` too.
-- Any `*_test.go` file, anywhere: your own domain, including existing
+- Any `*_test.go` file under `cmd/` or `internal/`: your own domain, including existing
   tests (read them for context and style, extend them, or add to them).
   There is no shared testkit package; test helpers and fixtures live in
   `*_test.go` files beside the tests that use them, and count as test
   infrastructure rather than implementation.
 
-You **can write** only `*_test.go` files. A second guard, on `Edit|Write`,
+You **can write** only `*_test.go` files under `cmd/` and `internal/`. A second guard, on `Edit|Write`,
 is an allowlist —
 everything else is denied, including the spec and ADRs you read from. That
 is deliberate and symmetric with `coder`, which cannot write tests: a gap

@@ -43,6 +43,26 @@ written for.
 Hook configuration is read from the **main checkout**, not from a worktree, so
 a policy change must land here to affect a worktree-isolated agent.
 
+Every path policy sets `PATH_ROOT='cwd'`: a path must lie inside the calling
+agent's working directory, and the globs are relative to it. The agent kit
+uses `project` for `architect` and `test-author`, but `project` is the main
+checkout, and this repo often dispatches those two into a worktree, where it
+would refuse every path. So dispatch them while the session's own working
+directory is the root of the checkout they are to work in. From a
+subdirectory or another checkout the globs do not fit.
+
+No write-capable agent may touch agent configuration: `.claude/`,
+`CLAUDE.md`, `CLAUDE.local.md` and `.mcp.json`, at any depth. `coder` is also
+refused `go.work`, `vendor/` and `.gitattributes`, which change what the
+merge bar runs or what a diff shows without appearing in the command. A guard
+that cannot read its input refuses the call, the session's own calls
+included, so `jq` must be installed.
+
+The two guard scripts are copied unchanged from the agent kit, and the
+copies under `.claude/skills/agent-kit/hooks/` must match them. The
+"ADR-0018" that their comments cite is a record of the project the kit came
+from, not this repo's ADR 0018.
+
 ## Orchestration role
 
 The top-level session acts as project manager only: delegate, reconcile,
@@ -290,10 +310,9 @@ are not there.
 **Parallel dispatches.** Dispatches may run at the same time only when
 their write scopes are disjoint: no path that two of them may write,
 judged by the guards in `.claude/settings.json`, not by the briefs. In
-this repo `coder`, in its own worktree, may run beside `test-author` or
-`architect`, and read-only agents with no Bash can run beside anything.
-`test-author` and `architect` run in series: both may write test files in
-`internal/vfs/`. Run dispatches in series when two
+this repo `coder` (in its own worktree), `test-author` and `architect` are
+disjoint and may run together, and read-only agents with no Bash can run
+beside anything. Run dispatches in series when two
 could touch the same paths:
 
 - two dispatches to the same write-capable agent;
