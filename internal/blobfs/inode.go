@@ -69,10 +69,11 @@ type inode struct {
 	// hexadecimal digits, or "" for none. It is a string so that the all-zero
 	// verifier stays distinct from an absent one. Only a regular file carries
 	// one, and decodeSnapshot refuses any other shape. Format 2 defines it now
-	// so that #7 adds no format version; this build only carries it through a
-	// load and a commit.
+	// so that #7 adds no format version. CreateExclusive sets it, and the first
+	// SetAttr that applies anything or Write of at least one byte clears it
+	// (ADR 0041 §2, §3).
 	//
-	// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §1, §9
+	// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §1, §9; docs/adr/0041-an-exclusive-create-stores-its-verifier-with-the-file.md §2, §3
 	CreateVerf string `json:"cv,omitempty"`
 }
 

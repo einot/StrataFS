@@ -253,6 +253,10 @@ type FS interface {
 	// the object's ctime fails and applies nothing; it never applies sa
 	// unguarded. A guard that matches, on a call that sets nothing else,
 	// changes nothing.
+	//
+	// A SetAttr that returns nil having set at least one attribute also
+	// clears any verifier CreateExclusive stored with the object. One that
+	// sets nothing, a guard alone included, clears nothing.
 	SetAttr(ctx context.Context, c Caller, h Handle, sa SetAttr) (Attr, error)
 	Lookup(ctx context.Context, c Caller, dir Handle, name string) (Handle, Attr, error)
 	Access(ctx context.Context, c Caller, h Handle, want uint32) (uint32, error)
@@ -292,10 +296,17 @@ type FS interface {
 	// a short write, which RFC 1813 §3.3.7 permits, after which a client
 	// sends the rest in another WRITE and is refused. An empty write is not
 	// refused for its offset.
+	//
+	// A Write that returns nil having written at least one byte also clears
+	// any verifier CreateExclusive stored with the file.
 	Write(ctx context.Context, c Caller, h Handle, off uint64, data []byte, how Stability) (uint32, Stability, error)
 
 	Commit(ctx context.Context, h Handle, off uint64, count uint32) error
 
+	// Create serves RFC 1813's UNCHECKED creation, with excl false, and
+	// GUARDED creation, with excl true, and stores no verifier;
+	// CreateExclusive serves EXCLUSIVE.
+	//
 	// Create fails with ErrFBig, before it creates or changes anything and
 	// whether or not name exists, if sa.Size is set and above MaxFileSize.
 	//
@@ -319,6 +330,44 @@ type FS interface {
 	Create(ctx context.Context, c Caller, dir Handle, name string, sa SetAttr, excl bool) (Handle, Attr, error)
 	Mkdir(ctx context.Context, c Caller, dir Handle, name string, sa SetAttr) (Handle, Attr, error)
 	Symlink(ctx context.Context, c Caller, dir Handle, name, target string, sa SetAttr) (Handle, Attr, error)
+
+	// CreateExclusive is RFC 1813's EXCLUSIVE CREATE (§3.3.8). It makes a
+	// regular file named name in dir and stores verf with it, or, if name
+	// already names a regular file that holds verf, answers with that file.
+	//
+	// EXCLUSIVE carries no attributes, so CreateExclusive takes none. It
+	// refuses a call as Create would refuse Create(ctx, c, dir, name,
+	// SetAttr{}, true), with the same errors in the same order, and asks the
+	// same permission to add name to dir, before it looks at what name holds:
+	// a mount that takes no changes, a name that is not valid, a dir that is
+	// not a directory, and a caller that may not add name to dir each fail the
+	// call whatever name holds, a file that holds verf included.
+	//
+	// If dir does not hold name, CreateExclusive makes the file that Create
+	// would make given an empty SetAttr, owned by c.UID and c.GID, and stores
+	// verf with it. If name names a regular file that holds a verifier equal
+	// to verf, it returns that file's handle and its attributes as GetAttr
+	// would report them, and changes nothing. If name names anything else, a
+	// regular file that holds no verifier or another one included, it fails
+	// with ErrExist and changes nothing. Every eight bytes are a verifier,
+	// all zeros included.
+	//
+	// A file holds the verifier it was made with until the first SetAttr that
+	// returns nil having set at least one attribute, or the first Write that
+	// returns nil having written at least one byte, whichever comes first.
+	// From then on it holds none, and no verifier matches it. No other call
+	// clears it, a call that changes only the file's ctime included. The
+	// verifier belongs to the file, not to the name: Rename, which sets the
+	// file's ctime, neither clears it nor leaves it behind. Create, Mkdir and
+	// Symlink store none. A method added later that, as SetAttr or Write does,
+	// sets an attribute of a regular file or writes its contents clears it
+	// too, and says so.
+	//
+	// The verifier is stored in the same change that makes the file, so it
+	// lasts exactly as long as the file does, across a restart included.
+	// CreateExclusive does not wait for that change to be made durable.
+	CreateExclusive(ctx context.Context, c Caller, dir Handle, name string, verf [8]byte) (Handle, Attr, error)
+
 	ReadLink(ctx context.Context, h Handle) (string, error)
 
 	// Remove, Rmdir and Rename each take a name away: Remove and Rmdir the

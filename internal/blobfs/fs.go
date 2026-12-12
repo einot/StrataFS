@@ -667,6 +667,10 @@ func (f *FS) GetAttr(ctx context.Context, h vfs.Handle) (vfs.Attr, error) {
 // the same reading as the ctime that hold gives, and is read nowhere else
 // (ADR 0031 §3).
 //
+// A call that applies at least one attribute also clears any verifier
+// CreateExclusive stored with the object, in the hold that applies it; one
+// that applies nothing clears nothing (ADR 0041 §3).
+//
 // TLA+: docs/tla/CommitProtocol.tla Mutate
 // TLA+: docs/tla/NfsDurability.tla Apply
 func (f *FS) SetAttr(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.SetAttr) (vfs.Attr, error) {
@@ -697,6 +701,7 @@ func (f *FS) SetAttr(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.Set
 		return vfs.Attr{}, err
 	}
 	if applySetAttr(n, sa, time.Now()) {
+		n.CreateVerf = ""
 		f.markDirty()
 	}
 	return n.attr(f.fsid), nil
@@ -842,11 +847,24 @@ func (f *FS) allocInode(t vfs.FileType, mode, uid, gid uint32, parent uint64) *i
 // before mu is taken, after the mount, the name and Create's size are checked,
 // so the call creates and changes nothing (ADR 0030 §2, §7).
 //
+// A non-nil verf, which only CreateExclusive passes, is an EXCLUSIVE create's
+// verifier. Everything up to and including OpAddEntry is as without it. If
+// name exists, the call returns the object only if it is a regular file
+// holding that verifier, and changes nothing either way; otherwise it fails
+// with vfs.ErrExist. A new file stores the verifier in the hold that makes it
+// (ADR 0041 §2). A nil verf stores and compares none.
+//
 // TLA+: docs/tla/CommitProtocol.tla Mutate
 // TLA+: docs/tla/NfsDurability.tla Apply
-func (f *FS) createEntry(ctx context.Context, c vfs.Caller, dir vfs.Handle, name string, t vfs.FileType, sa vfs.SetAttr, target string, excl bool) (vfs.Handle, vfs.Attr, error) {
+func (f *FS) createEntry(ctx context.Context, c vfs.Caller, dir vfs.Handle, name string, t vfs.FileType, sa vfs.SetAttr, target string, excl bool, verf *[8]byte) (vfs.Handle, vfs.Attr, error) {
 	if err := f.mutable(); err != nil {
 		return nil, vfs.Attr{}, err
+	}
+	// The verifier as ADR 0038 §1 stores it: sixteen lowercase hexadecimal
+	// digits, the eight bytes in wire order.
+	var cv string
+	if verf != nil {
+		cv = hex.EncodeToString(verf[:])
 	}
 	if err := validName(name); err != nil {
 		return nil, vfs.Attr{}, err
@@ -878,6 +896,17 @@ func (f *FS) createEntry(ctx context.Context, c vfs.Caller, dir vfs.Handle, name
 	}
 
 	if existing, ok := d.Entries[name]; ok {
+		if verf != nil {
+			// Only a regular file that still holds this very verifier is the
+			// file a retransmission made; "" never equals sixteen digits, so a
+			// file with none, or any other object, is a conflict. A match
+			// changes nothing (ADR 0041 §2).
+			n := f.inodes[existing]
+			if n != nil && n.isFile() && n.CreateVerf == cv {
+				return encodeHandle(n.ID, n.Gen), n.attr(f.fsid), nil
+			}
+			return nil, vfs.Attr{}, vfs.ErrExist
+		}
 		if t == vfs.TypeReg && !excl {
 			// Non-exclusive CREATE on an existing file is a plain open; NFS
 			// expects success, with truncation handled by the size attribute.
@@ -930,6 +959,9 @@ func (f *FS) createEntry(ctx context.Context, c vfs.Caller, dir vfs.Handle, name
 		n.Target = target
 		n.Size = uint64(len(target))
 	}
+	if verf != nil {
+		n.CreateVerf = cv
+	}
 
 	d.Entries[name] = n.ID
 	if t == vfs.TypeDir {
@@ -941,18 +973,25 @@ func (f *FS) createEntry(ctx context.Context, c vfs.Caller, dir vfs.Handle, name
 }
 
 func (f *FS) Create(ctx context.Context, c vfs.Caller, dir vfs.Handle, name string, sa vfs.SetAttr, excl bool) (vfs.Handle, vfs.Attr, error) {
-	return f.createEntry(ctx, c, dir, name, vfs.TypeReg, sa, "", excl)
+	return f.createEntry(ctx, c, dir, name, vfs.TypeReg, sa, "", excl, nil)
+}
+
+// CreateExclusive is vfs.FS.CreateExclusive (ADR 0041 §1, §2).
+//
+// Spec: docs/adr/0041-an-exclusive-create-stores-its-verifier-with-the-file.md §1, §2
+func (f *FS) CreateExclusive(ctx context.Context, c vfs.Caller, dir vfs.Handle, name string, verf [8]byte) (vfs.Handle, vfs.Attr, error) {
+	return f.createEntry(ctx, c, dir, name, vfs.TypeReg, vfs.SetAttr{}, "", true, &verf)
 }
 
 func (f *FS) Mkdir(ctx context.Context, c vfs.Caller, dir vfs.Handle, name string, sa vfs.SetAttr) (vfs.Handle, vfs.Attr, error) {
-	return f.createEntry(ctx, c, dir, name, vfs.TypeDir, sa, "", true)
+	return f.createEntry(ctx, c, dir, name, vfs.TypeDir, sa, "", true, nil)
 }
 
 func (f *FS) Symlink(ctx context.Context, c vfs.Caller, dir vfs.Handle, name, target string, sa vfs.SetAttr) (vfs.Handle, vfs.Attr, error) {
 	if target == "" {
 		return nil, vfs.Attr{}, vfs.ErrInval
 	}
-	return f.createEntry(ctx, c, dir, name, vfs.TypeLnk, sa, target, true)
+	return f.createEntry(ctx, c, dir, name, vfs.TypeLnk, sa, target, true, nil)
 }
 
 // unlink removes a name, requiring the target to be (or not be) a directory.
@@ -1780,6 +1819,10 @@ func (f *FS) Write(ctx context.Context, c vfs.Caller, h vfs.Handle, off uint64, 
 // at most maxFileSize: off + written is computed unchecked below (ADR 0007
 // §4, #66).
 //
+// A permit also clears any verifier CreateExclusive stored with the file, in
+// the hold that applies the write; a refusal and an inode gone clear nothing
+// (ADR 0041 §3).
+//
 // TLA+: docs/tla/CommitProtocol.tla Mutate
 // TLA+: docs/tla/NfsDurability.tla Apply
 func (f *FS) bufferWrite(ctx context.Context, c vfs.Caller, h vfs.Handle, of *openFile, off uint64, data []byte) (int, error) {
@@ -1913,6 +1956,7 @@ func (f *FS) bufferWrite(ctx context.Context, c vfs.Caller, h vfs.Handle, of *op
 	now := time.Now()
 	n.touchM(now)
 	n.touchA(now)
+	n.CreateVerf = ""
 	f.markDirty()
 	f.mu.Unlock()
 
@@ -1989,6 +2033,9 @@ func (f *FS) syncFileAndNamespace(ctx context.Context, id uint64) error {
 // calls, and for mu, which a commit holds only for its seal and its apply,
 // with no store call in either (ADR 0012 §7; ADR 0023 §1, §4). A cut into a
 // stored chunk marks the file unsettled for a Sync's settle pass to find (§3).
+//
+// Since a size is always an attribute set, the change also clears any
+// verifier CreateExclusive stored with the file (ADR 0041 §3).
 //
 // TLA+: docs/tla/CommitProtocol.tla Mutate
 // TLA+: docs/tla/NfsDurability.tla Apply
@@ -2137,6 +2184,7 @@ func (f *FS) truncate(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.Se
 	now := time.Now()
 	n.touchM(now)
 	applySetAttr(n, sa, now)
+	n.CreateVerf = ""
 	f.markDirty()
 	return n.attr(f.fsid), nil
 }

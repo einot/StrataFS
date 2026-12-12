@@ -380,6 +380,20 @@ bytes, which gain one object each.
 rather than when an NFSv4 server is actually written, and what else such a
 server would need.
 
+**The create verifier lives in `inline` while the file is empty.** An
+EXCLUSIVE `CREATE` stores the client's eight-byte verifier with the regular
+file it makes, and the file holds it until the first `SETATTR` that sets
+something or `WRITE` of at least one byte
+([ADR 0041](adr/0041-an-exclusive-create-stores-its-verifier-with-the-file.md)).
+A file that holds one has never been written or given a size, so its `size`
+is 0 and its `inline` area holds no data, and the record gives the verifier
+no field of its own: while a regular file's `size` is 0, `inline` bytes 0–7
+hold its verifier in wire order and byte 8 is 1; with no verifier, byte 8 is
+0. Every change that makes `size` non-zero is a `WRITE` or a `SETATTR`,
+which clears the verifier in the same step, so the two uses of `inline`
+never overlap, and the inline threshold stays at 152 bytes. The presence
+byte keeps the all-zero verifier distinct from none.
+
 ### Directories
 
 A directory is a file whose blocks are `dirent` blocks: entries sorted by name,
@@ -770,3 +784,4 @@ it is not this one.
 | [0038](adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md) | A snapshot's key names its digest, and a mount verifies what it loads: format version 2 ends every snapshot key in the SHA-256 of its stored bytes, after the epoch and the nonce, adds the filesystem id to the snapshot and an optional EXCLUSIVE-create verifier to a regular file's inode; a mount refuses a snapshot that does not hash to its key, a root pointer whose version and key disagree, and a snapshot whose version, epoch or filesystem id disagrees with the root pointer, with an error wrapping `blobfs.ErrNamespaceIntegrity` and nothing written; a format-1 root pointer is loaded unverified with a warning, and a writable mount's next commit upgrades the bucket; the probe and the reclaim read both versions | none — it constrains `internal/blobfs`, which section 14 replaces, bringing to its snapshots the rule of section 3 that fetching verifies metadata; `fsinfo`, which section 3 exempts from that rule, is left to its phase |
 | [0039](adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md) | A filesystem is created only in an empty bucket: a writable `blobfs.New` that finds no root pointer lists the bucket once, `List(ctx, "", "", 1)`, and creates a filesystem only if that shows nothing; a bucket holding any object, a lost filesystem's snapshots included, or one that cannot be listed, is refused with nothing written, the first with an error wrapping `blobfs.ErrBucketNotEmpty` that names the object; there is no create flag; `store.Local` lists through a symbolic link at its root | none — it constrains `internal/blobfs`, which section 14 replaces, and `internal/store`'s `Local`; the redesign's first mount inherits the rule that a filesystem is created only where nothing else is |
 | [0040](adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md) | A write repairs a chunk whose fetch failed verification on the same mount: the known-chunk set becomes chunk knowledge, a keyed machine whose states are `Unknown`, `Known` and `Suspect`; a fetch that fails verification makes a hash `Suspect`, and only that mount's own successful upload clears it; `putChunk` uploads a `Suspect` hash with no `Head`; every upload replaces the cached copy through `chunkCache.replace`; a corrupt chunk the mount has not read is not repaired by a write, which the README documents | 3 |
+| [0041](adr/0041-an-exclusive-create-stores-its-verifier-with-the-file.md) | An EXCLUSIVE create stores its verifier with the file: `vfs.FS` gains `CreateExclusive`, which makes a regular file holding the client's verifier, or answers a create of a name whose regular file holds an equal verifier with that file and changes nothing, and otherwise fails with `vfs.ErrExist`; the first `SetAttr` that sets something, or `Write` of at least one byte, clears the verifier; it is stored in the same change as the file and the create is not committed before its reply; `blobfs` keeps it in format 2's `"cv"`, with no format change | 4 — the inode record keeps the verifier in `inline` while the file is empty; otherwise `internal/blobfs`, which section 14 replaces, and `internal/nfs`, and it adds `CreateExclusive` to the `vfs.FS` contract, which the backend replacing `blobfs` implements too |

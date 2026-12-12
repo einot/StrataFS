@@ -302,6 +302,7 @@ func (s *Server) create(ctx context.Context, c vfs.Caller, r *xdr.Reader, w *xdr
 	}
 	mode := r.Uint32()
 	var sa vfs.SetAttr
+	var verf [8]byte
 	excl := false
 	switch mode {
 	case createUnchecked, createGuarded:
@@ -311,10 +312,10 @@ func (s *Server) create(ctx context.Context, c vfs.Caller, r *xdr.Reader, w *xdr
 		}
 		excl = mode == createGuarded
 	case createExclusive:
-		// The client supplies a verifier so a retried create is idempotent.
-		// Without persistent verifier storage the closest correct behaviour is
-		// a guarded create, which at least never silently truncates.
-		r.Fixed(8)
+		// The client's verifier is stored with the file, so that a
+		// retransmission, on any connection and after a restart, is answered
+		// with the file it made (ADR 0041).
+		copy(verf[:], r.Fixed(8))
 		excl = true
 	default:
 		return sunrpc.ErrGarbageArgs
@@ -324,7 +325,13 @@ func (s *Server) create(ctx context.Context, c vfs.Caller, r *xdr.Reader, w *xdr
 	}
 
 	before := wccFrom(s.attrOf(ctx, args.dir))
-	h, a, err := s.fs.Create(ctx, c, args.dir, args.name, sa, excl)
+	var h vfs.Handle
+	var a vfs.Attr
+	if mode == createExclusive {
+		h, a, err = s.fs.CreateExclusive(ctx, c, args.dir, args.name, verf)
+	} else {
+		h, a, err = s.fs.Create(ctx, c, args.dir, args.name, sa, excl)
+	}
 	if err != nil {
 		w.Uint32(uint32(statusOf(err)))
 		putWccData(w, before, s.attrOf(ctx, args.dir))
