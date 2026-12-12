@@ -5,16 +5,60 @@
 // modifies nothing it is given and allocates nothing when it allows, so a
 // filesystem may evaluate a policy inside whatever lock it holds. A refusal is
 // a bare vfs.Status, which the NFS layer passes to the client unchanged.
+// EffectiveCaller, which says who a caller acts as rather than what it may do,
+// is as pure, but copies a gid list that holds 0.
 //
 // Spec: docs/adr/0014-state-machines-are-tables-and-permission-checks-are-policies.md §4, §5;
 // docs/adr/0025-a-files-owner-may-read-and-write-it-whatever-its-mode.md §1, §2, §3;
 // docs/adr/0026-in-a-sticky-directory-only-an-owner-removes-or-renames-an-entry.md §1, §2;
 // docs/adr/0027-access-grants-only-what-the-operations-allow.md §1, §2, §3;
 // docs/adr/0029-only-a-regular-file-is-read-written-or-given-a-size.md §1, §3;
-// docs/adr/0031-only-the-owner-or-root-sets-a-time-the-client-chooses.md §2
+// docs/adr/0031-only-the-owner-or-root-sets-a-time-the-client-chooses.md §2;
+// docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md §1, §2
 package policy
 
-import "strata/internal/vfs"
+import (
+	"slices"
+
+	"strata/internal/vfs"
+)
+
+// Nobody is the uid and gid that a claim to be root is squashed to. It is also
+// what a call with no AUTH_SYS credential acts as (ADR 0043 §1).
+const Nobody uint32 = 65534
+
+// EffectiveCaller is the caller that a claimed identity acts as. With
+// allowRoot it is claimed itself. Otherwise the uid, the gid and each
+// supplementary gid that is 0 becomes Nobody, and every other id passes as
+// sent. Gid 0 is squashed whatever the uid, since a caller in group 0 could
+// otherwise make a set-group-ID program in root's group (ADR 0043 §1).
+//
+// It never writes to claimed.GIDs, which the caller still holds as the claim:
+// it copies the list if an element is 0, and otherwise returns it as it is and
+// allocates nothing.
+//
+// Spec: docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md §2
+func EffectiveCaller(claimed vfs.Caller, allowRoot bool) vfs.Caller {
+	if allowRoot {
+		return claimed
+	}
+	c := claimed
+	if c.UID == 0 {
+		c.UID = Nobody
+	}
+	if c.GID == 0 {
+		c.GID = Nobody
+	}
+	if slices.Contains(c.GIDs, 0) {
+		c.GIDs = slices.Clone(c.GIDs)
+		for i, g := range c.GIDs {
+			if g == 0 {
+				c.GIDs[i] = Nobody
+			}
+		}
+	}
+	return c
+}
 
 // Perm is a set of the three Unix permission bits.
 type Perm uint32

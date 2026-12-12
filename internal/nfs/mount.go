@@ -89,6 +89,8 @@ func (m *MountServer) Call(ctx context.Context, proc uint32, cred sunrpc.Cred, r
 		m.mounts[cred.Machine] = path
 		m.mu.Unlock()
 
+		// The uid is the one claimed, before any squash, since a claim to be
+		// root is what an operator would look for here (ADR 0043 §2).
 		m.log.Info("mounted", "path", path, "client", cred.Machine, "uid", cred.UID)
 		w.Uint32(mnt3OK)
 		w.Opaque(m.fs.Root())
@@ -127,8 +129,9 @@ func (m *MountServer) Call(ctx context.Context, proc uint32, cred sunrpc.Cred, r
 		return nil
 
 	case mountProcExport:
-		// One export, offered to everyone that can reach the socket. Access
-		// control is the loopback binding, not an export list.
+		// One export, offered to everyone that can reach the socket. Nothing
+		// here checks who asks: the default loopback binding keeps other
+		// machines out, but no local user (ADR 0043 §5).
 		w.Bool(true)
 		w.String(m.export)
 		w.Bool(false) // no group restrictions

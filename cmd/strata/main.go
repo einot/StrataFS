@@ -21,6 +21,7 @@ import (
 
 	"strata/internal/blobfs"
 	"strata/internal/nfs"
+	"strata/internal/policy"
 	"strata/internal/store"
 	"strata/internal/sunrpc"
 )
@@ -72,6 +73,8 @@ func run() (err error) {
 		verifyChunks = flag.Bool("verify-chunks", true, "verify each chunk fetched from the bucket against the hash that names it")
 
 		allowUnconditional = flag.Bool("allow-unconditional-root", false, "let a commit write the root pointer unconditionally when the store answers its conditional write with HTTP 501; a second mount of the bucket then goes undetected, so run exactly one")
+
+		allowRoot = flag.Bool("allow-root", false, "honour a client's claim to be uid or gid 0 instead of treating it as nobody (65534); anyone who can reach the port can then act as root in this filesystem. Unrelated to -allow-unconditional-root")
 
 		uidFlag = flag.Int("uid", -1, "owner uid for a new filesystem (default: current user)")
 		gidFlag = flag.Int("gid", -1, "owner gid for a new filesystem (default: current user)")
@@ -181,7 +184,7 @@ func run() (err error) {
 	serveCtx, cancelServing := context.WithCancel(ctx)
 
 	rpc := sunrpc.NewServer(log)
-	rpc.Register(nfs.ProgramNFS, nfs.VersionNFS, nfs.NewServer(fs, fs.WriteVerf(), log))
+	rpc.Register(nfs.ProgramNFS, nfs.VersionNFS, nfs.NewServer(fs, fs.WriteVerf(), log, nfs.AllowRoot(*allowRoot)))
 	rpc.Register(nfs.ProgramMount, nfs.VersionMount, nfs.NewMountServer(fs, *export, log))
 
 	ran := make(chan struct{})
@@ -207,6 +210,14 @@ func run() (err error) {
 		}
 	}()
 
+	// Past the defer, since it can return, and before the mount command is
+	// printed, so that a warning is read before anyone mounts (ADR 0043 §3).
+	rootAttr, err := fs.GetAttr(context.Background(), fs.Root())
+	if err != nil {
+		return fmt.Errorf("root directory: %w", err)
+	}
+	logRootSquash(log, *allowRoot, rootAttr.UID)
+
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", *listen, err)
@@ -230,6 +241,24 @@ func run() (err error) {
 		}
 		log.Error("serving failed, committing", "err", e)
 		return fmt.Errorf("serve: %w", e)
+	}
+}
+
+// logRootSquash logs whether a client's claim to be root is honoured, and, when
+// it is not, warns if rootOwner, the root directory's owner, is uid 0: nobody
+// can then act as its owner, and the record says how to change that. The
+// attribute goes on the record rather than the logger, so that nothing logged
+// later carries it.
+//
+// Spec: docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md §3
+func logRootSquash(log *slog.Logger, allowRoot bool, rootOwner uint32) {
+	if allowRoot {
+		log.Warn("root squash is off (-allow-root): anyone who can reach the port can act as root in this filesystem")
+		return
+	}
+	log.Info("root squash is on: a client claiming uid or gid 0 acts as nobody", "nobody", policy.Nobody)
+	if rootOwner == 0 {
+		log.Warn("the root directory belongs to uid 0, whom no client can act as: to give it another owner, start strata once with -allow-root and chown it through the mount")
 	}
 }
 
@@ -462,11 +491,12 @@ func currentIDs() (uid, gid uint32) {
 // goos but "darwin" gets the Linux spelling of the lock options (ADR 0015 §2).
 func mountOptions(goos, port string, readOnly bool) []string {
 	// nosuid and nodev are there because any local user can reach the server as
-	// any uid, root included, and because the mount can outlive strata: once it
-	// exits, any local user can bind its unprivileged port and serve a set-id or
-	// device-node file. nosuid stops a set-id program from running with its
-	// owner's rights through the mount; nodev stops a device node from being
-	// opened through it (README, "Honest limitations"; ADR 0015).
+	// any uid, root's only under -allow-root, and because the mount can outlive
+	// strata: once it exits, any local user can bind its unprivileged port and
+	// serve a set-id or device-node file. nosuid stops a set-id program from
+	// running with its owner's rights through the mount; nodev stops a device
+	// node from being opened through it (README, "Honest limitations"; ADR
+	// 0015).
 	opts := []string{"vers=3", "tcp", "port=" + port, "mountport=" + port, "noresvport", "hard", "nosuid", "nodev"}
 	// We serve NFS but not the separate NLM lock protocol, so the client must
 	// be told to keep locking local rather than trying to reach a lock manager

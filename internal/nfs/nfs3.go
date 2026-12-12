@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 
+	"strata/internal/policy"
 	"strata/internal/sunrpc"
 	"strata/internal/vfs"
 	"strata/internal/xdr"
@@ -22,13 +23,35 @@ type Server struct {
 	fs   vfs.FS
 	log  *slog.Logger
 	verf [8]byte
+
+	// allowRoot honours a claim to be uid or gid 0. Its zero value squashes
+	// one, so a Server built without the option is the safe one (ADR 0043 §2).
+	allowRoot bool
+}
+
+// Option configures a Server.
+//
+// Spec: docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md §2
+type Option func(*Server)
+
+// AllowRoot says whether a claim to be uid or gid 0 is honoured. Without it, a
+// Server treats such a claim as nobody's.
+//
+// Spec: docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md §2
+func AllowRoot(allow bool) Option {
+	return func(s *Server) { s.allowRoot = allow }
 }
 
 // NewServer builds an NFSv3 program handler. verf is the write verifier
 // reported in WRITE and COMMIT replies; it must change when the server
-// restarts so clients know to replay unstable writes.
-func NewServer(fs vfs.FS, verf [8]byte, log *slog.Logger) *Server {
-	return &Server{fs: fs, log: log, verf: verf}
+// restarts so clients know to replay unstable writes. The options are applied
+// in order, so the last of two that disagree holds.
+func NewServer(fs vfs.FS, verf [8]byte, log *slog.Logger, opts ...Option) *Server {
+	s := &Server{fs: fs, log: log, verf: verf}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 func (s *Server) HasProc(proc uint32) bool { return proc < procCount }
@@ -50,8 +73,13 @@ func (s *Server) Idempotent(proc uint32) bool {
 	}
 }
 
-func callerFrom(c sunrpc.Cred) vfs.Caller {
-	return vfs.Caller{UID: c.UID, GID: c.GID, GIDs: c.GIDs}
+// callerFrom is the one place a Cred, which is what a client claims, becomes a
+// Caller, which is who the call acts as. Call asks it before it looks at the
+// procedure, so no procedure sees a claim to be root that was not allowed.
+//
+// Spec: docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md §2
+func (s *Server) callerFrom(c sunrpc.Cred) vfs.Caller {
+	return policy.EffectiveCaller(vfs.Caller{UID: c.UID, GID: c.GID, GIDs: c.GIDs}, s.allowRoot)
 }
 
 // attrOf fetches attributes for a post_op_attr, returning nil if unavailable.
@@ -69,7 +97,7 @@ func (s *Server) attrOf(ctx context.Context, h vfs.Handle) *vfs.Attr {
 
 // Call dispatches one NFSv3 procedure.
 func (s *Server) Call(ctx context.Context, proc uint32, cred sunrpc.Cred, r *xdr.Reader, w *xdr.Writer) error {
-	c := callerFrom(cred)
+	c := s.callerFrom(cred)
 	switch proc {
 	case procNull:
 		return nil
