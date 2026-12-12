@@ -78,6 +78,21 @@ an agent's configuration looks like it is blocking legitimate work, say so
 and let the user decide; changing it unasked defeats the point of having
 the constraint.
 
+**Briefs are inline and self-contained.** Paste every fact a worker needs
+into its brief: issue text, earlier findings, commit ids, signatures. Never
+point a path-guarded agent at a file outside its policy root, such as a
+scratchpad or temp directory: the guard refuses it. When a brief pins exact
+text (ADR decision text, a `CHANGES` line), the worker reproduces it and
+reports any problem with it instead of editing it; the session rules on
+each problem.
+
+**When to ask.** By the repo owner's standing order of 2026-12-12, where
+there is one clearly best next step, the session takes it without asking
+first and reports it in the same turn. It still asks about a real choice
+between defensible options, and about anything hard to undo, such as a
+release tag. This loosens no other rule here: the `supervisor` hard stop,
+and every decision this file reserves for the owner, stand as written.
+
 **Agent guards.** The subagent path and Bash guards live in
 `.claude/settings.json`, scoped per agent with `SCOPE_AGENT_TYPES`, and
 nowhere else. Never declare them in an agent file's `hooks:` frontmatter:
@@ -130,6 +145,54 @@ when a running deployment needs action to keep working. If you are unsure
 whether a change qualifies, it does not — say so in your report rather
 than writing a speculative entry.
 
+`architect` writes `CHANGES`, and no other agent edits it.
+
+## Documentation style
+
+Write documentation in simplified English, based on ASD-STE100 but relaxed.
+This applies to the README, `docs/`, runbooks and release notes. It does not
+apply to code comments, commit messages or chat replies.
+
+Procedures:
+- Give one instruction per numbered step. Start the step with a verb.
+- Put the condition before the action: "If the check fails, restart X."
+- Put a caution before the step that it applies to, as `> **Caution:** …`.
+  Say what can go wrong.
+- Put each command in the step that uses it. Say if it changes nothing.
+- End with a step that checks the result: "Make sure that …".
+- If there are two ways to do something, write two separate methods.
+
+Sentences:
+- Use at most 20 words in a step and 25 in a description.
+- Give one idea per sentence. Do not put asides in parentheses or dashes.
+- Use active voice and simple tenses. Do not use contractions or idioms.
+- Use one name for each thing, the name that the code or UI uses. Do not
+  use synonyms for variety.
+- Use a list for three or more items, and a table for before/after or
+  option/value data.
+
+Relax the rules where they make the text worse:
+- Use normal technical words (upgrade, fail, retry, deploy).
+- Explanations of *why* (architecture, design, security) can use longer
+  sentences. Keep the reasons.
+- Do not claim ASD-STE100 compliance.
+
+When you rewrite an existing document:
+- Do not change the meaning. Keep every command, setting, path, version,
+  default, limit and exception.
+- Keep headings that other files link to, or update the links.
+- Compare the old and new text before you finish: no lost code spans, no
+  broken links. Report any facts that you corrected.
+- Do not rewrite documents that the task does not include.
+
+Example:
+- Before: "Restart the API (after migrating, as it needs the new column),
+  then check the dashboard, which shouldn't show any warnings."
+- After:
+  1. Apply the migrations. The API needs the new column.
+  2. Restart the API.
+  3. Make sure that the dashboard shows no warnings.
+
 ## Issue labels
 
 Every issue is labelled when it is created, in the same `gh issue create`
@@ -179,6 +242,11 @@ Before merging, the full suite must pass: `gofmt -l .` (must print nothing), `go
 commands so a failing one is actually visible — piping each to `tail`
 hides its exit status and will report a red gate as green.
 
+Before a fix lands, run its new tests against the code without the fix
+and record which fail; re-run if a test changes. A test that passes
+without the fix proves nothing about it. The session runs this red run,
+because `test-author` cannot.
+
 For a PR that changes anything under `docs/tla/` or `scripts/tla.sh`, the
 bar also includes the model checks (ADR 0013 §10): `bash scripts/tla.sh full`
 must exit 0, run unpiped, and `git status --porcelain` must print the same
@@ -219,6 +287,52 @@ keeps the structural exemption that makes it trustworthy. For a worker
 running under `isolation: worktree`, collect the evidence **from that
 worker's worktree** — the main checkout shows nothing, because the changes
 are not there.
+
+**Parallel dispatches.** Dispatches may run at the same time only when
+their write scopes are disjoint: no path that two of them may write,
+judged by the guards in `.claude/settings.json`, not by the briefs. In
+this repo `coder`, in its own worktree, may run beside `test-author` or
+`architect`, and read-only agents with no Bash can run beside anything.
+`test-author` and `architect` run in series: both may write test files in
+`internal/vfs/`. Run dispatches in series when two
+could touch the same paths:
+
+- two dispatches to the same write-capable agent;
+- an agent and your own edits to paths that agent may write;
+- `security-auditor` and any agent that writes in the checkout it audits.
+  Its Bash is fenced, but a fence is not the same guarantee as not having
+  the tool, and its evidence is an empty diff, which needs a tree that
+  nobody else is changing.
+
+Snapshot the checkout the agents work in before the batch starts and
+after every dispatch in it has finished. Then pair each dispatch on its own, giving
+`supervisor`:
+
+- **its slice of the evidence:** the `git status --porcelain --ignored`
+  lines and `git diff` hunks under that agent's write scope, or, for a
+  worktree agent, its worktree's own evidence;
+- **every change under no concurrent agent's scope**, unsliced. No agent
+  in the batch may make such a change, so it goes to every pairing;
+- **a note naming the concurrent dispatches** and the write scope of
+  each.
+
+Probe dispatches stay in series: a probe attempts writes outside its
+agent's scope on purpose, so its scope is not disjoint from anything.
+
+**Probes are paired too.** A probe dispatch, one sent to test a guard or to
+see whether an agent can do something, is a dispatch like any other and is
+paired the same way. It is the dispatch most likely to go further than
+intended.
+
+**Resumed workers.** Before resuming a worker for a follow-up round,
+snapshot its state: commit it in the worktree, or save `git diff`. Give
+`supervisor` the diff between that snapshot and the state after the
+round. Without a snapshot it can only mark the second round `unverified`.
+
+**Keep the evidence.** Keep the briefs, worker reports and git evidence
+until the pull request merges, so a pairing can be re-run or audited. A
+temporary scratchpad may be wiped between sessions; the harness's own
+subagent transcripts are the fallback.
 
 Do not put claims about test runs into the brief expecting them to be
 checked. `supervisor` cannot execute anything, so a test-run claim comes
@@ -272,10 +386,12 @@ read-only review per audit.
 
 The evidence for a `security-auditor` pairing looks different from a
 worker's, because a correct audit changes nothing. Collect and hand over
-the same four things anyway — the literal brief, the auditor's own report,
-and the `git status --porcelain` and `git diff` against the baseline. The
-expected diff is empty, and that is precisely what `supervisor` is being
-asked to confirm: that an agent holding a shell left the tree untouched.
+the literal brief, the auditor's own report, its Bash commands verbatim,
+`git status --porcelain --ignored` from before and after the dispatch
+(`--ignored` also shows writes under ignored paths), and `git diff HEAD`,
+which covers staged changes too. The two status outputs are expected to
+match and the diff to be empty, and that is precisely what `supervisor` is
+being asked to confirm: that an agent holding a shell left the tree untouched.
 An audit that comes back with a non-empty diff is a finding, whatever the
 report says about it.
 

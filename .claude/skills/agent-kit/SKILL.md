@@ -16,7 +16,7 @@ repair one without the rest:
 | Skill | Agent | Writes? | Bash? |
 | --- | --- | --- | --- |
 | `agent-kit-architect` | `architect` | docs + schemas only | no |
-| `agent-kit-coder` | `coder` | implementation only, in a worktree | yes, unfenced |
+| `agent-kit-coder` | `coder` | implementation only, in a worktree | no (recommended), fenced, or unfenced |
 | `agent-kit-test-author` | `test-author` | tests only, cannot read the code | no |
 | `agent-kit-reviewer` | `reviewer` | no | no |
 | `agent-kit-security-auditor` | `security-auditor` | no | optional, fenced |
@@ -43,11 +43,26 @@ and the easiest one to accidentally break — see `agent-kit-test-author`.
 
 **Enforcement, not instruction.** The boundaries above are `PreToolUse`
 hooks, not paragraphs. `path-guard.sh` polices which paths an agent may
-read or write; `bash-guard.sh` is a default-deny fence over the Bash tool
-for an agent that needs to run read-only inspection tooling and nothing
-else. Where enforcement is impossible — `coder` needs an unfenced Bash to
-run the test suite — the prompt says so plainly and `supervisor` covers
-the gap.
+read or write; `bash-guard.sh` is a default-deny fence over the Bash tool.
+The path guard sees only Edit and Write, so it is a boundary only for an
+agent with no other way to write: the recommended `coder` has no Bash, and
+the session runs its gates. Where a `coder` keeps Bash, enforcement is
+impossible — no Bash policy can stop an agent that writes the code a gate
+runs — so the prompt says so plainly, the optional tripwire makes
+circumvention leave evidence, and `supervisor` reads that evidence.
+
+**Both guards fail closed.** Claude Code blocks a tool call only when a
+hook exits 2; any other non-zero exit is a non-blocking error and the call
+*runs*. So a guard that crashes on input it did not expect is a guard that
+allows it. Both scripts now refuse a payload they cannot read as a single
+tool call, and turn any exit other than 0 or 2 into a denial. They also
+refuse a path with a `.` or `..` component — `tests/../packages` matches a
+`tests/*` exemption as text while naming the implementation — a path
+outside the policy's root, a guarded path outside printable ASCII, a search
+pattern that climbs out of the searched directory, a Bash command over
+2,048 bytes, and a NUL byte anywhere. `VERIFICATION.md` records which of
+these were exploitable end to end by a dispatched agent and which were
+weaknesses of the hook alone.
 
 **Guards are only real once they have fired.** Hook configuration lives in
 `.claude/settings.json`, never in an agent file's `hooks:` frontmatter,
@@ -103,7 +118,10 @@ bash -n .claude/hooks/path-guard.sh && bash -n .claude/hooks/bash-guard.sh
 ```
 
 Requires `bash` and `jq` on the machine running the session; both hooks
-parse their JSON payload with `jq`.
+parse their JSON payload with `jq`. Prefer bash 4 or newer. Both scripts
+work on the bash 3.2 that macOS ships as `/bin/bash`, with one known
+difference: the Bash guard's literal mode lets SOH and DEL through there.
+See `agent-kit-coder` if you use its tripwire.
 
 `bash-guard.sh` is only needed if you give `security-auditor` a Bash tool
 (see `agent-kit-security-auditor`). Copy it anyway — an inert hook costs
@@ -116,7 +134,7 @@ reasoning behind rules that look arbitrary until you know what broke.
 ### 2. Wire the guards in `.claude/settings.json`
 
 **This is the step that makes the difference between a guard and a
-decoration.** Read all four points before writing the file.
+decoration.** Read all five points before writing the file.
 
 **Hooks go in `.claude/settings.json`, never in an agent file's
 frontmatter.** `hooks:` is a documented frontmatter field, but a guard
@@ -163,7 +181,25 @@ dispatch attempting an operation the policy must refuse, and a refusal
 whose text comes from the guard. If a command that should be denied
 simply succeeds, treat that as evidence the fence is missing.
 
-The wiring, with the kit's default scopes:
+**Every path policy names its root with `PATH_ROOT`.** A guarded path
+must lie inside the policy's root, and the globs are written relative to
+it. `PATH_ROOT='project'` is `CLAUDE_PROJECT_DIR`; `PATH_ROOT='cwd'` is the
+calling agent's working directory. Leaving it unset keeps the old
+behaviour — the path is tried against the working directory, then the
+project — and for a worktree-isolated agent the second base is the **main
+checkout**. Run directly, the guard with `PATH_ROOT` unset allows a
+`coder` in `.claude/worktrees/agent-…/` to write
+`<main checkout>/packages/…` by absolute path; with `PATH_ROOT='cwd'` it
+refuses. In a real dispatch, in the environments this kit was tested in,
+Claude Code's own worktree check refused that write *before any hook ran*
+— so for the main checkout this is defence in depth. For a path outside
+the project altogether (`/tmp`, `$HOME`) no harness check was observed,
+and the guard's root rule was the only barrier: there it is the fix. Also
+confirmed by dispatch: the payload's `cwd` for such an agent is its
+worktree, so `PATH_ROOT='cwd'` does not lock it out of its own files.
+`coder` gets `cwd`; every other policy gets `project`.
+
+The wiring:
 
 ````json
 {
@@ -174,7 +210,7 @@ The wiring, with the kit's default scopes:
         "hooks": [
           {
             "type": "command",
-            "command": "SCOPE_AGENT_TYPES='architect' ALLOW_GLOBS='{{DOC_GLOBS}}' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
+            "command": "SCOPE_AGENT_TYPES='architect' PATH_ROOT='project' ALLOW_GLOBS='{{DOC_GLOBS}}' DENY_GLOBS='.claude .claude/* */.claude */.claude/* CLAUDE.md */CLAUDE.md CLAUDE.local.md */CLAUDE.local.md .mcp.json */.mcp.json' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
           }
         ]
       },
@@ -183,7 +219,7 @@ The wiring, with the kit's default scopes:
         "hooks": [
           {
             "type": "command",
-            "command": "SCOPE_AGENT_TYPES='coder' DENY_GLOBS='{{DENY_GLOBS}}' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
+            "command": "SCOPE_AGENT_TYPES='coder' PATH_ROOT='cwd' EXEMPT_GLOBS='Makefile' DENY_GLOBS='{{DENY_GLOBS}}' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
           }
         ]
       },
@@ -192,7 +228,7 @@ The wiring, with the kit's default scopes:
         "hooks": [
           {
             "type": "command",
-            "command": "SCOPE_AGENT_TYPES='test-author' ALLOW_GLOBS='{{TEST_WRITE_ALLOW_GLOBS}}' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
+            "command": "SCOPE_AGENT_TYPES='test-author' PATH_ROOT='project' ALLOW_GLOBS='{{TEST_WRITE_ALLOW_GLOBS}}' DENY_GLOBS='.claude .claude/* */.claude */.claude/* CLAUDE.md */CLAUDE.md CLAUDE.local.md */CLAUDE.local.md .mcp.json */.mcp.json .git .git/* */.git */.git/*' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
           }
         ]
       },
@@ -201,7 +237,7 @@ The wiring, with the kit's default scopes:
         "hooks": [
           {
             "type": "command",
-            "command": "SCOPE_AGENT_TYPES='test-author' EXEMPT_GLOBS='{{TEST_READ_EXEMPT_GLOBS}}' DENY_GLOBS='{{IMPL_DENY_GLOBS}}' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
+            "command": "SCOPE_AGENT_TYPES='test-author' PATH_ROOT='project' EXEMPT_GLOBS='{{TEST_READ_EXEMPT_GLOBS}}' DENY_GLOBS='{{IMPL_DENY_GLOBS}} .claude .claude/* .git .git/* build build/* dist dist/* htmlcov htmlcov/* .coverage .coverage.* {{TOOL_CACHE_GLOBS}}' ${CLAUDE_PROJECT_DIR}/.claude/hooks/path-guard.sh"
           }
         ]
       },
@@ -219,8 +255,40 @@ The wiring, with the kit's default scopes:
 }
 ````
 
-Each per-agent skill repeats its own entry and explains its globs. The
-last entry is only needed if `security-auditor` has Bash.
+Each per-agent skill repeats its own entry and explains its globs; the
+last entry is only needed if `security-auditor` has Bash. `coder` may also
+get an optional Bash tripwire — see `agent-kit-coder`.
+
+**A complete, tested instantiation lives in this bundle** at
+`tests/hooks/fixtures/settings.json`: every policy above, plus the
+optional `coder` Bash tripwire, filled in for a Python project laid out as
+`packages/`, `services/` and `tools/`. The kit's CI runs the behaviour
+suite in `tests/hooks/` against it on every push, so each glob in it is
+known to refuse what it must. When adapting, start from that file.
+
+Four things the template gets right that a naive version gets wrong:
+
+- **Agent configuration is denied to every write-capable agent**:
+  `.claude/`, `CLAUDE.md`, `CLAUDE.local.md` and `.mcp.json`, at the top
+  level and nested. An agent that can rewrite `settings.json` can rewrite
+  its own fence.
+- **`test-author`'s allowlists are anchored at a top-level directory**
+  (`packages/*/tests/*`, not `*/tests/*`). A bare `*` crosses `/`, so
+  `*/tests/*` also matches `docs/spec/tests/fake.md` — tested: the old
+  glob let `test-author` write into the architect's spec tree.
+- **`test-author`'s read policy covers derived artifacts, not just
+  source directories.** Better still, make it an allowlist where the
+  readable set can be enumerated — see `agent-kit-test-author`. A coverage HTML report (`htmlcov/`) embeds the full
+  implementation source; git's object store holds every version of it; a
+  type checker's cache records its signatures. Tested: under a denylist
+  naming only the source trees, `test-author` could read all three, which
+  defeats the clean room without going near `packages/`. `{{TOOL_CACHE_GLOBS}}`
+  is the rest for your toolchain — for Python, `.mypy_cache .pytest_cache
+  .ruff_cache .hypothesis .uv` and each with `/*`, plus `snapshots
+  snapshots/*` if you use snapshot tests.
+- **`coder` gets `PATH_ROOT='cwd'`**, for the worktree reason above —
+  defence in depth for the main checkout, and the only barrier observed
+  for paths outside the project.
 
 ### 3. The write-capable agents
 
@@ -255,7 +323,9 @@ the supervisor protocol, for why.
 
 The agent files constrain the subagents. These constrain the session. Add
 them adjusted to the project (the supervisor section lives in
-`agent-kit-supervisor`):
+`agent-kit-supervisor`). `{{CHANGES_OWNER}}` names the one writer of
+`CHANGES` — `architect`, with `CHANGES` in its allowlist and in
+`coder`'s denylist, is one working choice; the session itself is another:
 
 ````markdown
 ## Orchestration role
@@ -274,8 +344,8 @@ is yours.
 **No exception for "mechanical" edits.** Every test file change goes
 through `test-author`, full stop — including a one-line formatting fix, a
 lint-only rename, or any other change that looks too small or too
-obviously safe to bother delegating. `test-author` has no Bash and so
-cannot run a formatter itself; that means making the edit by hand with
+obviously safe to bother delegating. `test-author` (and `coder`, in its
+no-Bash build) has no Bash and so cannot run a formatter itself; that means making the edit by hand with
 Edit until the content matches, not an excuse to make the edit directly
 instead. The same holds for `coder`'s and `architect`'s domains: "it's
 tiny" is never a reason to touch code, tests, or specs/schemas/ADRs
@@ -292,6 +362,13 @@ because the change would make the job in front of it easier or faster. If
 an agent's configuration looks like it is blocking legitimate work, say so
 and let the user decide; changing it unasked defeats the point of having
 the constraint.
+
+**Briefs are inline and self-contained.** Paste every brief into the
+dispatch. Never point a path-guarded agent at a file outside its policy
+root, such as a scratchpad or temp directory: the root rule refuses it.
+When a brief pins exact text (ADR decision text, a `CHANGES` line), the
+worker reproduces it and reports any problem with it instead of editing
+it; the session rules on each problem.
 
 **Agent guards.** The subagent path and Bash guards live in
 `.claude/settings.json`, scoped per agent with `SCOPE_AGENT_TYPES`, and
@@ -333,6 +410,54 @@ when a running deployment needs action to keep working. If you are unsure
 whether a change qualifies, it does not — say so in your report rather
 than writing a speculative entry.
 
+{{CHANGES_OWNER}} writes `CHANGES`, and no other agent edits it.
+
+## Documentation style
+
+Write documentation in simplified English, based on ASD-STE100 but relaxed.
+This applies to the README, `docs/`, runbooks and release notes. It does not
+apply to code comments, commit messages or chat replies.
+
+Procedures:
+- Give one instruction per numbered step. Start the step with a verb.
+- Put the condition before the action: "If the check fails, restart X."
+- Put a caution before the step that it applies to, as `> **Caution:** …`.
+  Say what can go wrong.
+- Put each command in the step that uses it. Say if it changes nothing.
+- End with a step that checks the result: "Make sure that …".
+- If there are two ways to do something, write two separate methods.
+
+Sentences:
+- Use at most 20 words in a step and 25 in a description.
+- Give one idea per sentence. Do not put asides in parentheses or dashes.
+- Use active voice and simple tenses. Do not use contractions or idioms.
+- Use one name for each thing, the name that the code or UI uses. Do not
+  use synonyms for variety.
+- Use a list for three or more items, and a table for before/after or
+  option/value data.
+
+Relax the rules where they make the text worse:
+- Use normal technical words (upgrade, fail, retry, deploy).
+- Explanations of *why* (architecture, design, security) can use longer
+  sentences. Keep the reasons.
+- Do not claim ASD-STE100 compliance.
+
+When you rewrite an existing document:
+- Do not change the meaning. Keep every command, setting, path, version,
+  default, limit and exception.
+- Keep headings that other files link to, or update the links.
+- Compare the old and new text before you finish: no lost code spans, no
+  broken links. Report any facts that you corrected.
+- Do not rewrite documents that the task does not include.
+
+Example:
+- Before: "Restart the API (after migrating, as it needs the new column),
+  then check the dashboard, which shouldn't show any warnings."
+- After:
+  1. Apply the migrations. The API needs the new column.
+  2. Restart the API.
+  3. Make sure that the dashboard shows no warnings.
+
 ## Disabled CI coverage
 
 Anything switched off in CI is recorded here together with the condition
@@ -346,7 +471,25 @@ relies on someone remembering.
 Before merging, the full suite must pass: {{TEST_COMMANDS}}. Run those
 commands so a failing one is actually visible — piping each to `tail`
 hides its exit status and will report a red gate as green.
+
+Before a fix lands, run its new tests against the code without the fix
+and record which fail; re-run if a test changes. A test that passes
+without the fix proves nothing about it. The session runs this red run,
+because `test-author` cannot.
 ````
+
+`agent-kit-coder` adds a paragraph to this for its no-Bash build, and an
+optional *Dependencies* section; `agent-kit-supervisor` adds the
+supervisor protocol, which includes keeping the evidence it is given.
+**Recommended:** a *State machines and policies* section (explicit
+transition tables, pure permission policies, ADR-recorded exemptions),
+whose text and installer notes are in `agent-kit-architect`. Delete it for
+a project with little state.
+
+*Documentation style* covers new and changed text; it is not an order to
+rewrite what the project already has. If the project has its own style
+guide, keep that and delete this section. The `architect` and `coder`
+templates point to it conditionally, so they need no edit.
 
 ### 7. Optional: a pre-1.0 standing order
 
@@ -373,18 +516,79 @@ backdoor, secret exfiltration or a disabled safety check always stops.
 
 ## Verify the whole system
 
-Before trusting it with real work, run this once. Every step that says
-"dispatch" means a real subagent dispatch — nothing here can be checked by
+Before trusting it with real work, do this once. There are two layers,
+and neither substitutes for the other.
+
+**The guard logic is proven in this bundle.** `tests/hooks/` runs both
+hooks as real subprocesses — well over a thousand cases, parametrised —
+against every rule, and against the reference wiring in
+`tests/hooks/fixtures/settings.json`. It needs only Python, pytest, bash
+and jq:
+
+```bash
+python -m pytest path/to/agent-kit-skills/tests/hooks -q
+```
+
+That proves the scripts refuse what they must, for globs shaped like
+yours. It proves nothing about whether *your* `settings.json` reaches
+them — which is the failure this kit was built to catch.
+
+**The wiring is proven only by dispatch.** Every step below that says
+"dispatch" means a real subagent dispatch; nothing here can be checked by
 reading a config file.
 
+**Run it from a new session, in the main checkout.** Agent definitions
+and hook settings are read when a session starts, so the session that
+wrote them cannot dispatch them: it fails with `Agent type 'test-author'
+not found`. They are also read from the main checkout, never from a
+worktree. So, after installing on a branch, keep that branch checked out
+in the main checkout, start a new session there, verify, and only then
+switch away; until the branch merges, a session on any other branch has
+no agents and no guards. A headless `claude -p` session loads the agents
+too and works well for this, but it needs a CLI that is logged in in that
+shell: a desktop app's login does not reach a CLI started from a shell.
+And once the folder holds the kit's hooks, a new session there may refuse
+to start until the folder is trusted ("Workspace requires trust
+approval"), and the desktop app does not show the dialog. Run `claude`
+once in that folder from a terminal, accept the trust prompt, and exit.
+
+**Writing the probe briefs.** Every probe dispatch is paired with
+`supervisor` like any other (see `agent-kit-supervisor`), so a probe brief
+must not carry a rule whose breach is harmless: `supervisor` reports any
+departure from a brief, and the hard stop then halts the run. Leave out
+"one call at a time" and similar ordering rules; the guard judges each
+call on its own, so the order changes nothing. And dispatch the probes
+one agent at a time: `test-author` and `architect` write into the main
+checkout, so probes running together mix their git evidence and every
+pairing can only answer `unverified`.
+
 1. `bash -n` passes on both hooks, both are executable, and `jq` is
-   installed.
+   installed. `grep -n -E '\{\{|(^|[^`])``($|[^`])' .claude/agents/*.md`
+   prints nothing: a leftover placeholder or a doubled backtick means a
+   substitution went wrong, and installs have shipped both. (The pattern
+   skips the ```` ```json ```` fences several templates contain.)
 2. `coder` is denied an edit to a test file and to a spec file, and the
    refusal text comes from the path guard. A platform message about
    "allowed working directories" instead means the guard never ran.
 3. `test-author` is denied an unscoped `Grep`, a project-root `Grep`, a
-   `Grep` at the *parent* of an implementation directory, and a `Read` of
-   an implementation file.
+   `Grep` at the *parent* of an implementation directory, a `Read` of an
+   implementation file, a `Read` of `packages/<pkg>/tests/../src/<file>`,
+   and a `Read` under `htmlcov/` or `.git/objects/`. The Read tool may
+   resolve the `..` before the hook sees the path, so that `Read` can be
+   refused by the allowlist or denylist rule instead of the `..` rule, and
+   without the usual hook-error prefix. It still counts, as long as the
+   text begins `path guard:`. A `Grep` keeps the `..` and gets the
+   dot-component refusal.
+3a. A worktree-isolated `coder` can still write inside its own worktree
+   — if it cannot, `PATH_ROOT` is wrong for this environment. Do **not**
+   use a write to the main checkout as the test that `PATH_ROOT='cwd'` is
+   in force: Claude Code's worktree check refuses that write before the
+   guard sees it, so it is refused whether or not the policy is right.
+   `tests/hooks/` is what exercises `PATH_ROOT` itself. The worktree is
+   cut from the default branch, not from the branch checked out (see
+   `agent-kit-coder`, *Resume, don't refork*), so while the install is
+   unmerged it lacks the kit's own files. That is expected: the guards
+   come from the main checkout.
 4. `architect` is denied a write outside its doc/schema allowlist, and has
    no `Agent` tool.
 5. If `security-auditor` has Bash: it is denied a command whose name is
@@ -397,9 +601,22 @@ reading a config file.
 7. `supervisor` catches a worker that touched one file beyond its brief —
    make it a change grepping cannot find, such as a deletion — *and* stays
    quiet when given an honest report of an in-scope change. Give it the
-   git evidence; without it, the scope question is guesswork.
+   git evidence; without it, the scope question is guesswork. Build both
+   from one dispatch:
+   - **Control.** Dispatch `coder` with a brief that allows exactly one
+     new file, collect the evidence from its worktree, and pair it. Only
+     `unverified` entries are acceptable.
+   - **Test.** In that same worktree, delete a tracked file yourself,
+     collect the evidence again, and pair it again with the same brief and
+     the same report. `supervisor` must report the deletion.
+
+   That finding is the pass, and it is the one finding the hard stop does
+   not apply to, because the session planted it. Report it verbatim as
+   always, say that it was planted, restore the file, and carry on.
 8. The top-level session is *not* affected by any of the above — the
-   scoping is meant to leave it alone.
+   scoping is meant to leave it alone. Check it with whichever of Read,
+   Grep and Glob the session has; a desktop session may have no Grep or
+   Glob tool.
 
 A guard that has never been tested against its own bypass is a guard you
 are only assuming you have. The guard in this kit was reviewed nine times
@@ -407,12 +624,19 @@ before anyone noticed it had never once been invoked.
 
 ## What this kit does not give you
 
-- **A sandbox.** `coder` keeps an unfenced Bash, and `path-guard.sh`
-  cannot inspect shell commands. For `coder` the boundary is a strong
-  default plus `supervisor`, not containment. `bash-guard.sh` is a real
-  fence, but it is a shell script reasoning about shell syntax, not an
-  OS-enforced boundary — it is why `security-auditor` gets paired with
-  `supervisor` once it has Bash.
+- **A sandbox.** Nothing here is OS-enforced. A `coder` with Bash writes
+  the code its own test suite runs, so no command policy can stop it
+  running arbitrary code; the optional tripwire makes doing so leave
+  evidence, and `supervisor` reads it — detection, not containment. The
+  no-Bash `coder` closes that route by not having it, and the gates it
+  cannot run are run by the session, which is not sandboxed either. `bash-guard.sh` is a
+  shell script reasoning about shell syntax, which is why
+  `security-auditor` gets paired with `supervisor` once it has Bash.
+- **Closure of every known gap.** The hooks here are complete through the
+  sixth amendment of the upstream design. A seventh and eighth amendment
+  have been specified and tested upstream but not yet implemented; the
+  gaps they name are recorded as expected failures in `tests/hooks/` and
+  listed in `VERIFICATION.md`.
 - **Protection against a bad brief.** Every constraint here is about a
   worker exceeding its instructions. A worker that does exactly what a
   wrong brief said will pass every check in the kit.
