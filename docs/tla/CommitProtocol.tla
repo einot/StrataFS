@@ -10,7 +10,7 @@
 \* Go symbols that perform each action, and docs/vocabulary.md, V3, gives
 \* every name.
 \*
-\* Checked against b4e9846.
+\* Checked against b9a0685.
 \* Revised: 2026-10-24 -- ADR 0019 (#88): with the Fixes member
 \*   PruneBelowCurrent, a prune pass deletes only the keys that sort below the
 \*   one its commit swapped the root pointer to, and keeps the Retention newest
@@ -114,10 +114,10 @@
 \*   6f9e85c, as before, so no configuration on main changes its outcome.
 \*   The six rows that name FS.loadOrInit were read against coder's commit
 \*   for ADR 0039, b4e9846, on 2026-12-09, which the Checked against line
-\*   names. The three rows that name New and FS.initEmpty, whose doc
-\*   comments it amended, were read at it too and still hold; they keep the
-\*   commit docs/tla/README.md gives them, as every other row does. Nothing
-\*   else moved.
+\*   named until ADR 0046's pass. The three rows that name New and
+\*   FS.initEmpty, whose doc comments it amended, were read at it too and
+\*   still hold; they keep the commit docs/tla/README.md gives them, as every
+\*   other row does. Nothing else moved.
 \* Revised: 2026-12-09 -- ADR 0039 section 10, comments only, after the
 \*   review of b4e9846 found that S3.List read one page of a ListObjectsV2
 \*   listing, so a first page that held no key but said more followed read
@@ -127,6 +127,18 @@
 \*   during the List, and J27 says what it leaves unchecked. No action,
 \*   variable, property or configuration moved, so TLC's outcome cannot
 \*   differ. No row of trace.tsv moved: S3.List has none.
+\* Revised: 2026-12-13 -- ADR 0046 (#10), comments only: FS.loadOrInit's
+\*   checks of what it loads moved into three functions without a lock or a
+\*   store call, which strata info and strata snapshots share.
+\*   decodeRootPointer and checkSnapshotKey belong to GetRoot, and
+\*   checkSnapshotBytes, which calls decodeSnapshot, to GetSnapshot; their
+\*   comments and trace.tsv name them. FS.loadOrInit keeps its order and its
+\*   store calls. The two commands write nothing, so no action models them.
+\*   The nine rows that name FS.loadOrInit and the three functions were read
+\*   against the commit for ADR 0046, b9a0685, on 2026-12-13, which the
+\*   Checked against line names; docs/tla/README.md gives the commit for
+\*   every other row. No action, variable, property or configuration moved,
+\*   so TLC's outcome cannot differ.
 \*
 \* Scope
 \*   - One bucket, and the mount processes in Mounts.
@@ -1093,14 +1105,15 @@ Init ==
 -----------------------------------------------------------------------------
 \* Loading.
 
-\* GetRoot: loadOrInit's read of the root pointer, and its parse, when the
-\* bucket holds one. It records the snapshot key the root pointer names, as
-\* rpSnapshot for GetSnapshot and, since ADR 0022, as rootSnapshot for the
-\* probe's verdict. With AtomicLoad the read is GetWithETag, whose ETag comes
-\* in the same response as the body, so it becomes FS.rootETag here (R2) and
-\* the next read is the snapshot's. Without it the read is Get, and the ETag
-\* waits for HeadRoot: #89's window.
-\* Go (trace.tsv): FS.loadOrInit; S3.GetWithETag; Local.GetWithETag.
+\* GetRoot: loadOrInit's read of the root pointer, its parse, and the check of
+\* the key it names, when the bucket holds one. It records the snapshot key
+\* the root pointer names, as rpSnapshot for GetSnapshot and, since ADR 0022,
+\* as rootSnapshot for the probe's verdict. With AtomicLoad the read is
+\* GetWithETag, whose ETag comes in the same response as the body, so it
+\* becomes FS.rootETag here (R2) and the next read is the snapshot's. Without
+\* it the read is Get, and the ETag waits for HeadRoot: #89's window.
+\* Go (trace.tsv): FS.loadOrInit; decodeRootPointer; checkSnapshotKey;
+\* S3.GetWithETag; Local.GetWithETag.
 GetRoot(m) ==
   /\ pc[m] = "GetRoot"
   /\ bucketRoot.key # NoKey
@@ -1182,9 +1195,9 @@ HeadRoot(m) ==
                  PruneVars, acked, used, roWrites, uncommitted, crashes>>
 
 \* GetSnapshot: loadOrInit's Get of the snapshot the root pointer named, and
-\* decodeSnapshot. A missing snapshot makes New fail with its "read snapshot"
-\* error, which is #88's consequence.
-\* Go (trace.tsv): FS.loadOrInit; decodeSnapshot.
+\* checkSnapshotBytes, which calls decodeSnapshot. A missing snapshot makes New
+\* fail with its "read snapshot" error, which is #88's consequence.
+\* Go (trace.tsv): FS.loadOrInit; checkSnapshotBytes; decodeSnapshot.
 GetSnapshot(m) ==
   /\ pc[m] = "GetSnapshot"
   /\ rpSnapshot' = [rpSnapshot EXCEPT ![m] = NoKey]

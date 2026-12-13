@@ -69,6 +69,17 @@ type Store interface {
 	GetWithETag(ctx context.Context, key string) (data []byte, etag string, err error)
 }
 
+// Reader is the part of Store that reads. Every Store is one.
+//
+// Code that takes a Reader cannot write: a write does not compile.
+//
+// Spec: docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md §3, §7
+type Reader interface {
+	Get(ctx context.Context, key string) ([]byte, error)
+	Head(ctx context.Context, key string) (ObjectInfo, error)
+	List(ctx context.Context, prefix, after string, max int) ([]ObjectInfo, error)
+}
+
 // ReadOnly wraps a Store and rejects every mutation. A filesystem opened
 // through this can be inspected or recovered with no risk of modifying the
 // bucket, because the refusal sits below the filesystem rather than relying on

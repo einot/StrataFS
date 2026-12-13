@@ -60,7 +60,7 @@ package blobfs
 //     not-found or a root pointer naming another key, and only of the key
 //     the commit wrote; that the reclaim changes no field and not the error;
 //     that the opt-in branch is the code of 247a276; who reads and writes
-//     FS.allowUnconditionalRoot; the flag's wiring and help text; -check's
+//     FS.allowUnconditionalRoot; the flag's wiring and help text; --check's
 //     severity; the TLA+ lines and trace.tsv rows.
 //   - Logs, whose attributes ADR 0021 Assumption 8 does not pin, and the
 //     error's text beyond "unconditional" (section 2).

@@ -533,7 +533,7 @@ func eb39OneObjects() []eb39OneObject {
 	sum := sha256.Sum256([]byte("eb39 chunk"))
 	return []eb39OneObject{
 		{"one unrelated object", "unrelated/object"},
-		{"one -check probe under strata-check/", "strata-check/probe-0123456789abcdef"},
+		{"one --check probe under strata-check/", "strata-check/probe-0123456789abcdef"},
 		{"one chunk", chunkPrefix + fmt.Sprintf("%x", sum)},
 		{"one file named .DS_Store", ".DS_Store"},
 	}
@@ -678,7 +678,7 @@ func TestNewRefusesABucketWhoseRootPointerIsLost(t *testing.T) {
 }
 
 // TestNewRefusesABucketHoldingAnythingElse is ADR 0039 section 8, item 3, and
-// Assumption 1: a bucket that holds only one unrelated object, only a -check
+// Assumption 1: a bucket that holds only one unrelated object, only a --check
 // probe under strata-check/, only a chunk, or only a file .DS_Store (section
 // 3), is refused as in item 2, naming that object.
 func TestNewRefusesABucketHoldingAnythingElse(t *testing.T) {

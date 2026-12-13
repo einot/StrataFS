@@ -33,8 +33,8 @@ package blobfs
 //   - §3's mechanism beyond test 3 (§7): that the FS's store is
 //     store.ReadOnly, that it carries every call, and what Sync returns when a
 //     write is refused there.
-//   - The local directory that store.NewLocal creates, and -check under
-//     -read-only, which ADR 0011 leaves open (*What this does not decide*).
+//   - The local directory that store.NewLocal creates, and --check under
+//     --read-only, which ADR 0011 leaves open (*What this does not decide*).
 //   - The error's text beyond its two parts, whether it wraps
 //     store.ErrNotFound, and what is logged (§2, §7).
 //

@@ -101,7 +101,7 @@ RPC + XDR + NFSv3 implementation with no dependencies.
 ## Layout
 
 ```
-cmd/strata/          the binary: flags, wiring, the --check probe
+cmd/strata/          the binary: flags, commands, wiring, the --check probe
 internal/xdr/        XDR (RFC 4506) codec
 internal/sunrpc/     ONC RPC v2 (RFC 5531): record marking, AUTH_SYS, dispatch
 internal/nfs/        NFSv3 and MOUNTv3 programs (RFC 1813)
@@ -174,7 +174,8 @@ What to do about it depends on what the bucket holds:
   whose root pointer, the object `root`, has been lost. **Do not empty this
   bucket**: its snapshots and chunks are what a recovery would work from.
   strata has no recovery tool yet (#221); restore `root` from a backup or
-  object version if you have one.
+  object version if you have one. `strata snapshots` lists the snapshots that
+  remain (see *Looking into a bucket without mounting it*).
 
 Once it is listening, strata prints the exact mount command for your system. In
 another terminal, on macOS (on Linux, put `nolock` in place of
@@ -249,8 +250,8 @@ Builds newer than v0.1.1 also have these letters, which take one dash:
 | `-V` | `--version` |
 
 The value of a letter is the next argument, as in `-b X`. Those builds refuse a
-long flag with one dash, such as `-bucket`. They also refuse a word that is not a
-flag, an empty value, and a value out of range, such as `--chunk-size 1`. Such a
+long flag with one dash, such as `-bucket`. They also refuse a word that is neither a
+flag nor the command at the start, an empty value, and a value out of range, such as `--chunk-size 1`. Such a
 command line exits with status 2, and strata does not touch the bucket
 ([ADR 0049](docs/adr/0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md)).
 
@@ -403,6 +404,122 @@ unconditionally wherever the store answers a conditional write with HTTP 501,
 `--check` with the same flag passes the endpoint with that caveat, and a second
 mount of the bucket goes undetected
 ([ADR 0021](docs/adr/0021-the-unconditional-root-write-needs-the-operators-opt-in.md)).
+
+## Looking into a bucket without mounting it
+
+Builds newer than v0.1.1 have two commands that read a bucket:
+
+- `strata info` shows the filesystem in the bucket.
+- `strata snapshots` lists its snapshots.
+
+Both write nothing, so you can run them while strata serves the bucket. They take
+`--bucket`, `--endpoint`, `--region` and `--path-style` as a mount does, and the same
+credentials. The command comes before the flags. `strata info --help` lists them
+([ADR 0046](docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md)).
+
+```text
+$ ./strata info --bucket s3://my-filesystem
+bucket="s3://my-filesystem" format=2 fsid=8121408871920731341
+epoch=4182 committed=2026-12-13T09:14:02Z writer="alder/5120"
+snapshot="snapshots/00000000000000004182-5be1c09a77d2-31f0….json.gz" snapshot-check=ok
+files=10234 directories=812 symlinks=40 file-bytes=48318382080
+chunk-size=1048576 chunks=29702 chunk-bytes=31138512896
+snapshots=11
+```
+
+- `epoch` is the number of the last commit, `committed` is its time, and `writer` is the
+  host and process that made it.
+- `file-bytes` is the sum of the file sizes. `chunk-bytes` is what the files need in
+  the bucket, with each chunk counted once. The bucket can hold more, because strata
+  deletes no chunks.
+- `snapshot-check` says what the check of the current snapshot found.
+
+```text
+$ ./strata snapshots --bucket s3://my-filesystem
+epoch=4181 created=2026-12-13T09:13:57Z inodes=11085 check=ok current=no key="snapshots/…"
+epoch=4182 created=2026-12-13T09:14:02Z inodes=11086 check=ok current=yes key="snapshots/…"
+```
+
+The samples shorten keys. The commands print them whole. The check has these values:
+
+| Value | Meaning |
+|---|---|
+| `ok` | The snapshot is as strata wrote it |
+| `unverifiable` | The snapshot is in format 1, which has no digest to check |
+| `damaged` | The snapshot is not as strata wrote it. In `info` it can also mean that the root pointer does not agree with the snapshot |
+| `missing` | The root pointer names a snapshot that the bucket does not hold |
+
+The report goes to standard output. Log records and errors go to standard error.
+The exit status says what was found:
+
+| Status | Meaning |
+|---|---|
+| 0 | No damage was found |
+| 1 | strata cannot tell: there is no filesystem, the format is unknown, or the bucket gave an error |
+| 2 | The command line is wrong |
+| 3 | The root pointer or a snapshot is lost or damaged |
+
+`info` judges only the current snapshot, and `snapshots` judges every one. Neither
+looks at the chunks, so status 0 does not mean that every file can be read.
+
+### If a command exits with status 3
+
+Run `strata info`. If it exits with status 0, only an older snapshot is damaged. No file
+is affected, and you need to do nothing. Pruning deletes that snapshot later, unless
+`--snapshot-retention` is -1.
+
+If `strata info` exits with status 3, the root pointer or the current snapshot is
+wrong.
+
+> **Caution:** If strata still runs on this bucket, do not stop it, and do not unmount,
+> until a step says so. Its memory can hold the only good copy of the namespace.
+
+> **Caution:** Delete nothing in the bucket. An object that looks useless can be the one
+> that a repair needs.
+
+#### If strata still runs on the bucket
+
+1. Copy the files that you cannot replace from the mount to another disk. Reading is
+   safe in every case.
+2. If `strata info` printed no lines, go to *Restore from a copy*.
+3. Create a new file through the mount. If that fails, go to *Restore from a copy*.
+4. Wait for three times the `--commit-interval`, which is 15 seconds by default. The
+   first commit can fail, and the next one then succeeds.
+5. Run `strata info`. If it exits with status 0, the bucket is repaired, and strata can
+   keep running.
+6. If it still exits with status 3, look at strata's log. If the log says
+   `commit conflict` or keeps saying `still in doubt`, go to *Restore from a copy*.
+7. If the log says neither, correct any error that it shows, and go back to step 4.
+
+#### Restore from a copy
+
+You need a backup of the bucket, or a bucket that keeps object versions. No strata tool
+repairs a snapshot (#200) or rebuilds a root pointer (#221) yet.
+
+1. Run `strata snapshots`. Find the object to restore:
+
+   | The line with `current=yes` | Restore |
+   |---|---|
+   | There is none | `root` |
+   | `check=ok` or `check=unverifiable` | `root` |
+   | `check=damaged` or `check=missing` | The object that `key` names. If you have no copy of it, `root` |
+
+2. Save the present `root`, and the object that you will replace, outside the bucket.
+3. Put the newest copy from before the damage in its place. An older `root` can name an
+   older snapshot. The bucket then lacks every change made after that snapshot.
+4. Run `strata info`. If it exits with status 3, go back to step 1. The table can now
+   name another object. If it names the same one, use the next older copy of it.
+
+   > **Caution:** After the restart, the files can be as they were at the `committed`
+   > time that `strata info` now prints, in UTC. If strata still runs, its mount can be the
+   > only place that shows later changes. Before step 5, copy every file that you want to
+   > keep from the mount to another disk. Do not choose files by their times: a renamed
+   > file keeps its old time.
+
+5. If strata still runs on the bucket, unmount, stop strata, start it and mount again.
+6. Run `strata info` again. Make sure that it exits with status 0.
+7. If you copied files out, compare them with the mount. Copy back those that are
+   missing or different there.
 
 ## Tests
 
@@ -611,8 +728,9 @@ This is a proof of concept. What that means concretely:
   ([ADR 0048](docs/adr/0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md)).
 - **A lost root pointer is not repaired.** If the object `root` is
   deleted, strata refuses the bucket from then on, because the bucket is not
-  empty, and it deletes none of the snapshots and chunks that remain. No
-  tool yet rebuilds a root pointer from them (#221). A first run cut short
+  empty, and it deletes none of the snapshots and chunks that remain.
+  `strata snapshots` lists those snapshots. No tool yet rebuilds a root
+  pointer from them (#221). A first run cut short
   can leave a bucket holding only epoch-1 snapshots, which strata likewise
   refuses until they are deleted
   ([ADR 0039](docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md)).
@@ -639,11 +757,15 @@ This is a proof of concept. What that means concretely:
 > **Caution:** Any release can make a breaking change. Read [CHANGES](CHANGES)
 > before you upgrade, and keep another copy of your files outside strata.
 
-A breaking change is one that can stop an existing bucket from mounting, or an
-existing command line from working as before. Every release keeps two promises:
+A breaking change is one that can stop an existing bucket from mounting, an existing
+command line from working as before, or a script from reading a command's output.
+Every release keeps two promises:
 
 - **Breaking changes are marked.** `CHANGES` marks every breaking change to the
-  bucket format or to a flag with `BREAKING:`.
+  bucket format or to a flag with `BREAKING:`. From the first release that has `info`
+  and `snapshots`, this includes their output lines and exit statuses. A new key on a
+  line is not a breaking change
+  ([ADR 0046](docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md)).
 - **Unknown formats are refused.** A change to the bucket format gets a new
   version number. A release that does not know a bucket's format refuses to
   mount the bucket, and writes nothing to it.
