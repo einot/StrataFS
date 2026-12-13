@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"strata/internal/fsm"
 	"strata/internal/policy"
@@ -637,6 +638,25 @@ func validName(name string) error {
 	return nil
 }
 
+// validNewName checks a name that a call is about to add to a directory. On
+// top of validName it refuses one that is not valid UTF-8: a snapshot is JSON,
+// whose encoder replaces each invalid byte with U+FFFD, so a commit would
+// store another name without an error. utf8.ValidString is exactly the
+// encoder's own test. A genuine U+FFFD is valid and allowed.
+//
+// validName alone serves names that a call only looks for.
+//
+// Spec: docs/adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md §1, §3, §4
+func validNewName(name string) error {
+	if err := validName(name); err != nil {
+		return err
+	}
+	if !utf8.ValidString(name) {
+		return vfs.ErrInval
+	}
+	return nil
+}
+
 // ---- attribute operations ----
 
 func (f *FS) GetAttr(ctx context.Context, h vfs.Handle) (vfs.Attr, error) {
@@ -866,7 +886,7 @@ func (f *FS) createEntry(ctx context.Context, c vfs.Caller, dir vfs.Handle, name
 	if verf != nil {
 		cv = hex.EncodeToString(verf[:])
 	}
-	if err := validName(name); err != nil {
+	if err := validNewName(name); err != nil {
 		return nil, vfs.Attr{}, err
 	}
 	// Create does not apply sa.Size, but the NFS server applies it with a
@@ -988,7 +1008,9 @@ func (f *FS) Mkdir(ctx context.Context, c vfs.Caller, dir vfs.Handle, name strin
 }
 
 func (f *FS) Symlink(ctx context.Context, c vfs.Caller, dir vfs.Handle, name, target string, sa vfs.SetAttr) (vfs.Handle, vfs.Attr, error) {
-	if target == "" {
+	// A snapshot would store a target that is not valid UTF-8 as another one
+	// (ADR 0047).
+	if target == "" || !utf8.ValidString(target) {
 		return nil, vfs.Attr{}, vfs.ErrInval
 	}
 	return f.createEntry(ctx, c, dir, name, vfs.TypeLnk, sa, target, true, nil)
@@ -1130,7 +1152,7 @@ func (f *FS) Rename(ctx context.Context, c vfs.Caller, fromDir vfs.Handle, fromN
 	if err := validName(fromName); err != nil {
 		return err
 	}
-	if err := validName(toName); err != nil {
+	if err := validNewName(toName); err != nil {
 		return err
 	}
 

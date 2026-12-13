@@ -206,8 +206,10 @@ const (
 // Mkdir, Symlink and Rename's toName otherwise fail with ErrInval and change
 // nothing, and so does Symlink for its target. Such a name is one that is not
 // valid, where the methods below speak of one, so the caller's permission is
-// not looked at first; one that is also too long fails with ErrNameTooLong. No
-// valid UTF-8 is refused for this reason, U+FFFD included.
+// not looked at first; one that is also too long fails with ErrNameTooLong. A
+// mount that takes no changes refuses the call before it looks at a name, but
+// Symlink refuses its target before everything else. No valid UTF-8 is refused
+// for this reason, U+FFFD included.
 //
 // A name that one of those calls returned nil for is, byte for byte, the name
 // that Lookup finds and ReadDir lists, and a target is the one that ReadLink
@@ -351,7 +353,8 @@ type FS interface {
 	// only SetAttr takes, and create and change nothing. Of the other
 	// refusals, only a mount that takes no changes, a name that is not valid,
 	// Create's size above MaxFileSize, and a Symlink target that is empty or
-	// not valid UTF-8 come first.
+	// not valid UTF-8 come first. Of these, that target is refused first,
+	// then any call on a mount that takes no changes, then the name.
 	//
 	// Create, Mkdir and Symlink each leave unapplied an owner or group that
 	// sa sets and c may not give to the object they make, and do not fail for

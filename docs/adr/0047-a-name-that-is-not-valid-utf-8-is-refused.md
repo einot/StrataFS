@@ -143,10 +143,19 @@ from the machine, and is only shown in the log.
   By its source, Linux then fails to list that directory (*Sources*), and strata
   refuses to rename or remove the name. Nothing here repairs that.
 - **A v0.1.0 mount that still runs has the right names in memory only.** They are
-  lost when it stops, whichever build starts next. So the user renames those
-  files, and makes those links again, while v0.1.0 still runs. A rename there
-  works, and the commit that follows stores the new name as it is. README.md,
-  *Convert names that are not UTF-8*, gives the steps.
+  lost when it stops, whichever build starts next. A rename to a valid name
+  before that would save one.
+
+README.md gives no procedure to save the names in a running v0.1.0, for two
+reasons:
+
+- **Nobody needs one.** The owner said on 2026-12-13 that the software is not
+  used anywhere yet. v0.1.0 was released the same day.
+- **A procedure that is not complete loses names.** A conversion program can
+  leave names behind, for example a file of another owner, or a file whose new
+  name already exists or is over 255 bytes. Stopping v0.1.0 cannot be undone. So
+  the procedure would need a check that no bad name or target is left, and
+  nobody has tested one.
 
 ### 7. The contract, and what does not change
 
@@ -167,9 +176,10 @@ from the machine, and is only shown in the log.
 The entry starts with `BREAKING:`. It is not one of the two kinds that ADR 0045
 promises to mark, since every bucket still mounts and every command line still
 works. But `CLAUDE.md` gives the prefix to a change where a running deployment
-needs action to keep working, and this one does, twice. A job that copies files
-with such names now gets an error until the names are converted. And a v0.1.0
-mount that holds such names loses them unless the user acts before it stops.
+needs action to keep working. A job that copies files with such names reported
+success on v0.1.0, and now fails until the names are converted. No such
+deployment is known (§6). The mark stays, because it says what kind of change
+this is, and v0.1.0 is public.
 
 ## Assumptions
 
@@ -185,8 +195,8 @@ The refusal is the owner's. Each of these is my judgement.
 5. strata does not warn at mount about names that hold U+FFFD. It cannot tell a
    changed name from a name that had the character from the start.
 6. The entry in `CHANGES` is `BREAKING:` (§8).
-7. README.md names `convmv` as an example. What it says of the program comes from
-   the program's manual. It has not been run against strata.
+7. README.md names `convmv` as an example of a program that converts names, from
+   the program's manual. It has not been run here.
 8. Only Linux's reading of the statuses was looked up. What the macOS client
    sends or shows for such a name has not been checked.
 
@@ -256,6 +266,5 @@ words quoted from them should be compared with the originals.
 - The documentation of `encoding/json`, https://pkg.go.dev/encoding/json:
   "String values encode as JSON strings coerced to valid UTF-8, replacing
   invalid bytes with the Unicode replacement rune."
-- convmv's manual, https://www.j3e.de/linux/convmv/man/: without `--notest` it
-  only prints what it would do; it skips a name that is already UTF-8; it
-  converts a link's target "in case the symlink target is being converted".
+- convmv's manual, https://www.j3e.de/linux/convmv/man/: the program converts
+  file names from one encoding to another.
