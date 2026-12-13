@@ -694,7 +694,9 @@ end. Without this, a command and a mount could disagree about what is damaged.
 
 `loadOrInit` is traced code, so ADR 0013 §8 applies: the first pull request adds
 the three functions to `docs/tla/trace.tsv`, and its merge bar includes the model
-checks.
+checks. The trace pass was made against `b9a0685`: the nine rows that name
+`loadOrInit` and the three functions hold. The model did not change, only its
+comments.
 
 **`cmd/strata`** gets the parsing and the printing:
 

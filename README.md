@@ -519,7 +519,7 @@ repairs a snapshot (#200) or rebuilds a root pointer (#221) yet.
 5. If strata still runs on the bucket, unmount, stop strata, start it and mount again.
 6. Run `strata info` again. Make sure that it exits with status 0.
 7. If you copied files out, compare them with the mount. Copy back those that are
-   missing or older there.
+   missing or different there.
 
 ## Tests
 

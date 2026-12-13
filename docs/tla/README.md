@@ -11,19 +11,20 @@ This file says what the directory holds, how to read it and how to run it.
 - **`CommitProtocol.tla`**: how a mount reads the root pointer, commits,
   settles a root pointer in doubt, prunes snapshots and diverges, against
   other mounts, failing store calls and crashes (ADR 0013 §1, item 1). It is
-  checked against `b4e9846`, coder's commit for ADR 0039, for the six rows
-  that name `FS.loadOrInit`, the one traced function that commit changed
-  beyond its doc comment; against `7e1f2b9`, coder's commit for ADR 0038,
-  for the twenty rows that name the other four functions that commit
-  changed, `decodeSnapshot`, `FS.seal`, `FS.commitSealed` and
-  `classifyRoot`; against `3141264`, coder's commit for ADR 0037, for the
-  eighteen rows that name `internal/store/s3.go`, whose functions that
-  commit changed; against `eaad27e`, coder's commit for ADR 0033, for every
-  other row that names a function that commit changed or adds, and every
-  other row whose locks name `Close`; the rest were read against `4bc9378`,
+  checked against `b9a0685`, the commit for ADR 0046, for the nine rows that
+  name `FS.loadOrInit` and the three functions that commit took out of it,
+  `decodeRootPointer`, `checkSnapshotKey` and `checkSnapshotBytes`; against
+  `7e1f2b9`, coder's commit for ADR 0038, for the twenty rows that name the
+  other four functions that commit changed, `decodeSnapshot`, `FS.seal`,
+  `FS.commitSealed` and `classifyRoot`; against `3141264`, coder's
+  commit for ADR 0037, for the eighteen rows that name
+  `internal/store/s3.go`, whose functions that commit changed; against
+  `eaad27e`, coder's commit for ADR 0033, for every other row that
+  names a function that commit changed or adds, and every other row whose
+  locks name `Close`; the rest were read against `4bc9378`,
   coder's commit for ADR 0032's second check of a write's permission, and
-  name functions no later commit changed beyond a doc comment (ADR 0039 §7;
-  ADR 0038 §11; ADR 0037 §6;
+  name functions no later commit changed beyond a doc comment (ADR 0046 §7;
+  ADR 0039 §7; ADR 0038 §11; ADR 0037 §6;
   ADR 0033, its `Revised` line;
   ADR 0023 Assumption 23; ADR 0024 §5, Assumption 29; ADR 0014 Assumption 49;
   ADR 0026 §9, Assumption 25; ADR 0027 §11, Assumption 25; ADR 0028 §9,

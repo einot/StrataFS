@@ -145,27 +145,28 @@ name the verdicts those branches take (ADR 0022 §3), and are no events.
 
 ## V3. Commit protocol
 
-`docs/tla/CommitProtocol.tla`, checked against `b4e9846`, coder's commit for
-ADR 0039, for the six rows of `trace.tsv` that name `loadOrInit`, the one
-traced function that commit changed beyond its doc comment; against
-`7e1f2b9`, coder's commit for ADR 0038, for the twenty rows of `trace.tsv`
-that name the other four functions that commit changed, `decodeSnapshot`,
-`seal`, `commitSealed` and `classifyRoot`; against `3141264`, coder's commit for
-ADR 0037, for the eighteen rows of `trace.tsv` that name
-`internal/store/s3.go`, whose functions `errorFor`, `S3.GetWithETag`,
-`S3.Put` and `S3.PutIfMatch` that commit changed; against `eaad27e`, coder's
-commit for ADR 0033, for every other row of `trace.tsv` that names a
-function that commit changed or adds, `Sync`, `syncFirstPass`, `syncCommit`,
+`docs/tla/CommitProtocol.tla`, checked against `b9a0685`, the commit for
+ADR 0046, for the nine rows of `trace.tsv` that name `loadOrInit` and the
+three functions that commit took out of it, `decodeRootPointer`,
+`checkSnapshotKey` and `checkSnapshotBytes`; against `7e1f2b9`, coder's
+commit for ADR 0038, for the twenty rows of `trace.tsv` that name the other
+four functions that commit changed, `decodeSnapshot`, `seal`, `commitSealed`
+and `classifyRoot`; against `3141264`, coder's commit for ADR 0037, for the
+eighteen rows of `trace.tsv` that name `internal/store/s3.go`, whose
+functions `errorFor`, `S3.GetWithETag`, `S3.Put` and `S3.PutIfMatch` that
+commit changed; against `eaad27e`, coder's commit for ADR 0033, for every
+other row of `trace.tsv` that names a function that commit changed or adds, `Sync`, `syncFirstPass`, `syncCommit`,
 `Close` and `mutable`, and every other row whose locks name `Close`; the
 rest were read against `4bc9378`, coder's commit for ADR 0032's second
 check of a write's permission, and name functions no later commit changed
-beyond a doc comment (ADR 0039 §7; ADR 0038 §11; ADR 0037 §6; ADR 0033, its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5,
+beyond a doc comment (ADR 0046 §7; ADR 0039 §7; ADR 0038 §11; ADR 0037 §6; ADR 0033, its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5,
 Assumption 29; ADR 0014 Assumption 49; ADR 0026 §9, Assumption 25; ADR 0027 §11,
 Assumption 25; ADR 0028 §9, Assumption 19; ADR 0029 §10, Assumption 24;
 ADR 0030 §10, Assumption 14; ADR 0031 §10, Assumption 19; ADR 0032 §9,
 Assumption 16). Since ADR 0033, `syncFirstPass`, `syncCommit` and `Close`,
 in `internal/blobfs/commit.go`, are Go sites too. Its
-Go sites exist: `Sync`, `loadOrInit`, `initEmpty`, `decodeSnapshot`,
+Go sites exist: `Sync`, `loadOrInit`, `decodeRootPointer`,
+`checkSnapshotKey`, `checkSnapshotBytes`, `initEmpty`, `decodeSnapshot`,
 `classifyRoot`, `resolveRoot`, `fallbackAllowed`, `schedulePrune` and
 `pruneSnapshots` in `internal/blobfs/commit.go`; `New`,
 `mutable`, `SetAttr`, `createEntry`, `unlink`, `Rename`, `bufferWrite`,
@@ -229,8 +230,8 @@ which only the spec uses, stay reserved, ADR 0039.
 
 ADR 0046 §7 takes three functions out of `loadOrInit`, and `trace.tsv` names them.
 `decodeRootPointer` and `checkSnapshotKey` belong to `GetRoot`, and
-`checkSnapshotBytes` to `GetSnapshot`. The three exist, in
-`internal/blobfs/commit.go`.
+`checkSnapshotBytes` to `GetSnapshot`. The three exist as of `b9a0685`, the commit
+for that ADR, in `internal/blobfs/commit.go`.
 
 **Actions.** All reserved, ADR 0013: an action's name is the spec's, whatever
 Go performs it. The Go column is indicative, and `trace.tsv` is authoritative
@@ -239,9 +240,9 @@ Go performs it. The Go column is indicative, and `trace.tsv` is authoritative
 | Action | Go | Meaning |
 |---|---|---|
 | `Init` | `New` | the initial state. `New` makes `FS.mode` at `InitialMode(m)`, `ReadOnly` from `Config.ReadOnly` and `Writable` otherwise (ADR 0014 §7), puts a read-only mount's store behind `store.ReadOnly`, and sets `FS.allowUnconditionalRoot` from `Config.AllowUnconditionalRoot`, which `FallbackAllowed` stands for (ADR 0021 §4). With `Start` `"Empty"` every mount is at `loadOrInit`'s first read; with `"Loaded"` every mount has loaded a filesystem at epoch 1; with `"Lost"` the bucket holds that filesystem's snapshot and no root pointer, and every mount is at `loadOrInit`'s first read |
-| `GetRoot` | `loadOrInit`'s read of the root pointer: `GetWithETag(rootKey)` with `AtomicLoad`, `Get(rootKey)` without it | reads the root pointer. With `AtomicLoad` the body and its ETag come from one response, and the ETag becomes `rootETag[m]` here (ADR 0020 §2, §4); without it the ETag waits for `HeadRoot` |
+| `GetRoot` | `loadOrInit`'s read of the root pointer: `GetWithETag(rootKey)` with `AtomicLoad`, `Get(rootKey)` without it; then `decodeRootPointer` and `checkSnapshotKey` | reads the root pointer. With `AtomicLoad` the body and its ETag come from one response, and the ETag becomes `rootETag[m]` here (ADR 0020 §2, §4); without it the ETag waits for `HeadRoot` |
 | `HeadRoot` | `loadOrInit`'s `Head(rootKey)`, without `AtomicLoad` only | the load-race window (#89), which `AtomicLoad` closes (ADR 0020): with the member the action is never enabled, and no Go symbol performs it, so `trace.tsv` has no row for it |
-| `GetSnapshot` | `loadOrInit`'s `Get` of the snapshot the root names, and `decodeSnapshot` | a missing snapshot makes `New` fail, and `pc[m]` becomes `"Failed"` |
+| `GetSnapshot` | `loadOrInit`'s `Get` of the snapshot the root names, and `checkSnapshotBytes`, which calls `decodeSnapshot` | a missing snapshot makes `New` fail, and `pc[m]` becomes `"Failed"` |
 | `RefuseEmpty` | `loadOrInit`'s read-only branch | a read-only mount refuses a bucket with no root (ADR 0011 §2) |
 | `RefuseNonEmpty` | `loadOrInit`'s writable not-found branch, when its `List(ctx, "", "", 1)` returns an object | with `InitOnlyEmpty`, a writable mount refuses a bucket with no root that holds any object, writing nothing, and `pc[m]` becomes `"Failed"` (ADR 0039 §1; the module's R17). The name is ADR 0039's; its Go site is in the code as of `b4e9846` |
 | `InitEmpty` | `initEmpty`; and since ADR 0039 `loadOrInit`'s writable not-found branch, when its `List` returns nothing | then `PutSnapshot` and an If-None-Match swap. With `InitOnlyEmpty` only where `BucketEmpty` holds (ADR 0039 §1) |
