@@ -24,7 +24,7 @@ package blobfs
 //     calling the code's internals. Each asserts the oracle's record is empty
 //     (RootSnapshotExists at every PruneDelete), that the root pointer names a
 //     snapshot the bucket holds, and that a remount succeeds.
-//   - R9: -snapshot-retention N keeps N snapshots below the current one
+//   - R9: --snapshot-retention N keeps N snapshots below the current one
 //     (ADR 0019 section 3).
 //
 // Not covered, on purpose:
@@ -1362,7 +1362,7 @@ func TestPruneKeepsRootSnapshotAfterLostFallbackReply(t *testing.T) {
 }
 
 // TestSnapshotRetentionKeepsExactlyNBelowCurrent is R9 of ADR 0019 section 6:
-// -snapshot-retention N keeps N superseded snapshots, as its help text says
+// --snapshot-retention N keeps N superseded snapshots, as its help text says
 // (ADR 0019 section 3). On a plain *store.Local, New with SnapshotRetention 3
 // commits epoch 1; five commits make epochs 2 to 6; the test waits for the
 // pass; one more commit makes epoch 7, and the test waits for its pass, so
@@ -1410,7 +1410,7 @@ func TestSnapshotRetentionKeepsExactlyNBelowCurrent(t *testing.T) {
 	if !slices.Equal(epochs, want) {
 		t.Errorf("after the pass the commit at epoch 7 began, with SnapshotRetention 3, the bucket's snapshots "+
 			"are at epochs %v, want exactly %v: the current snapshot and the 3 newest below it (ADR 0019 "+
-			"section 3: -snapshot-retention N keeps N superseded snapshots)", epochs, want)
+			"section 3: --snapshot-retention N keeps N superseded snapshots)", epochs, want)
 	}
 	pr88CheckRemount(t, ctx, local)
 }

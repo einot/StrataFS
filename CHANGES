@@ -2,8 +2,10 @@ Changes to strata that a user can see, newest first, one line each, under the re
 
 Unreleased
 
+strata info shows the filesystem in a bucket without mounting it and writes nothing; it exits with status 3 if the root pointer is lost or damaged, or if the current snapshot is damaged or missing.
+strata snapshots lists the snapshots in a bucket and whether each is intact, also when the root pointer is lost; it writes nothing, and exits with status 3 if it finds damage.
 BREAKING: A long flag takes two dashes, as in --bucket, and a one-letter flag takes one, as in -v; a long flag with one dash, such as -bucket, is refused, and the error names the right form. v0.1.0 and v0.1.1 already accept two dashes, so change scripts before you upgrade.
-BREAKING: strata refuses a command line with a word that is not a flag, where before it ignored that word and every flag after it.
+BREAKING: strata refuses a command line with a word that is neither a flag nor the command at the start, where before it ignored that word and every flag after it.
 BREAKING: strata refuses an empty value for any flag, as in --endpoint "", where before an empty --endpoint meant AWS, an empty --region meant us-east-1 and an empty --listen served on every interface; leave the flag out to get its default.
 BREAKING: strata refuses to take the next argument as a flag's value when it begins with a dash, unless a digit follows the dash or the dash is alone, where before it took any argument; write --flag=VALUE for such a value.
 BREAKING: A command line that strata refuses before it opens the bucket always exits with status 2, where before a missing or wrong --bucket, --check with --read-only, and a --chunk-size, --commit-interval, --uid or --gid out of range exited with status 1.

@@ -227,6 +227,11 @@ as every action's does. `BucketEmpty`, which stands for that `List`
 returning nothing but has no Go name, `LostSnapshotsKept` and `"Lost"`,
 which only the spec uses, stay reserved, ADR 0039.
 
+ADR 0046 §7 takes three functions out of `loadOrInit`, and `trace.tsv` names them.
+`decodeRootPointer` and `checkSnapshotKey` belong to `GetRoot`, and
+`checkSnapshotBytes` to `GetSnapshot`. The three exist, in
+`internal/blobfs/commit.go`.
+
 **Actions.** All reserved, ADR 0013: an action's name is the spec's, whatever
 Go performs it. The Go column is indicative, and `trace.tsv` is authoritative
 (rule 7).

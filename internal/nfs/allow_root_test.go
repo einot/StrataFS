@@ -51,7 +51,7 @@ func TestNFSAllowRootHonoursRoot(t *testing.T) {
 	arWantMade(t, cgDial(t, addr, 0, 0, []uint32{0}, "a client sending 0:0"), owner, priv, "r", 20, 0, 20)
 
 	if st := rsSetUID(t, rootClient, f, 502, "f"); st != nmfsOK {
-		t.Errorf("a client sending 0:0: SETATTR of f's uid from 501 to 502 = status %d, want NFS3_OK: -allow-root is "+
+		t.Errorf("a client sending 0:0: SETATTR of f's uid from 501 to 502 = status %d, want NFS3_OK: --allow-root is "+
 			"the way to change an owner (ADR 0043 section 4)", st)
 	}
 	want := cgAttr{cgReg, 0o644, 502, 20}

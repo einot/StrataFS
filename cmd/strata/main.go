@@ -1,4 +1,5 @@
 // Command strata mounts an S3-backed filesystem by serving NFSv3 on loopback.
+// Its commands, info and snapshots, read a bucket without mounting it.
 //
 // The whole filesystem lives in one bucket. See the blobfs package for the
 // object layout and the commit protocol.
@@ -37,8 +38,15 @@ func main() {
 }
 
 // runMain runs strata with args, which leave out the program's name, and returns the
-// exit status.
+// exit status. The first argument decides between a command and the mount (ADR
+// 0046 §1).
 func runMain(args []string, stdout, stderr io.Writer) int {
+	// Judged by the argument taken rather than by the name, which is empty for
+	// an empty first argument too: that one must not start a mount.
+	if name, rest := splitCommand(args); len(rest) < len(args) {
+		return runCommand(context.Background(), name, rest, stdout, stderr)
+	}
+
 	err := run(args, stdout, stderr)
 	if err == nil {
 		return 0
@@ -69,13 +77,9 @@ const drainTimeout = 10 * time.Second
 //
 // TLA+: docs/tla/NfsDurability.tla Init
 func run(args []string, stdout, stderr io.Writer) (err error) {
-	flags := flag.NewFlagSet("strata", flag.ContinueOnError)
+	flags := flag.NewFlagSet(mountName, flag.ContinueOnError)
+	source := registerBucketFlags(flags)
 	var (
-		bucketFlag = flags.String("bucket", "", "bucket holding the filesystem: s3://`BUCKET`, with no key prefix, or a local directory path")
-		endpoint   = flags.String("endpoint", "", "S3 endpoint `URL` (default: AWS for the given region)")
-		region     = flags.String("region", "us-east-1", "S3 `REGION`")
-		pathStyle  = flags.Bool("path-style", false, "use path-style S3 addressing (required by MinIO and most S3-compatible servers)")
-
 		readOnly = flags.Bool("read-only", false, "refuse all modifications")
 		check    = flags.Bool("check", false, "probe the endpoint for the S3 behaviour strata needs, then exit; it writes and deletes probe objects, so not with --read-only")
 
@@ -126,8 +130,8 @@ func run(args []string, stdout, stderr io.Writer) (err error) {
 	// log (ADR 0035 §4).
 	logBuild(log, currentBuild())
 
-	if *bucketFlag == "" {
-		return usageError{errors.New("--bucket is required")}
+	if *source.bucket == "" {
+		return errBucketRequired
 	}
 
 	// Judged before the store is opened, so that a refused --bucket, a refused
@@ -135,7 +139,7 @@ func run(args []string, stdout, stderr io.Writer) (err error) {
 	// --uid or --gid creates and contacts nothing, --check and --read-only
 	// included, even for a bucket whose filesystem the owner flags would never
 	// touch (ADR 0008 §5, ADR 0009 §3, ADR 0010 §5, ADR 0036 §4).
-	ref, err := parseBucketSpec(*bucketFlag)
+	ref, err := parseBucketSpec(*source.bucket)
 	if err != nil {
 		return usageError{err}
 	}
@@ -160,13 +164,7 @@ func run(args []string, stdout, stderr io.Writer) (err error) {
 		return usageError{err}
 	}
 
-	creds := store.Credentials{
-		AccessKeyID:     os.Getenv("AWS_ACCESS_KEY_ID"),
-		SecretAccessKey: os.Getenv("AWS_SECRET_ACCESS_KEY"),
-		SessionToken:    os.Getenv("AWS_SESSION_TOKEN"),
-	}
-
-	bucket, err := openStore(ref, *readOnly, *endpoint, *region, creds, *pathStyle)
+	bucket, err := openStore(ref, *readOnly, *source.endpoint, *source.region, envCredentials(), *source.pathStyle)
 	if err != nil {
 		return fmt.Errorf("bucket: %w", err)
 	}
@@ -424,6 +422,41 @@ func ownerID(flagName string, given int, current uint32) (uint32, error) {
 	}
 }
 
+// mountName is the name of the mount's FlagSet, which error texts use.
+const mountName = "strata"
+
+// errBucketRequired refuses a command line without --bucket.
+var errBucketRequired = usageError{errors.New("--bucket is required")}
+
+// bucketFlags holds the values of the flags that say which bucket to open and
+// how to reach it.
+type bucketFlags struct {
+	bucket    *string
+	endpoint  *string
+	region    *string
+	pathStyle *bool
+}
+
+// registerBucketFlags defines those flags in fs. The mount and the commands
+// share it, so that the flags cannot drift apart (ADR 0046 §1).
+func registerBucketFlags(fs *flag.FlagSet) bucketFlags {
+	return bucketFlags{
+		bucket:    fs.String("bucket", "", "bucket holding the filesystem: s3://`BUCKET`, with no key prefix, or a local directory path"),
+		endpoint:  fs.String("endpoint", "", "S3 endpoint `URL` (default: AWS for the given region)"),
+		region:    fs.String("region", "us-east-1", "S3 `REGION`"),
+		pathStyle: fs.Bool("path-style", false, "use path-style S3 addressing (required by MinIO and most S3-compatible servers)"),
+	}
+}
+
+// envCredentials reads the S3 credentials from the environment.
+func envCredentials() store.Credentials {
+	return store.Credentials{
+		AccessKeyID:     os.Getenv("AWS_ACCESS_KEY_ID"),
+		SecretAccessKey: os.Getenv("AWS_SECRET_ACCESS_KEY"),
+		SessionToken:    os.Getenv("AWS_SESSION_TOKEN"),
+	}
+}
+
 // bucketRef is what --bucket names: an S3 bucket or a local directory.
 // Exactly one field is non-empty in a bucketRef that parseBucketSpec returns
 // with a nil error (ADR 0036 §1).
@@ -556,6 +589,13 @@ Locking is kept local: strata serves NFS but not the separate NLM protocol.
 `, host, port, strings.Join(mountOptions(runtime.GOOS, port, ro), ","), host, export)
 }
 
+// flagsIntro comes before the list of flags in every help text.
+const flagsIntro = `Flags:
+A long flag takes two dashes and a one-letter flag takes one. Give a value as
+--flag VALUE or --flag=VALUE, or as -f VALUE.
+
+`
+
 // writeHelp writes what --help prints, flags being the flags it lists.
 func writeHelp(w io.Writer, flags *flag.FlagSet) error {
 	if _, err := io.WriteString(w, `strata - an S3-backed filesystem served over loopback NFSv3
@@ -570,6 +610,13 @@ the next.
 Usage:
   strata --bucket BUCKET [flags]
   strata --version
+  strata info --bucket BUCKET [flags]
+  strata snapshots --bucket BUCKET [flags]
+
+Commands, which read the bucket and never write it:
+  info        show the filesystem in the bucket
+  snapshots   list the snapshots in the bucket
+Run "strata COMMAND --help" for a command's flags.
 
 Examples:
   # A local directory, no credentials needed.
@@ -585,11 +632,7 @@ Examples:
   # Check that an endpoint supports what strata needs, without mounting.
   strata --bucket s3://my-filesystem --endpoint https://objectscale.example.net --path-style --check
 
-Flags:
-A long flag takes two dashes and a one-letter flag takes one. Give a value as
---flag VALUE or --flag=VALUE, or as -f VALUE.
-
-`); err != nil {
+`+flagsIntro); err != nil {
 		return err
 	}
 	return writeFlags(w, flags)

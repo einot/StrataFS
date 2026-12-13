@@ -131,7 +131,7 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0043](0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md) | A client's claim to be root is squashed to nobody unless the operator allows it with `-allow-root`, and peer credentials are not checked | Accepted |
 | [0044](0044-a-credential-past-rfc-5531s-bounds-is-refused-and-mount-keeps-no-table.md) | A credential or verifier past RFC 5531's bounds is refused, and MOUNT keeps no table of clients | Accepted |
 | [0045](0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md) | A breaking change is marked, and an unknown bucket format is refused | Accepted |
-| [0046](0046-admin-commands-read-the-bucket-and-never-write-it.md) | Admin commands read the bucket and never write it | Proposed |
+| [0046](0046-admin-commands-read-the-bucket-and-never-write-it.md) | Admin commands read the bucket and never write it | Accepted |
 | [0047](0047-a-name-that-is-not-valid-utf-8-is-refused.md) | A name or link target that is not valid UTF-8 is refused | Accepted |
 | [0048](0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md) | A write stores again a chunk that a fetch found missing | Accepted |
 | [0049](0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md) | A long flag takes two dashes, and a one-letter flag takes one | Accepted |

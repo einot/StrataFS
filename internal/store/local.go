@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -214,15 +215,25 @@ func (l *Local) PutIfMatch(ctx context.Context, key string, data []byte, etag st
 // separator makes that Lstat resolve the link. Links below the root are still
 // listed as entries, not followed.
 //
-// Spec: docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md §3
+// An entry that disappears during the walk, as a snapshot that a mount prunes
+// at that moment does, is left out: the object is gone, so that is the true
+// answer. If the root itself is missing, List fails, and so it does on any
+// other error.
+//
+// Spec: docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md §3; docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md §7
 func (l *Local) List(ctx context.Context, prefix, after string, max int) ([]ObjectInfo, error) {
 	var out []ObjectInfo
+	gone := false
 	base := l.root
 	walkRoot := base
 	if !strings.HasSuffix(walkRoot, string(filepath.Separator)) {
 		walkRoot += string(filepath.Separator)
 	}
 	err := filepath.WalkDir(walkRoot, func(p string, d os.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) && p != walkRoot {
+			gone = true
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -238,12 +249,21 @@ func (l *Local) List(ctx context.Context, prefix, after string, max int) ([]Obje
 			return nil
 		}
 		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			gone = true
+			return nil
+		}
 		if err != nil {
 			return err
 		}
 		out = append(out, ObjectInfo{Key: key, Size: info.Size()})
 		return nil
 	})
+	if err == nil && gone {
+		// If the root went too, every entry looks pruned, and the listing
+		// would be short or empty with no error.
+		_, err = os.Stat(walkRoot)
+	}
 	if err != nil {
 		return nil, err
 	}

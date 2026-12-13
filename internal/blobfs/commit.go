@@ -78,14 +78,9 @@ func (f *FS) loadOrInit(ctx context.Context) error {
 		return fmt.Errorf("read root pointer: %w", err)
 	}
 
-	var rp rootPointer
-	if err := json.Unmarshal(raw, &rp); err != nil {
-		return fmt.Errorf("parse root pointer: %w", err)
-	}
-	// A version above 2 may be a newer build's bucket rather than damage, so
-	// this error wraps no integrity sentinel (ADR 0038 §3, Assumption 11).
-	if !readsVersion(rp.Version) {
-		return fmt.Errorf("bucket holds format version %d; this build reads versions 1 and 2, and writes 2", rp.Version)
+	rp, err := decodeRootPointer(raw)
+	if err != nil {
+		return err
 	}
 	legacy := rp.Version == 1
 
@@ -97,62 +92,18 @@ func (f *FS) loadOrInit(ctx context.Context) error {
 		return fmt.Errorf("blobfs: %s returned no ETag for the root pointer, so commits cannot be compare-and-swapped", storeName())
 	}
 
-	// The version and the key's shape must agree. '1' and '2' differ by one
-	// bit, so a format-2 root pointer with its version flipped would otherwise
-	// skip the digest, and one naming a key without a digest would have
-	// nothing to verify against (ADR 0038 §3 step 5, §4; Assumption 6).
-	var (
-		keyEpoch uint64
-		digest   string
-	)
-	if legacy {
-		if _, _, ok := parseSnapshotKey(rp.Snapshot); ok {
-			return fmt.Errorf("root pointer of format version 1 names snapshot %q, which has format 2's shape: %w",
-				rp.Snapshot, ErrNamespaceIntegrity)
-		}
-	} else {
-		var ok bool
-		keyEpoch, digest, ok = parseSnapshotKey(rp.Snapshot)
-		if !ok {
-			return fmt.Errorf("root pointer of format version 2 names snapshot %q, which carries no digest: %w",
-				rp.Snapshot, ErrNamespaceIntegrity)
-		}
+	keyEpoch, digest, err := checkSnapshotKey(rp)
+	if err != nil {
+		return err
 	}
 
 	snapRaw, err := f.store.Get(ctx, rp.Snapshot)
 	if err != nil {
 		return fmt.Errorf("read snapshot %s: %w", rp.Snapshot, err)
 	}
-	// Checked before the bytes are decompressed, so that the decompressor
-	// reads only bytes their writer wrote (ADR 0038 §3 step 7; Assumption 3).
-	if !legacy {
-		sum := sha256.Sum256(snapRaw)
-		if got := hex.EncodeToString(sum[:]); got != digest {
-			return fmt.Errorf("snapshot %s failed verification: the bucket returned %d bytes hashing to %s, and its key names %s: %w",
-				rp.Snapshot, len(snapRaw), got, digest, ErrNamespaceIntegrity)
-		}
-	}
-	snap, err := decodeSnapshot(snapRaw)
+	snap, err := checkSnapshotBytes(snapRaw, rp, keyEpoch, digest)
 	if err != nil {
-		return fmt.Errorf("decode snapshot %s: %w", rp.Snapshot, err)
-	}
-	// Every root-pointer field a mount acts on is checked against the
-	// snapshot the digest authenticates, in this order, so that one damaged
-	// bucket gives one error (ADR 0038 §2, §3 step 9; Assumption 16). A
-	// format-1 load checks none of them: that is the gap accepted (§4).
-	if !legacy {
-		if snap.Version != snapshotVersion {
-			return fmt.Errorf("snapshot %s holds format version %d, but the root pointer naming it is format version 2: %w",
-				rp.Snapshot, snap.Version, ErrNamespaceIntegrity)
-		}
-		if rp.Epoch != keyEpoch || snap.Epoch != keyEpoch {
-			return fmt.Errorf("snapshot %s does not match the root pointer: epoch %d in the root pointer, %d in the key, %d in the snapshot: %w",
-				rp.Snapshot, rp.Epoch, keyEpoch, snap.Epoch, ErrNamespaceIntegrity)
-		}
-		if rp.FSID != snap.FSID {
-			return fmt.Errorf("snapshot %s does not match the root pointer: fsid %d in the root pointer, %d in the snapshot: %w",
-				rp.Snapshot, rp.FSID, snap.FSID, ErrNamespaceIntegrity)
-		}
+		return err
 	}
 	if snap.ChunkSize != f.chunkSize {
 		// The chunk size is baked into how offsets map to chunks, so an
@@ -193,6 +144,117 @@ func (f *FS) loadOrInit(ctx context.Context) error {
 	}
 	f.log.Info("mounted existing filesystem",
 		"epoch", f.epoch, "inodes", len(f.inodes), "chunk_size", f.chunkSize)
+	return nil
+}
+
+// unknownFormatError is what decodeRootPointer returns for a root pointer of a
+// format version this build does not read. It is a type so that the commands
+// can tell it from damage.
+type unknownFormatError struct{ version int }
+
+func (e unknownFormatError) Error() string {
+	return fmt.Sprintf("bucket holds format version %d; this build reads versions 1 and 2, and writes 2", e.version)
+}
+
+// decodeRootPointer decodes the root pointer's bytes and checks that this
+// build reads its format version. A mount and the commands share it, so that
+// they agree on what is damaged. Its errors wrap no integrity sentinel.
+//
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §3; docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md §7
+//
+// TLA+: docs/tla/CommitProtocol.tla GetRoot
+func decodeRootPointer(raw []byte) (rootPointer, error) {
+	var rp rootPointer
+	if err := json.Unmarshal(raw, &rp); err != nil {
+		return rootPointer{}, fmt.Errorf("parse root pointer: %w", err)
+	}
+	// A version above 2 may be a newer build's bucket rather than damage, so
+	// this error wraps no integrity sentinel (ADR 0038 §3, Assumption 11).
+	if !readsVersion(rp.Version) {
+		return rootPointer{}, unknownFormatError{rp.Version}
+	}
+	return rp, nil
+}
+
+// checkSnapshotKey checks the shape of the key that rp names against rp's
+// format version, and returns the epoch and the digest in the key. A key of
+// format version 1 has no digest, and gives 0 and "".
+//
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §3; docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md §7
+//
+// TLA+: docs/tla/CommitProtocol.tla GetRoot
+func checkSnapshotKey(rp rootPointer) (epoch uint64, digest string, err error) {
+	// The version and the key's shape must agree. '1' and '2' differ by one
+	// bit, so a format-2 root pointer with its version flipped would otherwise
+	// skip the digest, and one naming a key without a digest would have
+	// nothing to verify against (ADR 0038 §3 step 5, §4; Assumption 6).
+	epoch, digest, ok := parseSnapshotKey(rp.Snapshot)
+	if rp.Version == 1 {
+		if ok {
+			return 0, "", fmt.Errorf("root pointer of format version 1 names snapshot %q, which has format 2's shape: %w",
+				rp.Snapshot, ErrNamespaceIntegrity)
+		}
+		return 0, "", nil
+	}
+	if !ok {
+		return 0, "", fmt.Errorf("root pointer of format version 2 names snapshot %q, which carries no digest: %w",
+			rp.Snapshot, ErrNamespaceIntegrity)
+	}
+	return epoch, digest, nil
+}
+
+// checkSnapshotBytes checks raw, the bytes stored under the key that rp names,
+// against epoch and digest, which checkSnapshotKey gave, and against rp, and
+// returns the snapshot they decode to. Under a root pointer of format version
+// 1 it only decodes them.
+//
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §3; docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md §7
+//
+// TLA+: docs/tla/CommitProtocol.tla GetSnapshot
+func checkSnapshotBytes(raw []byte, rp rootPointer, epoch uint64, digest string) (*snapshot, error) {
+	legacy := rp.Version == 1
+	// Checked before the bytes are decompressed, so that the decompressor
+	// reads only bytes their writer wrote (ADR 0038 §3 step 7; Assumption 3).
+	if !legacy {
+		if err := checkSnapshotDigest(rp.Snapshot, raw, digest); err != nil {
+			return nil, err
+		}
+	}
+	snap, err := decodeSnapshot(raw)
+	if err != nil {
+		return nil, fmt.Errorf("decode snapshot %s: %w", rp.Snapshot, err)
+	}
+	// Every root-pointer field a mount acts on is checked against the
+	// snapshot the digest authenticates, in this order, so that one damaged
+	// bucket gives one error (ADR 0038 §2, §3 step 9; Assumption 16). A
+	// format-1 load checks none of them: that is the gap accepted (§4).
+	if !legacy {
+		if snap.Version != snapshotVersion {
+			return nil, fmt.Errorf("snapshot %s holds format version %d, but the root pointer naming it is format version 2: %w",
+				rp.Snapshot, snap.Version, ErrNamespaceIntegrity)
+		}
+		if rp.Epoch != epoch || snap.Epoch != epoch {
+			return nil, fmt.Errorf("snapshot %s does not match the root pointer: epoch %d in the root pointer, %d in the key, %d in the snapshot: %w",
+				rp.Snapshot, rp.Epoch, epoch, snap.Epoch, ErrNamespaceIntegrity)
+		}
+		if rp.FSID != snap.FSID {
+			return nil, fmt.Errorf("snapshot %s does not match the root pointer: fsid %d in the root pointer, %d in the snapshot: %w",
+				rp.Snapshot, rp.FSID, snap.FSID, ErrNamespaceIntegrity)
+		}
+	}
+	return snap, nil
+}
+
+// checkSnapshotDigest checks raw, the bytes stored under key, against digest,
+// the one in key.
+//
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §3
+func checkSnapshotDigest(key string, raw []byte, digest string) error {
+	sum := sha256.Sum256(raw)
+	if got := hex.EncodeToString(sum[:]); got != digest {
+		return fmt.Errorf("snapshot %s failed verification: the bucket returned %d bytes hashing to %s, and its key names %s: %w",
+			key, len(raw), got, digest, ErrNamespaceIntegrity)
+	}
 	return nil
 }
 

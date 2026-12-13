@@ -4,7 +4,8 @@ package main
 // one-letter flag takes one. The flag package accepts either for both, so
 // strata keeps its FlagSet for the definitions and reads the arguments itself.
 //
-// Spec: docs/adr/0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md §1 to §6
+// Spec: docs/adr/0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md §1 to §6;
+// docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md §1
 
 import (
 	"flag"
@@ -53,9 +54,9 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 			if len(args) == 0 {
 				return nil
 			}
-			return strayArgument(args[0])
+			return strayArgument(fs, args[0])
 		case len(arg) < 2 || arg[0] != '-':
-			return strayArgument(arg)
+			return strayArgument(fs, arg)
 		case arg[1] == '-':
 			args, err = parseLong(fs, arg, args)
 		default:
@@ -68,8 +69,14 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 	return nil
 }
 
-func strayArgument(arg string) error {
-	return usageErrorf("unexpected argument %q: strata takes only flags", arg)
+// strayArgument refuses arg, which is not a flag. On the mount's command line a
+// command's name gets a text of its own, since the operator most likely put the
+// flags first.
+func strayArgument(fs *flag.FlagSet, arg string) error {
+	if _, ok := commandTitles[arg]; ok && fs.Name() == mountName {
+		return usageErrorf("unexpected argument %q: a command comes first, as in \"strata %s --bucket BUCKET\"", arg, arg)
+	}
+	return usageErrorf("unexpected argument %q: %s takes only flags", arg, fs.Name())
 }
 
 // parseLong reads arg, which begins with two dashes, and returns what is left
