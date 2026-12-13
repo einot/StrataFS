@@ -12,18 +12,18 @@ package main
 // !allowUnconditional, whichever of the three it is; every row keeps the name
 // and detail it has at 247a276.
 // Without the opt-in runCheck prints guidance that names
-// -allow-unconditional-root after "It will not work correctly." and returns
+// --allow-unconditional-root after "It will not work correctly." and returns
 // an error; with it the probes are optional, the summary is the existing
 // caveat text, and it returns nil. An endpoint that honours conditional
 // writes passes either way.
 //
-// Each case runs over its own *store.Local under t.TempDir(), since -check
+// Each case runs over its own *store.Local under t.TempDir(), since --check
 // writes and deletes probe objects under strata-check/ (ADR 0021 section 6).
 // The output is captured in a bytes.Buffer and asserted only by containment of
 // the strings section 6 lists; the rest of it is not pinned.
 //
-// Not covered, on purpose: that run passes -allow-unconditional-root to
-// runCheck and to blobfs.Config, the flag's help text, and that -check's
+// Not covered, on purpose: that run passes --allow-unconditional-root to
+// runCheck and to blobfs.Config, the flag's help text, and that --check's
 // severity turns on store.ErrUnsupported from any of the three probes, with
 // the probes skipped after it, and on nothing else, which ADR 0021 section 6
 // leaves to review.
@@ -207,7 +207,7 @@ func ck91Contains(t *testing.T, out string, want []string, what, where string) {
 // section 6: on an endpoint that answers every conditional write
 // store.ErrUnsupported, runCheck without the opt-in reports the three
 // conditional-write probes as failed and required, says the endpoint will not
-// work, names -allow-unconditional-root, and returns an error (ADR 0021
+// work, names --allow-unconditional-root, and returns an error (ADR 0021
 // section 2; section 3, the first case).
 func TestCheckRefusesAnEndpointWithoutConditionalWrites(t *testing.T) {
 	out, err := ck91Run(t, &ck91NoCAS{inner: ck91Local(t)}, false)
@@ -217,7 +217,7 @@ func TestCheckRefusesAnEndpointWithoutConditionalWrites(t *testing.T) {
 			"a required failure makes runCheck return an error (ADR 0021 section 2; section 6, C1). The "+
 			"report:\n%s", what, out)
 	}
-	want := append(append([]string(nil), ck91FailRows...), "It will not work correctly.", "-allow-unconditional-root")
+	want := append(append([]string(nil), ck91FailRows...), "It will not work correctly.", "--allow-unconditional-root")
 	ck91Contains(t, out, want, what, "ADR 0021 section 2; section 6, C1")
 	for _, row := range ck91FailRows {
 		ck91LineHolds(t, out, row, []string{"not supported by this endpoint"}, what,
@@ -268,13 +268,13 @@ func TestCheckPassesAnEndpointWithConditionalWritesEitherWay(t *testing.T) {
 }
 
 // TestCheckRefusesAnEndpointHonouringOnlyIfNoneMatch is C4 of ADR 0021
-// section 6, added on review: -check's severity turns on a 501 from any
+// section 6, added on review: --check's severity turns on a 501 from any
 // conditional-write probe, not only the first, and so does every probe
 // skipped after it (ADR 0021 section 2; Assumption 10). On an endpoint that
 // honours If-None-Match but answers If-Match 501, the create probe passes,
 // the update probe fails with today's detail, and the stale probe fails as
 // skipped. Without the opt-in runCheck says the endpoint will not work,
-// names -allow-unconditional-root, and returns an error, as the mount there
+// names --allow-unconditional-root, and returns an error, as the mount there
 // creates the filesystem and then commits nothing (section 3, the second
 // case); with it runCheck prints the caveat text and returns nil. Each call
 // runs over its own *store.Local.
@@ -304,7 +304,7 @@ func TestCheckRefusesAnEndpointHonouringOnlyIfNoneMatch(t *testing.T) {
 				"report:\n%s", what, where, out)
 		}
 		checkRows(t, out, what, where)
-		ck91Contains(t, out, []string{"It will not work correctly.", "-allow-unconditional-root"}, what, where)
+		ck91Contains(t, out, []string{"It will not work correctly.", "--allow-unconditional-root"}, what, where)
 	})
 
 	t.Run("allowUnconditional=true", func(t *testing.T) {

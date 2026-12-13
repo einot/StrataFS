@@ -1,22 +1,25 @@
 package main
 
-// Clean-room tests for cmd/strata's conversion of -max-dirty to
+// Clean-room tests for cmd/strata's conversion of --max-dirty to
 // Config.MaxDirtyBytes, written from docs/adr/0003-write-backpressure.md as
 // revised through 2026-09-24: §1 (maxDirtyBytes and its overflow rule) and
 // Assumptions 16 and 17.
 //
 // This file also holds clean-room tests of cmd/strata's conversion of
-// -chunk-size to Config.ChunkSize and of -cache to Config.CacheBytes, written
+// --chunk-size to Config.ChunkSize and of --cache to Config.CacheBytes, written
 // from docs/adr/0008-no-size-flag-wraps.md: §2 (chunkSizeBytes), §3
 // (cacheBytes) and §6 (the test surface).
 //
-// It also holds clean-room tests of cmd/strata's check of -commit-interval,
+// It also holds clean-room tests of cmd/strata's check of --commit-interval,
 // written from docs/adr/0009-a-negative-commit-interval-is-refused.md: §3
 // (commitInterval) and §5 (the test surface).
 //
-// It also holds clean-room tests of cmd/strata's resolution of -uid and -gid,
+// It also holds clean-room tests of cmd/strata's resolution of --uid and --gid,
 // written from docs/adr/0010-a-new-filesystem-is-never-owned-by-root-by-accident.md:
 // §3 (ownerID), §4 (currentIDs) and §7 (the test surface).
+//
+// ADR 0049 writes long flags with two dashes. A comment that quotes an older
+// ADR keeps its one dash.
 
 import (
 	"math"
@@ -25,12 +28,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"strata/internal/blobfs"
 )
 
 // TestMaxDirtyBytesConversion (M1) pins ADR 0003 §1: "maxDirtyBytes returns -1
 // for mib <= 0; -1 for int64(mib) > math.MaxInt64>>20, a limit too large to
 // express in bytes and so one no workload could reach; and int64(mib) << 20
-// otherwise." Assumption 16: a -max-dirty above math.MaxInt64>>20 MiB "maps to
+// otherwise." Assumption 16: a --max-dirty above math.MaxInt64>>20 MiB "maps to
 // -1, no limit, rather than wrapping, as the first version's shift did, or
 // clamping to math.MaxInt64". Assumption 17: "-max-dirty 0 means no limit".
 //
@@ -45,8 +50,8 @@ func TestMaxDirtyBytesConversion(t *testing.T) {
 	cases := []testCase{
 		{256, 256 << 20, "the default, 256 MiB, in bytes"},
 		{1, 1 << 20, "1 MiB in bytes"},
-		{0, -1, "-max-dirty 0 means no limit (Assumption 17)"},
-		{-5, -1, "a negative -max-dirty means no limit"},
+		{0, -1, "--max-dirty 0 means no limit (Assumption 17)"},
+		{-5, -1, "a negative --max-dirty means no limit"},
 		{math.MinInt, -1, "the most negative int means no limit"},
 	}
 	if strconv.IntSize == 64 {
@@ -77,6 +82,10 @@ func TestMaxDirtyBytesConversion(t *testing.T) {
 // the `uint32` is then 0, and that the error's text contains `-chunk-size` and
 // `strconv.Itoa(kib)`".
 //
+// One part of that is replaced. The owner decided on 2026-12-13 that 1 to 3
+// KiB are refused here, with the exact text checked below, and not left to
+// blobfs.New. So ADR 0008 Assumption 4 no longer holds (ADR 0049 section 4).
+//
 // A refused case whose error comes back nil is reported and skipped, so that an
 // implementation that does not refuse yields a list of failures rather than a
 // panic. The cases past 32 bits are built at run time from int64 values, never
@@ -90,13 +99,14 @@ func TestChunkSizeBytesConversion(t *testing.T) {
 		why     string
 	}
 	cases := []testCase{
-		{0, 0, false, "-chunk-size 0 is 0, which New takes as the default, 1 MiB (row 0)"},
-		{1, 1024, false, "1 KiB converts exactly, and is left to New to refuse (row 1 to 3)"},
-		{3, 3072, false, "3 KiB converts exactly, and is left to New to refuse (row 1 to 3)"},
-		{4, 4096, false, "4 KiB converts exactly (row 4)"},
+		{0, 0, false, "--chunk-size 0 is 0, which New takes as the default, 1 MiB (row 0)"},
+		{1, 0, true, "1 KiB is below the least chunk size, and is refused (ADR 0049 section 4)"},
+		{2, 0, true, "2 KiB is below the least chunk size, and is refused (ADR 0049 section 4)"},
+		{3, 0, true, "3 KiB is below the least chunk size, and is refused (ADR 0049 section 4)"},
+		{4, 4096, false, "4 KiB, the least chunk size, converts exactly (row 4)"},
 		{1024, 1048576, false, "the default, 1024 KiB, converts exactly (row 1024)"},
 		{4194303, 4294966272, false, "4194303 KiB, 2^22 − 1, is the largest a uint32 holds in bytes (row 4194303)"},
-		{-1, 0, true, "a negative -chunk-size is refused, not wrapped to 4 GiB less 1 KiB (row −1)"},
+		{-1, 0, true, "a negative --chunk-size is refused, not wrapped to 4 GiB less 1 KiB (row −1)"},
 		{math.MinInt, 0, true, "the most negative int is refused (row math.MinInt)"},
 		{math.MaxInt, 0, true, "the largest int is refused, not wrapped (row math.MaxInt)"},
 		{4194304, 0, true, "4194304 KiB is 2^32 bytes, one more than a uint32 holds, and is refused (row 4194304)"},
@@ -130,12 +140,34 @@ func TestChunkSizeBytesConversion(t *testing.T) {
 			t.Errorf("chunkSizeBytes(%d) = %d with error %q, want 0 with the error: %s (ADR 0008 §2, §6)", tc.kib, got, err.Error(), tc.why)
 		}
 		msg := err.Error()
-		if !strings.Contains(msg, "-chunk-size") {
-			t.Errorf("chunkSizeBytes(%d) error %q, want it to contain %q: %s (ADR 0008 §2, §6)", tc.kib, msg, "-chunk-size", tc.why)
+		if !strings.Contains(msg, "--chunk-size") {
+			t.Errorf("chunkSizeBytes(%d) error %q, want it to contain %q: %s (ADR 0008 §2, §6)", tc.kib, msg, "--chunk-size", tc.why)
 		}
 		if given := strconv.Itoa(tc.kib); !strings.Contains(msg, given) {
 			t.Errorf("chunkSizeBytes(%d) error %q, want it to contain the value as given, %q: %s (ADR 0008 §2, §6)", tc.kib, msg, given, tc.why)
 		}
+		if tc.kib >= 1 && tc.kib <= 3 {
+			want := "--chunk-size " + strconv.Itoa(tc.kib) + " is too small: give at least 4 KiB, or 0 for the default"
+			if msg != want {
+				t.Errorf("chunkSizeBytes(%d) error %q, want %q (ADR 0049 section 4)", tc.kib, msg, want)
+			}
+		}
+	}
+}
+
+// TestChunkSizeBytesAgreesWithBlobfs pins that the least --chunk-size is the
+// least chunk size that blobfs takes: blobfs.MinChunkSize is accepted, and one
+// KiB less is refused (ADR 0049 section 4).
+func TestChunkSizeBytesAgreesWithBlobfs(t *testing.T) {
+	least := int(blobfs.MinChunkSize) / 1024
+	got, err := chunkSizeBytes(least)
+	if err != nil {
+		t.Errorf("chunkSizeBytes(%d) error %q, want nil for blobfs.MinChunkSize (ADR 0049 section 4)", least, err.Error())
+	} else if got != uint32(blobfs.MinChunkSize) {
+		t.Errorf("chunkSizeBytes(%d) = %d, want blobfs.MinChunkSize, %d (ADR 0049 section 4)", least, got, uint32(blobfs.MinChunkSize))
+	}
+	if got, err := chunkSizeBytes(least - 1); err == nil || got != 0 {
+		t.Errorf("chunkSizeBytes(%d) = %d, error %v; want 0 and an error, one KiB below blobfs.MinChunkSize (ADR 0049 section 4)", least-1, got, err)
 	}
 }
 
@@ -187,8 +219,8 @@ func TestCommitIntervalFlag(t *testing.T) {
 			t.Errorf("commitInterval(%v) = %v with error %q, want 0 with the error: %s (ADR 0009 §3, §5)", tc.d, got, err.Error(), tc.why)
 		}
 		msg := err.Error()
-		if !strings.Contains(msg, "-commit-interval") {
-			t.Errorf("commitInterval(%v) error %q, want it to contain %q: %s (ADR 0009 §3, §5)", tc.d, msg, "-commit-interval", tc.why)
+		if !strings.Contains(msg, "--commit-interval") {
+			t.Errorf("commitInterval(%v) error %q, want it to contain %q: %s (ADR 0009 §3, §5)", tc.d, msg, "--commit-interval", tc.why)
 		}
 		if given := tc.d.String(); !strings.Contains(msg, given) {
 			t.Errorf("commitInterval(%v) error %q, want it to contain the value as time.Duration's String method writes it, %q: %s (ADR 0009 §3, §5)", tc.d, msg, given, tc.why)
@@ -213,9 +245,9 @@ func TestCacheBytesConversion(t *testing.T) {
 	cases := []testCase{
 		{256, 256 << 20, "the default, 256 MiB, in bytes (row 256)"},
 		{1, 1 << 20, "1 MiB in bytes (row 1)"},
-		{0, 0, "-cache 0 is 0, which selects the default (row 0)"},
-		{-1, 0, "a negative -cache is 0, the default, not a negative byte count (row −1)"},
-		{-5, 0, "a negative -cache is 0, the default"},
+		{0, 0, "--cache 0 is 0, which selects the default (row 0)"},
+		{-1, 0, "a negative --cache is 0, the default, not a negative byte count (row −1)"},
+		{-5, 0, "a negative --cache is 0, the default"},
 		{math.MinInt, 0, "the most negative int is 0, the default (row math.MinInt)"},
 	}
 	if strconv.IntSize == 64 {
@@ -258,6 +290,10 @@ func TestCacheBytesConversion(t *testing.T) {
 // panic. The cases past 2^31 − 1 are built at run time from int64 values, never
 // from untyped constants, so that this file still compiles where int is 32
 // bits (§7).
+//
+// The names are passed with two dashes, as ADR 0049 writes them. Where the
+// platform reports no id, the text also names the kind of id in plain words,
+// "the uid strata runs as", with no dash before the word.
 func TestOwnerIDConversion(t *testing.T) {
 	type testCase struct {
 		given   int
@@ -294,7 +330,13 @@ func TestOwnerIDConversion(t *testing.T) {
 	} else {
 		t.Logf("int is %d bits, so the cases past 2^31 − 1 are not run", strconv.IntSize)
 	}
-	for _, flagName := range []string{"-uid", "-gid"} {
+	for _, flagName := range []string{"--uid", "--gid"} {
+		want := "asks for the " + strings.TrimLeft(flagName, "-") + " strata runs as"
+		if _, err := ownerID(flagName, -1, math.MaxUint32); err == nil {
+			t.Errorf("ownerID(%q, -1, math.MaxUint32) error = nil, want a non-nil error (ADR 0010 section 3)", flagName)
+		} else if msg := err.Error(); !strings.Contains(msg, want) {
+			t.Errorf("ownerID(%q, -1, math.MaxUint32) error %q, want it to contain %q, with no dash before the word (ADR 0049 section 3)", flagName, msg, want)
+		}
 		for _, tc := range cases {
 			got, err := ownerID(flagName, tc.given, tc.current)
 			if !tc.refused {

@@ -1,6 +1,6 @@
 package main
 
-// The build that produced this binary, as -version prints it and the first
+// The build that produced this binary, as --version prints it and the first
 // log record names it.
 //
 // Spec: docs/adr/0035-the-binary-names-the-build-that-made-it.md §1, §2, §4
@@ -65,7 +65,7 @@ func currentBuild() build {
 	return readBuild(info, runtime.Version())
 }
 
-// String returns the line strata -version prints, without a newline.
+// String returns the line strata --version prints, without a newline.
 func (b build) String() string {
 	return "strata version=" + encodeValue(b.version) +
 		" commit=" + encodeValue(b.commit) +
@@ -75,7 +75,7 @@ func (b build) String() string {
 
 // encodeValue writes s as it is when every byte is printable ASCII other than
 // '"' and '=', and quoted otherwise. Up to 0x7E this is when slog's text
-// handler quotes, so a pair reads the same in the -version line and in the
+// handler quotes, so a pair reads the same in the --version line and in the
 // startup record (ADR 0035 §2).
 func encodeValue(s string) string {
 	if s == "" {

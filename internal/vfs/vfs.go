@@ -182,7 +182,7 @@ const (
 // Caller is the identity an FS judges a request by. The NFS server makes it
 // from the call's AUTH_SYS credential, which is the client's claim and not
 // proof of who is calling. Uid 0 is root to an FS. Unless strata runs with
-// -allow-root, the server first replaces every uid and gid of 0 in the claim
+// --allow-root, the server first replaces every uid and gid of 0 in the claim
 // with 65534, so no call it passes on comes from root (ADR 0043).
 type Caller struct {
 	UID, GID uint32

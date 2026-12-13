@@ -267,6 +267,11 @@ type openFile struct {
 
 const defaultChunkSize = 1 << 20
 
+// MinChunkSize is the least chunk size, in bytes, that New accepts. cmd/strata
+// refuses a smaller --chunk-size with it, so the number stands in one place
+// (ADR 0008 §2).
+const MinChunkSize = 4096
+
 // maxFileChunks bounds a regular file's chunk list, and so its size: a hole
 // costs an entry like any stored chunk, so a size, not the data behind it,
 // is what sets the list's length (ADR 0007 §1, §2).
@@ -296,7 +301,7 @@ func New(ctx context.Context, cfg Config) (*FS, error) {
 	if cfg.ChunkSize == 0 {
 		cfg.ChunkSize = defaultChunkSize
 	}
-	if cfg.ChunkSize < 4096 {
+	if cfg.ChunkSize < MinChunkSize {
 		return nil, fmt.Errorf("blobfs: chunk size %d is too small", cfg.ChunkSize)
 	}
 	// Refused here, ahead of any call on the store, so that a Config Run could

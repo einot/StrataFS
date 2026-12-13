@@ -8,6 +8,16 @@ that ADR 0009 decides it. Nothing else changed.
 **Revised:** 2026-10-05 — cross-references only, a second time. The bullet
 *`-uid` and `-gid` (#72)* under *What this does not decide* now ends by saying
 that ADR 0010 decides it. Nothing else changed.
+**Revised:** 2026-12-13 — cross-references only, for ADR 0049, which replaces
+one part of §5 and of Assumption 8: a command line refused before the store is
+opened exits with status 2, and one line after the error names `--help`. §5 gains
+a sentence pointing there.
+**Revised:** 2026-12-13 — for ADR 0049 again, which replaces Assumption 4 by the
+owner's decision of that day: `chunkSizeBytes` refuses 1 to 3 KiB, where they
+were left to `New`. The least chunk size is one exported constant that both use,
+so the number does not stand in two places. §2, §5, §6 and Assumptions 4 and 10
+gain sentences pointing there. Every other value, and what `New` does, did not
+change.
 **Issue:** #61
 
 ## Context
@@ -122,6 +132,10 @@ filesystem, while an existing filesystem keeps its own (ADR 0007 §1).
 Where `int` is 32 bits, `math.MinInt` and `math.MaxInt` are −2^31 and
 2^31 − 1, and every row that applies there reads the same.
 
+Since ADR 0049 §4, `chunkSizeBytes` also refuses 1 to 3: it returns 0 and an
+error that states the least chunk size. In the table, the row for 1 to 3 now
+reads "0, an error" and "refused by `cmd/strata`".
+
 A value that does not fit is refused rather than replaced (Assumption 1). A
 chunk size is not a limit, so no value is large enough to mean "none", as a
 `-max-dirty` too large to express does. Every substitute, a clamp to either
@@ -195,15 +209,16 @@ says a wrapped `-cache` quietly becomes. And a chunk size has no meaning for
   before `openStore`. If it returns an error, `run` returns that error
   unchanged, and `main` prints `strata: ` and its text on standard error and
   exits with status 1, as it does for any error `run` returns. The usage text
-  is not printed.
+  is not printed. Since ADR 0049 §4 the status is 2.
 - So a refused `-chunk-size` creates nothing, not even the directory
   `store.NewLocal` makes for a local bucket; it contacts no endpoint; and it
-  stops `-check` as well.
+  stops `-check` as well. Since ADR 0049 §4 this holds for 1 to 3 KiB too.
 - `run` builds `blobfs.Config` with `ChunkSize` from `chunkSizeBytes`,
   `CacheBytes: cacheBytes(*cacheMiB)`, and
   `MaxDirtyBytes: maxDirtyBytes(*maxDirty)` as before.
 - The flags' names, defaults and help texts are unchanged. Nothing in
-  `internal/` changes: not `blobfs.Config`, not `New`, not `vfs`.
+  `internal/` changes: not `blobfs.Config`, not `New`, not `vfs`. ADR 0049 §6
+  later gives `New`'s least chunk size an exported name, `blobfs.MinChunkSize`.
 
 ### 6. The test surface
 
@@ -216,7 +231,8 @@ directly, and may rely on:
 - every row of §2's and §3's tables;
 - for `chunkSizeBytes`, that the error is non-nil exactly where §2 refuses,
   that the `uint32` is then 0, and that the error's text contains
-  `-chunk-size` and `strconv.Itoa(kib)`;
+  `-chunk-size` and `strconv.Itoa(kib)`. Since ADR 0049 §4, 1 to 3 are among the
+  values that §2 refuses, and their text is pinned there;
 - that neither helper does anything but compute its result: no I/O, no
   logging, no state.
 
@@ -253,7 +269,8 @@ approved say so (Assumption 13).
    error states bytes, `blobfs: chunk size 2048 is too small`, and it comes
    after `openStore`, which for a local bucket has already made the
    directory. The repository owner approved it on 2026-10-02. For the same
-   reason, the error text of §2 does not state that number either.
+   reason, the error text of §2 does not state that number either. ADR 0049
+   replaces this assumption, by the owner's decision of 2026-12-13.
 5. **The upper bound is what a `uint32` holds,** 4194303 KiB, not a smaller
    cap. `New` accepts chunk sizes up to 2^32 − 1 bytes, and still does;
    whether it should is left open (*What this does not decide*). The
@@ -292,7 +309,8 @@ approved say so (Assumption 13).
 10. **The error's text is pinned only as far as a test and Assumption 4
     need.** It contains `-chunk-size` and the given value, so that a test can
     show the message identifies the mistake, and it does not state the least
-    chunk size `New` accepts. Its wording is otherwise free.
+    chunk size `New` accepts. Its wording is otherwise free. Since ADR 0049 §4,
+    the text for 1 to 3 KiB is pinned and states that size.
 11. **The help texts are unchanged.** Stating each flag's range there is left
     open.
 12. **The change is breaking,** under `CLAUDE.md`'s rule for `CHANGES`: a

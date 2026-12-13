@@ -60,6 +60,11 @@ early. That listing held the lowest keys in order, so `prunable` doomed a
 subset of what it would doom from the whole: it left garbage and never
 deleted a key it should keep. The rule, the Go change and the
 configurations here are unchanged.
+**Revised:** 2026-12-13 — cross-reference only: the recovery of a filesystem
+whose root pointer is lost, which this ADR leaves to #10, is now #221. #10
+keeps the commands that only read (ADR 0046). The first bullet of *What this
+does not decide* gains a sentence saying so. The rule, the Go change and the
+configurations here are unchanged.
 **Issue:** #88
 
 ## Context
@@ -743,7 +748,7 @@ Each is mine unless it says otherwise.
 - Repairing a bucket whose root pointer names a deleted snapshot, or has been
   lost (#79, #10). This ADR only stops making more of them. ADR 0039 keeps
   a lost root pointer's snapshots from any new filesystem's passes; repair
-  stays with #10.
+  stays with #10. Since 2026-12-13 it is #221.
 - The lost-reply and 409 routes of #5, whose InDoubt resolution is its own
   ADR, and the snapshots such a mount leaves above the root (§3).
 - `AtomicLoad` for #89, and the residual §1 names until it lands. Decided by

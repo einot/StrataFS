@@ -2,12 +2,12 @@ package main
 
 // Clean-room tests for cmd/strata's report of the build that made it, written
 // from docs/adr/0035-the-binary-names-the-build-that-made-it.md: §1
-// (readBuild and currentBuild), §2 (build.String, the -version line), §4
+// (readBuild and currentBuild), §2 (build.String, the --version line), §4
 // (logBuild, the startup record) and §6 (the test surface).
 //
-// run() is not tested here: it uses the global flag.CommandLine and cannot be
-// called twice in one process. Its wiring (ADR 0035 §3 and the run half of §4)
-// is left to review and to a run of the binary, as §6 says.
+// run() is not tested here. flags_test.go tests its wiring (ADR 0035
+// section 3 and the run half of section 4) through runMain, which ADR 0049
+// section 6 makes callable from a test any number of times.
 
 import (
 	"bytes"
@@ -459,7 +459,7 @@ func TestLogBuildRecord(t *testing.T) {
 
 // TestLogBuildTextHandler pins ADR 0035 §4 and §6: over slog's text handler,
 // for values whose bytes are all at or below 0x7E, the record is one line
-// that ends with " msg=starting ", then the -version line without its
+// that ends with " msg=starting ", then the --version line without its
 // leading "strata ", then a newline.
 func TestLogBuildTextHandler(t *testing.T) {
 	builds := []build{

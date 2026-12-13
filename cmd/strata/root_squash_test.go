@@ -4,7 +4,8 @@ package main
 // without reading the implementation, from ADR 0043
 // (docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md)
 // section 3 (logRootSquash and its table) and section 7 (S4). captureHandler
-// and capturedLog are version_test.go's.
+// and capturedLog are version_test.go's. ADR 0049 writes long flags with two
+// dashes, so the two records that name the flag say --allow-root.
 //
 // That run() passes the flag on is left to review, as section 7 says.
 
@@ -23,10 +24,10 @@ func TestLogRootSquash(t *testing.T) {
 		nobody bool // whether the record carries nobody, 65534, its one attribute
 	}
 	on := record{slog.LevelInfo, "root squash is on: a client claiming uid or gid 0 acts as nobody", true}
-	off := record{slog.LevelWarn, "root squash is off (-allow-root): anyone who can reach the port can act as root in " +
+	off := record{slog.LevelWarn, "root squash is off (--allow-root): anyone who can reach the port can act as root in " +
 		"this filesystem", false}
 	rootOwned := record{slog.LevelWarn, "the root directory belongs to uid 0, whom no client can act as: to give it " +
-		"another owner, start strata once with -allow-root and chown it through the mount", false}
+		"another owner, start strata once with --allow-root and chown it through the mount", false}
 
 	for _, tc := range []struct {
 		name      string

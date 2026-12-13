@@ -7,7 +7,7 @@ S3-compatible bucket and mounts as a normal filesystem — no kernel extension,
 no FUSE, no admin install.
 
 ```
-$ strata -bucket s3://my-filesystem -endpoint https://objectscale.example.net -path-style
+$ strata --bucket s3://my-filesystem --endpoint https://objectscale.example.net --path-style
 $ sudo mount -t nfs -o vers=3,tcp,port=20490,mountport=20490,noresvport,nosuid,nodev,nolocks,locallocks 127.0.0.1:/ /tmp/strata-mnt
 $ cp ~/big-video.mov /tmp/strata-mnt/
 ```
@@ -72,7 +72,7 @@ Because step 3 is conditional, a second process that has been committing to the
 same bucket is *detected* rather than silently clobbering the first: the losing
 mount marks itself diverged, refuses further writes, and says so. Superseded
 snapshots are pruned in the background, keeping a short rollback window
-(`-snapshot-retention`, default 10).
+(`--snapshot-retention`, default 10).
 
 This is the consistency-point design from the WAFL paper, which reaches the same
 place by a different route: WAFL writes only to unused disk blocks between
@@ -101,7 +101,7 @@ RPC + XDR + NFSv3 implementation with no dependencies.
 ## Layout
 
 ```
-cmd/strata/          the binary: flags, wiring, the -check probe
+cmd/strata/          the binary: flags, wiring, the --check probe
 internal/xdr/        XDR (RFC 4506) codec
 internal/sunrpc/     ONC RPC v2 (RFC 5531): record marking, AUTH_SYS, dispatch
 internal/nfs/        NFSv3 and MOUNTv3 programs (RFC 1813)
@@ -137,15 +137,15 @@ Go module is named `strata`.
    go build ./cmd/strata
    ```
 
-3. Make sure that `./strata -version` prints `version=v0.1.1` and `dirty=false`.
+3. Make sure that `./strata --version` prints `version=v0.1.1` and `dirty=false`.
 
 Then start it. No credentials needed — a local directory stands in for a bucket:
 
 ```bash
-./strata -bucket /tmp/strata-demo
+./strata --bucket /tmp/strata-demo
 ```
 
-A missing directory is created, with its parents, except under `-read-only`,
+A missing directory is created, with its parents, except under `--read-only`,
 which opens only a directory that already exists and refuses one that does
 not ([ADR 0036](docs/adr/0036-bucket-names-a-whole-bucket-and-read-only-creates-nothing.md)).
 
@@ -164,7 +164,7 @@ What to do about it depends on what the bucket holds:
 
 - **Objects that are not strata's.** You named the wrong bucket or
   directory, or a shared one. Give strata an empty bucket of its own. This
-  includes anything `strata -check` left under `strata-check/`.
+  includes anything `strata --check` left under `strata-check/`.
 - **Only epoch-1 snapshots, and no `chunks/`.** Epoch-1 snapshot keys begin
   `snapshots/00000000000000000001-`. A first run was cut short before it
   wrote its root pointer. An epoch-1 snapshot holds only the empty root
@@ -173,7 +173,7 @@ What to do about it depends on what the bucket holds:
 - **`snapshots/` at a later epoch, or any `chunks/`.** This is a filesystem
   whose root pointer, the object `root`, has been lost. **Do not empty this
   bucket**: its snapshots and chunks are what a recovery would work from.
-  strata has no recovery tool yet (#10); restore `root` from a backup or
+  strata has no recovery tool yet (#221); restore `root` from a backup or
   object version if you have one.
 
 Once it is listening, strata prints the exact mount command for your system. In
@@ -196,8 +196,8 @@ If strata stops first, programs that use the mount hang, because a hard mount,
 which is the default, waits for its server for as long as it takes.
 
 `mount` needs root on both macOS and Linux; the server itself does not, and by
-default binds to loopback (`-listen` defaults to `127.0.0.1:20490`), which keeps
-other machines out but not the other users of this one; a `-listen` address off
+default binds to loopback (`--listen` defaults to `127.0.0.1:20490`), which keeps
+other machines out but not the other users of this one; a `--listen` address off
 loopback drops even that and exposes the server to every host that can reach the
 port. strata does not check who is calling: any local user can claim your uid and
 reach all your files in it, so use it only on a machine whose users you trust
@@ -207,28 +207,52 @@ Against AWS S3:
 
 ```bash
 export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
-./strata -bucket s3://my-filesystem -region eu-west-1
+./strata --bucket s3://my-filesystem --region eu-west-1
 ```
 
 Against an on-premise or S3-compatible cluster — Dell ECS/ObjectScale, MinIO,
 Ceph:
 
 ```bash
-./strata -bucket s3://my-filesystem \
-  -endpoint https://ecs.example.net -path-style
+./strata --bucket s3://my-filesystem \
+  --endpoint https://ecs.example.net --path-style
 ```
 
-`-path-style` is required unless the endpoint resolves `<bucket>.<endpoint>` in
+`--path-style` is required unless the endpoint resolves `<bucket>.<endpoint>` in
 DNS, which on-premise clusters typically do not. The bucket must already exist;
 strata never creates one. For the first run it must also be empty, as above.
 Checking that lists the bucket, following the listing's pages until it
 finds an object or reaches the end, so the credentials need
 `s3:ListBucket`, which pruning old snapshots already requires.
 
-`-bucket` names a whole bucket: strata keeps one filesystem per bucket and has
+`--bucket` names a whole bucket: strata keeps one filesystem per bucket and has
 no key prefix, so a spec with anything after the bucket name, such as
 `s3://my-filesystem/fs1` or `s3://my-filesystem/`, is refused before strata
 touches the bucket. Give each filesystem a bucket of its own.
+
+### Flags
+
+`strata --help` lists every flag. A long flag takes two dashes. Give its value as
+`--bucket X` or `--bucket=X`. To turn off a flag that is on by default, write
+`--verify-chunks=false`.
+
+Builds newer than v0.1.1 also have these letters, which take one dash:
+
+| Letter | Long flag |
+|---|---|
+| `-b` | `--bucket` |
+| `-e` | `--endpoint` |
+| `-h` | `--help` |
+| `-l` | `--listen` |
+| `-r` | `--read-only` |
+| `-v` | `--verbose` |
+| `-V` | `--version` |
+
+The value of a letter is the next argument, as in `-b X`. Those builds refuse a
+long flag with one dash, such as `-bucket`. They also refuse a word that is not a
+flag, an empty value, and a value out of range, such as `--chunk-size 1`. Such a
+command line exits with status 2, and strata does not touch the bucket
+([ADR 0049](docs/adr/0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md)).
 
 ### Passing credentials without writing them down
 
@@ -243,12 +267,12 @@ security add-generic-password -a "$USER" -s myfs-secret -w   # prompts; no shell
 ```bash
 AWS_ACCESS_KEY_ID=$(security find-generic-password -a "$USER" -s myfs-key -w) \
 AWS_SECRET_ACCESS_KEY=$(security find-generic-password -a "$USER" -s myfs-secret -w) \
-./strata -bucket s3://my-filesystem -endpoint https://ecs.example.net -path-style
+./strata --bucket s3://my-filesystem --endpoint https://ecs.example.net --path-style
 ```
 
 The value never lands in a file, in shell history, or on a command line.
 
-Nor does what a server echoes of it land in strata's log or in `-check`'s
+Nor does what a server echoes of it land in strata's log or in `--check`'s
 report. An S3 error is reported by its HTTP status, its error code, its
 message and its request IDs, never by the body the server sent, and a field
 that holds one of the three credentials, or what looks like signing material,
@@ -263,18 +287,18 @@ with a tool of your own
 treats a request from uid 0 or gid 0 as coming from 65534, nobody, as NFS
 servers do by default. So `sudo cp` into a directory that only you may write is
 refused, and nobody can change a file's owner. If uid 65534 owns the filesystem,
-because strata created it while running as that uid or with `-uid 65534`, `sudo`
+because strata created it while running as that uid or with `--uid 65534`, `sudo`
 acts as its owner.
 
-To act as root, start strata with `-allow-root`. You need it once if a bucket
+To act as root, start strata with `--allow-root`. You need it once if a bucket
 holds files that root owns, or if strata created the filesystem while running as
-root or with `-uid 0`, when its top directory belongs to root. strata warns
+root or with `--uid 0`, when its top directory belongs to root. strata warns
 about the second at startup.
 
 While the flag is on, any local user can act as root in the filesystem, and what
 they make as root stays after you turn it off. So do this only while no other
 user is logged in or running anything on the machine. Stop strata, start it with
-`-allow-root`, mount, and give the files to yourself:
+`--allow-root`, mount, and give the files to yourself:
 
 ```bash
 sudo chown -R "$(id -u):$(id -g)" /tmp/strata-mnt
@@ -288,17 +312,17 @@ find /tmp/strata-mnt \( -uid 0 -o -gid 0 -o -perm -4000 -o -perm -2000 \)
 ```
 
 Remove what you did not put there, and distrust any directory `find` may not
-enter. What you cannot remove needs another run with `-allow-root`. The flag has
-nothing to do with `-allow-unconditional-root`, which is about the store
+enter. What you cannot remove needs another run with `--allow-root`. The flag has
+nothing to do with `--allow-unconditional-root`, which is about the store
 ([ADR 0043](docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md)).
 
 ### Which build is running
 
-`-version` prints one line naming the build and exits, without opening any
+`--version` prints one line naming the build and exits, without opening any
 bucket:
 
 ```
-$ ./strata -version
+$ ./strata --version
 strata version=v0.1.1 commit=0123456789abcdef0123456789abcdef01234567 dirty=false go=go1.27.1
 ```
 
@@ -316,8 +340,8 @@ copy of the source that is not a checkout, says `commit=unknown` and
 | Implementation | How | Result |
 | --- | --- | --- |
 | AWS SigV4 spec | The published `get-vanilla` test vector, in `internal/store/sigv4_test.go` | Signature matches byte for byte |
-| MinIO | `-check` plus the full conformance and filesystem suites | All pass |
-| **Dell ECS** (`Server: ViPR/1.0`) | `-check` plus the conformance suite, against a live university cluster, in September 2026 on an earlier build | **10/10 and 7/7** |
+| MinIO | `--check` plus the full conformance and filesystem suites | All pass |
+| **Dell ECS** (`Server: ViPR/1.0`) | `--check` plus the conformance suite, against a live university cluster, in September 2026 on an earlier build | **10/10 and 7/7** |
 | macOS kernel NFS client (27.2.1, arm64) | A real mount, with a local directory as the bucket: `scripts/smoke-test.sh` on a new filesystem; a one-off script after a clean stop and start of strata under the mount; then the smoke test again | 15/15 with one check skipped, 6/6, then 16/16. A crash and a mount on an S3 bucket are not yet tested |
 | Linux kernel NFS client (Ubuntu 26.04.1, kernel 7.0.0-44-generic, arm64) | A real mount in a virtual machine, with a local directory as the bucket: `scripts/smoke-test.sh` on a new filesystem; a one-off script after a clean stop and start of strata under the mount; a read of two files, one just `fsync`ed, after a `SIGKILL` and a start; then the smoke test again | 15/15 with one check skipped, 6/6, both files intact, then 16/16. The kernel honoured `nosuid`. A crash during writes not yet `fsync`ed and a mount on an S3 bucket are not yet tested |
 
@@ -331,9 +355,9 @@ a second writer there is detected rather than silently overwriting the first.
 Notes from the ECS run of September 2026, which are likely to generalise to
 other on-premise clusters:
 
-- **Virtual-host addressing was unavailable**; `-path-style` was mandatory.
+- **Virtual-host addressing was unavailable**; `--path-style` was mandatory.
 - **TLS verified against the system trust store.** strata has no CA-bundle or
-  `-insecure` option, so a cluster using an internal CA needs that CA installed
+  `--insecure` option, so a cluster using an internal CA needs that CA installed
   in the system trust store.
 - The default region `us-east-1` was accepted, and no `x-emc-namespace` header
   was needed — ECS derives the namespace from the authenticated object user.
@@ -341,13 +365,13 @@ other on-premise clusters:
 ## Checking an endpoint before you trust it
 
 "S3-compatible" is a spectrum, and implementations vary most in exactly the
-places this filesystem is most sensitive to. `-check` probes a live endpoint for
+places this filesystem is most sensitive to. `--check` probes a live endpoint for
 the behaviour strata depends on and then exits, writing nothing permanent. It
 does write and delete probe objects under `strata-check/` to do it, so it is
-refused together with `-read-only`:
+refused together with `--read-only`:
 
 ```bash
-./strata -bucket s3://my-filesystem -endpoint https://objectscale.example.net -path-style -check
+./strata --bucket s3://my-filesystem --endpoint https://objectscale.example.net --path-style --check
 ```
 
 ```
@@ -373,10 +397,10 @@ fails closed: a commit whose conditional write is answered 501 fails, writes
 nothing and deletes the snapshot it had uploaded, so by default strata commits
 nothing on such an endpoint (one that honours `If-None-Match` but not
 `If-Match` gets the empty filesystem's first commit and nothing after it), and
-`-check` reports it as not working. If you can guarantee a single writer, pass
-`-allow-unconditional-root`: strata then writes the root pointer
+`--check` reports it as not working. If you can guarantee a single writer, pass
+`--allow-unconditional-root`: strata then writes the root pointer
 unconditionally wherever the store answers a conditional write with HTTP 501,
-`-check` with the same flag passes the endpoint with that caveat, and a second
+`--check` with the same flag passes the endpoint with that caveat, and a second
 mount of the bucket goes undetected
 ([ADR 0021](docs/adr/0021-the-unconditional-root-write-needs-the-operators-opt-in.md)).
 
@@ -407,7 +431,7 @@ contain "test".
 
 CI runs the same commands on every pull request and every push to `main`, on
 Linux (amd64) and macOS (arm64), builds with the Go version `go.mod` declares,
-and runs both live suites and `-check` against a MinIO it builds and starts
+and runs both live suites and `--check` against a MinIO it builds and starts
 itself. It also mounts strata on Linux (amd64), on a local bucket, with the
 command strata prints, restarts strata under the mount, and runs the smoke test
 below: see [`.github/workflows/ci.yml`](.github/workflows/ci.yml). A change
@@ -469,7 +493,7 @@ This is a proof of concept. What that means concretely:
   believes the uid and gid a client puts in its AUTH_SYS credential and does not
   check them, and its loopback port is open to every process on the machine. So
   any local user who speaks the protocol can claim your uid, read everything you
-  can and, unless strata runs with `-read-only`, change or delete it too,
+  can and, unless strata runs with `--read-only`, change or delete it too,
   whatever its permissions say. Requests need not come from a reserved port, and
   strata does not ask which process is connecting: the connection of a real
   mount is made by the kernel, not by the user whose request it carries
@@ -484,7 +508,7 @@ This is a proof of concept. What that means concretely:
   only on a machine whose every user you trust.
 - **Root is nobody, and that does not protect your files from other users.** A
   request that claims uid or gid 0 is treated as 65534 instead, unless strata
-  runs with `-allow-root` (see *Root inside the mount*). That stops a client
+  runs with `--allow-root` (see *Root inside the mount*). That stops a client
   from passing every permission check by claiming to be root, and from making new
   files that root or its group owns. It does not stop one from claiming your
   uid, as above, or from misusing a file that root or its group already owns
@@ -509,7 +533,7 @@ This is a proof of concept. What that means concretely:
   the next commit, though NFS asks for names to be stored first. If strata is
   killed or the machine stops before that commit, a file just created is gone,
   one just removed is back, a rename is undone, and no program gets an error.
-  The window is at most one `-commit-interval` (5 s by default) plus the time
+  The window is at most one `--commit-interval` (5 s by default) plus the time
   one commit takes, or two commits where a commit takes longer than the
   interval. While commits fail, as when the bucket cannot be reached, it has
   no limit: strata goes on confirming changes and logs
@@ -531,7 +555,7 @@ This is a proof of concept. What that means concretely:
 - **Single writer per bucket.** Concurrent writers are detected, not merged.
   On a store without conditional writes they cannot be detected at all, so
   strata refuses to commit there unless started with
-  `-allow-unconditional-root`, which is your assertion that there is only one
+  `--allow-unconditional-root`, which is your assertion that there is only one
   writer ([ADR 0021](docs/adr/0021-the-unconditional-root-write-needs-the-operators-opt-in.md)).
 - **The root pointer is checked only against what it names.** Nothing in
   the bucket can vouch for the root pointer itself, so a mount checks it
@@ -541,7 +565,7 @@ This is a proof of concept. What that means concretely:
   as it stands. A bucket last written by a build older than format
   version 2 is mounted with its snapshot unverified and a warning; a
   writable mount's first commit upgrades it, after which older builds
-  refuse it, and a `-read-only` mount leaves it as it is. A snapshot that
+  refuse it, and a `--read-only` mount leaves it as it is. A snapshot that
   fails its check stops the mount, and nothing repairs it yet
   ([ADR 0038](docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md)).
 - **A damaged chunk is repaired only after a read has found it.** Every
@@ -558,7 +582,7 @@ This is a proof of concept. What that means concretely:
   writing, as `cp` onto an existing file and a shell's `>` do. Writing in
   place without truncating, as `dd conv=notrunc` or `rsync --inplace` do,
   fails with an I/O error and repairs nothing, unless a single write
-  replaces each damaged chunk whole (`-chunk-size`, 1 MiB by default), which
+  replaces each damaged chunk whole (`--chunk-size`, 1 MiB by default), which
   clients rarely send and a short last chunk never allows. Truncating the
   file to a length that ends inside a damaged chunk makes every commit on
   the mount fail until the file is truncated to that chunk's start or less,
@@ -566,7 +590,7 @@ This is a proof of concept. What that means concretely:
   over, the chunk is repaired (copy the right contents into a new file and
   `fsync` it, or repair it on another mount as above), or strata restarts, which
   loses every change the mount has not committed. A mount
-  with `-verify-chunks=false` checks nothing, so finds nothing to repair.
+  with `--verify-chunks=false` checks nothing, so finds nothing to repair.
   Nothing scans the bucket for damage that no one reads
   ([ADR 0040](docs/adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md)).
 - **If chunks were deleted from the bucket, restart strata before you restore
@@ -583,12 +607,12 @@ This is a proof of concept. What that means concretely:
   missing chunk back, as for a damaged chunk above: copy the contents into a new
   file, or truncate the file to zero first. Writing in place, as
   `rsync --inplace` does, can fail with an I/O error. Both ways work with
-  `-verify-chunks=false` too
+  `--verify-chunks=false` too
   ([ADR 0048](docs/adr/0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md)).
 - **A lost root pointer is not repaired.** If the object `root` is
   deleted, strata refuses the bucket from then on, because the bucket is not
   empty, and it deletes none of the snapshots and chunks that remain. No
-  tool yet rebuilds a root pointer from them (#10). A first run cut short
+  tool yet rebuilds a root pointer from them (#221). A first run cut short
   can leave a bucket holding only epoch-1 snapshots, which strata likewise
   refuses until they are deleted
   ([ADR 0039](docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md)).
@@ -598,12 +622,12 @@ This is a proof of concept. What that means concretely:
   rewrites every chunk.
 - **A file is at most 2^20 chunks long**: 1 TiB at the default 1 MiB chunk
   size, and proportionally more or less for a filesystem created with another
-  `-chunk-size`, which is fixed when the filesystem is created. FSINFO
+  `--chunk-size`, which is fixed when the filesystem is created. FSINFO
   advertises the limit, and a size past it, or a write that starts at or past
   it, fails with `NFS3ERR_FBIG`, and one that runs across it is cut short. It
   bounds what one request can make the server hold for one file, not the
   total across files ([ADR 0007](docs/adr/0007-maximum-file-size.md)).
-- **Writes are buffered in memory** until commit, bounded by `-max-dirty`
+- **Writes are buffered in memory** until commit, bounded by `--max-dirty`
   (MiB, default 256; 0 or less for no limit): past it, a write waits while the
   server commits. The bound is not a hard ceiling; writes already admitted can
   overshoot it, by an amount [ADR 0003](docs/adr/0003-write-backpressure.md)
@@ -633,6 +657,10 @@ change its name, its meaning or its default, or be removed
 v0.1.0 and v0.1.1 use the same bucket format, and each mounts a bucket that the
 other wrote. To upgrade from v0.1.0, build v0.1.1 as *Running it* says, stop
 strata, and start the new build with the same flags.
+
+The release after v0.1.1 refuses a long flag with one dash. v0.1.0 and v0.1.1
+accept two dashes, so you can change your scripts before you upgrade (see
+*Flags*).
 
 ## License
 

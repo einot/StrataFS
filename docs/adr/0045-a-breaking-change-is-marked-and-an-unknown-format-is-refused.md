@@ -2,6 +2,11 @@
 
 **Status:** Accepted
 **Date:** 2026-12-12
+**Revised:** 2026-12-13 — cross-references only, for ADR 0046 §5, which adds the
+output lines and exit statuses of the admin commands to §1's first promise. That
+holds from the release that first has a command. ADR 0046 is Proposed today. §1
+gains a sentence pointing there. The promise about the bucket format and the
+flags did not change.
 **Issue:** none; it is part of preparing v0.1.0
 
 ## Context
@@ -42,6 +47,9 @@ release reads format 2, or that a flag keeps its name, its meaning or its
 default.
 
 README.md, *Compatibility*, gives the user the same promise.
+
+ADR 0046 §5 extends the first promise to the output lines and exit statuses of
+the admin commands, from the release that first has one.
 
 ### 2. What it asks of the code
 

@@ -19,7 +19,7 @@ import (
 //
 // Everything it writes is removed before it returns.
 //
-// allowUnconditional is -allow-unconditional-root, so that the report and the
+// allowUnconditional is --allow-unconditional-root, so that the report and the
 // exit status say what a mount with the same flags would do on this endpoint
 // (ADR 0021 §2).
 func runCheck(ctx context.Context, s store.Store, out io.Writer, allowUnconditional bool) error {
@@ -72,7 +72,7 @@ func runCheck(ctx context.Context, s store.Store, out io.Writer, allowUnconditio
 			fmt.Fprintln(out, "Without conditional writes strata cannot detect a second writer, so it refuses")
 			fmt.Fprintln(out, "to commit here rather than overwrite another mount's commits unseen. To run on")
 			fmt.Fprintln(out, "this endpoint anyway, guarantee a single writer yourself and pass")
-			fmt.Fprintln(out, "-allow-unconditional-root.")
+			fmt.Fprintln(out, "--allow-unconditional-root.")
 		}
 		return errors.New("endpoint failed a required check")
 	default:

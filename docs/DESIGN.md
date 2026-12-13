@@ -86,7 +86,7 @@ release). "S3-compatible" is a spectrum, and the behaviour this design leans on
 hardest — conditional writes on PUT, which make the consistency point atomic —
 is exactly the kind of thing implementations differ on.
 
-**This was confirmed on the target cluster in September 2026.** `strata -check`,
+**This was confirmed on the target cluster in September 2026.** `strata --check`,
 from an earlier build than v0.1.0, was run against a live ECS endpoint and passed all ten probes, including the one that
 matters: a PUT conditioned on a superseded ETag is *rejected*. The
 compare-and-swap this design commits through is therefore sound there, and a
@@ -95,13 +95,13 @@ SigV4 signer was accepted too, which makes ECS the third independent
 implementation it has been validated against, after AWS's published test vector
 and MinIO.
 
-That result is specific to one cluster, so `-check` remains the thing to run
+That result is specific to one cluster, so `--check` remains the thing to run
 against any new endpoint rather than assuming this generalises.
 
 Where conditional writes are unavailable, strata does not fall back on its
 own: a commit whose conditional write the store answers with 501 fails, and
 nothing more is written, until the operator says that exactly one mount writes
-the bucket by starting strata with `-allow-unconditional-root`
+the bucket by starting strata with `--allow-unconditional-root`
 ([ADR 0021](adr/0021-the-unconditional-root-write-needs-the-operators-opt-in.md)).
 With that opt-in the fallback gives up *detection* of a second writer, not
 atomicity — the root swap is still a single object PUT, so readers still see
@@ -845,6 +845,9 @@ convention and the index are in [docs/adr/README.md](adr/README.md). This
 document is normative: where it and an ADR disagree, one of them has a bug and
 it is not this one.
 
+The rows of ADRs older than 0049, except 0046, write a flag with one dash, as
+those ADRs do. A long flag now takes two, so read `-bucket` there as `--bucket`.
+
 | ADR | Decision | Sections it constrains |
 |---|---|---|
 | [0001](adr/0001-file-trees-carry-chunk-spans.md) | File trees carry chunk spans; the chunker is a policy | 3, 4, 7, 14 |
@@ -892,5 +895,7 @@ it is not this one.
 | [0043](adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md) | A client's claim to be root is squashed unless the operator allows it: `policy.EffectiveCaller` replaces each uid, gid and supplementary gid of 0 in a call's credential with 65534, and `internal/nfs` asks it in the one place that makes a `vfs.Caller`, unless strata runs with `-allow-root`; peer credentials are not checked, so any local user can still claim any other uid, which the README says first | none — it constrains `internal/nfs` and `cmd/strata`, which section 14 carries over unchanged, and adds to `internal/policy`, which the backend replacing `blobfs` reuses |
 | [0044](adr/0044-a-credential-past-rfc-5531s-bounds-is-refused-and-mount-keeps-no-table.md) | A credential or verifier past RFC 5531's bounds is refused: a body over 400 bytes, a machine name over 255 or more than 16 gids is answered `AUTH_BADCRED`, or `AUTH_BADVERF` for the verifier, before the call is executed; MOUNT keeps no table of clients, so `DUMP` answers an empty list and `UMNTALL` does nothing, and a mount path over 1024 bytes is `GARBAGE_ARGS` | none — it constrains `internal/sunrpc` and `internal/nfs`, which section 14 carries over unchanged |
 | [0045](adr/0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md) | A breaking change is marked, and an unknown bucket format is refused: any release may break the bucket format or a flag, and `CHANGES` marks it `BREAKING:`; any change to the format takes a new version number, and a release refuses a format it does not know and writes nothing; nothing else is promised | 14 — what the redesign may do with a bucket in the PoC's format; otherwise `internal/blobfs`, which section 14 replaces, and `CHANGES` |
+| [0046](adr/0046-admin-commands-read-the-bucket-and-never-write-it.md) | Proposed: `strata info`, `strata snapshots` and `strata verify` read a bucket, mounted or not, through an interface that cannot write; `verify` reports each chunk of the current files, or with `--all` of every snapshot, that is missing, has the wrong size or, with `--contents`, the wrong bytes, with the files that use it, and tells damage (exit 3) from not knowing (exit 1); a breaking change to the commands' output or exit statuses is marked `BREAKING:` | 8 — a chunk is deleted only after every snapshot that names it is gone; otherwise `cmd/strata` and `internal/store`, which section 14 carries over unchanged, and `internal/blobfs`, which it replaces |
 | [0047](adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md) | A name or link target that is not valid UTF-8 is refused: `Create`, `CreateExclusive`, `Mkdir`, `Symlink` and `Rename` answer `vfs.ErrInval`, which is `NFS3ERR_INVAL`, for a name they would add, and `Symlink` for its target, since a snapshot's JSON would change the bytes; a call that only looks for such a name answers as for any absent one; the format stays version 2 | 4 — a `dirent` block and an inode record hold a name and a target as bytes; otherwise `internal/blobfs`, which section 14 replaces, and it adds the refusal to the `vfs.FS` contract, which the backend replacing `blobfs` implements too |
 | [0048](adr/0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md) | A write stores again a chunk that a fetch found missing: chunk knowledge gains the event `GetNotFound`, fired with verification on or off when a fetch finds no object, which makes a hash `Suspect` from every state, and a write of a `Suspect` hash uploads it with no `Head`; a mount that holds the hash `Known` and has not seen the loss still uploads nothing, and the README says to restart strata before files are restored | 3 |
+| [0049](adr/0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md) | A long flag takes two dashes, and a one-letter flag takes one: `cmd/strata` reads its command line with `parseFlags`, over Go's `flag.FlagSet`; a long flag with one dash is refused with the right form in the error; the value of a letter is the next argument; a word that is not a flag, an empty value and a value that looks like a flag are refused; a command line refused before a bucket is opened exits with status 2, and a `--chunk-size` below `blobfs.MinChunkSize` is refused there too | none — it constrains `cmd/strata`, which section 14 carries over unchanged, and has `internal/blobfs` export the least chunk size |

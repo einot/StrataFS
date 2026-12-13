@@ -64,6 +64,9 @@ no key's shape. §8's foreign root pointer, which names a key without a
 digest, still diverges a running mount; a fresh mount of such a bucket is
 refused (ADR 0038, *Consequences*). The verdicts, the machine, the model and
 the K-tests are unchanged.
+**Revised:** 2026-12-13 — cross-reference only: the repair of a root pointer
+deleted by hand, which *What this does not decide* leaves to #10, is now
+#221. Its bullet gains a sentence saying so. Nothing else changed.
 **Issue:** #5
 
 ## Context
@@ -2054,7 +2057,8 @@ Each is mine unless it says otherwise.
   stale showing (ADR 0021 Assumption 22), and no read afterwards can undo
   it.
 - A root pointer deleted by hand while a mount runs: the mount diverges, as
-  §3 says, and #10 is where a repair tool would go.
+  §3 says, and #10 is where a repair tool would go. Since 2026-12-13 it is
+  #221.
 - A conditional write of this mount's own that applies after the probe's
   read was served, so that the next swap's read shows it as another
   writer's and the mount diverges alone, naming its own writer id: a

@@ -8,6 +8,10 @@ decides it. Nothing else changed.
 **Revised:** 2026-10-07 — cross-references only. The bullet *`-read-only`
 on an empty bucket (#68)* under *What this does not decide* now ends by
 saying that ADR 0011 decides it. Nothing else changed.
+**Revised:** 2026-12-13 — cross-references only, for ADR 0049, which replaces
+one part of §3: a refused command line exits with status 2, and one line after
+the error names `--help`. §3 gains a sentence pointing there. What is refused,
+and before what, did not change.
 **Issue:** #73
 
 ## Context
@@ -149,7 +153,7 @@ func commitInterval(d time.Duration) (time.Duration, error)
   status 1, with no usage text, as ADR 0008 §5 does for `-chunk-size`. So a
   refused `-commit-interval` creates nothing, not even the directory
   `store.NewLocal` makes for a local bucket; it contacts no endpoint; and it
-  stops `-check` and `-read-only` alike.
+  stops `-check` and `-read-only` alike. Since ADR 0049 §4 the status is 2.
 - `run` sets `Config.CommitInterval` from `commitInterval`'s result.
 - The flag's name, type, default and help text are unchanged.
 

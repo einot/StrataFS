@@ -34,4 +34,4 @@ and when you are done:
 
 TXT
 
-exec "$root/strata" -bucket "$bucket" -listen "127.0.0.1:$port" "$@"
+exec "$root/strata" --bucket "$bucket" --listen "127.0.0.1:$port" "$@"
