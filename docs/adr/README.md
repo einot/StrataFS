@@ -129,3 +129,4 @@ URL, and what was taken from it.
 | [0044](0044-a-credential-past-rfc-5531s-bounds-is-refused-and-mount-keeps-no-table.md) | A credential or verifier past RFC 5531's bounds is refused, and MOUNT keeps no table of clients | Accepted |
 | [0045](0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md) | A breaking change is marked, and an unknown bucket format is refused | Accepted |
 | [0047](0047-a-name-that-is-not-valid-utf-8-is-refused.md) | A name or link target that is not valid UTF-8 is refused | Accepted |
+| [0048](0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md) | A write stores again a chunk that a fetch found missing | Accepted |

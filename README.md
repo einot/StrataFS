@@ -569,6 +569,22 @@ This is a proof of concept. What that means concretely:
   with `-verify-chunks=false` checks nothing, so finds nothing to repair.
   Nothing scans the bucket for damage that no one reads
   ([ADR 0040](docs/adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md)).
+- **If chunks were deleted from the bucket, restart strata before you restore
+  files.** strata never deletes a chunk, but another tool can. A mount remembers
+  which chunks it has stored, verified or found, and does not look for them
+  again. If it has not seen that such a chunk is gone, writing the same contents
+  again uploads nothing and reports no error. The restored file is then as
+  unreadable as the first one. A read that succeeds proves nothing, because
+  strata or the system can answer it from a cache. A mount that has just started
+  looks in the bucket for each chunk that you write, and stores the ones that
+  are gone. Without a restart, a read of the chunk on the same mount must fail
+  first. strata then logs `missing chunk referenced by namespace`, and the next
+  write of the chunk stores it. In both cases, write so that nothing reads the
+  missing chunk back, as for a damaged chunk above: copy the contents into a new
+  file, or truncate the file to zero first. Writing in place, as
+  `rsync --inplace` does, can fail with an I/O error. Both ways work with
+  `-verify-chunks=false` too
+  ([ADR 0048](docs/adr/0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md)).
 - **A lost root pointer is not repaired.** If the object `root` is
   deleted, strata refuses the bucket from then on, because the bucket is not
   empty, and it deletes none of the snapshots and chunks that remain. No

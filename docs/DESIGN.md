@@ -166,10 +166,12 @@ contract:
   again. This is deduplication and crash-recovery reuse in one step (section 5,
   step 3). It is safe because an object under that key was written with those
   contents, not because it still has them: an existence check cannot see bit
-  rot. So a block whose fetch has failed verification on this mount is
-  uploaded again by the next store of its contents, whatever an existence
-  check says, and only that upload restores the trust
-  ([ADR 0040](adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md)).
+  rot. So a block whose fetch has failed verification, or has found no
+  object, on this mount is uploaded again by the next store of its contents,
+  whatever an existence check says, and only that upload, or one already in
+  flight when the fetch failed, restores the trust
+  ([ADR 0040](adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md),
+  [ADR 0048](adr/0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md)).
 - **Fetching verifies.** The body is hashed and compared against the key it was
   asked for. A mismatch is corruption, not staleness: the object will not
   become correct by itself, so it is never cached and never retried as though
@@ -891,3 +893,4 @@ it is not this one.
 | [0044](adr/0044-a-credential-past-rfc-5531s-bounds-is-refused-and-mount-keeps-no-table.md) | A credential or verifier past RFC 5531's bounds is refused: a body over 400 bytes, a machine name over 255 or more than 16 gids is answered `AUTH_BADCRED`, or `AUTH_BADVERF` for the verifier, before the call is executed; MOUNT keeps no table of clients, so `DUMP` answers an empty list and `UMNTALL` does nothing, and a mount path over 1024 bytes is `GARBAGE_ARGS` | none — it constrains `internal/sunrpc` and `internal/nfs`, which section 14 carries over unchanged |
 | [0045](adr/0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md) | A breaking change is marked, and an unknown bucket format is refused: any release may break the bucket format or a flag, and `CHANGES` marks it `BREAKING:`; any change to the format takes a new version number, and a release refuses a format it does not know and writes nothing; nothing else is promised | 14 — what the redesign may do with a bucket in the PoC's format; otherwise `internal/blobfs`, which section 14 replaces, and `CHANGES` |
 | [0047](adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md) | A name or link target that is not valid UTF-8 is refused: `Create`, `CreateExclusive`, `Mkdir`, `Symlink` and `Rename` answer `vfs.ErrInval`, which is `NFS3ERR_INVAL`, for a name they would add, and `Symlink` for its target, since a snapshot's JSON would change the bytes; a call that only looks for such a name answers as for any absent one; the format stays version 2 | 4 — a `dirent` block and an inode record hold a name and a target as bytes; otherwise `internal/blobfs`, which section 14 replaces, and it adds the refusal to the `vfs.FS` contract, which the backend replacing `blobfs` implements too |
+| [0048](adr/0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md) | A write stores again a chunk that a fetch found missing: chunk knowledge gains the event `GetNotFound`, fired with verification on or off when a fetch finds no object, which makes a hash `Suspect` from every state, and a write of a `Suspect` hash uploads it with no `Head`; a mount that holds the hash `Known` and has not seen the loss still uploads nothing, and the README says to restart strata before files are restored | 3 |

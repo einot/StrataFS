@@ -24,6 +24,11 @@ unchanged: no table, event, state, operation or log record changes, and
 the ADR with them. So the status is Accepted; *Assumptions* and its
 Assumption 17 say so, and *Context* no longer says the ADR claims no approval
 past the owner's decision of 2026-12-06. No decision moved.
+**Revised:** 2026-12-13 — cross-references only, for ADR 0048, which decides
+#216 and replaces one part of this ADR: §2's rule that a `Get` that answers
+`store.ErrNotFound` fires nothing, whose reason was false for a `Known` hash.
+§1, §2, §5, §8 and §10 each gain a sentence pointing there. Nothing else
+changed.
 **Issue:** #30, #150
 
 ## Context
@@ -132,12 +137,17 @@ The decision is in the last row and the last column:
   entries, and a hash once seen stays in it for the life of the mount, as
   today.
 
+ADR 0048 §1 adds a fifth event, `GetNotFound`, which leads to `Suspect` from
+every state, so the table has fifteen pairs since.
+
 ### 2. Where each event fires
 
 **`loadChunk(ref)`.** A hole and a cache hit are unchanged: no store call, no
 event. A `Get` that fails, `store.ErrNotFound` included, is unchanged and
 fires nothing: a missing object is not a verification failure, and a later
-write's `Head` misses it and uploads anyway. After a `Get` that returns bytes:
+write's `Head` misses it and uploads anyway. (That reason is false for a
+`Known` hash, which gets no `Head`; since ADR 0048 §3, a `Get` that answers
+`store.ErrNotFound` fires `GetNotFound`.) After a `Get` that returns bytes:
 
 - **verification on, bytes match:** `cache.put(hash, data)`, then fire
   `Verified`; return the bytes. Unchanged but for the event.
@@ -272,6 +282,9 @@ what is fetched is not checked.
 - To repair through the write path, an operator mounts with verification on
   (§8).
 
+Since ADR 0048 §3, a hash can be `Suspect` there in one case: a fetch found no
+object at the chunk's key, which needs no hashing to see.
+
 ### 6. Concurrency
 
 `knownMu` is taken only inside `fireChunk` and `chunkStateOf`, and never held
@@ -356,6 +369,10 @@ then, on that same mount and before it restarts, write the file's correct
 contents in a way that never fetches the damaged chunk, as below; the next
 commit uploads the chunks. The `Info` record of §9 confirms each chunk
 repaired.
+
+ADR 0048 §5 says what holds for a chunk whose object is missing, not damaged:
+since that ADR the same procedure works for it, with verification on or off,
+and a restart can take the place of the failed read.
 
 **Which writes repair.** A write into a chunk that the file does not already
 hold in a dirty buffer builds the chunk's new contents from the stored ones:
@@ -443,7 +460,8 @@ a file, whose bytes begin at offset `d × ChunkSize`, read at `f3d0791`:
 
 Following ADR 0004 §7, these unexported names in package `blobfs` are part of
 this ADR's interface, so that a clean-room test can reach them. Renaming any of
-them changes this ADR.
+them changes this ADR. ADR 0048 §6 adds `chunkGetNotFound`, with `String`
+`GetNotFound`, and with it three edges.
 
 ```go
 // chunk knowledge, in internal/blobfs/chunkknowledge.go

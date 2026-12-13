@@ -877,17 +877,19 @@ func cr30Fetches(calls []cr30Call) []cr30Call {
 	return out
 }
 
-// cr30PlainGetErr is the error a failed Get returns in the subtest that does
-// not use store.ErrNotFound: an ordinary transport failure.
+// cr30PlainGetErr is the error a failed Get returns in
+// TestAFailedGetFiresNothing: an ordinary transport failure, not
+// store.ErrNotFound.
 var cr30PlainGetErr = errors.New("cr30: injected failure of the chunk's Get")
 
-// TestAFailedGetFiresNothing pins ADR 0040 section 2's "A Get that fails,
-// store.ErrNotFound included, is unchanged and fires nothing: a missing object
-// is not a verification failure". A Read whose fetch of the chunk fails, with
-// store.ErrNotFound or with any other error, fails, and leaves chunkStateOf(H)
-// as it was, in particular not Suspect. A later write of the same bytes then
-// costs what that unchanged state costs (ADR 0040 section 7): from Known, no
-// Head and no Put; from Unknown, one Head, which finds the object, and no Put.
+// TestAFailedGetFiresNothing pins ADR 0040 section 2's rule that a failed Get
+// other than store.ErrNotFound fires nothing. A Read whose fetch of the chunk
+// fails with such an error fails, and leaves chunkStateOf(H) as it was, in
+// particular not Suspect. A later write of the same bytes then costs what that
+// unchanged state costs (ADR 0040 section 7): from Known, no Head and no Put;
+// from Unknown, one Head, which finds the object, and no Put. A Get that
+// answers store.ErrNotFound does fire an event: that is ADR 0048's, tested in
+// missing_chunk_test.go.
 //
 // The regression it catches: VerifyFailed fired on a failed Get would make the
 // hash Suspect, and every later write would upload with no Head instead of
@@ -897,7 +899,6 @@ func TestAFailedGetFiresNothing(t *testing.T) {
 		name string
 		err  error
 	}{
-		{"ErrNotFound", store.ErrNotFound},
 		{"OtherError", cr30PlainGetErr},
 	}
 	for _, from := range []chunkState{chunkKnown, chunkUnknown} {
