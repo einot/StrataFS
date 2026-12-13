@@ -427,7 +427,7 @@ own permissions say, which looks alarming but has nothing to do with the mount.
 
 ## What this does not do
 
-Four things a POSIX program may expect are left out on purpose:
+Five things a POSIX program may expect are left out on purpose:
 
 - **Hard links.** `ln` without `-s` fails: strata answers `LINK` with
   `NFS3ERR_NOTSUPP`, and FSINFO does not advertise hard links. This affects
@@ -448,6 +448,17 @@ Four things a POSIX program may expect are left out on purpose:
   protocol, NLM, so the mount commands above keep locks on the client. A lock
   works between programs using the same mount, and another machine's mount does
   not see it.
+- **Names that are not valid UTF-8.** Linux allows any byte but `/` and NUL in a
+  name. strata refuses to create a file, directory or symbolic link with a name
+  that is not valid UTF-8, to rename one to such a name, and to make a symbolic
+  link with such a target. The answer is `NFS3ERR_INVAL`, which Linux shows as
+  `Invalid argument`. This affects old files whose names are in another
+  encoding, such as Latin-1. The bucket format stores names as text, and would
+  change such a name
+  ([ADR 0047](docs/adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md)).
+  Convert such names before you copy the files to strata, for example with
+  `convmv`. v0.1.0 accepted such names and link targets, and showed changed ones
+  after a restart. strata cannot restore them.
 
 ## Honest limitations
 

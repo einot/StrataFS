@@ -200,6 +200,27 @@ const (
 )
 
 // FS is a mountable filesystem. Implementations must be safe for concurrent use.
+//
+// A name that a call adds to a directory, and the target of a symbolic link,
+// must be valid UTF-8, as utf8.ValidString judges it. Create, CreateExclusive,
+// Mkdir, Symlink and Rename's toName otherwise fail with ErrInval and change
+// nothing, and so does Symlink for its target. Such a name is one that is not
+// valid, where the methods below speak of one, so the caller's permission is
+// not looked at first; one that is also too long fails with ErrNameTooLong. A
+// mount that takes no changes refuses the call before it looks at a name, but
+// Symlink refuses its target before everything else. No valid UTF-8 is refused
+// for this reason, U+FFFD included.
+//
+// A name that one of those calls returned nil for is, byte for byte, the name
+// that Lookup finds and ReadDir lists, and a target is the one that ReadLink
+// returns. Once the change is durable, that holds after a restart too. A method
+// added later that adds a name or stores a target keeps both rules (ADR 0047).
+//
+// Lookup, Remove, Rmdir and Rename's fromName add no name, and do not refuse
+// one for not being valid UTF-8. No directory holds such a name, so unless the
+// call is refused for another reason first it fails with ErrNoEnt.
+//
+// Spec: docs/adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md §1, §3, §4
 type FS interface {
 	Root() Handle
 
@@ -331,7 +352,9 @@ type FS interface {
 	// Create, Mkdir and Symlink fail with ErrInval if sa.Guard is set, which
 	// only SetAttr takes, and create and change nothing. Of the other
 	// refusals, only a mount that takes no changes, a name that is not valid,
-	// Create's size above MaxFileSize and Symlink's empty target come first.
+	// Create's size above MaxFileSize, and a Symlink target that is empty or
+	// not valid UTF-8 come first. Of these, that target is refused first,
+	// then any call on a mount that takes no changes, then the name.
 	//
 	// Create, Mkdir and Symlink each leave unapplied an owner or group that
 	// sa sets and c may not give to the object they make, and do not fail for
