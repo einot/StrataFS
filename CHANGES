@@ -1,6 +1,8 @@
 Changes to strata that a user can see, newest first, one line each, under the release that first has them. Put a new line at the top of the list under "Unreleased". If that heading is not there, add it above the newest release. A release renames it to its own version.
 
-Unreleased
+v0.1.1
+
+This release has two fixes. The bucket format is still version 2, so v0.1.0 and v0.1.1 each mount a bucket that the other wrote. No flag changes.
 
 Writing a chunk again on a mount where a read found it missing from the bucket uploads it, where v0.1.0 could upload nothing and confirm a file that could not be read; a mount that stored, verified or found the chunk earlier, and has not seen that it is gone, still uploads nothing, so if chunks were deleted from the bucket, restart strata before you restore files.
 BREAKING: strata refuses, with NFS3ERR_INVAL, which Linux shows as "Invalid argument", to create a file, directory or symbolic link whose name is not valid UTF-8, to rename one to such a name, and to make a symbolic link with such a target, where v0.1.0 confirmed the change and then stored each invalid byte as U+FFFD, so that after a restart the name or target was another one, and of two files whose names became the same only one was left; names and targets already changed are not restored. A job that copies files with such names now fails until the names are converted.

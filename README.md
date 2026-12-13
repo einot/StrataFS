@@ -20,7 +20,7 @@ These are the macOS mount options; *Running it* gives the Linux ones.
 > snapshots under `.snapshot/`, and exact garbage collection. The code in this
 > repository is still the proof of concept described here.
 
-**Status:** v0.1.0 is the first release. It is a proof of concept for one user,
+**Status:** v0.1.1 is the newest release. It is a proof of concept for one user,
 on a machine whose every user you trust. Keep another copy of anything that you
 cannot lose, because no tool yet repairs a damaged snapshot or a lost root
 pointer. Read *Honest limitations* before you use it, and *Compatibility* before
@@ -119,7 +119,7 @@ suite.
 
 ## Running it
 
-v0.1.0 has no prebuilt binaries. Building needs git and Go 1.24 or newer. Build
+v0.1.1 has no prebuilt binaries. Building needs git and Go 1.24 or newer. Build
 from a clone: `go install` with the repository's URL does not work, because the
 Go module is named `strata`.
 
@@ -128,7 +128,7 @@ Go module is named `strata`.
    ```bash
    git clone https://github.com/einot/StrataFS.git
    cd StrataFS
-   git checkout v0.1.0
+   git checkout v0.1.1
    ```
 
 2. Build strata:
@@ -137,7 +137,7 @@ Go module is named `strata`.
    go build ./cmd/strata
    ```
 
-3. Make sure that `./strata -version` prints `version=v0.1.0` and `dirty=false`.
+3. Make sure that `./strata -version` prints `version=v0.1.1` and `dirty=false`.
 
 Then start it. No credentials needed — a local directory stands in for a bucket:
 
@@ -299,7 +299,7 @@ bucket:
 
 ```
 $ ./strata -version
-strata version=v0.1.0 commit=0123456789abcdef0123456789abcdef01234567 dirty=false go=go1.27.1
+strata version=v0.1.1 commit=0123456789abcdef0123456789abcdef01234567 dirty=false go=go1.27.1
 ```
 
 strata logs the same pairs as its first record, with the message `starting`,
@@ -629,6 +629,10 @@ wrote, and the redesign in [docs/DESIGN.md](docs/DESIGN.md) plans a new format.
 An older release may refuse a bucket that a newer one has written to. A flag may
 change its name, its meaning or its default, or be removed
 ([ADR 0045](docs/adr/0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md)).
+
+v0.1.0 and v0.1.1 use the same bucket format, and each mounts a bucket that the
+other wrote. To upgrade from v0.1.0, build v0.1.1 as *Running it* says, stop
+strata, and start the new build with the same flags.
 
 ## License
 
