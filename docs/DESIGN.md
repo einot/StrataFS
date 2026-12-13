@@ -441,6 +441,11 @@ byte keeps the all-zero verifier distinct from none.
 A directory is a file whose blocks are `dirent` blocks: entries sorted by name,
 each `{name_len, inode, type, name}`. A lookup binary-searches the block index,
 so a directory of a million entries costs two or three GETs rather than a scan.
+`name` is the bytes that the client sent, as a symlink target is in the inode
+record or a chunk, and names are compared and sorted byte by byte. Nothing in
+the format changes or interprets them. strata still refuses to add a name or a
+target that is not valid UTF-8, until a decision lifts that
+([ADR 0047](adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md)).
 
 Directory entries are variable-length, so a `dirent` block is as long as the
 entries packed into it and no longer. That works only because a reference
@@ -885,3 +890,4 @@ it is not this one.
 | [0043](adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md) | A client's claim to be root is squashed unless the operator allows it: `policy.EffectiveCaller` replaces each uid, gid and supplementary gid of 0 in a call's credential with 65534, and `internal/nfs` asks it in the one place that makes a `vfs.Caller`, unless strata runs with `-allow-root`; peer credentials are not checked, so any local user can still claim any other uid, which the README says first | none — it constrains `internal/nfs` and `cmd/strata`, which section 14 carries over unchanged, and adds to `internal/policy`, which the backend replacing `blobfs` reuses |
 | [0044](adr/0044-a-credential-past-rfc-5531s-bounds-is-refused-and-mount-keeps-no-table.md) | A credential or verifier past RFC 5531's bounds is refused: a body over 400 bytes, a machine name over 255 or more than 16 gids is answered `AUTH_BADCRED`, or `AUTH_BADVERF` for the verifier, before the call is executed; MOUNT keeps no table of clients, so `DUMP` answers an empty list and `UMNTALL` does nothing, and a mount path over 1024 bytes is `GARBAGE_ARGS` | none — it constrains `internal/sunrpc` and `internal/nfs`, which section 14 carries over unchanged |
 | [0045](adr/0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md) | A breaking change is marked, and an unknown bucket format is refused: any release may break the bucket format or a flag, and `CHANGES` marks it `BREAKING:`; any change to the format takes a new version number, and a release refuses a format it does not know and writes nothing; nothing else is promised | 14 — what the redesign may do with a bucket in the PoC's format; otherwise `internal/blobfs`, which section 14 replaces, and `CHANGES` |
+| [0047](adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md) | A name or link target that is not valid UTF-8 is refused: `Create`, `CreateExclusive`, `Mkdir`, `Symlink` and `Rename` answer `vfs.ErrInval`, which is `NFS3ERR_INVAL`, for a name they would add, and `Symlink` for its target, since a snapshot's JSON would change the bytes; a call that only looks for such a name answers as for any absent one; the format stays version 2 | 4 — a `dirent` block and an inode record hold a name and a target as bytes; otherwise `internal/blobfs`, which section 14 replaces, and it adds the refusal to the `vfs.FS` contract, which the backend replacing `blobfs` implements too |

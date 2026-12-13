@@ -1,5 +1,9 @@
 Changes to strata that a user can see, newest first, one line each, under the release that first has them. Put a new line at the top of the list under "Unreleased". If that heading is not there, add it above the newest release. A release renames it to its own version.
 
+Unreleased
+
+BREAKING: strata refuses, with NFS3ERR_INVAL, which Linux shows as "Invalid argument", to create a file, directory or symbolic link whose name is not valid UTF-8, to rename one to such a name, and to make a symbolic link with such a target, where v0.1.0 confirmed the change and then stored each invalid byte as U+FFFD, so that after a restart the name or target was another one, and of two files whose names became the same only one was left. Convert such names before you copy files in; and before you stop a running v0.1.0, which still has the right names in memory, rename such files and make such links again, as README.md says under "Convert names that are not UTF-8". Names and targets that a restart has already changed are not restored.
+
 v0.1.0
 
 This is the first release. The lines below were written during its development, and each compares a build with an earlier, unreleased one: "before" and "an earlier version" mean such a build. If you never ran one, no line marked BREAKING asks anything of you. Read the lines as notes on how v0.1.0 behaves, and start with README.md. Where two lines disagree, the upper one is newer and is right.

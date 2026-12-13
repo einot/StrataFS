@@ -427,7 +427,7 @@ own permissions say, which looks alarming but has nothing to do with the mount.
 
 ## What this does not do
 
-Four things a POSIX program may expect are left out on purpose:
+Five things a POSIX program may expect are left out on purpose:
 
 - **Hard links.** `ln` without `-s` fails: strata answers `LINK` with
   `NFS3ERR_NOTSUPP`, and FSINFO does not advertise hard links. This affects
@@ -448,6 +448,88 @@ Four things a POSIX program may expect are left out on purpose:
   protocol, NLM, so the mount commands above keep locks on the client. A lock
   works between programs using the same mount, and another machine's mount does
   not see it.
+- **Names that are not valid UTF-8.** Linux allows any byte but `/` and NUL in a
+  name. strata refuses to create a file, directory or symbolic link with a name
+  that is not valid UTF-8, to rename one to such a name, and to make a symbolic
+  link with such a target. The answer is `NFS3ERR_INVAL`, which Linux shows as
+  `Invalid argument`. This affects old files whose names are in another
+  encoding, such as Latin-1. The bucket format stores names as text, and would
+  change such a name
+  ([ADR 0047](docs/adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md)).
+
+### Convert names that are not UTF-8
+
+`convmv` is a separate program that can convert names. It skips a name that is
+already UTF-8. It converts the target of a symbolic link only if it also converts
+the file that the target names. These steps follow its manual, and have not been
+tested with strata.
+
+**Files that are not in strata yet:**
+
+1. List the names that would change. This command changes nothing. Use the
+   encoding of your names in place of `latin1`, and your directory in place of
+   `old-files`:
+
+   ```bash
+   convmv -f latin1 -t utf-8 -r old-files
+   ```
+
+   > **Caution:** The next step renames the original files. Keep another copy of
+   > them.
+
+2. If the new names are right, rename the files:
+
+   ```bash
+   convmv -f latin1 -t utf-8 -r --notest old-files
+   ```
+
+3. If a symbolic link still has a target that is not UTF-8, make the link again.
+4. Copy the files to strata.
+5. Make sure that the copy reports no error.
+
+**Files that a running v0.1.0 holds:**
+
+v0.1.0 accepted such names and targets, but stored each invalid byte as the
+character `�` (U+FFFD). The mount shows the right names only until v0.1.0 stops.
+
+> **Caution:** Do not stop v0.1.0 before you finish step 3. The right names are
+> lost when it stops, whichever version you start next.
+
+1. List the names that would change. This command changes nothing. Use the
+   encoding of your names in place of `latin1`:
+
+   ```bash
+   convmv -f latin1 -t utf-8 -r /tmp/strata-mnt
+   ```
+
+2. If the new names are right, rename the files. Do this as the user who owns
+   them, because `sudo` does not help inside the mount:
+
+   ```bash
+   convmv -f latin1 -t utf-8 -r --notest /tmp/strata-mnt
+   ```
+
+3. If a symbolic link still has a target that is not UTF-8, make the link again.
+4. Unmount, and stop v0.1.0.
+5. Start the new version, and mount.
+6. Make sure that the mount shows the new names.
+
+**Names that v0.1.0 has already changed:**
+
+strata cannot restore these names. The files can still be read and renamed. To
+list them, with the links whose targets changed, run this command in a terminal
+that uses UTF-8. It changes nothing:
+
+```bash
+find /tmp/strata-mnt \( -name '*�*' -o -lname '*�*' \)
+```
+
+It also lists a name that had the character `�` from the start. Rename each file
+with `mv`, and make each link again. If two names in one directory became the
+same, only one of the files is left in the mount, and no tool recovers the other.
+Copy it again from another copy. A changed name can also be longer than 255
+bytes, because one byte became three. Linux can then fail to list the directory,
+and strata cannot rename or remove the name.
 
 ## Honest limitations
 
@@ -602,6 +684,10 @@ wrote, and the redesign in [docs/DESIGN.md](docs/DESIGN.md) plans a new format.
 An older release may refuse a bucket that a newer one has written to. A flag may
 change its name, its meaning or its default, or be removed
 ([ADR 0045](docs/adr/0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md)).
+
+**Before you stop v0.1.0 to upgrade it**, look for names that are not valid
+UTF-8. v0.1.0 loses them when it stops. The steps are under
+[Convert names that are not UTF-8](#convert-names-that-are-not-utf-8).
 
 ## License
 
