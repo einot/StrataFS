@@ -2,6 +2,7 @@ Changes to strata that a user can see, newest first, one line each, under the re
 
 Unreleased
 
+Writing a chunk again on a mount where a read found it missing from the bucket uploads it, where v0.1.0 could upload nothing and confirm a file that could not be read; a mount that stored, verified or found the chunk earlier, and has not seen that it is gone, still uploads nothing, so if chunks were deleted from the bucket, restart strata before you restore files.
 BREAKING: strata refuses, with NFS3ERR_INVAL, which Linux shows as "Invalid argument", to create a file, directory or symbolic link whose name is not valid UTF-8, to rename one to such a name, and to make a symbolic link with such a target, where v0.1.0 confirmed the change and then stored each invalid byte as U+FFFD, so that after a restart the name or target was another one, and of two files whose names became the same only one was left; names and targets already changed are not restored. A job that copies files with such names now fails until the names are converted.
 
 v0.1.0

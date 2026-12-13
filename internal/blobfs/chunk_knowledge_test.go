@@ -224,9 +224,10 @@ func TestChunkCachePutAfterReplaceKeepsTheReplacedEntry(t *testing.T) {
 	cr30WantEntry(t, c, k, first, "ADR 0004 section 2: a put of a present hash keeps the entry")
 }
 
-// TestChunkKnowledgeTable pins ADR 0040 section 1 and section 10: the table's
-// name, its twelve edges, every (state, event) pair legal, and the String
-// values, with the ADR 0014 section 3 fallback for an unnamed value.
+// TestChunkKnowledgeTable pins ADR 0040 section 1 and section 10, and ADR 0048
+// section 1, which adds GetNotFound: the table's name, its fifteen edges, every
+// (state, event) pair legal, and the String values, with the ADR 0014 section 3
+// fallback for an unnamed value.
 func TestChunkKnowledgeTable(t *testing.T) {
 	if got := chunkStates.Name(); got != "chunkKnowledge" {
 		t.Errorf("ADR 0040 section 1: chunkStates.Name() = %q, want %q", got, "chunkKnowledge")
@@ -242,14 +243,17 @@ func TestChunkKnowledgeTable(t *testing.T) {
 		{chunkUnknown, chunkVerified, chunkKnown}:       true,
 		{chunkUnknown, chunkHeadFound, chunkKnown}:      true,
 		{chunkUnknown, chunkVerifyFailed, chunkSuspect}: true,
+		{chunkUnknown, chunkGetNotFound, chunkSuspect}:  true,
 		{chunkKnown, chunkStored, chunkKnown}:           true,
 		{chunkKnown, chunkVerified, chunkKnown}:         true,
 		{chunkKnown, chunkHeadFound, chunkKnown}:        true,
 		{chunkKnown, chunkVerifyFailed, chunkSuspect}:   true,
+		{chunkKnown, chunkGetNotFound, chunkSuspect}:    true,
 		{chunkSuspect, chunkStored, chunkKnown}:         true,
 		{chunkSuspect, chunkVerified, chunkSuspect}:     true,
 		{chunkSuspect, chunkHeadFound, chunkSuspect}:    true,
 		{chunkSuspect, chunkVerifyFailed, chunkSuspect}: true,
+		{chunkSuspect, chunkGetNotFound, chunkSuspect}:  true,
 	}
 
 	got := map[edge]bool{}
@@ -269,8 +273,8 @@ func TestChunkKnowledgeTable(t *testing.T) {
 			t.Errorf("ADR 0040 section 1: Edges() lacks %v --%v--> %v", k.from, k.on, k.to)
 		}
 	}
-	if len(edges) != 12 {
-		t.Errorf("ADR 0040 section 1: len(Edges()) = %d, want 12", len(edges))
+	if len(edges) != 15 {
+		t.Errorf("ADR 0048 section 1: len(Edges()) = %d, want 15", len(edges))
 	}
 
 	for k := range want {
@@ -301,6 +305,7 @@ func TestChunkKnowledgeTable(t *testing.T) {
 		chunkVerified:     "Verified",
 		chunkHeadFound:    "HeadFound",
 		chunkVerifyFailed: "VerifyFailed",
+		chunkGetNotFound:  "GetNotFound",
 		chunkEvent(0):     "chunkEvent(0)",
 		chunkEvent(42):    "chunkEvent(42)",
 	}

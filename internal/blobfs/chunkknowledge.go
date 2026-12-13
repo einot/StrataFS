@@ -2,12 +2,13 @@ package blobfs
 
 // Chunk knowledge: what this mount believes about the object under one chunk
 // hash, as a machine over one table per hash, so that a fetch which failed
-// verification makes the next write of that content upload it rather than
-// trust a Head that shows only that some object exists. Only an upload by
-// this mount leaves Suspect, since nothing else puts the right bytes under
-// the key.
+// verification, or found no object, makes the next write of that content
+// upload it rather than trust an earlier belief, or a Head that shows only
+// that some object exists. Only an upload by this mount leaves Suspect, since
+// nothing else puts the right bytes under the key.
 //
 // Spec: docs/adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md §1, §4
+// Spec: docs/adr/0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md §1
 
 import (
 	"fmt"
@@ -19,8 +20,8 @@ type chunkState uint8
 
 const (
 	chunkUnknown chunkState = iota + 1 // the mount holds no belief about the hash's object; a hash absent from the map
-	chunkKnown                         // stored by this mount, verified on fetch, or found by a Head; no fetch has failed verification since
-	chunkSuspect                       // a fetch failed verification on this mount, and no upload of it by this mount has succeeded since
+	chunkKnown                         // stored by this mount, verified on fetch, or found by a Head; no fetch has failed verification or found no object since
+	chunkSuspect                       // a fetch failed verification, or found no object, on this mount, and no upload of it by this mount has succeeded since
 )
 
 type chunkEvent uint8
@@ -30,6 +31,7 @@ const (
 	chunkVerified                           // loadChunk, verification on, bytes matched
 	chunkHeadFound                          // putChunk's Head succeeded
 	chunkVerifyFailed                       // loadChunk, verification on, bytes did not match
+	chunkGetNotFound                        // loadChunk's Get answered store.ErrNotFound, verification on or off
 )
 
 var chunkStates = fsm.NewTable("chunkKnowledge",
@@ -37,14 +39,17 @@ var chunkStates = fsm.NewTable("chunkKnowledge",
 	fsm.Edge[chunkState, chunkEvent]{From: chunkUnknown, On: chunkVerified, To: chunkKnown},
 	fsm.Edge[chunkState, chunkEvent]{From: chunkUnknown, On: chunkHeadFound, To: chunkKnown},
 	fsm.Edge[chunkState, chunkEvent]{From: chunkUnknown, On: chunkVerifyFailed, To: chunkSuspect},
+	fsm.Edge[chunkState, chunkEvent]{From: chunkUnknown, On: chunkGetNotFound, To: chunkSuspect},
 	fsm.Edge[chunkState, chunkEvent]{From: chunkKnown, On: chunkStored, To: chunkKnown},
 	fsm.Edge[chunkState, chunkEvent]{From: chunkKnown, On: chunkVerified, To: chunkKnown},
 	fsm.Edge[chunkState, chunkEvent]{From: chunkKnown, On: chunkHeadFound, To: chunkKnown},
 	fsm.Edge[chunkState, chunkEvent]{From: chunkKnown, On: chunkVerifyFailed, To: chunkSuspect},
+	fsm.Edge[chunkState, chunkEvent]{From: chunkKnown, On: chunkGetNotFound, To: chunkSuspect},
 	fsm.Edge[chunkState, chunkEvent]{From: chunkSuspect, On: chunkStored, To: chunkKnown},
 	fsm.Edge[chunkState, chunkEvent]{From: chunkSuspect, On: chunkVerified, To: chunkSuspect},
 	fsm.Edge[chunkState, chunkEvent]{From: chunkSuspect, On: chunkHeadFound, To: chunkSuspect},
-	fsm.Edge[chunkState, chunkEvent]{From: chunkSuspect, On: chunkVerifyFailed, To: chunkSuspect})
+	fsm.Edge[chunkState, chunkEvent]{From: chunkSuspect, On: chunkVerifyFailed, To: chunkSuspect},
+	fsm.Edge[chunkState, chunkEvent]{From: chunkSuspect, On: chunkGetNotFound, To: chunkSuspect})
 
 func (s chunkState) String() string {
 	switch s {
@@ -68,6 +73,8 @@ func (e chunkEvent) String() string {
 		return "HeadFound"
 	case chunkVerifyFailed:
 		return "VerifyFailed"
+	case chunkGetNotFound:
+		return "GetNotFound"
 	}
 	return fmt.Sprintf("chunkEvent(%d)", uint8(e))
 }

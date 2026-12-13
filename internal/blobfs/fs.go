@@ -224,9 +224,9 @@ type FS struct {
 	// chunkKnowledge holds one state per chunk hash, a keyed machine over
 	// chunkStates: a hash absent from it is Unknown. It lets a rewrite of
 	// identical content cost nothing, and makes a hash whose fetch failed
-	// verification upload again. Only fireChunk writes it. knownMu is a leaf
-	// lock: nothing else is acquired, no store call is made and nothing is
-	// logged while it is held (ADR 0040 §4).
+	// verification or found no object upload again. Only fireChunk writes it.
+	// knownMu is a leaf lock: nothing else is acquired, no store call is made
+	// and nothing is logged while it is held (ADR 0040 §4).
 	knownMu        sync.Mutex
 	chunkKnowledge map[string]chunkState
 
@@ -1389,6 +1389,7 @@ func (f *FS) getOpen(id uint64) *openFile {
 // before changing it (ADR 0004 §3).
 //
 // Spec: docs/adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md §2, §5
+// Spec: docs/adr/0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md §3
 func (f *FS) loadChunk(ctx context.Context, ref chunkRef) ([]byte, error) {
 	if ref.isHole() {
 		return make([]byte, ref.Size), nil
@@ -1401,7 +1402,13 @@ func (f *FS) loadChunk(ctx context.Context, ref chunkRef) ([]byte, error) {
 		if errors.Is(err, store.ErrNotFound) {
 			// The namespace references a chunk the bucket does not hold. A
 			// commit always stores chunks before the namespace that names
-			// them, so this means the bucket has lost objects.
+			// them, so this means the bucket has lost objects. The hash
+			// becomes Suspect, so the next putChunk of this content uploads
+			// it with no Head, where a Known hash would have been skipped
+			// (ADR 0048 §1, §3).
+			if from, _, ferr := f.fireChunk(ref.Hash, chunkGetNotFound); ferr != nil {
+				f.chunkFireFailed(ref.Hash, from, chunkGetNotFound, ferr)
+			}
 			f.log.Error("missing chunk referenced by namespace", "hash", ref.Hash)
 			return nil, vfs.ErrIO
 		}
@@ -1446,11 +1453,11 @@ func (f *FS) loadChunk(ctx context.Context, ref chunkRef) ([]byte, error) {
 //
 // A Head shows only that an object exists under the key, not that its bytes
 // are the right ones, so it is trusted only for a hash the mount holds no
-// belief about. A hash whose fetch failed verification on this mount is
-// Suspect, and is uploaded with no Head, so that writing the correct bytes
-// repairs the object (ADR 0040 §2, §7). A successful upload replaces any
-// cached copy, which on a mount with verification off may be the bad bytes
-// (§3).
+// belief about. A hash whose fetch failed verification or found no object on
+// this mount is Suspect, and is uploaded with no Head, so that writing the
+// correct bytes repairs the object (ADR 0040 §2, §7). A successful upload
+// replaces any cached copy, which on a mount with verification off may be the
+// bad bytes (§3).
 //
 // The cache stores its own copy of what is uploaded (ADR 0004 §1), so data
 // stays the caller's. That matters because a flush that fails later leaves
@@ -1485,8 +1492,8 @@ func (f *FS) putChunk(ctx context.Context, data []byte) (chunkRef, error) {
 			f.log.Debug("chunk existence probe failed, uploading anyway", "hash", hash, "err", err)
 		}
 	case chunkSuspect:
-		// No Head: the object under the key is the one that failed
-		// verification.
+		// No Head: a fetch of the object under the key failed verification
+		// or found no object.
 	}
 
 	if err := f.store.Put(ctx, key, data); err != nil {

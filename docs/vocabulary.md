@@ -826,8 +826,8 @@ Go types `chunkState` and `chunkEvent`, in
 `Machine` of an `fsm.IllegalError`. Field `FS.chunkKnowledge`, a
 `map[string]chunkState` under `FS.knownMu`, holding one state per chunk hash:
 a keyed machine, each `Fire` made through `(*FS).fireChunk` (ADR 0040 §4). No
-TLA+ spec models it (ADR 0013 §1; ADR 0040 §11). Every entry exists as of
-`f3d0791`, coder's commit for ADR 0040, having been reserved, ADR 0040, until
+TLA+ spec models it (ADR 0013 §1; ADR 0040 §11). Every entry but `GetNotFound`
+exists as of `f3d0791`, coder's commit for ADR 0040, having been reserved, ADR 0040, until
 it was on the branch. Each was confirmed, by reading, in the code at that
 commit: `internal/blobfs/chunkknowledge.go` declares the two types, the seven
 constants with the `String` values the table gives, `chunkStates` with
@@ -835,17 +835,21 @@ constants with the `String` values the table gives, `chunkStates` with
 `(*FS).fireChunk` and `(*FS).chunkStateOf`; `internal/blobfs/fs.go` declares
 `FS.knownMu` and `FS.chunkKnowledge`, and fires `chunkVerifyFailed` and
 `chunkVerified` in `loadChunk` and `chunkHeadFound` and `chunkStored` in
-`putChunk`.
+`putChunk`. The event `GetNotFound` exists as of the change for ADR 0048 (#216),
+which adds it with three edges, all to `Suspect`, so the table has fifteen.
+`loadChunk` fires it. The meanings of `Known` and `Suspect` below are as that ADR
+has them.
 
 | Name | Kind | Go | TLA+ | Meaning | Status |
 |---|---|---|---|---|---|
 | `Unknown` | state | `chunkUnknown` | none | the mount holds no belief about the hash's object; a hash absent from the map | exists, as of `f3d0791` |
-| `Known` | state | `chunkKnown` | none | the mount stored the chunk, verified a fetch of it, or a `Head` found it, and no fetch has failed verification since | exists, as of `f3d0791` |
-| `Suspect` | state | `chunkSuspect` | none | a fetch failed verification on this mount, and no upload of it by this mount has succeeded since | exists, as of `f3d0791` |
+| `Known` | state | `chunkKnown` | none | the mount stored the chunk, verified a fetch of it, or a `Head` found it, and no fetch has failed verification or found no object since | exists, as of `f3d0791` |
+| `Suspect` | state | `chunkSuspect` | none | a fetch failed verification or found no object on this mount, and no upload of it by this mount has succeeded since | exists, as of `f3d0791` |
 | `Stored` | event | `chunkStored` | none | `putChunk`'s `Put` succeeded: every state to `Known` | exists, as of `f3d0791` |
 | `Verified` | event | `chunkVerified` | none | a verified fetch matched: `Unknown` and `Known` to `Known`; `Suspect` stays | exists, as of `f3d0791` |
 | `HeadFound` | event | `chunkHeadFound` | none | `putChunk`'s `Head` found an object: `Unknown` and `Known` to `Known`; `Suspect` stays | exists, as of `f3d0791` |
 | `VerifyFailed` | event | `chunkVerifyFailed` | none | a verified fetch did not match: every state to `Suspect` | exists, as of `f3d0791` |
+| `GetNotFound` | event | `chunkGetNotFound` | none | `loadChunk`'s `Get` answered `store.ErrNotFound`, with verification on or off: every state to `Suspect` | exists, as of the change for ADR 0048 (#216) |
 
 ## Operators of the standard modules
 
