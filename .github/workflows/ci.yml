@@ -169,9 +169,9 @@ jobs:
               -H 'x-amz-content-sha256: UNSIGNED-PAYLOAD' \
               "$STRATA_S3_ENDPOINT/$b"
           done
-      - name: strata -check against MinIO
+      - name: strata --check against MinIO
         shell: bash
-        run: go run ./cmd/strata -bucket "s3://$STRATA_S3_BUCKET" -endpoint "$STRATA_S3_ENDPOINT" -path-style -check
+        run: go run ./cmd/strata --bucket "s3://$STRATA_S3_BUCKET" --endpoint "$STRATA_S3_ENDPOINT" --path-style --check
       - name: Live S3 suites (must run, not skip)
         shell: bash
         run: |
@@ -221,7 +221,7 @@ jobs:
         shell: bash
         run: |
           log="$RUNNER_TEMP/strata-1.log"
-          nohup "$RUNNER_TEMP/strata" -bucket "$RUNNER_TEMP/bucket" > "$log" 2>&1 &
+          nohup "$RUNNER_TEMP/strata" --bucket "$RUNNER_TEMP/bucket" > "$log" 2>&1 &
           echo $! > "$RUNNER_TEMP/strata.pid"
           timeout 60 bash -c 'until grep -qs "strata is serving NFSv3" "$1"; do sleep 1; done' _ "$log" \
             || { echo "strata did not start serving within 60 s"; exit 1; }
@@ -260,7 +260,7 @@ jobs:
           timeout 90 bash -c 'until grep -q "msg=\"clean shutdown\"" "$1"; do sleep 1; done' _ "$RUNNER_TEMP/strata-1.log" \
             || { echo "strata did not shut down cleanly within 90 s"; exit 1; }
           log="$RUNNER_TEMP/strata-2.log"
-          nohup "$RUNNER_TEMP/strata" -bucket "$RUNNER_TEMP/bucket" > "$log" 2>&1 &
+          nohup "$RUNNER_TEMP/strata" --bucket "$RUNNER_TEMP/bucket" > "$log" 2>&1 &
           echo $! > "$RUNNER_TEMP/strata.pid"
           timeout 60 bash -c 'until grep -qs "strata is serving NFSv3" "$1"; do sleep 1; done' _ "$log" \
             || { echo "strata did not start serving again within 60 s"; exit 1; }

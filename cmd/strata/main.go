@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net"
@@ -26,15 +27,29 @@ import (
 	"strata/internal/sunrpc"
 )
 
-// main exits with status 1 when run fails, the final commit's failure
-// included (ADR 0016 §2).
+// main exits with status 2 when the command line is wrong, and with status 1
+// when run fails in any other way, the final commit's failure included (ADR
+// 0016 §2, ADR 0049).
 //
 // TLA+: docs/tla/NfsDurability.tla Exit
 func main() {
-	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "strata: "+err.Error())
-		os.Exit(1)
+	os.Exit(runMain(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// runMain runs strata with args, which leave out the program's name, and returns the
+// exit status.
+func runMain(args []string, stdout, stderr io.Writer) int {
+	err := run(args, stdout, stderr)
+	if err == nil {
+		return 0
 	}
+	fmt.Fprintln(stderr, "strata: "+err.Error())
+	var usage usageError
+	if errors.As(err, &usage) {
+		fmt.Fprintln(stderr, `Run "strata --help" to list the flags.`)
+		return 2
+	}
+	return 1
 }
 
 // shutdownTimeout bounds the final commit (ADR 0016 §3).
@@ -49,47 +64,56 @@ const drainTimeout = 10 * time.Second
 //
 // Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §3, §6;
 // docs/adr/0035-the-binary-names-the-build-that-made-it.md §3, §4;
-// docs/adr/0036-bucket-names-a-whole-bucket-and-read-only-creates-nothing.md §4
+// docs/adr/0036-bucket-names-a-whole-bucket-and-read-only-creates-nothing.md §4;
+// docs/adr/0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md
 //
 // TLA+: docs/tla/NfsDurability.tla Init
-func run() (err error) {
+func run(args []string, stdout, stderr io.Writer) (err error) {
+	flags := flag.NewFlagSet("strata", flag.ContinueOnError)
 	var (
-		bucketFlag = flag.String("bucket", "", "bucket holding the filesystem: s3://BUCKET, with no key prefix, or a local directory path")
-		endpoint   = flag.String("endpoint", "", "S3 endpoint URL (default: AWS for the given region)")
-		region     = flag.String("region", "us-east-1", "S3 region")
-		pathStyle  = flag.Bool("path-style", false, "use path-style S3 addressing (required by MinIO and most S3-compatible servers)")
+		bucketFlag = flags.String("bucket", "", "bucket holding the filesystem: s3://`BUCKET`, with no key prefix, or a local directory path")
+		endpoint   = flags.String("endpoint", "", "S3 endpoint `URL` (default: AWS for the given region)")
+		region     = flags.String("region", "us-east-1", "S3 `REGION`")
+		pathStyle  = flags.Bool("path-style", false, "use path-style S3 addressing (required by MinIO and most S3-compatible servers)")
 
-		readOnly = flag.Bool("read-only", false, "refuse all modifications")
-		check    = flag.Bool("check", false, "probe the endpoint for the S3 behaviour strata needs, then exit; it writes and deletes probe objects, so not with -read-only")
+		readOnly = flags.Bool("read-only", false, "refuse all modifications")
+		check    = flags.Bool("check", false, "probe the endpoint for the S3 behaviour strata needs, then exit; it writes and deletes probe objects, so not with --read-only")
 
-		listen    = flag.String("listen", "127.0.0.1:20490", "address to serve NFS on")
-		export    = flag.String("export", "/", "exported path clients mount")
-		chunkKiB  = flag.Int("chunk-size", 1024, "chunk size in KiB")
-		cacheMiB  = flag.Int("cache", 256, "chunk cache size in MiB")
-		interval  = flag.Duration("commit-interval", 5*time.Second, "how often to commit the namespace")
-		retention = flag.Int("snapshot-retention", 10, "superseded namespace snapshots to keep (-1 keeps all)")
-		maxDirty  = flag.Int("max-dirty", 256, "maximum buffered write data in MiB before writes are held for a commit (0 or less: no limit)")
+		listen    = flags.String("listen", "127.0.0.1:20490", "`ADDRESS` to serve NFS on")
+		export    = flags.String("export", "/", "exported `PATH` clients mount")
+		chunkKiB  = flags.Int("chunk-size", 1024, "chunk size in `KiB`")
+		cacheMiB  = flags.Int("cache", 256, "chunk cache size in `MiB`")
+		interval  = flags.Duration("commit-interval", 5*time.Second, "how often to commit the namespace, as a `DURATION` such as 5s")
+		retention = flags.Int("snapshot-retention", 10, "`COUNT` of superseded namespace snapshots to keep (-1 keeps all)")
+		maxDirty  = flags.Int("max-dirty", 256, "maximum buffered write data in `MiB` before writes are held for a commit (0 or less: no limit)")
 
-		verifyChunks = flag.Bool("verify-chunks", true, "verify each chunk fetched from the bucket against the hash that names it")
+		verifyChunks = flags.Bool("verify-chunks", true, "verify each chunk fetched from the bucket against the hash that names it; --verify-chunks=false turns it off")
 
-		allowUnconditional = flag.Bool("allow-unconditional-root", false, "let a commit write the root pointer unconditionally when the store answers its conditional write with HTTP 501; a second mount of the bucket then goes undetected, so run exactly one")
+		allowUnconditional = flags.Bool("allow-unconditional-root", false, "let a commit write the root pointer unconditionally when the store answers its conditional write with HTTP 501; a second mount of the bucket then goes undetected, so run exactly one")
 
-		allowRoot = flag.Bool("allow-root", false, "honour a client's claim to be uid or gid 0 instead of treating it as nobody (65534); anyone who can reach the port can then act as root in this filesystem. Unrelated to -allow-unconditional-root")
+		allowRoot = flags.Bool("allow-root", false, "honour a client's claim to be uid or gid 0 instead of treating it as nobody (65534); anyone who can reach the port can then act as root in this filesystem. Unrelated to --allow-unconditional-root")
 
-		uidFlag = flag.Int("uid", -1, "owner uid for a new filesystem (default: current user)")
-		gidFlag = flag.Int("gid", -1, "owner gid for a new filesystem (default: current user)")
+		uidFlag = flags.Int("uid", -1, "owner `UID` for a new filesystem (-1: the user strata runs as)")
+		gidFlag = flags.Int("gid", -1, "owner `GID` for a new filesystem (-1: the group strata runs as)")
 
-		verbose = flag.Bool("v", false, "verbose logging")
+		verbose = flags.Bool("verbose", false, "verbose logging")
 
-		showVersion = flag.Bool("version", false, "print the version, commit and Go toolchain of this build, then exit")
+		showVersion = flags.Bool("version", false, "print the version, commit and Go toolchain of this build, then exit")
 	)
-	flag.Usage = usage
-	flag.Parse()
+	// parseFlags reports help by its error, so the value itself is not needed.
+	flags.Bool("help", false, "print this help, then exit")
+
+	if err := parseFlags(flags, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return writeHelp(stdout, flags)
+		}
+		return err
+	}
 
 	// Before the logger and before any other flag is judged, so that a script
 	// can ask any host's binary for its build without a bucket (ADR 0035 §3).
 	if *showVersion {
-		_, err := fmt.Fprintln(os.Stdout, currentBuild())
+		_, err := fmt.Fprintln(stdout, currentBuild())
 		return err
 	}
 
@@ -97,44 +121,43 @@ func run() (err error) {
 	if *verbose {
 		level = slog.LevelDebug
 	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
 	// First, so that even a run refused for a bad flag names its build in its
 	// log (ADR 0035 §4).
 	logBuild(log, currentBuild())
 
 	if *bucketFlag == "" {
-		flag.Usage()
-		return errors.New("-bucket is required")
+		return usageError{errors.New("--bucket is required")}
 	}
 
-	// Judged before the store is opened, so that a refused -bucket, a refused
-	// -read-only with -check, or a refused -chunk-size, -commit-interval, -uid
-	// or -gid creates and contacts nothing, -check and -read-only included,
-	// even for a bucket whose filesystem the owner flags would never touch
-	// (ADR 0008 §5, ADR 0009 §3, ADR 0010 §5, ADR 0036 §4).
+	// Judged before the store is opened, so that a refused --bucket, a refused
+	// --read-only with --check, or a refused --chunk-size, --commit-interval,
+	// --uid or --gid creates and contacts nothing, --check and --read-only
+	// included, even for a bucket whose filesystem the owner flags would never
+	// touch (ADR 0008 §5, ADR 0009 §3, ADR 0010 §5, ADR 0036 §4).
 	ref, err := parseBucketSpec(*bucketFlag)
 	if err != nil {
-		return err
+		return usageError{err}
 	}
 	if err = modeConflict(*readOnly, *check); err != nil {
-		return err
+		return usageError{err}
 	}
 	chunkSize, err := chunkSizeBytes(*chunkKiB)
 	if err != nil {
-		return err
+		return usageError{err}
 	}
 	commitEvery, err := commitInterval(*interval)
 	if err != nil {
-		return err
+		return usageError{err}
 	}
 	uid, gid := currentIDs()
-	uid, err = ownerID("-uid", *uidFlag, uid)
+	uid, err = ownerID("--uid", *uidFlag, uid)
 	if err != nil {
-		return err
+		return usageError{err}
 	}
-	gid, err = ownerID("-gid", *gidFlag, gid)
+	gid, err = ownerID("--gid", *gidFlag, gid)
 	if err != nil {
-		return err
+		return usageError{err}
 	}
 
 	creds := store.Credentials{
@@ -149,7 +172,7 @@ func run() (err error) {
 	}
 
 	if *check {
-		return runCheck(context.Background(), bucket, os.Stdout, *allowUnconditional)
+		return runCheck(context.Background(), bucket, stdout, *allowUnconditional)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -225,7 +248,7 @@ func run() (err error) {
 	defer ln.Close()
 
 	host, port, _ := net.SplitHostPort(ln.Addr().String())
-	printMountInstructions(host, port, *export, *readOnly)
+	printMountInstructions(stderr, host, port, *export, *readOnly)
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- rpc.Serve(serveCtx, ln) }()
@@ -253,12 +276,12 @@ func run() (err error) {
 // Spec: docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md §3
 func logRootSquash(log *slog.Logger, allowRoot bool, rootOwner uint32) {
 	if allowRoot {
-		log.Warn("root squash is off (-allow-root): anyone who can reach the port can act as root in this filesystem")
+		log.Warn("root squash is off (--allow-root): anyone who can reach the port can act as root in this filesystem")
 		return
 	}
 	log.Info("root squash is on: a client claiming uid or gid 0 acts as nobody", "nobody", policy.Nobody)
 	if rootOwner == 0 {
-		log.Warn("the root directory belongs to uid 0, whom no client can act as: to give it another owner, start strata once with -allow-root and chown it through the mount")
+		log.Warn("the root directory belongs to uid 0, whom no client can act as: to give it another owner, start strata once with --allow-root and chown it through the mount")
 	}
 }
 
@@ -311,7 +334,7 @@ func stopServing(cancel func(), shutdown func(context.Context) error, ran <-chan
 	return errors.Join(shutdownErr, waitErr)
 }
 
-// maxDirtyBytes converts -max-dirty, in MiB, to Config.MaxDirtyBytes.
+// maxDirtyBytes converts --max-dirty, in MiB, to Config.MaxDirtyBytes.
 //
 // Zero or less means no limit, which Config spells as a negative value, since
 // its zero selects the default. A count too large to express in bytes is a
@@ -325,22 +348,27 @@ func maxDirtyBytes(mib int) int64 {
 	return int64(mib) << 20
 }
 
-// chunkSizeBytes converts -chunk-size, in KiB, to Config.ChunkSize.
+// chunkSizeBytes converts --chunk-size, in KiB, to Config.ChunkSize.
 //
 // A count no uint32 can hold in bytes, or a negative one, is refused rather
 // than clamped or wrapped: a new filesystem keeps its chunk size for good, so
-// any substitute would be one the operator did not ask for. Zero passes
-// through for New to take as the default, and 1 to 3 KiB are left to New,
-// which owns the least size it accepts. Converting before comparing keeps the
-// constant representable where int is 32 bits (ADR 0008 §2, §5).
+// any substitute would be one the operator did not ask for. So is a count below
+// blobfs.MinChunkSize, which New would refuse too, but only after the store was
+// opened and a local directory created. Zero passes through for New to take as
+// the default. Converting before comparing keeps the constant representable
+// where int is 32 bits (ADR 0008 §2, §5).
 func chunkSizeBytes(kib int) (uint32, error) {
 	if kib < 0 || int64(kib) > math.MaxUint32>>10 {
-		return 0, fmt.Errorf("-chunk-size %d is out of range: it cannot be negative or more than 4194303 KiB", kib)
+		return 0, fmt.Errorf("--chunk-size %d is out of range: it cannot be negative or more than 4194303 KiB", kib)
 	}
-	return uint32(kib) * 1024, nil
+	size := uint32(kib) * 1024
+	if size != 0 && size < blobfs.MinChunkSize {
+		return 0, fmt.Errorf("--chunk-size %d is too small: give at least %d KiB, or 0 for the default", kib, blobfs.MinChunkSize/1024)
+	}
+	return size, nil
 }
 
-// cacheBytes converts -cache, in MiB, to Config.CacheBytes.
+// cacheBytes converts --cache, in MiB, to Config.CacheBytes.
 //
 // Zero or less is 0, which Config takes as the default, so no negative count
 // wraps into a positive bound. A count too large to express in bytes is a
@@ -358,7 +386,7 @@ func cacheBytes(mib int) int64 {
 	return int64(mib) << 20
 }
 
-// commitInterval checks -commit-interval for Config.CommitInterval.
+// commitInterval checks --commit-interval for Config.CommitInterval.
 //
 // A negative interval is refused rather than clamped or taken as the default:
 // no ticker runs at one, and any substitute would be a schedule the operator
@@ -367,12 +395,12 @@ func cacheBytes(mib int) int64 {
 // §3, §4).
 func commitInterval(d time.Duration) (time.Duration, error) {
 	if d < 0 {
-		return 0, fmt.Errorf("-commit-interval %v is negative: give a positive duration, or 0 for the default", d)
+		return 0, fmt.Errorf("--commit-interval %v is negative: give a positive duration, or 0 for the default", d)
 	}
 	return d, nil
 }
 
-// ownerID resolves -uid or -gid to Config.OwnerUID or Config.OwnerGID.
+// ownerID resolves --uid or --gid to Config.OwnerUID or Config.OwnerGID.
 //
 // An id is refused rather than wrapped, since 2^32 wrapped is root, and
 // 4294967295 is refused too: it is (uid_t)-1, which nothing can give a file
@@ -390,13 +418,13 @@ func ownerID(flagName string, given int, current uint32) (uint32, error) {
 	case g == -1 && current != math.MaxUint32:
 		return current, nil
 	case g == -1:
-		return 0, fmt.Errorf("%s -1 asks for the %s strata runs as, which this platform does not report: give %s an id from 0 to %d", flagName, strings.TrimPrefix(flagName, "-"), flagName, maxID)
+		return 0, fmt.Errorf("%s -1 asks for the %s strata runs as, which this platform does not report: give %s an id from 0 to %d", flagName, strings.TrimPrefix(flagName, "--"), flagName, maxID)
 	default:
 		return 0, fmt.Errorf("%s %d is out of range: give an id from 0 to %d, or -1 for the id strata runs as", flagName, g, maxID)
 	}
 }
 
-// bucketRef is what -bucket names: an S3 bucket or a local directory.
+// bucketRef is what --bucket names: an S3 bucket or a local directory.
 // Exactly one field is non-empty in a bucketRef that parseBucketSpec returns
 // with a nil error (ADR 0036 §1).
 type bucketRef struct {
@@ -404,7 +432,7 @@ type bucketRef struct {
 	localDir string // the directory's path, as given, for any other spec
 }
 
-// parseBucketSpec reads -bucket's value. It is pure, so that a refused spec
+// parseBucketSpec reads --bucket's value. It is pure, so that a refused spec
 // creates and contacts nothing.
 //
 // An s3:// spec names a whole bucket: strata has no key prefix, so anything
@@ -415,25 +443,25 @@ type bucketRef struct {
 func parseBucketSpec(spec string) (bucketRef, error) {
 	if name, ok := strings.CutPrefix(spec, "s3://"); ok {
 		if strings.Contains(name, "/") {
-			return bucketRef{}, fmt.Errorf("-bucket %q names something after the bucket: strata keeps one filesystem per bucket and takes no key prefix, so give s3://BUCKET alone", spec)
+			return bucketRef{}, fmt.Errorf("--bucket %q names something after the bucket: strata keeps one filesystem per bucket and takes no key prefix, so give s3://BUCKET alone", spec)
 		}
 		if name == "" {
-			return bucketRef{}, fmt.Errorf("-bucket %q has no bucket name", spec)
+			return bucketRef{}, fmt.Errorf("--bucket %q has no bucket name", spec)
 		}
 		return bucketRef{s3Bucket: name}, nil
 	}
 	dir := strings.TrimPrefix(spec, "file://")
 	if dir == "" {
-		return bucketRef{}, fmt.Errorf("-bucket %q names no directory", spec)
+		return bucketRef{}, fmt.Errorf("--bucket %q names no directory", spec)
 	}
 	return bucketRef{localDir: dir}, nil
 }
 
-// modeConflict refuses -read-only together with -check: the probe is made of
-// writes and deletes, a promise -read-only cannot keep (ADR 0036 §2).
+// modeConflict refuses --read-only together with --check: the probe is made of
+// writes and deletes, a promise --read-only cannot keep (ADR 0036 §2).
 func modeConflict(readOnly, check bool) error {
 	if readOnly && check {
-		return errors.New("-check writes and deletes probe objects in the bucket, so it cannot run with -read-only: run it without -read-only")
+		return errors.New("--check writes and deletes probe objects in the bucket, so it cannot run with --read-only: run it without --read-only")
 	}
 	return nil
 }
@@ -462,7 +490,7 @@ func openStore(b bucketRef, readOnly bool, endpoint, region string, creds store.
 	if readOnly {
 		l, err := store.OpenLocal(b.localDir)
 		if err != nil {
-			return nil, fmt.Errorf("-read-only needs an existing directory: %w", err)
+			return nil, fmt.Errorf("--read-only needs an existing directory: %w", err)
 		}
 		return l, nil
 	}
@@ -491,7 +519,7 @@ func currentIDs() (uid, gid uint32) {
 // goos but "darwin" gets the Linux spelling of the lock options (ADR 0015 §2).
 func mountOptions(goos, port string, readOnly bool) []string {
 	// nosuid and nodev are there because any local user can reach the server as
-	// any uid, root's only under -allow-root, and because the mount can outlive
+	// any uid, root's only under --allow-root, and because the mount can outlive
 	// strata: once it exits, any local user can bind its unprivileged port and
 	// serve a set-id or device-node file. nosuid stops a set-id program from
 	// running with its owner's rights through the mount; nodev stops a device
@@ -512,8 +540,8 @@ func mountOptions(goos, port string, readOnly bool) []string {
 	return opts
 }
 
-func printMountInstructions(host, port, export string, ro bool) {
-	fmt.Fprintf(os.Stderr, `
+func printMountInstructions(w io.Writer, host, port, export string, ro bool) {
+	fmt.Fprintf(w, `
 strata is serving NFSv3 on %s:%s
 
   mkdir -p /tmp/strata-mnt
@@ -528,8 +556,9 @@ Locking is kept local: strata serves NFS but not the separate NLM protocol.
 `, host, port, strings.Join(mountOptions(runtime.GOOS, port, ro), ","), host, export)
 }
 
-func usage() {
-	fmt.Fprint(os.Stderr, `strata - an S3-backed filesystem served over loopback NFSv3
+// writeHelp writes what --help prints, flags being the flags it lists.
+func writeHelp(w io.Writer, flags *flag.FlagSet) error {
+	if _, err := io.WriteString(w, `strata - an S3-backed filesystem served over loopback NFSv3
 
 The whole filesystem lives in one bucket. File contents are stored as chunks
 named by the SHA-256 of their bytes, so identical data is stored once and a
@@ -539,24 +568,29 @@ write, which advances the filesystem atomically from one consistent state to
 the next.
 
 Usage:
-  strata -bucket <bucket> [options]
-  strata -version
+  strata --bucket BUCKET [flags]
+  strata --version
 
 Examples:
   # A local directory, no credentials needed.
-  strata -bucket /tmp/strata
+  strata --bucket /tmp/strata
 
   # AWS S3.
   export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
-  strata -bucket s3://my-filesystem -region eu-west-1
+  strata --bucket s3://my-filesystem --region eu-west-1
 
   # An on-premise S3-compatible cluster.
-  strata -bucket s3://my-filesystem -endpoint https://objectscale.example.net -path-style
+  strata --bucket s3://my-filesystem --endpoint https://objectscale.example.net --path-style
 
   # Check that an endpoint supports what strata needs, without mounting.
-  strata -bucket s3://my-filesystem -endpoint https://objectscale.example.net -path-style -check
+  strata --bucket s3://my-filesystem --endpoint https://objectscale.example.net --path-style --check
 
-Options:
-`)
-	flag.PrintDefaults()
+Flags:
+A long flag takes two dashes and a one-letter flag takes one. Give a value as
+--flag VALUE or --flag=VALUE, or as -f VALUE.
+
+`); err != nil {
+		return err
+	}
+	return writeFlags(w, flags)
 }

@@ -9,6 +9,11 @@ does so only when the directory holds no file, and a sentence after the
 table says so. Assumption 9 gains a sentence: `Local.List` now lists through
 a symbolic link at its root too. `parseBucketSpec`, `modeConflict`,
 `openStore`, `OpenLocal` and `NewLocal` are unchanged.
+**Revised:** 2026-12-13 — cross-references only, for ADR 0049, which replaces
+one part of §4: a refused command line exits with status 2, and one line after
+the error names `--help`. A missing `--bucket` no longer prints the usage text.
+§4 gains two sentences pointing there. What is refused, and before what, did
+not change.
 **Issue:** #78, #77
 
 ## Context
@@ -280,7 +285,9 @@ not even the directory `store.NewLocal` makes, and contacts no endpoint. An
 S3 spec with a prefix is refused even when no credentials are set, since the
 credentials are judged in step 7. Which refusal is reported when a command
 line has more than one fault follows from this order, and is not part of the
-test surface (ADR 0009 Assumption 8).
+test surface (ADR 0009 Assumption 8). Since ADR 0049 §4 the status of steps 3
+to 6 is 2, and step 3 prints no usage text. ADR 0049 also reads and refuses the
+arguments before step 1.
 
 The flag's variable is named so that it does not shadow anything this ADR
 names; `bucketFlag` above is illustrative, and the name is the coder's.

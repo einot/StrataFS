@@ -66,6 +66,11 @@ at the same time can bind it. Item 14 now uses a server that takes and
 closes every connection, so it no longer provokes a refused dial
 (Assumption 33). No other decision moved. `docs/tla/` does not change,
 because `S3.List` has no trace row.
+**Revised:** 2026-12-13 — cross-reference only: the recovery of a filesystem
+whose root pointer is lost, which this ADR leaves to #10, is now #221. #10
+keeps the commands that only read such a bucket (ADR 0046). §5 and the first
+bullet of *What this does not decide* each gain a sentence saying so. No
+decision moved.
 **Issue:** #79, #80
 
 ## Context
@@ -315,7 +320,8 @@ from pruning telling filesystems apart. The model states it as
 
 **What #79 leaves to #10.** Recovering a filesystem from the snapshots of a
 bucket whose root pointer is lost, and any tool that inspects such a bucket.
-The refusal keeps those snapshots for it.
+The refusal keeps those snapshots for it. Since 2026-12-13 the recovery is
+#221, and the commands that inspect the bucket stay with #10.
 
 **#80 is decided.** Creating a filesystem needs no explicit step, by the
 owner's decision. A writable mount of a bucket with no root pointer creates
@@ -1262,7 +1268,7 @@ Added by the revision after the reviewer's re-check of `7a839e8`:
 ## What this does not decide
 
 - **Recovering a filesystem whose root pointer is lost**, and tooling that
-  inspects such a bucket (#10).
+  inspects such a bucket (#10). Since 2026-12-13 the recovery is #221.
 - **A read-only refusal that says whether the bucket is empty** (ADR 0011,
   *What this does not decide*).
 - **An explicit create step**, which would catch a mistyped name that names

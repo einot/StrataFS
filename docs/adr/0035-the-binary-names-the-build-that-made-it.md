@@ -2,6 +2,11 @@
 
 **Status:** Accepted
 **Date:** 2026-12-07
+**Revised:** 2026-12-13 — cross-references only, for ADR 0049, which replaces
+two parts of this ADR. `--version` now takes two dashes and has the letter `-V`,
+which *Alternatives considered* rejected. A fault in another argument is refused
+as ADR 0049 §3 and §4 say. §3 and the alternative each gain a sentence pointing
+there. The line, the record and when each is written did not change.
 **Issue:** #12
 
 ## Context
@@ -157,7 +162,8 @@ development toolchain, whose `runtime.Version()` contains spaces.
   opened, no endpoint contacted and nothing created. One limit comes from
   outside `run`: a flag whose value does not parse, such as `-chunk-size=x`,
   is still refused by `flag.Parse`, with the usage text and status 2, before
-  `run` can read `-version`.
+  `run` can read `-version`. Since ADR 0049 the flag is `--version` or `-V`, and
+  any fault in the arguments is refused first, without the usage text.
 - The usage text gains `strata -version` as a second form under `Usage:`.
 
 ### 4. The startup record
@@ -307,7 +313,8 @@ required, except where it says so.
   lines, including every build setting, and is not "the same line" in a log.
   `go version -m` already gives it to anyone who wants it.
 - **`-v` or `-V`.** `-v` is already verbose logging. A second flag spelling
-  adds nothing, and the `flag` package already accepts `--version`.
+  adds nothing, and the `flag` package already accepts `--version`. ADR 0049 §2
+  since adds `-V`.
 - **A `version` subcommand.** strata has no subcommands, and `-check`, the
   other mode that exits, is a flag.
 - **Inferring `dirty` from a `+dirty` suffix.** Redundant where both exist,

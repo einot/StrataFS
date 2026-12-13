@@ -91,7 +91,7 @@ scope lever in the whole port, and the design makes it cheap to pull (section 3)
 - All of `mount.go`. NFSv4 absorbs MOUNT: `PUTROOTFH` hands out the root
   filehandle and the export is a pseudo-filesystem. RFC 7530 §4.1: *"the NFSv4
   protocol will not use an ancillary protocol for translation from string-based
-  pathnames to a filehandle"*. The `-export` flag's meaning changes with it.
+  pathnames to a filehandle"*. The `--export` flag's meaning changes with it.
 - `putPostOpAttr` / `putWccData` / `wccFrom`, and the `attrOf` call after nearly
   every handler in `nfs3.go`. NFSv4 has neither post-op attributes nor weak cache
   consistency; the client appends its own `GETATTR` to the COMPOUND and validates
@@ -191,7 +191,7 @@ The write verifier stays freshly random per boot, exactly as `DESIGN.md` section
 
 Where it lives: **a `clients/` prefix in the bucket.** It is the only choice
 consistent with "the filesystem stores itself in one bucket", it survives host
-loss, and it needs *no S3 behaviour that `-check` does not already probe* (PUT,
+loss, and it needs *no S3 behaviour that `--check` does not already probe* (PUT,
 GET, DELETE and LIST of small objects). Three wrinkles that a decision record
 must settle rather than leave to the implementer:
 
@@ -205,7 +205,7 @@ must settle rather than leave to the implementer:
   start the binary, mount, copy a file. Two legal mitigations: a short lease, or
   lift the grace period immediately when the client table is empty, because there
   is nobody to reclaim.
-- A crash loses up to `-commit-interval` of *data*, so a lock can be reclaimed
+- A crash loses up to `--commit-interval` of *data*, so a lock can be reclaimed
   against a filesystem that has rolled back. That is not new — v3 plus NLM has
   the same hole, and the write verifier still forces the client to resend — but
   it should be written down rather than discovered.
@@ -468,9 +468,9 @@ sudo mount -t nfs -o vers=4.2,port=20490,nosuid,nodev 127.0.0.1:/ /tmp/strata-mn
 ```
 
 No `mountport`, no `nolock`, no rpcbind, one port. The printed instructions get
-shorter, and the `-export` flag's meaning changes: under v4 the client mounts the
+shorter, and the `--export` flag's meaning changes: under v4 the client mounts the
 pseudo-root and looks up from there. The simplest conformant answer is that the
-pseudo-root *is* the filesystem root and `-export` is restricted to `/` for v4 —
+pseudo-root *is* the filesystem root and `--export` is restricted to `/` for v4 —
 no pseudo-filesystem nodes, and no fsid boundary to get wrong.
 
 **macOS is the problem, and it is decisive.** The `mount_nfs(8)` man page says,
@@ -495,7 +495,7 @@ This matters more here than it would elsewhere, because macOS is *why* this
 project chose NFS in the first place — the README's argument is that FUSE on
 macOS needs a kernel extension and FSKit needs a signed app extension.
 
-### `-check`
+### `--check`
 
 **Unchanged.** NFSv4 imposes no new requirement on the object store; client
 records are ordinary small objects already covered by the existing put, get,

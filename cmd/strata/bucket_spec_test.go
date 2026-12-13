@@ -1,10 +1,13 @@
 package main
 
-// Clean-room tests for cmd/strata's reading of -bucket, its refusal of
-// -read-only together with -check, and its opening of the store, written from
+// Clean-room tests for cmd/strata's reading of --bucket, its refusal of
+// --read-only together with --check, and its opening of the store, written from
 // docs/adr/0036-bucket-names-a-whole-bucket-and-read-only-creates-nothing.md:
 // §1 (parseBucketSpec), §2 (modeConflict), §3 (openStore) and §7 (the test
 // surface).
+//
+// ADR 0049 writes long flags with two dashes. A comment that quotes ADR 0036
+// keeps its one dash.
 //
 // No case here sends a request: the S3 cases call nothing on the store but
 // Name, and store.NewS3 sends no request (ADR 0036 §3, §7).
@@ -101,8 +104,8 @@ func TestBucketSpecParse(t *testing.T) {
 			t.Errorf("parseBucketSpec(%q) = %+v with error %q, want the zero bucketRef with the error: %s (ADR 0036 §1, §7)", tc.spec, got, err.Error(), tc.why)
 		}
 		msg := err.Error()
-		if !strings.Contains(msg, "-bucket") {
-			t.Errorf("parseBucketSpec(%q) error %q, want it to contain %q: %s (ADR 0036 §1, §7)", tc.spec, msg, "-bucket", tc.why)
+		if !strings.Contains(msg, "--bucket") {
+			t.Errorf("parseBucketSpec(%q) error %q, want it to contain %q: %s (ADR 0036 §1, §7)", tc.spec, msg, "--bucket", tc.why)
 		}
 		if quoted := strconv.Quote(tc.spec); !strings.Contains(msg, quoted) {
 			t.Errorf("parseBucketSpec(%q) error %q, want it to contain the spec as strconv.Quote writes it, %s: %s (ADR 0036 §1, §7)", tc.spec, msg, quoted, tc.why)
@@ -112,7 +115,7 @@ func TestBucketSpecParse(t *testing.T) {
 
 // TestModeConflictReadOnlyCheck pins every row of ADR 0036 §2's table:
 // modeConflict returns nil unless readOnly and check are both true, and then
-// a non-nil error whose text contains -check and -read-only (ADR 0036 §2, §7).
+// a non-nil error whose text contains --check and --read-only (ADR 0036 §2, §7).
 func TestModeConflictReadOnlyCheck(t *testing.T) {
 	cases := []struct {
 		readOnly bool
@@ -121,9 +124,9 @@ func TestModeConflictReadOnlyCheck(t *testing.T) {
 		why      string
 	}{
 		{false, false, false, "neither flag is no conflict (row false, false)"},
-		{true, false, false, "-read-only alone is no conflict (row true, false)"},
-		{false, true, false, "-check alone is no conflict (row false, true)"},
-		{true, true, true, "-check writes and deletes probe objects, which -read-only forbids (row true, true)"},
+		{true, false, false, "--read-only alone is no conflict (row true, false)"},
+		{false, true, false, "--check alone is no conflict (row false, true)"},
+		{true, true, true, "--check writes and deletes probe objects, which --read-only forbids (row true, true)"},
 	}
 	for _, tc := range cases {
 		err := modeConflict(tc.readOnly, tc.check)
@@ -138,7 +141,7 @@ func TestModeConflictReadOnlyCheck(t *testing.T) {
 			continue
 		}
 		msg := err.Error()
-		for _, flagName := range []string{"-check", "-read-only"} {
+		for _, flagName := range []string{"--check", "--read-only"} {
 			if !strings.Contains(msg, flagName) {
 				t.Errorf("modeConflict(%v, %v) error %q, want it to contain %q: %s (ADR 0036 §2, §7)", tc.readOnly, tc.check, msg, flagName, tc.why)
 			}
@@ -180,8 +183,8 @@ func TestOpenStoreReadOnlyMissingDirectoryCreatesNothing(t *testing.T) {
 				t.Errorf("openStore(localDir %q, readOnly) error %q, want errors.Is(err, fs.ErrNotExist): %s (ADR 0036 §3, §7)", path, err.Error(), tc.why)
 			}
 			msg := err.Error()
-			if !strings.Contains(msg, "-read-only") {
-				t.Errorf("openStore(localDir %q, readOnly) error %q, want it to contain %q: %s (ADR 0036 §3, §7)", path, msg, "-read-only", tc.why)
+			if !strings.Contains(msg, "--read-only") {
+				t.Errorf("openStore(localDir %q, readOnly) error %q, want it to contain %q: %s (ADR 0036 §3, §7)", path, msg, "--read-only", tc.why)
 			}
 			if !strings.Contains(msg, path) {
 				t.Errorf("openStore(localDir %q, readOnly) error %q, want it to contain the path: %s (ADR 0036 §3, §7)", path, msg, tc.why)
@@ -228,8 +231,8 @@ func TestOpenStoreReadOnlyRegularFileIsRefused(t *testing.T) {
 			t.Errorf("openStore(localDir %q, readOnly) error %q, want errors.Is(err, fs.ErrNotExist) not to hold for an existing file (ADR 0036 §3, §7)", path, err.Error())
 		}
 		msg := err.Error()
-		if !strings.Contains(msg, "-read-only") {
-			t.Errorf("openStore(localDir %q, readOnly) error %q, want it to contain %q (ADR 0036 §3, §7)", path, msg, "-read-only")
+		if !strings.Contains(msg, "--read-only") {
+			t.Errorf("openStore(localDir %q, readOnly) error %q, want it to contain %q (ADR 0036 §3, §7)", path, msg, "--read-only")
 		}
 		if !strings.Contains(msg, path) {
 			t.Errorf("openStore(localDir %q, readOnly) error %q, want it to contain the path (ADR 0036 §3, §7)", path, msg)

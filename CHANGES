@@ -1,5 +1,17 @@
 Changes to strata that a user can see, newest first, one line each, under the release that first has them. Put a new line at the top of the list under "Unreleased". If that heading is not there, add it above the newest release. A release renames it to its own version.
 
+Unreleased
+
+BREAKING: A long flag takes two dashes, as in --bucket, and a one-letter flag takes one, as in -v; a long flag with one dash, such as -bucket, is refused, and the error names the right form. v0.1.0 and v0.1.1 already accept two dashes, so change scripts before you upgrade.
+BREAKING: strata refuses a command line with a word that is not a flag, where before it ignored that word and every flag after it.
+BREAKING: strata refuses an empty value for any flag, as in --endpoint "", where before an empty --endpoint meant AWS, an empty --region meant us-east-1 and an empty --listen served on every interface; leave the flag out to get its default.
+BREAKING: strata refuses to take the next argument as a flag's value when it begins with a dash, unless a digit follows the dash or the dash is alone, where before it took any argument; write --flag=VALUE for such a value.
+BREAKING: A command line that strata refuses before it opens the bucket always exits with status 2, where before a missing or wrong --bucket, --check with --read-only, and a --chunk-size, --commit-interval, --uid or --gid out of range exited with status 1.
+BREAKING: strata refuses a --chunk-size of 1 to 3 KiB before it touches the bucket, where before --check ignored the value, and a mount refused it only after it had created a missing local directory.
+The common flags have a letter: -b for --bucket, -e for --endpoint, -h for --help, -l for --listen, -r for --read-only, -v for --verbose and -V for --version; letters can be joined, as in -rv, and the value of -b, -e or -l is the next argument.
+Verbose logging has a long flag, --verbose, beside -v.
+--help prints on standard output, where before it printed on standard error, and a refused command line prints only its error and a line that names --help, where before some printed the whole help.
+
 v0.1.1
 
 This release has two fixes. The bucket format is still version 2, so v0.1.0 and v0.1.1 each mount a bucket that the other wrote. No flag changes.

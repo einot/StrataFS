@@ -64,6 +64,9 @@ pointer whose `Version` is 1 or 2 as one it understands, where it named
 `snapshotVersion` alone, since a mount may descend from a format-1 root
 pointer until its first commit lands (ADR 0038 §6). `snapshotVersion` is now
 2. The rule, the flag, the records and the configurations here are unchanged.
+**Revised:** 2026-12-13 — cross-reference only: the recovery tool that an
+assumption here leaves to #10 is now #221. The assumption gains a sentence
+saying so. Nothing else changed.
 **Issue:** #91
 
 ## Context
@@ -1171,7 +1174,7 @@ Each is mine unless it says otherwise.
     the root pointer object that named it has been overwritten, and no rule
     pinned in these ADRs identifies it safely from what the bucket or a
     mount holds. Finding it reliably is #10's, and strata has no tool for
-    any of this. On `initEmpty`'s
+    any of this. Since 2026-12-13 that work is #221. On `initEmpty`'s
     first commit the same route runs through the not-found case, a stale 404
     after the 501'd create took effect, and the repair is to delete the root
     pointer, since there is no earlier snapshot and nothing was

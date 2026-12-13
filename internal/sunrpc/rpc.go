@@ -66,9 +66,9 @@ const (
 // design: the client states who it is and the server believes it, and RFC 5531
 // Appendix A warns that this flavor "does not guarantee any security for the
 // users or providers of a service, in itself". By default the server binds
-// loopback (-listen defaults to 127.0.0.1:20490), which keeps other machines
+// loopback (--listen defaults to 127.0.0.1:20490), which keeps other machines
 // out but not other local users: any local process can connect and claim any
-// uid. A -listen address off loopback drops even that, exposing the server to
+// uid. A --listen address off loopback drops even that, exposing the server to
 // every host that can reach the port. A Cred is the claim as sent, uid and gid
 // 0 included; internal/nfs squashes those when it makes a vfs.Caller of it
 // (README.md, "Honest limitations"; ADR 0015, ADR 0043). GIDs holds at most 16

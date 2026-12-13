@@ -12,6 +12,10 @@ from any caller"; since ADR 0028 they apply one only for a caller asserting
 uid 0 or asserting the gid as one of its own, and the bullet now ends by
 saying so. Whether the server should refuse the value is still undecided.
 Nothing else changed.
+**Revised:** 2026-12-13 — cross-references only, for ADR 0049, which replaces
+one part of §5: a refused command line exits with status 2, and one line after
+the error names `--help`. §5 gains a sentence pointing there. What is refused,
+and before what, did not change.
 **Issue:** #72
 
 ## Context
@@ -272,7 +276,8 @@ func currentIDs() (uid, gid uint32)
   `ownerID("-uid", *uidFlag, uid)` and `ownerID("-gid", *gidFlag, gid)`. If
   either returns an error, `run` returns that error unchanged, and `main`
   prints `strata: ` and its text on standard error and exits with status 1.
-  The usage text is not printed. This is ADR 0008 §5's pattern.
+  The usage text is not printed. This is ADR 0008 §5's pattern. Since
+  ADR 0049 §4 the status is 2.
 - So a refused `-uid` or `-gid` creates nothing, not even the directory
   `store.NewLocal` makes for a local bucket, and it contacts no endpoint. It
   stops `-check` and `-read-only` alike, and the mount of a bucket that

@@ -11,7 +11,7 @@ constrain the top-level session.
 
 ## Project shape
 
-- `cmd/strata/` — the binary: flags, wiring, the `-check` endpoint probe
+- `cmd/strata/` — the binary: flags, wiring, the `--check` endpoint probe
 - `internal/vfs/` — the filesystem contract the protocol talks to. **This is
   the interface, and `architect` owns it.** In Go the contract is code, so it
   is kept in its own package precisely so ownership can split along a file
@@ -284,6 +284,13 @@ own pull requests once all of these hold:
 A PR that changes only governance docs the session owns needs no review.
 Merge with `gh pr merge --squash --match-head-commit <sha>`. Never enable
 auto-merge, and keep merged branches on the remote.
+
+**Security audit.** By the repo owner's order of 2026-12-13,
+`security-auditor` runs once before each release, not after each change. The
+audit covers everything since the last release that was audited. If there is
+none, it covers the whole tree. Each finding is fixed, or skipped with the
+reason recorded, before the session asks for the release tag. `reviewer` still
+reviews each pull request, security included.
 
 ## Supervisor agent
 

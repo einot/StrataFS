@@ -21,6 +21,10 @@ strata (README, *Verified against*), where *Context* says that nothing was tried
 on a real mount. It mounted with the squash on, and root in the client could not
 read another user's file of mode 0640, as §4 says. The rest of §4 was not tried
 in that run. No decision or assumption moved.
+**Revised:** 2026-12-13 — cross-references only, for ADR 0049, which writes a
+long flag with two dashes. §3's help text and the two log records that name a
+flag now say `--allow-root` and `--allow-unconditional-root`. §3 gains a sentence
+saying so. Nothing else changed.
 **Issue:** #6
 
 ## Context
@@ -159,6 +163,8 @@ func logRootSquash(log *slog.Logger, allowRoot bool, rootOwner uint32)
 | `allowRoot` false | Info | `root squash is on: a client claiming uid or gid 0 acts as nobody` | `nobody`, 65534 |
 | `allowRoot` true | Warn | `root squash is off (-allow-root): anyone who can reach the port can act as root in this filesystem` | none |
 | `allowRoot` false and `rootOwner` 0, after the first | Warn | `the root directory belongs to uid 0, whom no client can act as: to give it another owner, start strata once with -allow-root and chown it through the mount` | none |
+
+Since ADR 0049 the help text and these records write each flag with two dashes.
 
 ### 4. What changes for a single user
 
