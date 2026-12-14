@@ -20,7 +20,7 @@ These are the macOS mount options; *Running it* gives the Linux ones.
 > snapshots under `.snapshot/`, and exact garbage collection. The code in this
 > repository is still the proof of concept described here.
 
-**Status:** v0.1.1 is the newest release. It is a proof of concept for one user,
+**Status:** v0.2.0 is the newest release. It is a proof of concept for one user,
 on a machine whose every user you trust. Keep another copy of anything that you
 cannot lose, because no tool yet repairs a damaged snapshot or a lost root
 pointer. Read *Honest limitations* before you use it, and *Compatibility* before
@@ -119,7 +119,7 @@ suite.
 
 ## Running it
 
-v0.1.1 has no prebuilt binaries. Building needs git and Go 1.24 or newer. Build
+v0.2.0 has no prebuilt binaries. Building needs git and Go 1.24 or newer. Build
 from a clone: `go install` with the repository's URL does not work, because the
 Go module is named `strata`.
 
@@ -128,7 +128,7 @@ Go module is named `strata`.
    ```bash
    git clone https://github.com/einot/StrataFS.git
    cd StrataFS
-   git checkout v0.1.1
+   git checkout v0.2.0
    ```
 
 2. Build strata:
@@ -137,7 +137,7 @@ Go module is named `strata`.
    go build ./cmd/strata
    ```
 
-3. Make sure that `./strata --version` prints `version=v0.1.1` and `dirty=false`.
+3. Make sure that `./strata --version` prints `version=v0.2.0` and `dirty=false`.
 
 Then start it. No credentials needed — a local directory stands in for a bucket:
 
@@ -237,7 +237,7 @@ touches the bucket. Give each filesystem a bucket of its own.
 `--bucket X` or `--bucket=X`. To turn off a flag that is on by default, write
 `--verify-chunks=false`.
 
-Builds newer than v0.1.1 also have these letters, which take one dash:
+Some flags also have a letter, which takes one dash:
 
 | Letter | Long flag |
 |---|---|
@@ -249,8 +249,8 @@ Builds newer than v0.1.1 also have these letters, which take one dash:
 | `-v` | `--verbose` |
 | `-V` | `--version` |
 
-The value of a letter is the next argument, as in `-b X`. Those builds refuse a
-long flag with one dash, such as `-bucket`. They also refuse a word that is neither a
+The value of a letter is the next argument, as in `-b X`. strata refuses a
+long flag with one dash, such as `-bucket`. It also refuses a word that is neither a
 flag nor the command at the start, an empty value, and a value out of range, such as `--chunk-size 1`. Such a
 command line exits with status 2, and strata does not touch the bucket
 ([ADR 0049](docs/adr/0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md)).
@@ -324,7 +324,7 @@ bucket:
 
 ```
 $ ./strata --version
-strata version=v0.1.1 commit=0123456789abcdef0123456789abcdef01234567 dirty=false go=go1.27.1
+strata version=v0.2.0 commit=0123456789abcdef0123456789abcdef01234567 dirty=false go=go1.27.1
 ```
 
 strata logs the same pairs as its first record, with the message `starting`,
@@ -407,7 +407,7 @@ mount of the bucket goes undetected
 
 ## Looking into a bucket without mounting it
 
-Builds newer than v0.1.1 have three commands that read a bucket:
+strata has three commands that read a bucket:
 
 - `strata info` shows the filesystem in the bucket.
 - `strata snapshots` lists its snapshots.
@@ -862,7 +862,7 @@ This is a proof of concept. What that means concretely:
   fails its check stops the mount, and nothing repairs it yet
   ([ADR 0038](docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md)).
 - **A filesystem from v0.1 with very large sparse or repetitive files can be refused.**
-  Builds newer than v0.1.1 refuse a snapshot that decompresses to more than 64 MiB and
+  v0.2.0 refuses a snapshot that decompresses to more than 64 MiB and
   to more than 100 times its stored size. This limits the memory that a small object can
   take. A build of v0.1 can write such a snapshot if most of the filesystem is holes, or
   is the same data again and again, such as a disk image with written zeros. It takes
@@ -876,8 +876,8 @@ This is a proof of concept. What that means concretely:
   Other files with different contents make a refusal less likely. If a mount fails with
   `stored bytes decompress to more than`, mount the bucket with v0.1.1. Remove sparse
   files and files that repeat the same data, or first copy them elsewhere. Then stop
-  strata, and mount with the new build. Newer builds never write a snapshot that they
-  refuse ([ADR 0051](docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md)).
+  strata, and mount with v0.2.0. v0.2.0 never writes a snapshot that it
+  refuses ([ADR 0051](docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md)).
 - **A damaged chunk is repaired only after a read has found it.** Every
   chunk fetched from the bucket is checked against the hash that names it,
   and a mismatch fails the read with an I/O error. Writing the right
@@ -957,8 +957,8 @@ command line from working as before, or a script from reading a command's output
 Every release keeps two promises:
 
 - **Breaking changes are marked.** `CHANGES` marks every breaking change to the
-  bucket format or to a flag with `BREAKING:`. From the first release that has `info`,
-  `snapshots` and `verify`, this includes their output lines and exit statuses. A new key on a
+  bucket format or to a flag with `BREAKING:`. From v0.2.0, this includes the
+  output lines and exit statuses of `info`, `snapshots` and `verify`. A new key on a
   line is not a breaking change
   ([ADR 0046](docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md)).
 - **Unknown formats are refused.** A change to the bucket format gets a new
@@ -971,13 +971,54 @@ An older release may refuse a bucket that a newer one has written to. A flag may
 change its name, its meaning or its default, or be removed
 ([ADR 0045](docs/adr/0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md)).
 
-v0.1.0 and v0.1.1 use the same bucket format, and each mounts a bucket that the
-other wrote. To upgrade from v0.1.0, build v0.1.1 as *Running it* says, stop
-strata, and start the new build with the same flags.
+v0.1.0, v0.1.1 and v0.2.0 use the same bucket format, and each mounts a bucket that
+another of them wrote. There is one exception. v0.2.0 can refuse a very large
+filesystem from v0.1.0 or v0.1.1 that is almost all holes, or the same data
+repeated. *Honest limitations* gives the sizes, in the entry *A filesystem from v0.1
+with very large sparse or repetitive files can be refused*.
 
-The release after v0.1.1 refuses a long flag with one dash. v0.1.0 and v0.1.1
-accept two dashes, so you can change your scripts before you upgrade (see
-*Flags*).
+### Upgrade from v0.1.0 or v0.1.1
+
+1. In [CHANGES](CHANGES), read each line marked `BREAKING:` above the heading of the
+   release that you run.
+2. Correct your scripts and command lines as those lines say. v0.1.0 and v0.1.1 also
+   accept a long flag with two dashes, so you can change the dashes before you upgrade.
+3. Copy the old `strata` program to another name. Step 6 can need it, and so does a
+   return to the old release.
+4. Build v0.2.0 as *Running it* says. If you still have the clone, run
+   `git fetch --tags` in it in place of `git clone`.
+5. Run `./strata info` of the new build with the `--bucket`, `--endpoint`, `--region`
+   and `--path-style` flags that you use for the mount. It writes nothing, so the old
+   release can keep running.
+
+   > **Caution:** If `info` fails with `stored bytes decompress to more than`, v0.2.0
+   > refuses to mount the bucket. Do step 6 with the old release before you go on.
+
+6. If `info` fails with that text, remove files as the entry in *Honest limitations*
+   says. Then go back to step 5.
+7. Unmount the filesystem.
+8. Stop strata.
+9. Start the new build with the corrected command line.
+10. Mount the filesystem again.
+11. Make sure that the first record in strata's log has `version=v0.2.0`, that
+    `./strata info` exits with status 0, and that your files are in the mount.
+
+### Return to v0.1.1
+
+v0.1.0 and v0.1.1 were tested with a bucket that v0.2.0 had written to. Each opened it
+and read its files.
+
+> **Caution:** Do not return to v0.1.0. It has two faults that can lose data without an
+> error, and v0.1.1 fixes them.
+
+1. If you have no v0.1.1 program, build the tag `v0.1.1`.
+2. Unmount the filesystem.
+3. Stop strata.
+4. Start v0.1.1 with long flags only, and with `-v` in place of `--verbose`. It does not
+   know the other letters.
+5. Mount the filesystem again.
+6. Make sure that the first record in strata's log has `version=v0.1.1`, and that your
+   files are in the mount.
 
 ## License
 

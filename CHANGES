@@ -1,8 +1,10 @@
 Changes to strata that a user can see, newest first, one line each, under the release that first has them. Put a new line at the top of the list under "Unreleased". If that heading is not there, add it above the newest release. A release renames it to its own version.
 
-Unreleased
+v0.2.0
 
-Pruning deletes only snapshots, and strata refuses a listing that holds a key it did not ask for, where before a server that ignored the prefix of a listing made strata delete the root pointer and every chunk.
+This release adds three commands that read a bucket without mounting it: info, snapshots and verify. It also gives flags a new form, and has fixes from a security audit of the whole code. The bucket format is still version 2, so v0.1.0, v0.1.1 and v0.2.0 each mount a bucket that another of them wrote, with one exception: v0.2.0 refuses some very large filesystems from v0.1.0 and v0.1.1 that are mostly holes or the same data repeated, as the BREAKING line on snapshots says. Read the lines marked BREAKING before you upgrade.
+
+Pruning deletes only snapshots, and strata refuses a listing that holds a key it did not ask for, where before a server that ignored the prefix of a listing could make strata delete the root pointer and every chunk.
 BREAKING: strata refuses a snapshot that decompresses to more than 64 MiB and to more than 100 times its stored size, where before nothing limited the memory that a small object could take; this can affect a filesystem that is mostly holes, from about 4.6 TiB of them, or mostly the same chunk repeated, such as written zeros, from about 771 GiB, and with --chunk-size 4 from about 23 GiB and 3 GiB; for such a filesystem, remove sparse files and files that repeat the same data with v0.1.1, or first copy them elsewhere, before you upgrade.
 strata refuses a root pointer above 64 KiB, a listing page above 32 MiB and a chunk longer than it can be, without reading the whole object, where before it read an object of any size into memory.
 strata refuses to mount a snapshot with a chunk size below 4 KiB, a chunk larger than the chunk size, or a file name that is empty, is . or .., or holds a slash or a NUL byte, where before the first could make the mount hang and the last reached the system; no released build wrote such a snapshot, and the commands report it as damaged.
