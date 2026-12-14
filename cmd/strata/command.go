@@ -3,7 +3,7 @@ package main
 // The commands, which read a bucket and never write it. None of them mounts
 // it, so one can run beside a mount.
 //
-// Spec: docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md §1, §2, §3, §5, §7
+// Spec: docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md §1, §2, §3, §4, §5, §7
 
 import (
 	"context"
@@ -24,6 +24,7 @@ import (
 var commandTitles = map[string]string{
 	"info":      "show the filesystem in a bucket",
 	"snapshots": "list the snapshots in a bucket",
+	"verify":    "check the files in a bucket for lost or damaged chunks",
 }
 
 // splitCommand returns the command and its arguments, or "" and args.
@@ -80,11 +81,16 @@ func commandName(name string) string { return mountName + " " + name }
 // a printed line reports damage.
 func execCommand(ctx context.Context, name string, args []string, stdout, stderr io.Writer) (damaged bool, err error) {
 	if _, ok := commandTitles[name]; !ok {
-		return false, usageErrorf("unknown command %q: the commands are info and snapshots", name)
+		return false, usageErrorf("unknown command %q: the commands are info, snapshots and verify", name)
 	}
 
 	flags := flag.NewFlagSet(commandName(name), flag.ContinueOnError)
 	source := registerBucketFlags(flags)
+	var verify blobfs.VerifyOptions
+	if name == "verify" {
+		flags.BoolVar(&verify.All, "all", false, "check the files of the older snapshots too")
+		flags.BoolVar(&verify.Contents, "contents", false, "fetch every chunk and check its contents, which downloads all the data")
+	}
 	// parseFlags reports help by its error, so the value itself is not needed.
 	flags.Bool("help", false, "print this help, then exit")
 	if err := parseFlags(flags, args); err != nil {
@@ -109,8 +115,11 @@ func execCommand(ctx context.Context, name string, args []string, stdout, stderr
 		return false, fmt.Errorf("bucket: %w", err)
 	}
 
-	if name == "info" {
+	switch name {
+	case "info":
 		return false, runInfo(ctx, r, *source.bucket, stdout)
+	case "verify":
+		return runVerify(ctx, r, verify, log, stdout)
 	}
 	return runSnapshots(ctx, r, log, stdout)
 }
@@ -228,6 +237,10 @@ func escapeText(s string) string {
 // flags it lists.
 func writeCommandHelp(w io.Writer, name string, flags *flag.FlagSet) error {
 	full := commandName(name)
+	damage := "the root pointer or a snapshot is lost or damaged"
+	if name == "verify" {
+		damage = "the root pointer, a snapshot or a chunk is lost or damaged"
+	}
 	if _, err := fmt.Fprintf(w, `%s - %s
 
 It reads the bucket and writes nothing, so it can run beside a mount.
@@ -239,9 +252,9 @@ Exit status:
   0  no damage was found
   1  strata cannot tell: no filesystem, an unknown format or an error
   2  the command line is wrong
-  3  the root pointer or a snapshot is lost or damaged
+  3  %s
 
-%s`, full, commandTitles[name], full, flagsIntro); err != nil {
+%s`, full, commandTitles[name], full, damage, flagsIntro); err != nil {
 		return err
 	}
 	return writeFlags(w, flags)

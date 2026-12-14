@@ -1,11 +1,12 @@
 package main
 
-// Clean-room tests for the commands "strata info" and "strata snapshots",
-// issue #10, written without reading the implementation, from
+// Clean-room tests for the commands "strata info" and "strata snapshots", and
+// for what every command shares, issue #10, written without reading the
+// implementation, from
 // docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md: section 1
 // (the command line, the texts and the help), section 5 (the output, the exit
 // status and the case table), section 7 (splitCommand) and section 8 (the test
-// surface).
+// surface). What "strata verify" prints is in verify_command_test.go.
 //
 // As in flags_test.go, no command line here may be able to serve: a mount
 // command line that a wrong build could accept carries --check.
@@ -42,7 +43,7 @@ const (
 )
 
 // cmd46Names are the commands.
-var cmd46Names = []string{"info", "snapshots"}
+var cmd46Names = []string{"info", "snapshots", "verify"}
 
 // cmd46Hint is the last line after a refused command line of a command (ADR
 // 0046 section 1).
@@ -335,7 +336,9 @@ func cmd46BelowOne(t *testing.T, root []byte, version int) cmd46Case {
 // TestCommandsInEachCase pins each row of ADR 0046 section 5's case table that a
 // directory can produce. A store error, a snapshot pruned during the run and a
 // root pointer that moves need a store that a test controls: they are in
-// internal/blobfs/inspect_test.go.
+// internal/blobfs/inspect_test.go. Where the current snapshot does not load,
+// strata verify prints nothing on stdout, and gives the error and the status of
+// strata info.
 func TestCommandsInEachCase(t *testing.T) {
 	const missing = ", which is not in the bucket: " + cmd46Integrity
 	for _, tc := range []struct {
@@ -431,8 +434,18 @@ func TestCommandsInEachCase(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := tc.setup(t)
-			cmd46Want(t, "strata info", cmd46Run(t, "info", c.dir), c.infoStatus, c.info, c.text)
+			info := cmd46Run(t, "info", c.dir)
+			cmd46Want(t, "strata info", info, c.infoStatus, c.info, c.text)
 			cmd46Want(t, "strata snapshots", cmd46Run(t, "snapshots", c.dir), c.snapshotsStatus, c.snapshots, c.text)
+			if c.text == "" { // the snapshot loads, but the fixture has no chunks
+				return
+			}
+			verify := cmd46Run(t, "verify", c.dir)
+			cmd46Want(t, "strata verify", verify, c.infoStatus, "", c.text)
+			got, want := cmd46Errors(t, "strata verify", verify.stderr), cmd46Errors(t, "strata info", info.stderr)
+			if !slices.Equal(got, want) {
+				t.Errorf("strata verify printed the errors %q, want those of strata info, %q (ADR 0046 sections 4 and 5)", got, want)
+			}
 		})
 	}
 }
@@ -511,17 +524,17 @@ func cmd46WantRefusal(t *testing.T, name string, args []string, got flags49Resul
 
 // TestRunMainRefusesAnUnknownCommand pins ADR 0046 section 1: the first
 // argument is the command if it does not begin with "-", the empty one
-// included, and "verify" is not a command yet. The mount's hint follows.
+// included. The mount's hint follows.
 func TestRunMainRefusesAnUnknownCommand(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
-	for _, word := range []string{"x", "verify", ""} {
+	for _, word := range []string{"x", ""} {
 		for _, args := range [][]string{
 			{word},
 			{word, "--bucket", missing, "--check"},
 			{word, "--help", "--check"},
 		} {
 			flags49WantParserRefusal(t, args, flags49Run(t, args...),
-				fmt.Sprintf("unknown command %q: the commands are info and snapshots", word))
+				fmt.Sprintf("unknown command %q: the commands are info, snapshots and verify", word))
 			flags49WantAbsent(t, args, missing)
 		}
 	}
@@ -636,42 +649,60 @@ func cmd46WantHelp(t *testing.T, args []string) string {
 }
 
 // TestMountHelpNamesTheCommands pins what ADR 0046 section 1 adds to
-// "strata --help", and that it names no command "verify" yet.
+// "strata --help".
 func TestMountHelpNamesTheCommands(t *testing.T) {
 	const want = `Usage:
   strata --bucket BUCKET [flags]
   strata --version
   strata info --bucket BUCKET [flags]
   strata snapshots --bucket BUCKET [flags]
+  strata verify --bucket BUCKET [flags]
 
 Commands, which read the bucket and never write it:
   info        show the filesystem in the bucket
   snapshots   list the snapshots in the bucket
+  verify      check the files in the bucket for lost or damaged chunks
 Run "strata COMMAND --help" for a command's flags.
 `
-	// A command's line begins with two spaces. The flag --verify-chunks and its
-	// description are no match.
-	verify := regexp.MustCompile(`(?m)^  verify\b|strata verify`)
 	for _, args := range [][]string{{"--help"}, {"-h"}} {
 		help := cmd46WantHelp(t, args)
 		if !strings.Contains(help, want) {
 			t.Errorf("runMain(%q) stdout does not contain\n%s\n(ADR 0046 section 1). It is:\n%s", args, want, help)
 		}
-		if m := verify.FindString(help); m != "" {
-			t.Errorf("runMain(%q) stdout contains %q, want no command verify yet (ADR 0046 section 1)", args, m)
-		}
 	}
 }
 
 // TestCommandHelp pins ADR 0046 section 1's help of each command: the text
-// before the flags, and exactly the flags that every command has.
+// before the flags, and exactly the flags that the command has. Only verify has
+// --all and --contents, and the others name neither them nor verify.
 func TestCommandHelp(t *testing.T) {
 	flagLine := regexp.MustCompile(`(?m)^(?:  -[A-Za-z],|     ) --([a-z-]+)`)
-	for name, first := range map[string]string{
-		"info":      "strata info - show the filesystem in a bucket",
-		"snapshots": "strata snapshots - list the snapshots in a bucket",
+	shared := []string{"bucket", "endpoint", "help", "path-style", "region"}
+	lines := []string{"\n  -b, --bucket BUCKET\n", "\n  -e, --endpoint ", "\n  -h, --help\n"}
+	for _, tc := range []struct {
+		name   string
+		first  string
+		status string // the line of status 3
+		flags  []string
+		lines  []string
+		absent []string
+	}{
+		{"info", "strata info - show the filesystem in a bucket",
+			"  3  the root pointer or a snapshot is lost or damaged",
+			shared, lines, []string{"verify", "--all", "--contents", "--listen"}},
+		{"snapshots", "strata snapshots - list the snapshots in a bucket",
+			"  3  the root pointer or a snapshot is lost or damaged",
+			shared, lines, []string{"verify", "--all", "--contents", "--listen"}},
+		{"verify", "strata verify - check the files in a bucket for lost or damaged chunks",
+			"  3  the root pointer, a snapshot or a chunk is lost or damaged",
+			[]string{"all", "bucket", "contents", "endpoint", "help", "path-style", "region"},
+			append([]string{
+				"\n      --all\n        check the files of the older snapshots too\n",
+				"\n      --contents\n        fetch every chunk and check its contents, which downloads all the data\n",
+			}, lines...), []string{"--listen", "--verify-chunks"}},
 	} {
-		want := first + `
+		name := tc.name
+		want := tc.first + `
 
 It reads the bucket and writes nothing, so it can run beside a mount.
 
@@ -682,7 +713,7 @@ Exit status:
   0  no damage was found
   1  strata cannot tell: no filesystem, an unknown format or an error
   2  the command line is wrong
-  3  the root pointer or a snapshot is lost or damaged
+` + tc.status + `
 
 Flags:
 A long flag takes two dashes and a one-letter flag takes one. Give a value as
@@ -697,17 +728,19 @@ A long flag takes two dashes and a one-letter flag takes one. Give a value as
 		for _, m := range flagLine.FindAllStringSubmatch(help, -1) {
 			flags = append(flags, m[1])
 		}
-		if want := []string{"bucket", "endpoint", "help", "path-style", "region"}; !slices.Equal(flags, want) {
+		if !slices.Equal(flags, tc.flags) {
 			t.Errorf("strata %s --help lists the flags %q, want exactly %q (ADR 0046 section 1). It is:\n%s", name, flags,
-				want, help)
+				tc.flags, help)
 		}
-		for _, line := range []string{"\n  -b, --bucket BUCKET\n", "\n  -e, --endpoint ", "\n  -h, --help\n"} {
+		for _, line := range tc.lines {
 			if !strings.Contains(help, line) {
 				t.Errorf("strata %s --help does not contain %q (ADR 0046 section 1). It is:\n%s", name, line, help)
 			}
 		}
-		if strings.Contains(help, "verify") || strings.Contains(help, "--listen") {
-			t.Errorf("strata %s --help names verify or --listen, want neither (ADR 0046 section 1). It is:\n%s", name, help)
+		for _, word := range tc.absent {
+			if strings.Contains(help, word) {
+				t.Errorf("strata %s --help contains %q, want it absent (ADR 0046 section 1). It is:\n%s", name, word, help)
+			}
 		}
 		if short := cmd46WantHelp(t, []string{name, "-h"}); short != help {
 			t.Errorf("strata %s -h printed\n%s\nwant what --help prints (ADR 0049 section 2)", name, short)

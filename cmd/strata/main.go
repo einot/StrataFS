@@ -1,5 +1,5 @@
 // Command strata mounts an S3-backed filesystem by serving NFSv3 on loopback.
-// Its commands, info and snapshots, read a bucket without mounting it.
+// Its commands, info, snapshots and verify, read a bucket without mounting it.
 //
 // The whole filesystem lives in one bucket. See the blobfs package for the
 // object layout and the commit protocol.
@@ -612,10 +612,12 @@ Usage:
   strata --version
   strata info --bucket BUCKET [flags]
   strata snapshots --bucket BUCKET [flags]
+  strata verify --bucket BUCKET [flags]
 
 Commands, which read the bucket and never write it:
   info        show the filesystem in the bucket
   snapshots   list the snapshots in the bucket
+  verify      check the files in the bucket for lost or damaged chunks
 Run "strata COMMAND --help" for a command's flags.
 
 Examples:

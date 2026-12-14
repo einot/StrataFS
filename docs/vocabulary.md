@@ -156,10 +156,12 @@ eighteen rows of `trace.tsv` that name `internal/store/s3.go`, whose
 functions `errorFor`, `S3.GetWithETag`, `S3.Put` and `S3.PutIfMatch` that
 commit changed; against `eaad27e`, coder's commit for ADR 0033, for every
 other row of `trace.tsv` that names a function that commit changed or adds, `Sync`, `syncFirstPass`, `syncCommit`,
-`Close` and `mutable`, and every other row whose locks name `Close`; the
-rest were read against `4bc9378`, coder's commit for ADR 0032's second
-check of a write's permission, and name functions no later commit changed
-beyond a doc comment (ADR 0046 §7; ADR 0039 §7; ADR 0038 §11; ADR 0037 §6; ADR 0033, its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5,
+`Close` and `mutable`, and every other row whose locks name `Close`; against
+`0863080` for the six rows that name `putChunk`, which ADR 0040 changed
+(`c471ff6`), `SetAttr`, `bufferWrite` and `truncate`, which ADR 0041 changed
+(`a78089a`), `createEntry`, which ADR 0041 and ADR 0047 (`854ca07`) changed,
+and `Rename`, which ADR 0047 changed; the rest were read against `4bc9378`,
+coder's commit for ADR 0032's second check of a write's permission (ADR 0046 §7; ADR 0039 §7; ADR 0038 §11; ADR 0037 §6; ADR 0033, its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5,
 Assumption 29; ADR 0014 Assumption 49; ADR 0026 §9, Assumption 25; ADR 0027 §11,
 Assumption 25; ADR 0028 §9, Assumption 19; ADR 0029 §10, Assumption 24;
 ADR 0030 §10, Assumption 14; ADR 0031 §10, Assumption 19; ADR 0032 §9,
@@ -570,7 +572,10 @@ ADR 0013 §8 has a change of behaviour go spec first, and was checked against
 `eaad27e`, coder's commit for ADR 0033, the lifecycle ADR. Its second slice,
 the synchronous procedures (#83), is ADR 0042's, and uses two names the
 first does not: the property `SyncOpsDurable` and the member
-`CommitBeforeReply`. The module is checked against `a78089a`. Every entry
+`CommitBeforeReply`. The module is checked against `b9a0685`, the commit for
+ADR 0046, for the six rows of `trace.tsv` that name functions of
+`cmd/strata/main.go`; against `0863080` for the rows that name `createEntry` and
+`Rename`, which ADR 0047 changed; and against `a78089a` for the rest. Every entry
 with a Go name, the two machines' states and events, their Go types, tables
 and fields, and the six `Fixes` members of ADR 0033 exist, as of `eaad27e`,
 where ADR 0033 §4 and §5 pin them; and `FreshVerifier` exists. Every name

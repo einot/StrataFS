@@ -29,7 +29,14 @@
 \* seventh, CommitBeforeReply, no code has: it is the redesign's (ADR 0042
 \* section 4).
 \*
-\* Checked against a78089a.
+\* Checked against b9a0685.
+\* Revised: 2026-12-13 -- comments only. The commit for ADR 0046, b9a0685,
+\*   split run in cmd/strata/main.go, so the six rows of trace.tsv that name
+\*   run, main, stopServing and finalCommit were read there. ADR 0047
+\*   (854ca07) changed createEntry and Rename, whose rows were read at
+\*   0863080. Every other row was last read at a78089a. Each holds as it is:
+\*   no row of trace.tsv changes, and no action, variable, property or
+\*   configuration moved.
 \* Revised: 2026-12-12 -- ADR 0042's slice for the synchronous procedures
 \*   (#83): the property SyncOpsDurable, the member CommitBeforeReply, which
 \*   Apply consults, and Assumptions J13 to J15. No variable, action,
