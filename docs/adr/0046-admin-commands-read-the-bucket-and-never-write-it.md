@@ -7,6 +7,10 @@
 suspected chunk is fetched, `--contents` lists nothing, and no signal is handled. §5,
 §7 and §8 give `verify`'s lines, types and tests. §6 gives a new procedure for a
 damaged chunk. Assumptions 4, 9 and 11 changed, and 20 to 29 are new.
+**Revised:** 2026-12-14, for ADR 0050. The S3 client now tries a body that breaks off
+again. §4 and one alternative said that it does not, and gave that as the reason for
+`verify`'s second `Get`. They now give the reason that is left. `verify` did not change,
+and no decision moved.
 
 ## Context
 
@@ -293,9 +297,8 @@ older ones after it, newest first. Then:
 returns up to 1,000 keys for each request, where a `Head` answers for one. On a
 local bucket a `Head` reads the whole file. Sixteen parts bound what one
 listing holds in memory and show progress. A part that fails ends the run. The S3
-client has then tried the request four times, unless the connection broke while it read
-the body of a reply. It does not try that again. The gap reaches a mount's reads too, so
-it has an issue of its own.
+client has then tried the request four times, also if the connection broke while it read
+the body of a reply (ADR 0050).
 
 | Chunks in the bucket | List requests | `Head` requests it replaces |
 |---|---|---|
@@ -319,10 +322,12 @@ an absent one need no second call:
 | Other bytes, or any other error | any other error | `unchecked`, with the second error |
 | Any other error | other bytes | `unchecked`, with the first error |
 
-The second `Get` after an error is there because the S3 client returns an error at once if
-the connection breaks while it reads a body. A run over millions of chunks meets that on a
-healthy bucket. The last row keeps the rule that wrong bytes are damage only if they came
-twice. There is no second `Get` if the context is cancelled.
+The second `Get` after an error is there for a fault that outlasts the S3 client's own four
+tries, whose waits add up to 1.4 s. A run over millions of chunks can meet that on a
+healthy bucket. When `verify` was built, the client did not try a body that broke off
+again, and the second `Get` covered that too. Since ADR 0050 the client does. The last row
+keeps the rule that wrong bytes are damage only if they came twice. There is no second
+`Get` if the context is cancelled.
 
 `verify` does not use `Head` for a chunk. `S3.Head` gives the size 0 when a reply has no
 `Content-Length`, and a healthy chunk would then look damaged. So a suspected chunk that
@@ -1185,8 +1190,9 @@ proposals, and *Context* says who decided them since.
   would each have to stop them in the middle.
 - **A signal handler that prints a partial verdict.** The findings are already printed,
   and the missing `result=` line says that the run did not finish.
-- **Trying an `unchecked` chunk again at the end.** The second `Get` at once covers a
-  broken connection. For a longer fault, a new run does the same with no more code.
+- **Trying an `unchecked` chunk again at the end.** The S3 client's own tries (ADR 0050) and
+  the second `Get` cover a broken connection. For a longer fault, a new run does the same
+  with no more code.
 - **A limit on all `unchecked` chunks together.** It was 64. A few errors among millions of
   good fetches would stop a run of a day, as if the bucket did not answer.
 - **Looking for the root pointer at each snapshot that is not found.** There are three
