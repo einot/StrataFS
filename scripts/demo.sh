@@ -8,6 +8,19 @@ bucket="$root/bucket"
 mountpoint="$root/mnt"
 port="${STRATA_PORT:-20490}"
 
+# This script builds a program in $root and runs it, and $root can lie in /tmp,
+# where any user can create it first, as a directory or as a link. Whoever owns
+# it could put another program in place of ours, so only a directory of the
+# caller's own is used. find does not follow a link here.
+if [[ ! -e "$root" && ! -L "$root" ]]; then
+  mkdir -m 700 "$root"
+fi
+if [[ -z "$(find "$root" -prune -type d -user "$(id -u)")" ]]; then
+  echo "demo.sh: $root is a link or belongs to another user, or is not a directory. Remove it, or set TMPDIR to a directory of your own." >&2
+  exit 1
+fi
+chmod 700 "$root"
+
 mkdir -p "$bucket" "$mountpoint"
 
 cd "$(dirname "$0")/.."

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"strata/internal/store"
@@ -17,11 +18,17 @@ import (
 // is most sensitive to, and reading vendor documentation is a poor substitute
 // for asking the cluster in front of you.
 //
-// Everything it writes is removed before it returns.
+// Everything it writes is removed before it returns, unless the endpoint cannot
+// list it, which the report then says.
 //
 // allowUnconditional is --allow-unconditional-root, so that the report and the
 // exit status say what a mount with the same flags would do on this endpoint
 // (ADR 0021 §2).
+//
+// A detail can hold text that the server chose, in an error or an ETag, so it
+// is escaped where the row is printed.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §6
 func runCheck(ctx context.Context, s store.Store, out io.Writer, allowUnconditional bool) error {
 	prefix := fmt.Sprintf("strata-check/%d/", time.Now().UnixNano())
 	var results []result
@@ -58,7 +65,7 @@ func runCheck(ctx context.Context, s store.Store, out io.Writer, allowUnconditio
 				required++
 			}
 		}
-		fmt.Fprintf(out, "  [%s] %-34s %s\n", mark, r.name, r.detail)
+		fmt.Fprintf(out, "  [%s] %-34s %s\n", mark, r.name, escapeText(r.detail))
 	}
 
 	fmt.Fprintln(out)
@@ -277,19 +284,36 @@ func checkConditionalWrites(ctx context.Context, s store.Store, prefix string, a
 	return out
 }
 
+// cleanup deletes the probe objects, those whose keys begin with prefix. It
+// checks that itself, so that a backend that lists other keys does not have
+// them deleted.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §1
 func cleanup(ctx context.Context, s store.Store, prefix string) {
 	objs, err := s.List(ctx, prefix, "", 1000)
 	if err != nil {
 		return
 	}
 	for _, o := range objs {
+		if !strings.HasPrefix(o.Key, prefix) {
+			continue
+		}
 		s.Delete(ctx, o.Key)
 	}
 }
 
+// short returns s, cut to its first 12 characters and "..." if it has more. A
+// byte that is not UTF-8 counts as one character and is kept as it is. The
+// result is not escaped yet: whoever prints it does that.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §6
 func short(s string) string {
-	if len(s) > 12 {
-		return s[:12] + "…"
+	n := 0
+	for i := range s {
+		if n == 12 {
+			return s[:i] + "..."
+		}
+		n++
 	}
 	return s
 }

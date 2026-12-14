@@ -2,6 +2,12 @@ Changes to strata that a user can see, newest first, one line each, under the re
 
 Unreleased
 
+Pruning deletes only snapshots, and strata refuses a listing that holds a key it did not ask for, where before a server that ignored the prefix of a listing made strata delete the root pointer and every chunk.
+BREAKING: strata refuses a snapshot that decompresses to more than 64 MiB and to more than 100 times its stored size, where before nothing limited the memory that a small object could take; this can affect a filesystem that is mostly holes, from about 4.6 TiB of them, or mostly the same chunk repeated, such as written zeros, from about 771 GiB, and with --chunk-size 4 from about 23 GiB and 3 GiB; for such a filesystem, remove sparse files and files that repeat the same data with v0.1.1, or first copy them elsewhere, before you upgrade.
+strata refuses a root pointer above 64 KiB, a listing page above 32 MiB and a chunk longer than it can be, without reading the whole object, where before it read an object of any size into memory.
+strata refuses to mount a snapshot with a chunk size below 4 KiB, a chunk larger than the chunk size, or a file name that is empty, is . or .., or holds a slash or a NUL byte, where before the first could make the mount hang and the last reached the system; no released build wrote such a snapshot, and the commands report it as damaged.
+An error that strata ends with, and each result in the report of --check, is printed as one line of ASCII, with control characters and other characters as escapes, so text from a bucket or a server cannot change the terminal.
+scripts/demo.sh refuses to run if its directory, strata-demo under the temporary directory, belongs to another user or is a symbolic link, and lets no other user into it.
 On S3, a download that breaks off or stalls after it has begun is tried again, up to four times in all, so one broken connection no longer fails a read with an I/O error or stops strata from starting.
 strata verify names each file whose chunks are missing from the bucket or have the wrong size, and writes nothing; --contents also checks the bytes of every chunk, --all also checks the older snapshots, and it exits with status 3 if it finds damage.
 strata info shows the filesystem in a bucket without mounting it and writes nothing; it exits with status 3 if the root pointer is lost or damaged, or if the current snapshot is damaged or missing.

@@ -136,3 +136,4 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0048](0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md) | A write stores again a chunk that a fetch found missing | Accepted |
 | [0049](0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md) | A long flag takes two dashes, and a one-letter flag takes one | Accepted |
 | [0050](0050-a-get-whose-body-breaks-off-is-tried-again.md) | A GET whose body breaks off is tried again | Accepted |
+| [0051](0051-what-a-bucket-says-is-checked-before-it-is-used.md) | What a bucket says is checked before it is used | Accepted |

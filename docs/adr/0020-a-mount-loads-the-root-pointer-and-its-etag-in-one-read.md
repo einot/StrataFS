@@ -33,6 +33,10 @@ functions `seal`, `commitSealed` and `applyLocked`, and the success path is
 `applyLocked`'s, setting what it set; the swap conditions on the ETag copied
 at the seal from `FS.rootETag`. The rule, the Go change and the
 configurations here are unchanged.
+**Revised:** 2026-12-14 — cross-reference only: ADR 0051 §2 has every `GET`
+ask for identity encoding, which *What this does not decide* left open. Its
+bullet on a proxy gains a sentence saying so. The rule, the Go change and
+the configurations here are unchanged.
 **Issue:** #89
 
 ## Context
@@ -770,7 +774,9 @@ Each is mine unless it says otherwise.
   on the ETag of a `GET` made through the same client the mount uses;
   whether the client should ask for identity encoding instead is that
   issue's, or a new one's. security-auditor raised the case; the two
-  sources confirm its mechanism.
+  sources confirm its mechanism. Since ADR 0051 §2, every `GET` asks for
+  identity encoding, so a proxy that honours it compresses no reply. One
+  that rewrites the ETag in spite of that stays with #133.
 - Whether ADR 0013 §7 should let a landed fix join an existing MustHold
   configuration (Assumption 10).
 - Multi-writer operation beyond detection (`docs/DESIGN.md` §15).

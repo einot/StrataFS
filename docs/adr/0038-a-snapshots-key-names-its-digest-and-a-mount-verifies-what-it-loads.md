@@ -30,6 +30,10 @@ the decode checks are as §1 and §9 decided them; nothing else changed.
 **Revised:** 2026-12-12 — cross-reference only, for ADR 0045, which records the
 compatibility promise that *Context*, decision 3, and *Consequences* anticipate.
 The last bullet of *Consequences* now says what it is.
+**Revised:** 2026-12-14 — cross-reference only, for ADR 0051, which adds
+checks to `decodeSnapshot` for both formats, and a limit to the read of the
+root pointer. §3 and §4 each gain a sentence saying so. Every bucket that a
+released build wrote still loads, with one exception that ADR 0051 §3 names.
 **Issue:** #31 (and the on-disk half of #7)
 
 ## Context
@@ -219,6 +223,11 @@ bucket, on a writable mount as on a read-only one.
     root inode is required, and `mounted existing filesystem` is logged. A
     format-2 load marks nothing dirty.
 
+Since ADR 0051, step 1 refuses a root pointer above 64 KiB, and step 8 also
+refuses a snapshot that decompresses to too much, or that holds a chunk
+size, a chunk reference or an entry's name that no build could write. These
+errors wrap `ErrNamespaceIntegrity` no more than step 8's others do.
+
 **The errors.** `ErrNamespaceIntegrity` is a new exported sentinel of
 package `blobfs`:
 
@@ -281,7 +290,8 @@ with two additions:
 
 Nothing else is checked on a format-1 load: not the epochs, not the fsid,
 which a format-1 snapshot does not carry, and not the snapshot's own
-`version`. That is the gap the owner accepted once.
+`version`. That is the gap the owner accepted once. The decode itself checks
+more since ADR 0051 §3 and §4, in both formats.
 
 After the upgrade the bucket's root pointer is format 2, which every later
 load takes through §3, so a missing digest is then an error (E2). A

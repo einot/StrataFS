@@ -39,7 +39,10 @@ func main() {
 
 // runMain runs strata with args, which leave out the program's name, and returns the
 // exit status. The first argument decides between a command and the mount (ADR
-// 0046 §1).
+// 0046 §1). Every error is printed as one line of ASCII, since it can hold text
+// that the bucket chose.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §6
 func runMain(args []string, stdout, stderr io.Writer) int {
 	// Judged by the argument taken rather than by the name, which is empty for
 	// an empty first argument too: that one must not start a mount.
@@ -51,7 +54,7 @@ func runMain(args []string, stdout, stderr io.Writer) int {
 	if err == nil {
 		return 0
 	}
-	fmt.Fprintln(stderr, "strata: "+err.Error())
+	fmt.Fprintln(stderr, "strata: "+escapeText(err.Error()))
 	var usage usageError
 	if errors.As(err, &usage) {
 		fmt.Fprintln(stderr, `Run "strata --help" to list the flags.`)

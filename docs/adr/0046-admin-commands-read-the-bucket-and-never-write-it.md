@@ -11,6 +11,10 @@ damaged chunk. Assumptions 4, 9 and 11 changed, and 20 to 29 are new.
 again. §4 and one alternative said that it does not, and gave that as the reason for
 `verify`'s second `Get`. They now give the reason that is left. `verify` did not change,
 and no decision moved.
+**Revised:** 2026-12-14, for ADR 0051. §2, §4 and §6 and Assumption 21 said or implied
+that the checks exclude a deliberate change. They do not, and the text now says so. A
+read has a size limit, so §4 and Assumption 26 changed, and §7's table has a new case in
+its first and third rows.
 
 ## Context
 
@@ -200,6 +204,10 @@ filesystem that lost one. It judges each snapshot by its own key and bytes:
   it. Only the current snapshot can be `missing`.
 - **`damaged`:** anything else.
 
+`ok` excludes accidental damage, and not a deliberate change. The digest has no secret in
+it, so whoever can write the bucket can store a changed snapshot under the key that fits
+it (ADR 0051 §7).
+
 This tells #200 which snapshots a repair could use. If the root pointer disagrees
 with a snapshot that is sound in itself, the line says `check=ok`, and the error
 after the lines names the disagreement.
@@ -274,8 +282,13 @@ read the root pointer is not checked.
 5. **With `--contents`, every distinct chunk hashes to its name.**
 
 The list in 3 is short on purpose. It holds what makes a file or a name unusable, and
-what the later checks depend on. The digest of a format-2 snapshot already excludes
-every cause but a bug in strata.
+what the later checks depend on. In a format-2 snapshot, the digest excludes accidental
+damage. So the cause is a bug in strata, or a deliberate change by someone who can write
+the bucket. A format-1 snapshot has no digest, so there accidental damage is a cause too.
+
+**`verify` finds accidental damage, not a deliberate change** (ADR 0051 §7). For a
+format-1 bucket, `intact` says that the namespace does not contradict itself and that
+its chunks are sound. It cannot say that the names and sizes are the ones strata wrote.
 
 An inode that no path reaches is not damage and gives no line, because builds before
 ADR 0017 left such inodes. Link counts are not checked. A name that holds U+FFFD
@@ -310,7 +323,8 @@ The listing also covers chunks that no snapshot names, so garbage adds to its
 cost.
 
 **Fetching a chunk.** At most two `Get` calls give the chunk's outcome. A sound chunk and
-an absent one need no second call:
+an absent one need no second call. Each `Get` accepts no more than the chunk's size (ADR
+0051 §2). An object that is refused for this counts as *other bytes* of another length:
 
 | The first `Get` | The second `Get` | Outcome |
 |---|---|---|
@@ -716,7 +730,8 @@ No strata tool repairs a snapshot (#200) or rebuilds a root pointer (#221) yet.
 
 **Damage only in an older snapshot:** nothing is needed. Pruning removes it.
 
-**`namespace`:** this is a bug in strata. Keep the bucket, copy out what can be
+**`namespace`:** this is a bug in strata, unless someone changed the bucket on purpose or
+the snapshot is in format 1 and was damaged. Keep the bucket, copy out what can be
 read, and report it.
 
 **`unchecked`, or `result=unknown`:** nothing is known to be damaged. Correct
@@ -943,9 +958,9 @@ follows from it:
 
 | Case | Wraps | Text | Status |
 |---|---|---|---|
-| The root pointer does not parse, or its version is below 1 | `ErrNamespaceIntegrity` | `New`'s, then the sentinel's | 3 |
+| The root pointer does not parse, its version is below 1, or it is above 64 KiB (ADR 0051 §2) | `ErrNamespaceIntegrity` | `New`'s, then the sentinel's | 3 |
 | The root pointer and the snapshot fail a check of ADR 0038 §3 | `ErrNamespaceIntegrity` | `New`'s | 3 |
-| The snapshot does not decode, or has no root inode | `ErrNamespaceIntegrity` | `New`'s, then the sentinel's | 3 |
+| The snapshot does not decode, which covers ADR 0051 §3 and §4, or has no root inode | `ErrNamespaceIntegrity` | `New`'s, then the sentinel's | 3 |
 | The current snapshot is missing | `ErrNamespaceIntegrity` | `root pointer names snapshot "KEY", which is not in the bucket: ` and the sentinel's | 3 |
 | The root pointer is lost | `ErrRootLost` | `blobfs: the root pointer is gone, but the bucket holds a filesystem's snapshots or chunks` | 3 |
 | No filesystem | `ErrNoFilesystem` | `blobfs: the bucket holds no filesystem` | 1 |
@@ -1136,7 +1151,8 @@ proposals, and *Context* says who decided them since.
 20. **No `result=` line without a current snapshot.** Nothing was checked then, and
     `info` describes that damage. The exit status still tells damage from not knowing.
 21. **A format-1 bucket can be `intact`.** Its snapshot cannot be checked against a
-    digest, but its chunks can. `info` says `unverifiable`.
+    digest, but its chunks can. `info` says `unverifiable`, and README.md says what
+    `intact` means there.
 22. **An entry that names no inode is damage**, whoever wrote it. No client can open that
     name (ADR 0024 §3).
 23. **`--contents` replaces the listing.** Missing chunks then appear during the whole
@@ -1147,8 +1163,9 @@ proposals, and *Context* says who decided them since.
 25. **The time and memory in §4** are my calculations. The memory takes about 100 bytes
     for each chunk reference in the decoded snapshot, the same again while it is decoded,
     and up to 90 for an entry of the collection.
-26. **An object of a very large size under a chunk's name** is read whole into memory, as
-    a mount reads it. strata writes none, and no limit is added here.
+26. **An object of a very large size under a chunk's name** is not read whole. Since ADR
+    0051 §2 it is refused and is `wrong-size`. Its `found` is the object's length, or the
+    least that it can be if the server did not give the length.
 27. **A snapshot is read once before it is called damaged**, in all three commands, where
     a chunk is fetched twice. A mount also judges it from one read. An operator can run
     the command again.

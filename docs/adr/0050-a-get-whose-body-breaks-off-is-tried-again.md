@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 **Date:** 2026-12-14
+**Revised:** 2026-12-14, cross-reference only: ADR 0051 §2 adds one reply that `do`
+does not try again, an object above the read's limit. §1 gains a sentence saying so.
 **Issue:** #224
 
 ## Context
@@ -36,6 +38,8 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
   tries, the result is `ErrNotFound`.
 - **`resp.Body` still reads the same bytes**, from memory. So `errorFor` sees what it
   saw before if a server answers 206 to a request without a range.
+- **A body above the read's limit is not read whole and not tried again**, if the context
+  carries a limit (ADR 0051 §2).
 
 For any other method or status, `data` is nil and `do` behaves as before:
 

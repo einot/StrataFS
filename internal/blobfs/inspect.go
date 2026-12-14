@@ -308,11 +308,19 @@ func loadCurrent(ctx context.Context, r store.Reader) (current, error) {
 }
 
 // tryLoadCurrent is one try of loadCurrent. It returns errRootMoved if the root
-// pointer changed under it.
+// pointer changed under it. A root pointer that is too long is damage, as one
+// that does not parse is, but only at the first read: one that becomes so while
+// the command runs is a store error.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2, §5
 func tryLoadCurrent(ctx context.Context, r store.Reader) (current, error) {
-	raw, err := r.Get(ctx, rootKey)
+	raw, err := r.Get(rootLimit(ctx), rootKey)
 	if errors.Is(err, store.ErrNotFound) {
 		return current{}, judgeRootless(ctx, r)
+	}
+	var tooLarge *store.TooLargeError
+	if errors.As(err, &tooLarge) {
+		return current{}, integrityError(fmt.Errorf("read root pointer: %w", err))
 	}
 	if err != nil {
 		return current{}, fmt.Errorf("read root pointer: %w", err)
@@ -339,7 +347,7 @@ func tryLoadCurrent(ctx context.Context, r store.Reader) (current, error) {
 		// A prune pass never deletes the snapshot that the root pointer names,
 		// so it is missing only if the root pointer still names it (ADR 0046
 		// §3, R2).
-		raw, err := r.Get(ctx, rootKey)
+		raw, err := r.Get(rootLimit(ctx), rootKey)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return current{}, fmt.Errorf("read root pointer: %w", err)
 		}
@@ -371,6 +379,7 @@ func tryLoadCurrent(ctx context.Context, r store.Reader) (current, error) {
 // returns nil.
 //
 // Spec: docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md §5
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
 func judgeRootless(ctx context.Context, r store.Reader) error {
 	const listFailed = "the bucket holds no root pointer, and listing it failed: %w"
 	snapshots, err := r.List(ctx, snapshotPrefix, "", 0)
@@ -383,7 +392,7 @@ func judgeRootless(ctx context.Context, r store.Reader) error {
 	}
 	// Read again, since a first mount can have created the filesystem between
 	// the first read and the listings.
-	_, err = r.Get(ctx, rootKey)
+	_, err = r.Get(rootLimit(ctx), rootKey)
 	if err == nil {
 		return errRootMoved
 	}

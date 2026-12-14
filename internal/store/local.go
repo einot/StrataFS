@@ -63,14 +63,48 @@ func (l *Local) path(key string) (string, error) {
 	return filepath.Join(l.root, filepath.FromSlash(clean)), nil
 }
 
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
 func (l *Local) Get(ctx context.Context, key string) ([]byte, error) {
+	return l.read(ctx, key)
+}
+
+// read returns the whole object, and refuses one above the limit that ctx
+// carries, if it carries one.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
+func (l *Local) read(ctx context.Context, key string) ([]byte, error) {
 	p, err := l.path(key)
 	if err != nil {
 		return nil, err
 	}
-	b, err := os.ReadFile(p)
+	limit, limited := MaxBytes(ctx)
+	if !limited {
+		b, err := os.ReadFile(p)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrNotFound
+		}
+		return b, err
+	}
+
+	f, err := os.Open(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	// Only a regular file's size is an object's length. Anything else fails, or
+	// meets the limit, in the read.
+	if st.Mode().IsRegular() && st.Size() > limit {
+		return nil, fmt.Errorf("store: GET %s: %w", key, &TooLargeError{Size: st.Size(), Max: limit})
+	}
+	b, err := readWithin(f, limit)
+	if isTooLarge(err) {
+		return nil, fmt.Errorf("store: GET %s: %w", key, err)
 	}
 	return b, err
 }
@@ -79,16 +113,12 @@ func (l *Local) Get(ctx context.Context, key string) ([]byte, error) {
 // as Head does, so the ETag is always that of this body. It needs no lock:
 // Put renames a whole file into place, so one read sees one whole body.
 //
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
+//
 // TLA+: docs/tla/CommitProtocol.tla GetRoot, ProbeOurs, ProbeUnchanged, ProbeTheirs, ProbeFailed
 func (l *Local) GetWithETag(ctx context.Context, key string) ([]byte, string, error) {
-	p, err := l.path(key)
+	b, err := l.read(ctx, key)
 	if err != nil {
-		return nil, "", err
-	}
-	b, err := os.ReadFile(p)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, "", ErrNotFound
-	} else if err != nil {
 		return nil, "", err
 	}
 	s := md5.Sum(b)
