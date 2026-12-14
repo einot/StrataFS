@@ -50,9 +50,10 @@ same token, and each page has its own four tries. It parses no part of a cut pag
 
 If the last try fails while it reads the body, the error is
 `store: GET <path>: reading the reply: <cause>`, and it wraps the cause. `<path>` is
-the path that the error for a 5xx shows: the bucket and the key, or the bucket alone
-for `List`. If the last try fails in another way, the error is the one that `do` gave
-before. `List` returns the new error as it is.
+the path that the error for a 5xx shows. With path-style addressing it is the bucket and
+the key, or the bucket alone for `List`. With the bucket in the host name it is the key,
+or `/` for `List`, and the bucket is not named. If the last try fails in another way, the
+error is the one that `do` gave before. `List` returns the new error as it is.
 
 - The text holds no query, token, listed key, credential or body text (ADR 0037, ADR
   0039 §10). One exception stays open, as ADR 0037 leaves it for a header: `net/http`
@@ -127,15 +128,19 @@ Each is my judgement.
 
 - One broken or stalled connection no longer fails a read, a start or a command.
 - A body that breaks at each try fails about 1.4 s later than before. One that stalls
-  at each try fails after about two minutes, as a request without a reply does. A commit
-  that settles a root pointer in doubt can hold `FS.commitMu` for that time.
+  at each try fails after about two minutes, as a request without a reply does.
+- A lock can be held for that time, for each such fetch:
+  - `FS.commitMu`, by a commit that settles a root pointer in doubt;
+  - one file's `openFile.mu`, by a write that needs the rest of a stored chunk, and by a
+    flush that applies a pending trim. In a commit's settle pass that flush runs under
+    `FS.commitMu` and the commit gate too (ADR 0012).
 
 ## What this does not decide
 
 - **The timeout itself.** The 30 s covers the whole request. An object that needs longer
   can never be fetched, and a `Put` that needs longer can never succeed. A snapshot that
   is too large for the link then stops every start or every commit. A limit on the time
-  without progress would fix both. This deserves an issue of its own.
+  without progress would fix both. That is #226.
 - **A body with neither a length nor chunked encoding** that ends early. It looks whole.
   The checks of what was fetched find it: a parse, or a digest.
 

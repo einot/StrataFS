@@ -10,7 +10,7 @@
 \* Go symbols that perform each action, and docs/vocabulary.md, V3, gives
 \* every name.
 \*
-\* Checked against b9a0685.
+\* Checked against c6657f6.
 \* Revised: 2026-10-24 -- ADR 0019 (#88): with the Fixes member
 \*   PruneBelowCurrent, a prune pass deletes only the keys that sort below the
 \*   one its commit swapped the root pointer to, and keeps the Retention newest
@@ -136,9 +136,20 @@
 \*   store calls. The two commands write nothing, so no action models them.
 \*   The nine rows that name FS.loadOrInit and the three functions were read
 \*   against the commit for ADR 0046, b9a0685, on 2026-12-13, which the
-\*   Checked against line names; docs/tla/README.md gives the commit for
-\*   every other row. No action, variable, property or configuration moved,
-\*   so TLC's outcome cannot differ.
+\*   Checked against line named until ADR 0050's pass; docs/tla/README.md
+\*   gives the commit for every other row. No action, variable, property or
+\*   configuration moved, so TLC's outcome cannot differ.
+\* Revised: 2026-12-14 -- ADR 0050 (#224), comments only: S3.do reads the
+\*   body of a GET inside the try, so a body that breaks off is fetched again
+\*   within the same four tries. S3.GetWithETag takes the body and its ETag
+\*   from the one reply that arrived whole, so GetRoot and the probe's actions
+\*   still stand for one read at one instant, and ProbeFailed for a read whose
+\*   last try failed. A PUT is sent as before, and S3.PutIfMatch once. The
+\*   eleven rows that name S3.GetWithETag, S3.Put and S3.PutIfMatch were read
+\*   against the commit for ADR 0050, c6657f6, on 2026-12-14, which the
+\*   Checked against line names, and stand unchanged; docs/tla/README.md gives
+\*   the commit for every other row. No action, variable, property or
+\*   configuration moved, so TLC's outcome cannot differ.
 \*
 \* Scope
 \*   - One bucket, and the mount processes in Mounts.
