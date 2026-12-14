@@ -76,6 +76,11 @@ of §10, that a failure to read a page's body is returned at once and as
 `io.ReadAll` gives it. The request for that page is now tried again, and the
 error has a label. Step 2 and *What an error of `List` can quote* each gain
 a sentence saying so. No other decision moved.
+**Revised:** 2026-12-14 — cross-reference only: ADR 0051 replaces one part
+of §10, that `List` checks neither that a key begins with `prefix` nor that
+it sorts after `after`. Both are now checked, and a page has a size limit.
+The paragraph after *What an error of `List` can quote* says so. No other
+decision moved.
 **Issue:** #79, #80
 
 ## Context
@@ -786,6 +791,11 @@ caller's context ends, and `New`'s and `-check`'s contexts have no deadline
 (Assumptions 21 and 32). `List` does not check that keys ascend, are
 distinct, begin with `prefix` or sort after `after`. Strata already relies on the server's order (Assumption 6;
 ADR 0019 §2's paging), and a check would refuse a server that today works.
+Since ADR 0051 §1, `List` does refuse a key that does not begin with
+`prefix` or does not sort after `after`, because a prune pass that trusted
+such a key deleted the filesystem. It still does not check that keys ascend
+or are distinct. Since ADR 0051 §2, it also refuses a page above 32 MiB.
+The two new texts quote no key.
 
 **The state and policy rules** do not reach. The token is a cursor of one
 loop inside one call, held in a local variable, with no named states and

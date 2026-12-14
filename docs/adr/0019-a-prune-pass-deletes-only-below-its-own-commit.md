@@ -65,6 +65,10 @@ whose root pointer is lost, which this ADR leaves to #10, is now #221. #10
 keeps the commands that only read (ADR 0046). The first bullet of *What this
 does not decide* gains a sentence saying so. The rule, the Go change and the
 configurations here are unchanged.
+**Revised:** 2026-12-14 — cross-reference only: ADR 0051 §1 adds one step to
+§2's `prunable`. It now drops every key that has not the shape of a
+snapshot's, before it computes `below`. §2 gains a sentence saying so. For
+the keys of snapshots, the rule and the configurations here are unchanged.
 **Issue:** #88
 
 ## Context
@@ -256,6 +260,8 @@ func prunable(keys []string, current string, keep int) []string         // new
   `keep` newest keys below it; with `keep` 0 it holds every key below
   `current`. `keys` are taken as distinct, as a listing's are. Only the
   result's length and contents are pinned, not whether an empty one is nil.
+  Since ADR 0051 §1, `below` holds only keys of format 2's or format 1's
+  snapshot shape. Any other key is neither returned nor counted in `keep`.
 - **`TLA+:` lines** (ADR 0013 §6): `schedulePrune` keeps
   `StartPrune, PruneEnd`; `pruneSnapshots` keeps `PruneList, PruneDelete`;
   `prunable` gets `TLA+: docs/tla/CommitProtocol.tla PruneList`.

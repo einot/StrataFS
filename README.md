@@ -379,7 +379,7 @@ refused together with `--read-only`:
   [ok  ] put and get                        objects round-trip intact
   [ok  ] keys needing escaping              signing handles spaces and non-ASCII
   [ok  ] ranged reads                       partial reads work; chunks fetch individually
-  [ok  ] head returns an etag               etag e80b50170989…
+  [ok  ] head returns an etag               etag e80b50170989...
   [ok  ] missing key reports 404            absent objects are distinguishable
   [ok  ] list with prefix                   listing is needed to prune old snapshots
   [ok  ] delete                             objects can be reclaimed
@@ -445,10 +445,16 @@ The samples shorten keys. The commands print them whole. The check has these val
 
 | Value | Meaning |
 |---|---|
-| `ok` | The snapshot is as strata wrote it |
+| `ok` | The snapshot matches the digest in its key, so it has no accidental damage |
 | `unverifiable` | The snapshot is in format 1, which has no digest to check |
-| `damaged` | The snapshot is not as strata wrote it. In `info` it can also mean that the root pointer does not agree with the snapshot |
+| `damaged` | The snapshot does not match its digest, or strata cannot use what it holds. In `info` it can also mean that the root pointer does not agree with the snapshot |
 | `missing` | The root pointer names a snapshot that the bucket does not hold |
+
+> **Caution:** The commands find accidental damage. They do not find a deliberate change.
+> The digest has no secret in it, so someone who can write to the bucket can change a
+> file and store a snapshot that matches. All three commands then report no damage. Give
+> write access to the bucket only to those whom you trust with every file
+> ([ADR 0051](docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md)).
 
 The report goes to standard output. Log records and errors go to standard error.
 The exit status says what was found:
@@ -487,10 +493,10 @@ Each line but the last is one finding:
 | First word | Meaning |
 |---|---|
 | `missing` | The bucket does not hold the chunk |
-| `wrong-size` | The object has `found` bytes, and the chunk has `size` |
+| `wrong-size` | The object has `found` bytes, and the chunk has `size`. If the server does not give the length of an object that is too long, `found` is the least that it can be |
 | `corrupt` | The bytes are not the ones that strata stored |
 | `snapshot` | An older snapshot is damaged |
-| `namespace` | A snapshot contradicts itself, which is a bug in strata |
+| `namespace` | A snapshot contradicts itself. The cause is a bug in strata or a deliberate change. In format 1 it can also be accidental damage |
 | `unchecked` | The bucket gave an error, so nothing is known about the chunk |
 
 - `file` is the path from the root of the mount. Characters outside ASCII and control
@@ -499,6 +505,9 @@ Each line but the last is one finding:
   file uses the chunk. Each file that uses the chunk has a line.
 - The last line has the verdict: `intact`, `damaged`, or `unknown` if strata cannot tell.
   It counts chunks, not lines.
+- `intact` says less about a bucket in format 1. Its chunks were checked, but nothing can
+  show that its names and file sizes are the ones that strata wrote. `strata info` shows
+  `format=1` for such a bucket. The first commit of a writable mount changes it to format 2.
 - `complete=no` means that `verify` could not check everything. The error says why.
 - If there is no line with `result=`, the run did not finish or could not start. Do not
   take it for a healthy bucket.
@@ -539,7 +548,7 @@ If it exits with status 0, the next step depends on the other command:
 | `missing`, `wrong-size` or `corrupt`, with `inode=` in place of `file=` | Nothing. No path leads to the file. Later runs can show the line again, with `result=damaged` |
 | `missing`, `wrong-size` or `corrupt`, any other | Follow *Repair a file* |
 | `snapshot` | Nothing. Pruning deletes that snapshot later |
-| `namespace` | Delete nothing in the bucket. Copy the files that you need to another disk, and report the line as a bug |
+| `namespace` | Delete nothing in the bucket. Copy the files that you need to another disk. Find out who can write to the bucket. If no one changed it, report the line as a bug |
 | `unchecked` | Nothing is known to be damaged. Correct the error that the line shows, and run `verify` again |
 
 #### Repair a file
@@ -852,6 +861,23 @@ This is a proof of concept. What that means concretely:
   refuse it, and a `--read-only` mount leaves it as it is. A snapshot that
   fails its check stops the mount, and nothing repairs it yet
   ([ADR 0038](docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md)).
+- **A filesystem from v0.1 with very large sparse or repetitive files can be refused.**
+  Builds newer than v0.1.1 refuse a snapshot that decompresses to more than 64 MiB and
+  to more than 100 times its stored size. This limits the memory that a small object can
+  take. A build of v0.1 can write such a snapshot if most of the filesystem is holes, or
+  is the same data again and again, such as a disk image with written zeros. It takes
+  about this much:
+
+  | What the files hold | At the default chunk size | At the smallest, `--chunk-size 4` |
+  |---|---|---|
+  | Holes | 4.6 TiB | 23 GiB |
+  | The same chunk, repeated | 771 GiB | 3 GiB |
+
+  Other files with different contents make a refusal less likely. If a mount fails with
+  `stored bytes decompress to more than`, mount the bucket with v0.1.1. Remove sparse
+  files and files that repeat the same data, or first copy them elsewhere. Then stop
+  strata, and mount with the new build. Newer builds never write a snapshot that they
+  refuse ([ADR 0051](docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md)).
 - **A damaged chunk is repaired only after a read has found it.** Every
   chunk fetched from the bucket is checked against the hash that names it,
   and a mismatch fails the read with an I/O error. Writing the right

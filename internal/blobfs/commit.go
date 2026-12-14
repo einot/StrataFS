@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,18 @@ import (
 	"strata/internal/store"
 	"strata/internal/vfs"
 )
+
+// maxRootBytes is the most bytes that a root pointer may have. One is about 300
+// bytes long (ADR 0051 §2, Assumption 1).
+const maxRootBytes = 64 << 10
+
+// rootLimit returns the context for a read of the root pointer, and for that
+// read alone: a snapshot has no such limit.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
+func rootLimit(ctx context.Context) context.Context {
+	return store.WithMaxBytes(ctx, maxRootBytes)
+}
 
 // loadOrInit reads the current namespace from the bucket. A bucket with no
 // root pointer holds no filesystem. A writable mount creates an empty one
@@ -36,6 +49,7 @@ import (
 // §4).
 //
 // Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §3, §4, §7; docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md §1, §2
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2, §5
 //
 // TLA+: docs/tla/CommitProtocol.tla GetRoot, RefuseEmpty, RefuseNonEmpty, InitEmpty, GetSnapshot, Mutate
 func (f *FS) loadOrInit(ctx context.Context) error {
@@ -54,7 +68,7 @@ func (f *FS) loadOrInit(ctx context.Context) error {
 	// read could belong to a newer root pointer another mount swapped in
 	// meanwhile, and our swap would then silently replace that mount's commit
 	// instead of failing and diverging.
-	raw, etag, err := f.store.GetWithETag(ctx, rootKey)
+	raw, etag, err := f.store.GetWithETag(rootLimit(ctx), rootKey)
 	if errors.Is(err, store.ErrNotFound) {
 		if f.mode.State() == mountReadOnly {
 			return fmt.Errorf("blobfs: %s holds no filesystem, and a read-only mount does not create one", storeName())
@@ -596,6 +610,7 @@ func (f *FS) seal() (*sealedCommit, error) {
 // commit, which settles it before it writes anything (ADR 0022 §3, §4).
 //
 // Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §6
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
 //
 // TLA+: docs/tla/CommitProtocol.tla PutSnapshot, SwapOK, SwapReplyLost, SwapFailed, SwapConflict, SwapNoETag, SwapUnsupported, FallbackPut, FallbackHead, SwapUnknown, ProbeOurs, ProbeUnchanged, ProbeTheirs, ProbeFailed
 func (f *FS) commitSealed(ctx context.Context, s *sealedCommit) error {
@@ -671,7 +686,7 @@ func (f *FS) commitSealed(ctx context.Context, s *sealedCommit) error {
 		f.log.Error("commit refused: the store does not support conditional writes, and this mount may not write the root pointer unconditionally",
 			"our_epoch", s.epoch-1, "attempted", s.epoch)
 		refusal := fmt.Errorf("swap root pointer: the store does not support conditional writes, and this mount may not write the root pointer unconditionally: %w", err)
-		raw, rerr := f.store.Get(ctx, rootKey)
+		raw, rerr := f.store.Get(rootLimit(ctx), rootKey)
 		var cur rootPointer
 		if rerr == nil {
 			// A body that does not decode is treated as a failed read: nothing
@@ -917,7 +932,10 @@ func classifyRoot(raw []byte, etag string, err error, rootSnapshot, doubtKey str
 // verdict (ADR 0023 §5). Caller must hold commitMu, or run before the FS is
 // shared, and must hold neither mu nor the commit gate. rootKnowledge must be
 // InDoubt, and is still InDoubt in the hold, since only a commit's flight or
-// a probe moves it and commitMu serialises both.
+// a probe moves it and commitMu serialises both. A root pointer that is too
+// long is a read that decides nothing.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
 //
 // TLA+: docs/tla/CommitProtocol.tla ProbeOurs, ProbeUnchanged, ProbeTheirs, ProbeFailed, Diverge
 func (f *FS) resolveRoot(ctx context.Context) probeVerdict {
@@ -926,7 +944,7 @@ func (f *FS) resolveRoot(ctx context.Context) probeVerdict {
 	// swap's reply is: the fields the verdict reads and writes are written only
 	// by an apply and a probe, which commitMu serialises, so none has moved
 	// when the hold below reads them (ADR 0023 §5).
-	raw, etag, err := f.store.GetWithETag(ctx, rootKey)
+	raw, etag, err := f.store.GetWithETag(rootLimit(ctx), rootKey)
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1090,11 +1108,18 @@ func (f *FS) pruneSnapshots(ctx context.Context, current string) error {
 }
 
 // prunable returns the keys a prune pass begun for the snapshot key current
-// may delete, in ascending order: of the keys that sort below current, every
-// one but the newest keep (ADR 0019 §2). String order is epoch order, then
-// nonce order, since the epoch is zero-padded and the nonce has a fixed width.
-// A negative keep counts as 0. keys are taken as distinct, as a listing's are,
-// and neither keys nor its elements are modified.
+// may delete, in ascending order: of the snapshots' keys that sort below
+// current, every one but the newest keep (ADR 0019 §2). String order is epoch
+// order, then nonce order, since the epoch is zero-padded and the nonce has a
+// fixed width. A negative keep counts as 0. keys are taken as distinct, as a
+// listing's are, and neither keys nor its elements are modified.
+//
+// A key that is not a snapshot's is dropped before anything is counted. A
+// listing can hold one, an operator's file under snapshots/ or, from a server
+// that ignores the prefix, any object of the bucket, and "root" and every key
+// under "chunks/" sort below every snapshot.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §1
 //
 // TLA+: docs/tla/CommitProtocol.tla PruneList
 func prunable(keys []string, current string, keep int) []string {
@@ -1103,7 +1128,7 @@ func prunable(keys []string, current string, keep int) []string {
 	}
 	var below []string
 	for _, k := range keys {
-		if k < current {
+		if _, ok := snapshotKeyEpoch(k); ok && k < current {
 			below = append(below, k)
 		}
 	}
@@ -1208,32 +1233,196 @@ func isLowerHex(s string) bool {
 	return true
 }
 
+// snapshotFloor is how many bytes a snapshot may always decompress to, however
+// few are stored. A sparse file and a bomb can compress equally well, so below
+// it no snapshot is refused for its ratio.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §3
+const snapshotFloor = 64 << 20
+
+// snapshotLimit returns how many bytes a snapshot of n stored bytes may
+// decompress to. The encoder and the decoder share it, so that no commit writes
+// what a start refuses.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §3
+func snapshotLimit(n int, floor int64) int64 {
+	return max(floor, 100*int64(n))
+}
+
+// encodeSnapshot encodes s as a snapshot's stored bytes, which decodeSnapshot
+// accepts.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §3
 func encodeSnapshot(s *snapshot) ([]byte, error) {
-	var buf bytes.Buffer
-	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	return encodeSnapshotWithin(s, snapshotFloor)
+}
+
+// encodeSnapshotWithin is encodeSnapshot with the floor given. Holes, and one
+// chunk repeated many times, can compress so well that a load would refuse the
+// result. Such a snapshot is encoded again with the first hundredth of its JSON
+// stored uncompressed.
+//
+// The second result is not checked, and needs no third attempt: that hundredth
+// alone takes at least 1/100 of the JSON, whatever it holds, so 100 times the
+// stored bytes is at least the JSON.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §3
+func encodeSnapshotWithin(s *snapshot, floor int64) ([]byte, error) {
+	b, plain, err := gzipSnapshot(s)
 	if err != nil {
 		return nil, err
 	}
-	if err := json.NewEncoder(zw).Encode(s); err != nil {
+	if plain > snapshotLimit(len(b), floor) {
+		return gzipSnapshotSplit(s, (plain+99)/100)
+	}
+	return b, nil
+}
+
+// gzipSnapshotSplit encodes s as two gzip members: the first stored bytes of
+// its JSON uncompressed, and the rest compressed. They are two members because
+// one has a single level, and because gzip.Reader reads a series of members as
+// one stream, in v0.1 too.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §3
+func gzipSnapshotSplit(s *snapshot, stored int64) ([]byte, error) {
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.NoCompression)
+	if err != nil {
 		return nil, err
 	}
-	if err := zw.Close(); err != nil {
+	sw := &splitWriter{buf: &buf, zw: zw, left: stored}
+	if err := json.NewEncoder(sw).Encode(s); err != nil {
+		return nil, err
+	}
+	if err := sw.zw.Close(); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
 }
 
-// decodeSnapshot gunzips and decodes a snapshot, and refuses one no build of
-// format 2 writes: no inodes, a nil inode, or a create verifier that is not
-// sixteen lowercase hexadecimal digits or sits on an inode that is not a
-// regular file. Its errors carry no prefix and wrap no integrity sentinel:
-// the caller names the key, and bytes that verified are their writer's
-// (ADR 0038 §3 step 8, §9).
+// splitWriter writes what it is given to buf as two gzip members. The first
+// ends after exactly left bytes, wherever in a Write that falls. The caller
+// closes zw at the end.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §3
+type splitWriter struct {
+	buf  *bytes.Buffer
+	zw   *gzip.Writer // the member being written
+	left int64        // what the first member still takes; 0 once the second is begun
+}
+
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §3
+func (w *splitWriter) Write(p []byte) (int, error) {
+	taken := 0
+	if w.left > 0 {
+		n, err := w.zw.Write(p[:min(int64(len(p)), w.left)])
+		w.left -= int64(n)
+		if err != nil || w.left > 0 {
+			return n, err
+		}
+		if err := w.zw.Close(); err != nil {
+			return n, err
+		}
+		zw, err := gzip.NewWriterLevel(w.buf, gzip.BestSpeed)
+		if err != nil {
+			return n, err
+		}
+		w.zw = zw
+		taken = n
+	}
+	n, err := w.zw.Write(p[taken:])
+	return taken + n, err
+}
+
+// gzipSnapshot encodes s as one gzip member, and also returns how many bytes it
+// has uncompressed.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §3
+func gzipSnapshot(s *snapshot) (b []byte, plain int64, err error) {
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return nil, 0, err
+	}
+	cw := &countingWriter{w: zw}
+	if err := json.NewEncoder(cw).Encode(s); err != nil {
+		return nil, 0, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, 0, err
+	}
+	return buf.Bytes(), cw.n, nil
+}
+
+// countingWriter passes what it is given to w, and counts it.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §3
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §3
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// decodeSnapshot gunzips and decodes a snapshot, and refuses one that
+// decompresses to more than snapshotLimit allows, or that no build of format 2
+// writes: no inodes, a chunk size below MinChunkSize, a nil inode, a create
+// verifier that is not sixteen lowercase hexadecimal digits or sits on an inode
+// that is not a regular file, a chunk reference above the chunk size, or an
+// entry whose name is not a file name. Its errors carry no prefix and wrap no
+// integrity sentinel: the caller names the key, and bytes that verified are
+// their writer's (ADR 0038 §3 step 8, §9).
 //
 // Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §9
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §3, §4
 //
 // TLA+: docs/tla/CommitProtocol.tla GetSnapshot
 func decodeSnapshot(b []byte) (*snapshot, error) {
+	return decodeSnapshotWithin(b, snapshotFloor)
+}
+
+// expandsPast reports whether b, gunzipped, has more than limit bytes. It keeps
+// none of them. An error ends the count and is not reported: the decode that
+// follows meets it again.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §3
+func expandsPast(b []byte, limit int64) bool {
+	zr, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		return false
+	}
+	defer zr.Close()
+	n, _ := io.Copy(io.Discard, io.LimitReader(zr, limit+1))
+	return n > limit
+}
+
+// isFileName reports whether name can be an entry's. It is not validName,
+// because that also checks the length: a bucket from before ADR 0047 can hold a
+// name that is longer than a call may give, since the encoder replaced each
+// byte that was not UTF-8 with three, and it must still mount. For the same
+// reason the encoding is not checked.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §4
+func isFileName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
+}
+
+// decodeSnapshotWithin is decodeSnapshot with the floor given.
+//
+// Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §9
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §3, §4
+//
+// TLA+: docs/tla/CommitProtocol.tla GetSnapshot
+func decodeSnapshotWithin(b []byte, floor int64) (*snapshot, error) {
+	// A pass of its own, so that a bomb is refused before any of it is kept.
+	if limit := snapshotLimit(len(b), floor); expandsPast(b, limit) {
+		return nil, fmt.Errorf("%d stored bytes decompress to more than the %d allowed", len(b), limit)
+	}
 	zr, err := gzip.NewReader(bytes.NewReader(b))
 	if err != nil {
 		return nil, err
@@ -1245,6 +1434,11 @@ func decodeSnapshot(b []byte) (*snapshot, error) {
 	}
 	if s.Inodes == nil {
 		return nil, errors.New("snapshot contains no inodes")
+	}
+	// A mount adopts it, and every offset is divided by it. There is no upper
+	// bound: every value that fits can be an operator's --chunk-size.
+	if s.ChunkSize < MinChunkSize {
+		return nil, fmt.Errorf("chunk size %d is below the minimum of %d", s.ChunkSize, MinChunkSize)
 	}
 	// An empty directory serializes with its entry map omitted, so it decodes
 	// as nil. Restore the invariant that every directory has a usable map
@@ -1262,6 +1456,18 @@ func decodeSnapshot(b []byte) (*snapshot, error) {
 			}
 			if !n.isFile() {
 				return nil, fmt.Errorf("inode %d is not a regular file but has a create verifier", id)
+			}
+		}
+		// Holes too: a read allocates one at the size its reference gives.
+		for _, c := range n.Chunks {
+			if c.Size > s.ChunkSize {
+				return nil, fmt.Errorf("inode %d has a chunk of %d bytes, and the chunk size is %d", id, c.Size, s.ChunkSize)
+			}
+		}
+		// The kernel is given these names.
+		for name := range n.Entries {
+			if !isFileName(name) {
+				return nil, fmt.Errorf("inode %d has the entry %q, which is not a file name", id, name)
 			}
 		}
 		if n.isDir() && n.Entries == nil {

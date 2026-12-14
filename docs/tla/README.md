@@ -11,14 +11,18 @@ This file says what the directory holds, how to read it and how to run it.
 - **`CommitProtocol.tla`**: how a mount reads the root pointer, commits,
   settles a root pointer in doubt, prunes snapshots and diverges, against
   other mounts, failing store calls and crashes (ADR 0013 §1, item 1). It is
-  checked against `c6657f6`, the commit for ADR 0050, for the eleven rows that
-  name `S3.GetWithETag`, `S3.Put` and `S3.PutIfMatch`, which that commit
-  changed; against `b9a0685`, the commit for ADR 0046, for the nine rows that
-  name `FS.loadOrInit` and the three functions that commit took out of it,
+  checked against `976540b`, the commit for ADR 0051, for forty-seven rows:
+  the thirty-three that name a function that commit changed or adds,
+  `FS.loadOrInit`, `decodeSnapshot`, `decodeSnapshotWithin`,
+  `FS.commitSealed`, `FS.resolveRoot`, `prunable` and `Local.GetWithETag`,
+  and the fourteen that name `S3.GetWithETag`, `S3.Put`, `S3.PutIfMatch`,
+  `FS.seal` and `FS.pruneSnapshots`, whose rows rest on `S3.do`,
+  `encodeSnapshot` and `S3.List`, which that commit changed and no row names;
+  against `b9a0685`, the commit for ADR 0046, for the three rows that
+  name the functions that commit took out of `FS.loadOrInit`,
   `decodeRootPointer`, `checkSnapshotKey` and `checkSnapshotBytes`; against
-  `7e1f2b9`, coder's commit for ADR 0038, for the twenty rows that name the
-  other four functions that commit changed, `decodeSnapshot`, `FS.seal`,
-  `FS.commitSealed` and `classifyRoot`; against `3141264`, coder's
+  `7e1f2b9`, coder's commit for ADR 0038, for the four rows that name
+  `classifyRoot`, which that commit changed; against `3141264`, coder's
   commit for ADR 0037, for the seven rows that name `errorFor`, which that
   commit changed; against
   `eaad27e`, coder's commit for ADR 0033, for every other row that
@@ -28,8 +32,8 @@ This file says what the directory holds, how to read it and how to run it.
   `FS.bufferWrite` and `FS.truncate`, which ADR 0041 changed (`a78089a`),
   `FS.createEntry`, which ADR 0041 and ADR 0047 (`854ca07`) changed, and
   `FS.Rename`, which ADR 0047 changed; the rest were read against `4bc9378`,
-  coder's commit for ADR 0032's second check of a write's permission (ADR 0050 §7; ADR 0046 §7;
-  ADR 0039 §7; ADR 0038 §11; ADR 0037 §6;
+  coder's commit for ADR 0032's second check of a write's permission
+  (ADR 0051 §8; ADR 0050 §7; ADR 0046 §7; ADR 0039 §7; ADR 0038 §11; ADR 0037 §6;
   ADR 0033, its `Revised` line;
   ADR 0023 Assumption 23; ADR 0024 §5, Assumption 29; ADR 0014 Assumption 49;
   ADR 0026 §9, Assumption 25; ADR 0027 §11, Assumption 25; ADR 0028 §9,
@@ -148,7 +152,7 @@ Each module opens with a header comment that states:
   stand for a run of Go steps, and its **assumptions**: the judgement calls
   the model rests on, which no requirement made.
 
-`CommitProtocol.tla` has twelve `Revised:` lines: for ADR 0019's fix of #88,
+`CommitProtocol.tla` has thirteen `Revised:` lines: for ADR 0019's fix of #88,
 for ADR 0020's fix of #89, two for ADR 0021's fix of #91, the second from
 its review, one for ADR 0014 §7's conversion of the mount mode, one for
 ADR 0022's fix of #5 and #103, the root-pointer knowledge machine and its
@@ -157,10 +161,11 @@ lock and the guard on the dirty flag, one for ADR 0038's fix of #31,
 the digest in a snapshot's key and the checks at load, which changed
 comments only, two for ADR 0039's fix of #79, which creates a
 filesystem only in an empty bucket, the second from its review, and one each
-for ADR 0046 and ADR 0050, which changed comments only. `NfsDurability.tla` has two, one for
-ADR 0033's code, which six of its members describe, and one for ADR 0042's
-slice for the synchronous procedures. Each action's comment names the
-Go symbols that `trace.tsv` gives it.
+for ADR 0046, ADR 0050 and ADR 0051, which changed comments only.
+`NfsDurability.tla` has three, one for ADR 0033's code, which six of its
+members describe, one for ADR 0042's slice for the synchronous procedures,
+and one for the trace pass at ADR 0046's commit, which changed comments only.
+Each action's comment names the Go symbols that `trace.tsv` gives it.
 
 Every module declares the constant `Fixes`, the set of fixes a configuration
 includes, and its actions consult it, so one module describes the code with

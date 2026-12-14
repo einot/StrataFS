@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -180,6 +181,8 @@ type bucketCheck struct {
 }
 
 // run checks the bucket, cur being its current namespace.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
 func (v *bucketCheck) run(ctx context.Context, cur *namespace) error {
 	older, err := v.collectAll(ctx, cur)
 	v.res.Chunks = len(v.left)
@@ -228,7 +231,7 @@ func (v *bucketCheck) run(ctx context.Context, cur *namespace) error {
 	// bucket and an unmounted disk give store.ErrNotFound too. No mount deletes
 	// the root pointer, so it tells them apart. What it holds does not matter: a
 	// mount can have moved it.
-	_, err = v.r.Get(ctx, rootKey)
+	_, err = v.r.Get(rootLimit(ctx), rootKey)
 	if errors.Is(err, store.ErrNotFound) {
 		return judgeRootless(ctx, v.r)
 	}
@@ -620,39 +623,61 @@ func fetchChunks(ctx context.Context, r store.Reader, batch []wantedChunk) []out
 //
 // It is a Get also where only the length is in doubt: an S3 Head gives the
 // length 0 when the reply has no Content-Length.
+//
+// Spec: docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md §4
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
 func fetchChunk(ctx context.Context, r store.Reader, c wantedChunk) outcome {
-	data, first := r.Get(ctx, chunkPrefix+c.name)
+	_, sound, first := c.get(ctx, r)
 	switch {
 	case errors.Is(first, store.ErrNotFound):
 		return outcome{kind: FindingMissing}
-	case first == nil && c.matches(data):
+	case sound:
 		return outcome{}
 	case ctx.Err() != nil:
 		// settle drops the outcomes of a cancelled batch.
 		return outcome{kind: FindingUnchecked, err: ctx.Err()}
 	}
 
-	data, err := r.Get(ctx, chunkPrefix+c.name)
+	found, sound, err := c.get(ctx, r)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return outcome{kind: FindingMissing}
 	case err != nil:
 		return outcome{kind: FindingUnchecked, err: err}
-	case c.matches(data):
+	case sound:
 		return outcome{}
 	case first != nil:
 		return outcome{kind: FindingUnchecked, err: first}
-	case !c.fits(data):
-		return outcome{kind: FindingWrongSize, found: len(data)}
+	case !c.fits(found):
+		return outcome{kind: FindingWrongSize, found: found}
 	}
 	return outcome{kind: FindingCorrupt}
 }
 
-// fits reports whether data has c's length.
-func (c wantedChunk) fits(data []byte) bool { return uint64(len(data)) == uint64(c.size) }
+// get fetches the object under c's name, and returns its length and whether it
+// is c: of c's length, and hashing to its name. An object longer than c is not
+// read whole. It is no error but other bytes, and found is then the length that
+// the store gave, or the least that it can be.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
+func (c wantedChunk) get(ctx context.Context, r store.Reader) (found int, sound bool, err error) {
+	data, err := r.Get(store.WithMaxBytes(ctx, int64(c.size)), chunkPrefix+c.name)
+	var tooLarge *store.TooLargeError
+	if errors.As(err, &tooLarge) {
+		// An int has 32 bits on some platforms, and a wrapped length could be
+		// c's own.
+		return int(min(tooLarge.Size, math.MaxInt)), false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return len(data), c.fits(len(data)) && sha256.Sum256(data) == c.sum, nil
+}
 
-// matches reports whether data is c: of its length, and hashing to its name.
-func (c wantedChunk) matches(data []byte) bool { return c.fits(data) && sha256.Sum256(data) == c.sum }
+// fits reports whether n is c's length.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
+func (c wantedChunk) fits(n int) bool { return uint64(n) == uint64(c.size) }
 
 // reportFaults counts and reports faults, with the files of ns that use each
 // chunk. A chunk that ns does not name is neither counted nor reported, but put

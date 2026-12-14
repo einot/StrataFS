@@ -29,7 +29,10 @@ type ObjectInfo struct {
 //
 // Implementations must be safe for concurrent use.
 type Store interface {
-	// Get returns the whole object.
+	// Get returns the whole object. A backend obeys WithMaxBytes: it refuses an
+	// object above the limit with an error that wraps a *TooLargeError.
+	//
+	// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
 	Get(ctx context.Context, key string) ([]byte, error)
 	// GetRange returns bytes [off, off+n). Backends map this to an HTTP Range
 	// request so reading one chunk never transfers the whole object.
@@ -47,10 +50,13 @@ type Store interface {
 	// under prefix sorts after after. A backend whose server answers a
 	// listing in pages follows the pages until it holds max objects or the
 	// server says the listing has ended; a listing it cannot complete is an
-	// error, never a shorter result. With a non-nil error the returned slice
-	// is empty.
+	// error, never a shorter result. So is a listing that holds a key that was
+	// not asked for, one that does not begin with prefix or does not sort after
+	// after: a caller may delete what is listed. With a non-nil error the
+	// returned slice is empty.
 	//
 	// Spec: docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md §10
+	// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §1
 	List(ctx context.Context, prefix, after string, max int) ([]ObjectInfo, error)
 
 	// PutIfMatch writes only if the object's current ETag equals etag. An empty
@@ -65,7 +71,10 @@ type Store interface {
 	// returns, both taken from one response, so that the pair is consistent
 	// however the object is being replaced meanwhile: the ETag is the one a later
 	// PutIfMatch of the key compares against for exactly this body. A missing key
-	// is ErrNotFound. A backend that gives no ETag returns "" and no error.
+	// is ErrNotFound. A backend that gives no ETag returns "" and no error. It
+	// obeys WithMaxBytes as Get does.
+	//
+	// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
 	GetWithETag(ctx context.Context, key string) (data []byte, etag string, err error)
 }
 

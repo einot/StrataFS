@@ -29,6 +29,10 @@ past the owner's decision of 2026-12-06. No decision moved.
 `store.ErrNotFound` fires nothing, whose reason was false for a `Known` hash.
 §1, §2, §5, §8 and §10 each gain a sentence pointing there. Nothing else
 changed.
+**Revised:** 2026-12-14 — cross-reference only, for ADR 0051 §2, under which a
+`Get` of a chunk refuses an object above the filesystem's chunk size. With
+verification on, that refusal is a failed verification. §2 gains a sentence
+saying so. The table did not change.
 **Issue:** #30, #150
 
 ## Context
@@ -147,7 +151,9 @@ event. A `Get` that fails, `store.ErrNotFound` included, is unchanged and
 fires nothing: a missing object is not a verification failure, and a later
 write's `Head` misses it and uploads anyway. (That reason is false for a
 `Known` hash, which gets no `Head`; since ADR 0048 §3, a `Get` that answers
-`store.ErrNotFound` fires `GetNotFound`.) After a `Get` that returns bytes:
+`store.ErrNotFound` fires `GetNotFound`. Since ADR 0051 §2, with verification
+on, a `Get` refused because the object is too long fires `VerifyFailed`.) After a
+`Get` that returns bytes:
 
 - **verification on, bytes match:** `cache.put(hash, data)`, then fire
   `Verified`; return the bytes. Unchanged but for the event.

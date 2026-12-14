@@ -1393,8 +1393,12 @@ func (f *FS) getOpen(id uint64) *openFile {
 // modify it or append to it, directly or through a reslice, and must copy it
 // before changing it (ADR 0004 §3).
 //
+// An object longer than the filesystem's chunk size is not read whole. With
+// verification on, it has failed verification, as other bytes have.
+//
 // Spec: docs/adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md §2, §5
 // Spec: docs/adr/0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md §3
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
 func (f *FS) loadChunk(ctx context.Context, ref chunkRef) ([]byte, error) {
 	if ref.isHole() {
 		return make([]byte, ref.Size), nil
@@ -1402,7 +1406,7 @@ func (f *FS) loadChunk(ctx context.Context, ref chunkRef) ([]byte, error) {
 	if data, ok := f.cache.get(ref.Hash); ok {
 		return data, nil
 	}
-	data, err := f.store.Get(ctx, chunkPrefix+ref.Hash)
+	data, err := f.store.Get(store.WithMaxBytes(ctx, int64(f.chunkSize)), chunkPrefix+ref.Hash)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			// The namespace references a chunk the bucket does not hold. A
@@ -1416,6 +1420,21 @@ func (f *FS) loadChunk(ctx context.Context, ref chunkRef) ([]byte, error) {
 			}
 			f.log.Error("missing chunk referenced by namespace", "hash", ref.Hash)
 			return nil, vfs.ErrIO
+		}
+		// Too long to be the chunk, so its bytes are wrong whatever they hash
+		// to, and the event is the mismatch's below: the next write of the
+		// correct content then repairs the object. With verification off no
+		// event fires, as below.
+		var tooLarge *store.TooLargeError
+		if !f.skipVerify && errors.As(err, &tooLarge) {
+			if from, _, ferr := f.fireChunk(ref.Hash, chunkVerifyFailed); ferr != nil {
+				f.chunkFireFailed(ref.Hash, from, chunkVerifyFailed, ferr)
+			}
+			f.log.Error("chunk failed verification",
+				"key", chunkPrefix+ref.Hash,
+				"expected", ref.Hash,
+				"err", err)
+			return nil, fmt.Errorf("chunk %s failed verification: %v: %w", ref.Hash, err, vfs.ErrIO)
 		}
 		return nil, fmt.Errorf("read chunk %s: %w", ref.Hash, err)
 	}
@@ -1539,28 +1558,39 @@ func (f *FS) putChunk(ctx context.Context, data []byte) (chunkRef, error) {
 // Each lock is held for work proportional to the range, not the file (§4).
 // Read never calls getOpen, so it adds no FS.open entry, and it never touches
 // the budget.
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §4
 func (f *FS) Read(ctx context.Context, c vfs.Caller, h vfs.Handle, off uint64, count uint32) ([]byte, bool, error) {
-	f.mu.RLock()
-	n, err := f.readable(c, h)
-	if err != nil {
-		f.mu.RUnlock()
-		return nil, false, err
-	}
-	of := f.open[n.ID]
 	var (
+		of        *openFile
 		size, end uint64
 		out       []byte
 		refs      []readRef
 	)
-	if of == nil {
+	// A closure, so that mu is released by defer: the RPC layer recovers a
+	// handler's panic, and a mount whose mu stays held answers nothing.
+	err := func() error {
+		f.mu.RLock()
+		defer f.mu.RUnlock()
+		n, err := f.readable(c, h)
+		if err != nil {
+			return err
+		}
+		of = f.open[n.ID]
+		if of != nil {
+			return nil
+		}
 		size = n.Size
 		if off < size {
 			end = readEnd(off, size, count)
 			refs = f.readRefs(n, nil, nil, off, end)
 		}
-		f.mu.RUnlock()
-	} else {
-		f.mu.RUnlock()
+		return nil
+	}()
+	if err != nil {
+		return nil, false, err
+	}
+	if of != nil {
 		size, end, out, refs, err = f.readBuffered(c, h, of, off, count)
 		if err != nil {
 			return nil, false, err
@@ -1626,35 +1656,45 @@ func (f *FS) readable(c vfs.Caller, h vfs.Handle) (*inode, error) {
 // entry. It returns the size, the end of the range, the reply with the dirty
 // bytes in range already in it, and the references still to fetch, each with
 // its index's pending trim (ADR 0006 §6); for off >= size it returns only the
-// size. It releases of.mu by defer, as bufferWrite does, so that a panic
-// cannot leave the lock held.
+// size. It releases both of.mu and mu by defer, so that a panic cannot leave a
+// lock held.
 //
 // Nothing checks that FS.open still holds of: a successful resolve here means
 // it does, because an entry leaves FS.open only with its inode (ADR 0005 §3,
 // invariant 2; Assumption 6).
+//
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §4
 func (f *FS) readBuffered(c vfs.Caller, h vfs.Handle, of *openFile, off uint64, count uint32) (size, end uint64, out []byte, refs []readRef, err error) {
 	of.mu.Lock()
 	defer of.mu.Unlock()
 
 	// The answer comes from this hold, not step 1's: the handle may have gone,
 	// or the mode changed, while no lock was held.
-	f.mu.RLock()
-	n, err := f.readable(c, h)
+	//
+	// mu is held in a closure, and so released before the copy below. The copy
+	// needs only of.mu, under which of.dirty changes (ADR 0005 §3, invariant 1),
+	// and releasing mu first keeps the namespace lock's hold independent of how
+	// many bytes it copies.
+	err = func() error {
+		f.mu.RLock()
+		defer f.mu.RUnlock()
+		n, err := f.readable(c, h)
+		if err != nil {
+			return err
+		}
+		size = n.Size
+		if off < size {
+			end = readEnd(off, size, count)
+			refs = f.readRefs(n, of.dirty, of.pendingTrim, off, end)
+		}
+		return nil
+	}()
 	if err != nil {
-		f.mu.RUnlock()
 		return 0, 0, nil, nil, err
 	}
-	size = n.Size
 	if off >= size {
-		f.mu.RUnlock()
 		return size, 0, nil, nil, nil
 	}
-	end = readEnd(off, size, count)
-	refs = f.readRefs(n, of.dirty, of.pendingTrim, off, end)
-	// The copy below needs only of.mu, under which of.dirty changes (ADR 0005
-	// §3, invariant 1), and releasing mu first keeps the namespace lock's hold
-	// independent of how many bytes it copies.
-	f.mu.RUnlock()
 
 	out = make([]byte, end-off)
 	if end > off {

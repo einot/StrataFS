@@ -105,7 +105,12 @@ func (s *S3) url(key string, query url.Values) *url.URL {
 // resp.Body; for such a GET it reads the same bytes from memory, and closing
 // it does nothing.
 //
+// If ctx carries a limit, a GET whose reply is longer is refused with an error
+// that wraps a *TooLargeError, and at most one byte more than the limit is
+// read. That is not tried again: the next reply would be the same object.
+//
 // Spec: docs/adr/0050-a-get-whose-body-breaks-off-is-tried-again.md §1, §2, §3
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
 func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, headers map[string]string, retry bool) (resp *http.Response, data []byte, err error) {
 	sum := sha256.Sum256(body)
 	payloadHash := hex.EncodeToString(sum[:])
@@ -117,6 +122,8 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 	if retry {
 		attempts = s.maxRetries + 1
 	}
+
+	limit, limited := MaxBytes(ctx)
 
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {
@@ -145,6 +152,12 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 		if body != nil {
 			req.ContentLength = int64(len(body))
 		}
+		if method == http.MethodGet {
+			// Without it the transport asks for gzip and decompresses the reply
+			// by itself. An object stored with Content-Encoding: gzip would then
+			// expand here without a bound.
+			req.Header.Set("Accept-Encoding", "identity")
+		}
 		for k, v := range headers {
 			req.Header.Set(k, v)
 		}
@@ -161,8 +174,20 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 			continue
 		}
 		if method == http.MethodGet && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent) {
-			data, err := io.ReadAll(resp.Body)
+			if limited && resp.ContentLength > limit {
+				resp.Body.Close()
+				return nil, nil, fmt.Errorf("store: %s %s: %w", method, u.Path, &TooLargeError{Size: resp.ContentLength, Max: limit})
+			}
+			var data []byte
+			if limited {
+				data, err = readWithin(resp.Body, limit)
+			} else {
+				data, err = io.ReadAll(resp.Body)
+			}
 			resp.Body.Close()
+			if isTooLarge(err) {
+				return nil, nil, fmt.Errorf("store: %s %s: %w", method, u.Path, err)
+			}
 			if err != nil {
 				// Checked here and not only in the wait, which the last try
 				// never reaches.
@@ -513,6 +538,10 @@ type listBucketResult struct {
 	NextContinuationToken string `xml:"NextContinuationToken"`
 }
 
+// maxListPage is the most bytes that one page of a listing may have. A page of
+// 1,000 of the longest keys takes about 7 MB (ADR 0051 §2, Assumption 2).
+const maxListPage = 32 << 20
+
 // listTransportError returns the error List gives when s.do fails. A
 // *url.Error, which is how http.Client.Do reports a request that got no
 // response, quotes the request URL, and a listing's query holds the
@@ -539,9 +568,16 @@ func listTransportError(err error) error {
 // repeats a continuation token this call has already sent is such a
 // listing, since following it would go round a cycle.
 //
+// A page that holds a key that was not asked for, one that does not begin with
+// prefix or does not sort after after, is an error too, even if the key is past
+// max: a server that ignores the prefix would otherwise have a caller delete
+// objects that it never asked about. The order of the keys, and that they are
+// distinct, is not checked.
+//
 // A page whose body breaks off is fetched again with the same token
 // (ADR 0050). The error after the last try names the bucket's path and the
-// cause only.
+// cause only. A page of more than maxListPage bytes is an error, and is not
+// fetched again.
 //
 // No error that List builds quotes a continuation token, a key, the prefix
 // or anything from a response body. A listing that does not parse, or
@@ -557,6 +593,7 @@ func listTransportError(err error) error {
 //
 // Spec: docs/adr/0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md §3
 // Spec: docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md §10
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §1, §2
 func (s *S3) List(ctx context.Context, prefix, after string, max int) ([]ObjectInfo, error) {
 	base := *s.endpoint
 	if s.pathStyle {
@@ -597,7 +634,7 @@ func (s *S3) List(ctx context.Context, prefix, after string, max int) ([]ObjectI
 		u := base
 		u.RawQuery = q.Encode()
 
-		resp, data, err := s.do(ctx, http.MethodGet, &u, nil, nil, true)
+		resp, data, err := s.do(WithMaxBytes(ctx, maxListPage), http.MethodGet, &u, nil, nil, true)
 		if err != nil {
 			return nil, listTransportError(err)
 		}
@@ -610,6 +647,12 @@ func (s *S3) List(ctx context.Context, prefix, after string, max int) ([]ObjectI
 			return nil, fmt.Errorf("store: parse listing: body not shown (%d bytes, not a ListObjectsV2 result)", len(data))
 		}
 		for _, c := range res.Contents {
+			if !strings.HasPrefix(c.Key, prefix) {
+				return nil, errors.New("store: listing returned a key that does not begin with the prefix asked for")
+			}
+			if after != "" && c.Key <= after {
+				return nil, errors.New("store: listing returned a key that does not sort after the start asked for")
+			}
 			out = append(out, ObjectInfo{Key: c.Key, Size: c.Size, ETag: cleanETag(c.ETag)})
 		}
 
