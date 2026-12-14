@@ -3,6 +3,10 @@
 **Status:** Accepted
 **Date:** 2026-12-13
 **Issue:** #10
+**Revised:** 2026-12-13, when `verify` was built. §4 is simpler than it was: every
+suspected chunk is fetched, `--contents` lists nothing, and no signal is handled. §5,
+§7 and §8 give `verify`'s lines, types and tests. §6 gives a new procedure for a
+damaged chunk. Assumptions 4, 9 and 11 changed, and 20 to 29 are new.
 
 ## Context
 
@@ -61,8 +65,6 @@ strata --bucket BUCKET --check   probe
 strata --version                 the build
 ```
 
-- **`verify` comes later** (§7). Until then it is an unknown command, and no help
-  text and no README names it.
 - **The first argument decides.** If it does not begin with `-`, it is the
   command, the empty argument included. Otherwise the command line is the
   mount's. `strata` alone is the mount's too, and gives `--bucket is required`.
@@ -73,7 +75,8 @@ strata --version                 the build
   letters `-b`, `-e` and `-h` work too. One helper registers the first four for
   the mount and for the commands, so they cannot drift apart. Credentials come
   from the environment, as for a mount.
-- **Flags of `verify` alone:** `--all` and `--contents` (§4). They have no letter.
+- **Flags of `verify` alone:** `--all` and `--contents` (§4). They have no letter. Each
+  command has its own `FlagSet`, so `strata info --all` gives `unknown flag "--all"`.
 - **No `--read-only` flag.** A command is always read-only, and the flag would
   suggest that it can be otherwise.
 - **A flag that the command does not have** is unknown, with ADR 0049's text:
@@ -88,7 +91,7 @@ These texts come with the commands, each after `strata: `:
 
 | Command line | Text |
 |---|---|
-| `strata x` | `unknown command "x": the commands are info and snapshots` |
+| `strata x` | `unknown command "x": the commands are info, snapshots and verify` |
 | `strata --bucket B info` | `unexpected argument "info": a command comes first, as in "strata info --bucket BUCKET"` |
 | `strata --bucket B x` | `unexpected argument "x": strata takes only flags`, as in ADR 0049 |
 | `strata info x` | `unexpected argument "x": strata info takes only flags` |
@@ -111,10 +114,12 @@ Usage:
   strata --version
   strata info --bucket BUCKET [flags]
   strata snapshots --bucket BUCKET [flags]
+  strata verify --bucket BUCKET [flags]
 
 Commands, which read the bucket and never write it:
   info        show the filesystem in the bucket
   snapshots   list the snapshots in the bucket
+  verify      check the files in the bucket for lost or damaged chunks
 Run "strata COMMAND --help" for a command's flags.
 ```
 
@@ -142,6 +147,19 @@ A long flag takes two dashes and a one-letter flag takes one. Give a value as
 
 `strata snapshots --help` is the same, with `snapshots` for `info` and the first
 line `strata snapshots - list the snapshots in a bucket`.
+
+`strata verify --help` has `verify` for `info`, and differs in three more places:
+
+- The first line is `strata verify - check the files in a bucket for lost or damaged chunks`.
+- Status 3 reads `the root pointer, a snapshot or a chunk is lost or damaged`.
+- The flags include these two:
+
+```text
+      --all
+        check the files of the older snapshots too
+      --contents
+        fetch every chunk and check its contents, which downloads all the data
+```
 
 ### 2. Which commands
 
@@ -231,87 +249,217 @@ on #9.
 **Scope.** By default, the current namespace. With `--all`, every object under
 `snapshots/`, loaded one at a time, and the current namespace. Older snapshots
 are only a rollback window, and no tool can use one yet. Damage that only they
-hold affects no file that a user can open.
+hold affects no file that a user can open. What a mount commits after `verify` has
+read the root pointer is not checked.
 
 **The checks, in order:**
 
 1. **The root pointer and the current snapshot**, by the checks that a mount
-   makes (ADR 0038 §3), through the same functions (§7).
-2. **The namespace.** Each of these is damage:
-   - the chunk size is zero;
-   - there is no root inode, or it is not a directory;
-   - an inode's number differs from its key;
+   makes (ADR 0038 §3), through the same functions (§7). If one fails, `verify`
+   ends with that error and prints no line, because there is no list of files to
+   check.
+2. **With `--all`, each older snapshot**, by its own key and bytes (§2). A damaged
+   one is a finding, and the run goes on.
+3. **The namespace.** Each of these is damage:
+   - the root inode is not a directory;
    - a directory entry names no inode;
-   - a directory is reached twice, or from itself;
+   - a directory has two names, or the root directory has one;
    - a chunk hash is not 64 lowercase hexadecimal digits;
-   - a chunk is longer than the chunk size.
-3. **Every distinct chunk exists and has the right size.**
-4. **With `--contents`, every distinct chunk hashes to its name.** Each is
-   fetched once. A mismatch is fetched a second time before it is reported, so
-   that a bad transfer is not called a bad object. An object of the wrong size
-   is not fetched.
+   - two inodes give one chunk different sizes.
+4. **Every distinct chunk exists and has the right size.**
+5. **With `--contents`, every distinct chunk hashes to its name.**
 
-An inode that no path reaches is a note and not damage, because builds before
+The list in 3 is short on purpose. It holds what makes a file or a name unusable, and
+what the later checks depend on. The digest of a format-2 snapshot already excludes
+every cause but a bug in strata.
+
+An inode that no path reaches is not damage and gives no line, because builds before
 ADR 0017 left such inodes. Link counts are not checked. A name that holds U+FFFD
 gives no finding, because nothing tells a name that v0.1.0 changed from one that
 was chosen so (ADR 0047).
+
+**One collection of chunks.** `verify` first collects each distinct chunk that the
+snapshots name, with its size. It reads the current snapshot first, and with `--all` the
+older ones after it, newest first. Then:
+
+- **Without `--contents`**, it lists the chunks in the bucket, and strikes out of the
+  collection each one that has the right size. What is left is suspected. It is
+  fetched as below.
+- **With `--contents`**, it lists nothing. It fetches every chunk in the collection.
+  A fetch shows a missing chunk and a wrong size too, so a listing would add nothing.
 
 **Listing, not one `Head` for each chunk.** `verify` lists sixteen prefixes,
 `chunks/0` to `chunks/f`, one after another, each with `List`'s `max` at 0. S3
 returns up to 1,000 keys for each request, where a `Head` answers for one. On a
 local bucket a `Head` reads the whole file. Sixteen parts bound what one
-listing holds in memory and show progress. A part that fails is listed once
-more.
+listing holds in memory and show progress. A part that fails ends the run. The S3
+client has then tried the request four times, unless the connection broke while it read
+the body of a reply. It does not try that again. The gap reaches a mount's reads too, so
+it has an issue of its own.
 
 | Chunks in the bucket | List requests | `Head` requests it replaces |
 |---|---|---|
 | 30,000 | about 32 | 30,000 |
 | 1,000,000 | about 1,000 | 1,000,000 |
+| 10,000,000 | about 10,000 | 10,000,000 |
 
 The listing also covers chunks that no snapshot names, so garbage adds to its
 cost.
 
-**Memory.** The decoded snapshot, one set entry for each distinct chunk, and
-one listing part. With `--all`, one older snapshot more. The marks are keyed by
-the 32 hash bytes. This suits the PoC, whose mount holds the same namespace in
-memory. It does not suit the redesign's 10^8 files.
+**Fetching a chunk.** At most two `Get` calls give the chunk's outcome. A sound chunk and
+an absent one need no second call:
 
-**Settling a suspected chunk.** When the listing ends, `verify`:
+| The first `Get` | The second `Get` | Outcome |
+|---|---|---|
+| Bytes of the right length that hash to the name | none | sound |
+| `store.ErrNotFound` | none | absent, and settled as below |
+| Other bytes, or any other error | the right bytes | sound |
+| Other bytes, or any other error | `store.ErrNotFound` | absent, and settled as below |
+| Other bytes | other bytes | `wrong-size` if the second length differs, and `corrupt` if not |
+| Other bytes, or any other error | any other error | `unchecked`, with the second error |
+| Any other error | other bytes | `unchecked`, with the first error |
 
-1. reads the root pointer again, and loads its snapshot if the key has changed;
-2. asks `Head` for each suspected chunk that this namespace names;
-3. asks `Head` for the snapshot itself.
+The second `Get` after an error is there because the S3 client returns an error at once if
+the connection breaks while it reads a body. A run over millions of chunks meets that on a
+healthy bucket. The last row keeps the rule that wrong bytes are damage only if they came
+twice. There is no second `Get` if the context is cancelled.
 
-If the snapshot is still there, the result of step 2 stands, and the files are
-named from this namespace. If it is gone, the three steps are repeated, at most
-three times in all. After that the chunks are reported as `unchecked`. A chunk
-that this namespace no longer names is dropped.
+`verify` does not use `Head` for a chunk. `S3.Head` gives the size 0 when a reply has no
+`Content-Length`, and a healthy chunk would then look damaged. So a suspected chunk that
+has the right size but the wrong bytes is reported as `corrupt`, also without
+`--contents`.
 
-With `--all`, the same is done for older snapshots, newest first. A chunk that a
-newer namespace already accounted for is not repeated. A chunk that only
-pruned snapshots named is dropped.
+**Batches.** Chunks are fetched in batches of 64, in the order of the inodes that name
+them. The current snapshot comes first, then the older ones, newest first. A chunk is
+fetched for the first snapshot that names it, and for another one only as *A chunk whose
+snapshot is gone* says. After each batch `verify` reports what it found, so the findings
+appear during the run. An older snapshot is loaded again for this, if the collection still
+holds chunks. If it is gone by then, it was pruned, and it is passed over. If it is there
+and now fails its checks, the run ends with that error and status 3.
 
-**An error is never "missing".** Only `store.ErrNotFound` means absent, and
-only for a `Head` or `Get` of one key. Any other error makes the chunk
-`unchecked`. A listing part that fails twice makes the run incomplete. After
-100 unchecked chunks `verify` stops, since the bucket is then not answering.
+**An absent chunk is damage only if its snapshot is still there.** After a batch with
+absent chunks, `verify` asks `Head` for the snapshot that names them:
 
-**Concurrency.** Eight workers make the `Head` and `Get` calls. They hold at
-most eight chunks in memory.
+- **The snapshot is there.** By the rule in §3 nothing may have deleted the chunks, so
+  they are `missing`.
+- **An older snapshot is gone.** It was pruned, and its absent chunks are put back.
+- **The current snapshot is gone.** A long run meets this beside a busy mount, which
+  prunes a snapshot about a minute after it wrote it. `verify` loads the snapshot that is
+  current now, and this one answers for the rest of the current files. The absent chunks
+  that it does not name are put back, and the others are fetched again. After the third
+  such round the chunks are `unchecked`.
+- **The `Head` fails.** The absent chunks are `unchecked`.
 
-**Interruption.** SIGINT and SIGTERM end the run. It prints what it has settled,
-and says that it is incomplete. Corrupt chunks fetched twice are settled.
+**A chunk whose snapshot is gone.** With `--all`, another snapshot that still exists can
+name a chunk that the snapshot at hand no longer answers for. Without a rule for it, the
+run could say `intact` although that snapshot is damaged. So such a chunk is **put back**:
 
-**Unreferenced chunks.** A complete `verify --all` also prints how many chunks no
-snapshot names, and their bytes. That is what #9 would consider. It is not
-damage. On a mounted bucket it includes uploads that no commit names yet, and
-the output says so. It is not printed if a snapshot could not be read. `info`
-does not print it, because it needs a listing of every chunk.
+- **What is put back:** an absent chunk, as above, and any other chunk that was not sound
+  and that the new current snapshot does not name. Neither is counted or reported yet,
+  unless the run stops with that batch because the bucket does not answer, as below.
+- **When:** after the last batch of the snapshot at hand. If it were earlier, the same
+  snapshot would take the chunk again.
+- **What follows:** each older snapshot that is still to come and names the chunk fetches
+  it again, and its outcome is settled for that snapshot. Chunks that are left after the
+  last snapshot were named by pruned snapshots alone, and are dropped.
+
+A sound chunk is never put back, because its bytes do not depend on who names it. Without
+`--all` no snapshot follows, so a chunk that is put back is dropped.
+`TestVerifyFetchesAgainForAnotherSnapshot` pins the rule.
+
+The order matters: the chunk is looked for first, and the snapshot after it. Checking
+each batch on its own matters too. A single check at the end of a long run would find
+the snapshot pruned every time.
+
+**An error is never "missing".** Only `store.ErrNotFound` from a `Get` of the chunk
+itself means absent. If all 64 chunks of a full batch are `unchecked`, `verify` stops,
+since the bucket is then not answering. The number does not add up over batches. Errors
+that are spread over a long run leave their chunks `unchecked`, and the run goes on.
+
+For this limit it does not matter why a chunk is `unchecked`: its `Get` failed, the `Head`
+of the snapshot failed, or each snapshot was pruned. A chunk that would be put back with
+such an outcome counts too. Otherwise a run could go on for days against a bucket that does
+not answer, when a mount has deleted a large file meanwhile. An absent chunk that is put
+back because its snapshot is gone does not count, since the bucket answered for it.
+
+When the run stops, no later snapshot can settle the chunks of that batch. So those that
+would be put back are counted as `unchecked` after all, and each has its line with its
+error. The `epoch` of such a line is the one of the snapshot that was current when the run
+started, because that snapshot named the chunk. So the number in the error is at least 64,
+and the number of `unchecked` lines agrees with it.
+
+**A bucket that is gone is never `intact`.** An older snapshot that is not found counts
+as pruned, and its chunks can be dropped. But `store.ErrNotFound` also covers a bucket
+that was deleted, and a disk that was unmounted. So `verify` reads the root pointer once
+more, as the last step before it returns a nil error:
+
+- **The root pointer is there.** The run is complete. Its content does not matter,
+  because a mount can have moved it.
+- **It is not found.** The run ends with the error that the same bucket gives when a
+  command starts without a root pointer (§5).
+- **Any other error.** The run ends with that error.
+
+The step is the same for each run, also without `--all`, and also if damage was found. It
+costs one small `Get`. The mount never deletes the root pointer, so a healthy bucket
+always passes. `TestVerifyWhenTheBucketIsGone` pins the rule.
+
+**False alarms.** No healthy bucket may be called damaged, also while a mount commits,
+prunes and repairs. These rules say so, and each test in `internal/blobfs` pins one:
+
+| Rule | Test |
+|---|---|
+| The chunks are listed after every snapshot is read (R1) | `TestVerifyListsChunksAfterTheSnapshots` |
+| A listing alone gives no finding (R4) | `TestVerifyLooksAgainBeforeAFinding` |
+| A mismatch is fetched twice | `TestVerifyFetchesAMismatchTwice` |
+| An absent chunk is damage only if its snapshot is still there | `TestVerifyOfAChunkDeletedWithItsSnapshot` |
+| A store error is never damage, and never `intact` | `TestVerifyErrorsAreNotDamage` |
+| A snapshot that vanishes was pruned (R2, R3) | `TestVerifyWhenSnapshotsArePruned` |
+| What an older build left is no damage | `TestVerifyAcceptsWhatOlderBuildsLeft` |
+| All of it together, beside a mount that writes | `TestVerifyBesideAMount` |
+
+**Concurrency.** The goroutine that calls `Verify` owns the collection, the counts and
+the calls of `report`. For each batch it starts eight workers and waits for all of them.
+A worker only fetches and hashes, and writes its outcome to the slots of its own chunks.
+So no goroutine runs between two batches, or after `Verify` returns. An error from
+`report`, a cancelled context and a batch that is all `unchecked` are looked at between
+batches, and end the run there. A cancelled context is also looked at before each
+listing part. If it is cancelled while a batch is fetched, the outcomes of that fetch give
+no finding, not even `unchecked`, and `Verify` returns the context's error. A store that
+obeys the context then answers with the cancellation, which says nothing about the bucket.
+Nothing has to stop a worker.
+
+**Memory.** `verify` holds the decoded snapshot, one entry of 36 bytes for each distinct
+chunk, one listing part and eight chunks. With `--all` it holds one older snapshot more.
+To name files it also needs one entry for each inode, but only once it has a finding. A
+mount needs the same decoded snapshot, so a machine that can mount a bucket is about the
+right size for `verify`.
+
+**The size it is made for** is 10^7 chunks, which is 10 TB at the default chunk size.
+These figures are calculated and not measured:
+
+| | Without `--contents` | With `--contents` |
+|---|---|---|
+| Requests | about 10,000 lists | 10,000,000 fetches |
+| Time, at 100 ms for a list and 100 MB/s | about 20 minutes | more than a day |
+| Memory | about 3 GB | about 3 GB |
+
+A run cannot be resumed. `--contents` is practical up to a few terabytes. For a larger
+bucket it can still run for days beside a mount, because each batch is settled on its
+own. None of this suits the redesign's 10^8 files.
+
+**Interruption.** `verify` handles no signal. Ctrl-C ends it at once, as it ends `info`.
+There is nothing to clean up, and each finding was printed soon after it was made. A
+report without a `result=` line did not finish (§5).
+
+**Left out of the first version:** the number of chunks that no snapshot names. #10 does
+not ask for it. It belongs to #9, which must decide what such a chunk is.
 
 ### 5. Output and exit status
 
 - **The report goes to stdout.** Log records and progress go to stderr,
-  including ADR 0035's `starting` record. Progress is one record each 10 s.
+  including ADR 0035's `starting` record. `verify` logs its progress there, at most once
+  each 10 s, after a listing part or a batch. The record is `verify is running`, with
+  `step="list chunks"` or `step="fetch chunks"`, and with `done` and `of`.
 - **A breaking change to this is marked.** Scripts read these lines and statuses.
   So `CHANGES` marks with `BREAKING:` a change that can stop a script from reading
   them as before: a key, a first word or a status that is removed, renamed or
@@ -321,8 +469,7 @@ does not print it, because it needs a listing of every chunk.
   that brings the first command.
 - **Lines hold `key=value` pairs**, as `--version`'s line does. There is no JSON
   form. Each finding of `verify` begins with one of these words: `missing`,
-  `wrong-size`, `corrupt`, `namespace`, `snapshot`, `root`, `unchecked` or
-  `note`.
+  `wrong-size`, `corrupt`, `namespace`, `snapshot` or `unchecked`.
 - **Names are quoted.** File names, keys, the bucket and the writer are printed
   by `strconv.QuoteToASCII`. A client chooses file names, and a terminal would
   act on control characters in them.
@@ -330,7 +477,8 @@ does not print it, because it needs a listing of every chunk.
   has already made safe.
 - **Each damaged chunk gives one line for each file** that uses it, with the
   byte offset of its first place in that file, and the number of places.
-- **The last line is the verdict.** A report without one did not finish.
+- **The last line of `verify` is the verdict.** A report without one did not finish, or
+  could not start.
 
 `info` on a healthy bucket:
 
@@ -369,19 +517,48 @@ The rules for these lines:
 `verify` on an intact bucket:
 
 ```text
-result=intact epoch=4182 complete=yes snapshots=1 inodes=11086 chunks=29702 missing=0 wrong-size=0 corrupt=0 namespace=0 unchecked=0 contents=no
+result=intact complete=yes epoch=4182 all=no contents=no snapshots=1 chunks=29702 missing=0 wrong-size=0 corrupt=0 namespace=0 damaged-snapshots=0 unchecked=0
 ```
 
 `verify` on a damaged one:
 
 ```text
-missing chunk=9f2c… size=1048576 file="/photos/2025/IMG_0412.jpg" offset=2097152 places=1
-wrong-size chunk=c41a… size=1048576 found=524288 file="/vm/disk.img" offset=7340032 places=2
-wrong-size chunk=c41a… size=1048576 found=524288 file="/vm/old.img" offset=7340032 places=1
-result=damaged epoch=4182 complete=yes snapshots=1 inodes=11086 chunks=29702 missing=1 wrong-size=1 corrupt=0 namespace=0 unchecked=0 contents=no
+missing epoch=4182 chunk=9f2c… size=1048576 file="/photos/2025/IMG_0412.jpg" offset=2097152 places=1
+wrong-size epoch=4182 chunk=c41a… size=1048576 found=524288 file="/vm/disk.img" offset=7340032 places=2
+wrong-size epoch=4182 chunk=c41a… size=1048576 found=524288 file="/vm/old.img" offset=7340032 places=1
+result=damaged complete=yes epoch=4182 all=no contents=no snapshots=1 chunks=29702 missing=1 wrong-size=1 corrupt=0 namespace=0 damaged-snapshots=0 unchecked=0
 ```
 
-The samples shorten hashes with `…`. The commands print them whole.
+The other kinds of finding:
+
+```text
+corrupt epoch=4182 chunk=77b0… size=1048576 file="/vm/disk.img" offset=0 places=1
+unchecked epoch=4182 chunk=e5d3… size=1048576 error="…"
+snapshot epoch=4175 key="snapshots/…" error="…"
+namespace epoch=4182 error="directory inode 1 has the entry \"a\", which names no inode"
+```
+
+The samples shorten hashes, keys and errors with `…`. The commands print them whole.
+
+The rules for `verify`'s lines, beside those above:
+
+- **`epoch` on a finding** is the epoch of the snapshot that names the chunk or that is
+  damaged. `epoch` in the last line is the epoch of the current snapshot when the run
+  started. A lower epoch on a finding means that the current files do not have this
+  damage.
+- **`size` and `found`** are the length that the namespace gives and the length that the
+  bucket holds.
+- **`file` is a path from the root of the mount.** For an inode that no path reaches,
+  `inode=N` stands in its place.
+- **`unchecked` names no file**, because nothing is known to be wrong.
+- **The last line counts distinct chunks**, not lines. `chunks` is the number that the
+  run was to check, and `snapshots` the number of snapshots that it took them from.
+  `namespace` and `damaged-snapshots` count lines. A snapshot gives each `namespace` text
+  once.
+- **`complete=no`** means that the run could not check everything. An error on stderr
+  says why. If the run ended while it read the snapshots, `chunks` and `snapshots` count
+  what it had read until then.
+- **The order of the findings** is not promised.
 
 Exit status:
 
@@ -392,7 +569,8 @@ Exit status:
 | 2 | The command line is wrong | none |
 | 3 | Damage was found, even if the run is incomplete | `damaged` |
 
-`info` and `snapshots` use the same statuses, without a `result=` line. Statuses
+`info` and `snapshots` use the same statuses, without a `result=` line. `verify` prints
+no such line either if it could not load the current snapshot. Statuses
 0 to 2 mean what ADR 0049 §4 says for every command line. Status 3 is new.
 
 **When there is no root pointer**, the commands list `snapshots/` and
@@ -424,40 +602,67 @@ snapshot that the bucket holds:
 
 The error is always on stderr.
 
+**What `verify` does in each case:**
+
+| The bucket | `verify` prints | Status |
+|---|---|---|
+| Healthy, in format 1 or 2 | `result=intact` | 0 |
+| A chunk missing, of the wrong size or, with `--contents`, corrupt | its findings, `result=damaged` | 3 |
+| A current namespace with a fault of §4 | its findings, `result=damaged` | 3 |
+| An older snapshot damaged, without `--all` | `result=intact` | 0 |
+| The same, with `--all` | a `snapshot` finding, `result=damaged` | 3 |
+| Root pointer or current snapshot lost, damaged or in disagreement | the error | 3 |
+| No filesystem, a first run cut short, or an unknown format | the error | 1 |
+| A store error before the current snapshot is read | the error | 1 |
+| A store error later | its findings so far, `complete=no`, the error | 1, or 3 if damage was found |
+| An older snapshot that passed its checks fails them when it is loaded again | its findings so far, `result=damaged complete=no`, the error | 3 |
+| The whole bucket gone during the run | its findings so far, `complete=no`, the error | 1, or 3 if damage was found |
+| Only the root pointer gone during the run | its findings so far, `result=damaged complete=no`, the error | 3 |
+| stdout cannot be written | nothing more | 1, or 3 if damage was found |
+
 ### 6. What the operator does next
 
 The README gets one procedure for each finding. Each is true to ADR 0040 §8, to
 ADR 0048 §5 and to #198, #199 and #200.
 
-**`missing`, `wrong-size` or `corrupt`, with a good copy of the file:**
+**`missing`, `wrong-size` or `corrupt`.** The README's procedure rests on these points:
 
-> **Caution:** Do not write into the damaged file, and do not shorten it. A
-> write in place can fail (#198), and a cut inside the damaged chunk can stop
-> every commit (#199).
+- **The good copy can be in a running mount.** strata's cache, or the system's, can
+  still hold the chunk. So each damaged file is copied out of the mount before anything
+  is stopped. Such a read is checked, so a copy that succeeds is good, unless strata
+  runs with `--verify-chunks=false`.
+- **The restart empties both caches**, and what strata knows of the chunk. Without it, a
+  mount that stored the chunk uploads nothing (ADR 0048 §5), and a cache can hide the
+  damage from the read that must fail.
+- **One byte is read at each printed offset**, with
+  `dd if=FILE of=/dev/null bs=1 skip=OFFSET count=1`. The read fails, and makes the chunk
+  `Suspect`. The next write of its bytes then uploads it, whatever the bucket holds. A
+  missing chunk does not need this after a restart. The README asks for it all the same,
+  because one rule for all three findings is harder to get wrong. Reading with `cat` is
+  not enough, because `cat` stops at the first error.
+- **The good contents go to a new file.** A write into the damaged file can fail (#198),
+  and a cut inside the damaged chunk can stop every commit (#199).
+- **Writing the same contents repairs the chunk for every file that uses it.** So the
+  new file does not replace the damaged one at once. `verify` runs first, after a wait
+  for the commit. If the file is no longer reported, it is whole again, with its owner
+  and times, and the new file is removed.
+- **A file that is still reported was another version.** Its chunk is not repaired. Only
+  then is the new file renamed over the damaged one, if the operator wants that version.
+- **What can be read of the damaged file is saved before that rename.** Its sound chunks
+  can hold changes that the other version lacks. After the rename only older snapshots
+  name them, and no tool can use those. The first point does not cover this: it applies
+  only where strata was running.
+- **The copies are kept until a complete run names no current file and has no `namespace`
+  finding.** Such a finding names no file and leaves `complete=yes`, but the copies can
+  then be the only safe ones. What was saved of a replaced file is kept for longer, since
+  `verify` says nothing about its contents. The README does not ask for `result=intact`.
+  A chunk that only an unreachable inode or an older snapshot names can stay damaged. The
+  operator cannot repair it and need not, but it keeps the verdict at `damaged` and the
+  status at 3. A run with `complete=no` proves nothing about a file that it does not name.
 
-1. Unmount, stop strata, start it without `--read-only` and without
-   `--verify-chunks=false`, and mount again. This empties strata's cache and the
-   client's, and what strata knows of the chunk.
-2. For `wrong-size` and `corrupt`, read the file at each offset that `verify`
-   printed: `dd if=FILE of=/dev/null bs=1 skip=OFFSET count=1`. This changes
-   nothing in the file. Make sure that each read fails with an I/O error.
-3. Copy the good file to a new name beside the damaged one.
-4. Rename the new file over the damaged one.
-5. Run `verify` again, with `--contents` if the finding was `corrupt`. Make sure
-   that it prints `result=intact`.
-
-Step 1 is all that a missing chunk needs before the copy. A mount that has just
-started looks for each chunk that is written, finds no object, and uploads it.
-v0.1.1's README gives the same advice. Without the restart, a mount that stored
-the chunk and has not seen that it is gone uploads nothing, and a cache can hide
-the loss from a read (ADR 0048 §5).
-
-A damaged chunk needs step 2 too, which marks it `Suspect`. Without it, strata
-finds an object under the chunk's name and uploads nothing. Reading the whole
-file with `cat` is not enough, because `cat` stops at the first error.
-
-**The same, without a good copy:** the damaged part is lost. Copy out what can
-be read, then remove the file.
+**The same, without a good copy:** the damaged part is lost, unless another file that
+uses the chunk has a good copy. Copy out what can be read, then replace or remove the
+file.
 
 **A wrong root pointer or current snapshot.** What a writable mount that still runs
 does at its next commits depends on what is wrong. `commitSealed` and `classifyRoot`
@@ -629,26 +834,104 @@ type SnapshotsSkipped struct {
 // Otherwise the error from each is returned unchanged.
 func Snapshots(ctx context.Context, r store.Reader, each func(SnapshotInfo) error) (SnapshotsSkipped, error)
 
-// Verify checks what opts asks for and calls report for each finding, from one
-// goroutine. A non-nil error means that the run is incomplete; the result still
-// holds what was found.
-func Verify(ctx context.Context, r store.Reader, opts VerifyOptions, report func(Finding) error) (VerifyResult, error)
+// VerifyOptions says what Verify checks.
+type VerifyOptions struct {
+	All      bool // check the older snapshots too
+	Contents bool // fetch every chunk, and compare its bytes with its name
 
-// Verdict is Intact, Damaged or Unknown, from the result's counts alone.
-func (v VerifyResult) Verdict() Verdict
+	// Progress, if it is not nil, is called after each listing part and after each
+	// batch of chunks.
+	Progress func(step VerifyStep, done, total int)
+}
+
+// VerifyStep names what Verify is doing.
+type VerifyStep string
+
+const (
+	StepList  VerifyStep = "list chunks"  // done and total count listing parts
+
+	// total is the number of chunks in the collection when the fetches began, and
+	// does not change. done is how many of them were fetched and not put back, so it
+	// can go down, and it never passes total. The last call can be below total, if
+	// chunks were dropped.
+	StepFetch VerifyStep = "fetch chunks"
+)
+
+// FindingKind is the first word of a finding's line.
+type FindingKind string
+
+const (
+	FindingMissing   FindingKind = "missing"    // the bucket does not hold the chunk
+	FindingWrongSize FindingKind = "wrong-size" // the object's length is not the chunk's
+	FindingCorrupt   FindingKind = "corrupt"    // the bytes do not hash to the name
+	FindingNamespace FindingKind = "namespace"  // the snapshot contradicts itself
+	FindingSnapshot  FindingKind = "snapshot"   // an older snapshot is damaged
+	FindingUnchecked FindingKind = "unchecked"  // nothing is known about the chunk
+)
+
+// Finding is one line of Verify's report. A damaged chunk gives one Finding for each
+// file that uses it.
+type Finding struct {
+	Kind  FindingKind
+	Epoch uint64 // of the snapshot that names the chunk, or that is damaged
+
+	// Of a chunk: missing, wrong-size, corrupt and unchecked.
+	Chunk string // the hash
+	Size  uint32 // the length that the namespace gives
+	Found int    // the length that the bucket holds, for wrong-size alone
+
+	// Of a file that uses the chunk: missing, wrong-size and corrupt.
+	File   string // the path from the root, or "" if no path reaches the inode
+	Inode  uint64
+	Offset uint64 // of the chunk's first place in the file, in bytes
+	Places int    // how many times the file uses the chunk
+
+	Key string // of the snapshot, for snapshot alone
+	Err error  // why, for namespace, snapshot and unchecked
+}
+
+// VerifyResult counts what Verify did and found. Snapshots is 0 if the current
+// snapshot could not be loaded. Every other field is then 0 too.
+type VerifyResult struct {
+	Epoch     uint64 // of the current snapshot when the run started
+	Snapshots int    // the snapshots whose chunks were collected
+	Chunks    int    // the distinct chunks that they name
+
+	// Distinct chunks, each counted once.
+	Missing, WrongSize, Corrupt, Unchecked int
+
+	Namespace        int // findings of this kind
+	DamagedSnapshots int
+}
+
+// Damaged says whether a finding other than unchecked was made.
+func (v VerifyResult) Damaged() bool
+
+// Verify checks what opts asks for, and calls report for each finding, from the
+// goroutine that called Verify. It writes nothing, and no goroutine outlives it.
+//
+// A nil error means that everything was checked. With any other error the run is
+// incomplete, and the result holds what was found before it. A finding is counted before
+// report is called, so a failed report does not hide damage. An error from report ends
+// the run and is returned unchanged. What is wrong with the root pointer or the current
+// snapshot is returned as Inspect returns it, also if the root pointer is gone at the end.
+func Verify(ctx context.Context, r store.Reader, opts VerifyOptions, report func(Finding) error) (VerifyResult, error)
 
 // ErrNoFilesystem is wrapped when the bucket holds no filesystem, and
 // ErrRootLost when it holds one whose root pointer is gone.
 var ErrNoFilesystem, ErrRootLost error
 ```
 
-Two pull requests bring this, after the one of ADR 0049:
+There is no type for the verdict. `cmd/strata` takes the exit status from `Damaged` and
+the error, as for the other commands, and prints the word that belongs to that status. So
+the two cannot disagree.
+
+Two pull requests brought this, after the one of ADR 0049:
 
 1. The commands `info` and `snapshots`, with the parsing of a command,
    `store.Reader`, the change to `Local.List` and the shared load checks below.
 2. The command `verify`, with its names in the help, the README and the error for an
-   unknown command. It settles the fields of `VerifyOptions`, `Finding` and
-   `VerifyResult` from §4 and §5.
+   unknown command.
 
 **What each error wraps**, and its text where the text is new. The exit status
 follows from it:
@@ -665,6 +948,24 @@ follows from it:
 | An unknown format, a version above 2 | none of these | `New`'s | 1 |
 | The root pointer moved at each start | none of these | `blobfs: the root pointer moved each time its snapshot was read: run the command again` | 1 |
 | A store error | the store's error | `read root pointer: `, `read snapshot KEY: ` or `list snapshots: `, and the error. Without a root pointer, `the bucket holds no root pointer, and listing it failed: ` and the error | 1 |
+| `verify` could not list the chunks | the store's error | `list chunks: ` and the error | 1, or 3 with damage |
+| `verify` left chunks unchecked | none of these | `blobfs: chunks that could not be checked: N` | 1, or 3 with damage |
+
+The last read of the root pointer in `verify` (§4) gives no new text. It uses the rows for
+a lost root pointer, for no filesystem, for a root pointer that moved and for a store
+error. Where a row says status 1, the status is 3 if damage was found before. If chunks
+are `unchecked`, that error is returned and the last read is not made.
+
+The texts of `verify`'s `error` values, where they are new:
+
+| Finding | Text |
+|---|---|
+| `namespace` | `the root inode is not a directory` |
+| `namespace` | `directory inode 1 has the entry "a", which names no inode` |
+| `namespace` | `directory inode 5 has more than one name`, also for the root directory if it has one |
+| `namespace` | `inode 2 names a chunk "xyz", which is not a hash` |
+| `namespace` | `chunk HASH has the size 100 in inode 3, and another size elsewhere` |
+| `unchecked`, after the third pruned snapshot | `each snapshot that names the chunk was pruned while it was checked` |
 
 `New`'s errors do not change. Where one does not wrap `ErrNamespaceIntegrity`,
 `Inspect` adds the sentinel after `: `. Two errors in one are joined with `; `, the
@@ -714,20 +1015,23 @@ flags with `parseFlags`. `runMain`, `run` and `parseFlags` are ADR 0049 §6's.
 after a `usageError`, the line that names the help. `splitCommand` returns "" for an
 empty first argument too, so `runMain` itself sends that one to `runCommand`.
 
-A command's `FlagSet` is named `strata info` or `strata snapshots`, and the mount's
-`strata`. The text for a stray argument takes its subject from that name.
+A command's `FlagSet` is named `strata info`, `strata snapshots` or `strata verify`, and
+the mount's `strata`. The text for a stray argument takes its subject from that name.
+`verify` adds its two flags to its own `FlagSet`, after the shared ones.
 
-`info` and `snapshots` install no signal handler. A signal ends them at once, and
-they have nothing to clean up.
+No command installs a signal handler. A signal ends it at once, and it has nothing to
+clean up.
 
 **The state rule does not reach this.** The verdict is a function of the final
-counts, and the steps run in one fixed order. **The policy rule does not
+counts, and the steps run in one fixed order. A chunk is in the collection or struck out
+of it, and its outcome is a value that is computed once. Neither has a next step that
+depends on where it is now. **The policy rule does not
 either.** Nothing decides about a caller: whoever holds the bucket's credentials
 can already read it. No exemption is needed.
 
 **What survives the redesign:** the command line, the output form, the exit
-statuses, `store.Reader`, R1 to R5 and the rule on #9. The walk and the marks do
-not.
+statuses, `store.Reader`, R1 to R5 and the rule on #9. The collection of chunks, which
+is held in memory, does not.
 
 ### 8. Testing
 
@@ -740,14 +1044,24 @@ Each test makes a filesystem in a `store.Local`, damages it, and runs a command.
   three methods of `store.Reader`. The directory has the same names and bytes
   before and after each command, for an empty, a healthy, a format-1 and a damaged
   bucket.
-- **Each case of §5's table** gives its lines and its status.
-- **Errors are not damage:** a store that fails one `Get`, one `Head` or one
-  listing gives `unknown`, never `missing` and never `intact`. Damage together
-  with an error gives `damaged` and `complete=no`.
-- **Races:** a store that commits and prunes between two calls never produces a
-  finding on a healthy bucket. A chunk that is really missing is still found.
-- **Cost:** no distinct chunk is fetched twice unless it mismatched, and a
-  healthy run makes no `Head` of a chunk.
+- **Each case of §5's tables** gives its lines and its status.
+- **Errors are not damage:** a store that fails both `Get` calls of a chunk, one `Head`
+  or one listing gives `unknown`, never `missing` and never `intact`. Damage together
+  with an error gives `damaged` and `complete=no`. One failed `Get` of a chunk changes
+  nothing.
+- **A bucket that stops answering:** the run ends after a full batch of failures, also if
+  the current snapshot was replaced by one that does not name those chunks.
+- **A bucket that is gone:** it disappears during each phase of §4 that takes "not found"
+  for a pruned snapshot. No such run returns a nil error.
+- **Races:** each rule of §4's table on false alarms has the test that the table names.
+  A chunk that is really missing is still found in each of them.
+- **No damage is lost:** a chunk that was put back (§4) is found for the next snapshot
+  that names it.
+- **Cost:** no sound chunk is fetched twice, unless its first `Get` gave wrong bytes or an
+  error. A healthy run without `--contents` fetches no chunk, and one with it lists no
+  chunk.
+- **Goroutines:** the suite runs under the race detector. No `Get` starts after `Verify`
+  has returned.
 - **Names:** a file name with an escape sequence or a newline prints as one
   ASCII line.
 - **The command line:** each exit status, an unknown command, `--help`, and a
@@ -767,9 +1081,13 @@ proposals, and *Context* says who decided them since.
    The session decided it.
 3. **What counts as a breaking change to the output** (§5), and that a new key on a
    line does not. That such a change is marked is the session's decision.
-4. **The numbers:** sixteen listing parts, eight workers, three tries for R2 and
-   for settling, 100 unchecked chunks, and a 10 s progress interval. None is
-   measured.
+4. **The numbers:** sixteen listing parts, eight workers, batches of 64, three tries for
+   R2 and for an absent chunk, two `Get` calls for a chunk, and a 10 s progress interval.
+   None is measured. Each is a constant, because nothing shows yet that an operator needs
+   to change one. A bucket that accepts requests and never answers is given up after one
+   batch, about 32 minutes: eight rounds, each with two `Get` calls of four tries of 30 s.
+   If it stops answering in the middle of a batch, the next one is needed too. A bucket
+   that refuses the connection is given up after less than a minute.
 5. **Exit status 3 for damage.** The issue asks only for non-zero. A script must
    be able to tell damage from an endpoint that is down.
 6. **No JSON.** The issue does not ask for it. The `key=value` lines are easy to
@@ -780,13 +1098,14 @@ proposals, and *Context* says who decided them since.
    connections for each host by default, so eight workers open new ones often.
    That costs time and not correctness.
 9. **Listings are consistent.** AWS documents it. I have no such source for Dell
-   ECS. The second look with `Head` means that a late listing cannot cause a
+   ECS. The second look with `Get` means that a late listing cannot cause a
    false finding there, but a stale one could hide a deletion.
 10. **An unreachable inode keeps its chunks referenced**, because a mount keeps
     the inode. Its findings print `inode=N` in place of `file=`.
-11. **The bound on settling a large loss.** If a whole prefix was deleted, the
-    `Head` calls equal the chunks lost. This is slow, but it is correct, and it
-    happens only on a badly damaged bucket.
+11. **The cost of a large loss.** If a whole prefix was deleted, the `Get` calls equal
+    the chunks lost. Each batch with a finding also searches the namespace once for the
+    files. This is slow, but it is correct, and it happens only on a badly damaged
+    bucket.
 12. **A root pointer that does not parse is damage**, status 3, although `New` does
     not wrap `ErrNamespaceIntegrity` for it. The object is there and is not a root
     pointer. A future format that is not JSON of this shape would be called damage
@@ -809,6 +1128,31 @@ proposals, and *Context* says who decided them since.
 19. **Three commit intervals in §6** cover the two commits that a repair can need, and
     one more. A commit of a large filesystem can take longer, so the README looks at
     the log before it restores anything.
+20. **No `result=` line without a current snapshot.** Nothing was checked then, and
+    `info` describes that damage. The exit status still tells damage from not knowing.
+21. **A format-1 bucket can be `intact`.** Its snapshot cannot be checked against a
+    digest, but its chunks can. `info` says `unverifiable`.
+22. **An entry that names no inode is damage**, whoever wrote it. No client can open that
+    name (ADR 0024 §3).
+23. **`--contents` replaces the listing.** Missing chunks then appear during the whole
+    run and not at its start. An operator who wants them first runs `verify` without
+    `--contents` first.
+24. **A failed listing ends the run**, and the suspected chunks are not fetched. The
+    command must be run again in any case.
+25. **The time and memory in §4** are my calculations. The memory takes about 100 bytes
+    for each chunk reference in the decoded snapshot, the same again while it is decoded,
+    and up to 90 for an entry of the collection.
+26. **An object of a very large size under a chunk's name** is read whole into memory, as
+    a mount reads it. strata writes none, and no limit is added here.
+27. **A snapshot is read once before it is called damaged**, in all three commands, where
+    a chunk is fetched twice. A mount also judges it from one read. An operator can run
+    the command again.
+28. **A bucket that answers some requests is worth going on with.** If half of the chunks
+    fail, the run goes to its end and prints a line for each of them. It is slow, but the
+    operator sees the lines and can stop it.
+29. **A bucket that disappears and comes back during one run is not noticed.** The last
+    read of the root pointer then succeeds. A check at each snapshot that is not found
+    would leave the same gap, only smaller.
 
 ## Alternatives considered
 
@@ -834,6 +1178,19 @@ proposals, and *Context* says who decided them since.
   hours on a large bucket.
 - **Trusting one listing.** It is simpler now, but wrong once #9 deletes chunks
   during a run.
+- **Settling a suspected chunk with `Head`.** It saves the bytes of one chunk for each
+  suspect, but a reply without a length would make a false `wrong-size`.
+- **Workers that run for the whole command**, fed by a channel. They lose no time at the
+  end of a batch, which costs perhaps a tenth. But an error, a failed write and Ctrl-C
+  would each have to stop them in the middle.
+- **A signal handler that prints a partial verdict.** The findings are already printed,
+  and the missing `result=` line says that the run did not finish.
+- **Trying an `unchecked` chunk again at the end.** The second `Get` at once covers a
+  broken connection. For a longer fault, a new run does the same with no more code.
+- **A limit on all `unchecked` chunks together.** It was 64. A few errors among millions of
+  good fetches would stop a run of a day, as if the bucket did not answer.
+- **Looking for the root pointer at each snapshot that is not found.** There are three
+  such places, and one step at the end covers them all.
 - **`fsck`'s exit statuses**, where 1 means errors corrected and 4 means errors
   left. Status 1 already means failure in strata, and nothing here corrects.
 - **Separate copies of the load checks.** This avoids the trace update, but then
@@ -856,15 +1213,15 @@ proposals, and *Context* says who decided them since.
 
 ## What this does not decide
 
-- **Deleting chunks** (#9). This gives it the walk, the marks, the count of
-  unreferenced chunks and the rule in §3. It does not say when an unreferenced
+- **Deleting chunks** (#9). This gives it the collection of named chunks, the listing
+  and the rule in §3. It does not count the unreferenced chunks, and it does not say when one
   chunk is old enough to delete. A running mount can also start to use an old
   unreferenced chunk again, through `Known` or a `Head`, so age alone does not
   make a deletion safe.
 - **Repairing a snapshot** (#200), **or rebuilding a lost root pointer** (#221).
 - **The damaged-chunk defects** #198 and #199.
 - **`ls`, JSON output and metrics** (#13).
-- **How `verify` works at the redesign's scale**, where marks for every chunk do
+- **How `verify` works at the redesign's scale**, where entries for every chunk do
   not fit in memory.
 
 ## Sources

@@ -2,6 +2,7 @@ Changes to strata that a user can see, newest first, one line each, under the re
 
 Unreleased
 
+strata verify names each file whose chunks are missing from the bucket or have the wrong size, and writes nothing; --contents also checks the bytes of every chunk, --all also checks the older snapshots, and it exits with status 3 if it finds damage.
 strata info shows the filesystem in a bucket without mounting it and writes nothing; it exits with status 3 if the root pointer is lost or damaged, or if the current snapshot is damaged or missing.
 strata snapshots lists the snapshots in a bucket and whether each is intact, also when the root pointer is lost; it writes nothing, and exits with status 3 if it finds damage.
 BREAKING: A long flag takes two dashes, as in --bucket, and a one-letter flag takes one, as in -v; a long flag with one dash, such as -bucket, is refused, and the error names the right form. v0.1.0 and v0.1.1 already accept two dashes, so change scripts before you upgrade.
