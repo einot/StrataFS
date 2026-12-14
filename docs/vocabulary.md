@@ -145,15 +145,19 @@ name the verdicts those branches take (ADR 0022 §3), and are no events.
 
 ## V3. Commit protocol
 
-`docs/tla/CommitProtocol.tla`, checked against `c6657f6`, the commit for
-ADR 0050, for the eleven rows of `trace.tsv` that name `S3.GetWithETag`,
-`S3.Put` and `S3.PutIfMatch`, which that commit changed; against `b9a0685`,
-the commit for ADR 0046, for the nine rows of `trace.tsv` that name `loadOrInit` and the
-three functions that commit took out of it, `decodeRootPointer`,
-`checkSnapshotKey` and `checkSnapshotBytes`; against `7e1f2b9`, coder's
-commit for ADR 0038, for the twenty rows of `trace.tsv` that name the other
-four functions that commit changed, `decodeSnapshot`, `seal`, `commitSealed`
-and `classifyRoot`; against `3141264`, coder's commit for ADR 0037, for the
+`docs/tla/CommitProtocol.tla`, checked against `976540b`, the commit for
+ADR 0051, for forty-seven rows of `trace.tsv`: the thirty-three that name a
+function that commit changed or adds, `loadOrInit`, `decodeSnapshot`,
+`decodeSnapshotWithin`, `commitSealed`, `resolveRoot`, `prunable` and
+`Local.GetWithETag`, and the fourteen that name `S3.GetWithETag`, `S3.Put`,
+`S3.PutIfMatch`, `seal` and `pruneSnapshots`, whose rows rest on `S3.do`,
+`encodeSnapshot` and `S3.List`, which that commit changed and no row names;
+against `b9a0685`, the commit for ADR 0046, for the three rows of `trace.tsv`
+that name the functions that commit took out of `loadOrInit`,
+`decodeRootPointer`, `checkSnapshotKey` and `checkSnapshotBytes`; against
+`7e1f2b9`, coder's commit for ADR 0038, for the four rows of `trace.tsv` that
+name `classifyRoot`, which that commit changed; against `3141264`, coder's
+commit for ADR 0037, for the
 seven rows of `trace.tsv` that name `errorFor`, which that commit changed;
 against `eaad27e`, coder's commit for ADR 0033, for every
 other row of `trace.tsv` that names a function that commit changed or adds, `Sync`, `syncFirstPass`, `syncCommit`,
@@ -162,7 +166,7 @@ other row of `trace.tsv` that names a function that commit changed or adds, `Syn
 (`c471ff6`), `SetAttr`, `bufferWrite` and `truncate`, which ADR 0041 changed
 (`a78089a`), `createEntry`, which ADR 0041 and ADR 0047 (`854ca07`) changed,
 and `Rename`, which ADR 0047 changed; the rest were read against `4bc9378`,
-coder's commit for ADR 0032's second check of a write's permission (ADR 0050 §7; ADR 0046 §7; ADR 0039 §7; ADR 0038 §11; ADR 0037 §6; ADR 0033, its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5,
+coder's commit for ADR 0032's second check of a write's permission (ADR 0051 §8; ADR 0050 §7; ADR 0046 §7; ADR 0039 §7; ADR 0038 §11; ADR 0037 §6; ADR 0033, its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5,
 Assumption 29; ADR 0014 Assumption 49; ADR 0026 §9, Assumption 25; ADR 0027 §11,
 Assumption 25; ADR 0028 §9, Assumption 19; ADR 0029 §10, Assumption 24;
 ADR 0030 §10, Assumption 14; ADR 0031 §10, Assumption 19; ADR 0032 §9,
@@ -170,7 +174,7 @@ Assumption 16). Since ADR 0033, `syncFirstPass`, `syncCommit` and `Close`,
 in `internal/blobfs/commit.go`, are Go sites too. Its
 Go sites exist: `Sync`, `loadOrInit`, `decodeRootPointer`,
 `checkSnapshotKey`, `checkSnapshotBytes`, `initEmpty`, `decodeSnapshot`,
-`classifyRoot`, `resolveRoot`, `fallbackAllowed`, `schedulePrune` and
+`decodeSnapshotWithin`, `classifyRoot`, `resolveRoot`, `fallbackAllowed`, `schedulePrune` and
 `pruneSnapshots` in `internal/blobfs/commit.go`; `New`,
 `mutable`, `SetAttr`, `createEntry`, `unlink`, `Rename`, `bufferWrite`,
 `truncate`, `flushAll`, `settleAll`, `flushOpen` and `putChunk` in

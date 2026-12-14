@@ -12,6 +12,7 @@ CommitProtocol	InitEmpty	internal/blobfs/commit.go	FS.initEmpty	none of its own:
 CommitProtocol	GetSnapshot	internal/blobfs/commit.go	FS.loadOrInit	none: New runs it before the FS is shared	ADR 0011 section 1; ADR 0038 section 3; ADR 0038 section 4
 CommitProtocol	GetSnapshot	internal/blobfs/commit.go	checkSnapshotBytes	none: a pure function of its arguments	ADR 0038 section 3; ADR 0038 section 4; ADR 0046 section 7
 CommitProtocol	GetSnapshot	internal/blobfs/commit.go	decodeSnapshot	none	ADR 0038 section 9
+CommitProtocol	GetSnapshot	internal/blobfs/commit.go	decodeSnapshotWithin	none: a pure function of its arguments	ADR 0038 section 9; ADR 0051 section 3; ADR 0051 section 4
 CommitProtocol	Mutate	internal/blobfs/fs.go	FS.mutable	none: mode is an fsm.Atomic, read in one atomic load	ADR 0011 section 4; ADR 0003 section 5; ADR 0014 section 7; ADR 0033 section 5
 CommitProtocol	Mutate	internal/blobfs/fs.go	FS.markDirty	FS.mu (write), held by its caller	ADR 0023 section 3
 CommitProtocol	Mutate	internal/blobfs/fs.go	FS.SetAttr	FS.mu (write)	ADR 0024 section 2; ADR 0030 section 2; ADR 0031 section 3

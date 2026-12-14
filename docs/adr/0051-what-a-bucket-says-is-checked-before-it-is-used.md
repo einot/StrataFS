@@ -289,11 +289,14 @@ Client-side encryption is the place for a check with a key.
 - **The state and policy rules** do not reach this. Nothing here holds a named state, and
   each check judges the bucket's bytes and not a caller. No exemption is needed. E7 still
   covers `(*S3).do`.
-- **No model changes.** `GetRoot` and `GetSnapshot` already have a branch for a load that
-  fails, and `ProbeFailed` stands for a read that decides nothing. `PruneList` takes its
-  keys from the snapshots of the model, so it never had the other keys.
-- **`trace.tsv` keeps its rows.** The architect reads the rows that name a changed function
-  against coder's commit, and then moves the `Checked against` statements (ADR 0013 §8).
+- **No model changes.** A load that a check refuses only makes `New` fail, and writes
+  nothing. `CommitProtocol.tla` leaves such a load out, as it does for ADR 0038's checks.
+  `ProbeFailed` stands for a read that decides nothing. `PruneList` takes its keys from the
+  snapshots of the model, so it never had the other keys.
+- **`trace.tsv` gets one row.** The body of `decodeSnapshot` is now in
+  `decodeSnapshotWithin`, so `GetSnapshot` has a row for each. The trace pass was made
+  against `976540b` (ADR 0013 §8). It read 47 rows there, with the new one, and the other 46
+  hold as they were.
 
 ## Assumptions
 

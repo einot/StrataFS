@@ -10,7 +10,7 @@
 \* Go symbols that perform each action, and docs/vocabulary.md, V3, gives
 \* every name.
 \*
-\* Checked against c6657f6.
+\* Checked against 976540b.
 \* Revised: 2026-10-24 -- ADR 0019 (#88): with the Fixes member
 \*   PruneBelowCurrent, a prune pass deletes only the keys that sort below the
 \*   one its commit swapped the root pointer to, and keeps the Retention newest
@@ -147,9 +147,26 @@
 \*   last try failed. A PUT is sent as before, and S3.PutIfMatch once. The
 \*   eleven rows that name S3.GetWithETag, S3.Put and S3.PutIfMatch were read
 \*   against the commit for ADR 0050, c6657f6, on 2026-12-14, which the
-\*   Checked against line names, and stand unchanged; docs/tla/README.md gives
-\*   the commit for every other row. No action, variable, property or
-\*   configuration moved, so TLC's outcome cannot differ.
+\*   Checked against line named until ADR 0051's pass, and stood unchanged;
+\*   docs/tla/README.md gives the commit for every other row. No action,
+\*   variable, property or configuration moved, so TLC's outcome cannot
+\*   differ.
+\* Revised: 2026-12-14 -- ADR 0051, comments only: what a bucket returns is
+\*   checked before it is used. A root pointer above the limit on its size is
+\*   a failed read: New fails, the probe takes ProbeFailed, and the reclaim
+\*   keeps the refused commit's snapshot and leaves the root in doubt. The
+\*   checks the ADR adds where a snapshot is decoded are left out, as ADR
+\*   0038's are: one that refuses only makes New fail, having written nothing.
+\*   S3.List fails on a key that was not asked for, which J14 covers, and
+\*   prunable drops a key that is not a snapshot's, which DOMAIN snapshots
+\*   never holds. A seal may encode the namespace twice, in the one hold of
+\*   FS.mu that R15 folds. The body of decodeSnapshot moved into
+\*   decodeSnapshotWithin, which GetSnapshot's comment and a new row of
+\*   trace.tsv name. With that row, forty-seven were read against the commit
+\*   for ADR 0051, 976540b, on 2026-12-14, which the Checked against line
+\*   names; docs/tla/README.md says which, and gives the commit for every
+\*   other row. No action, variable, property or configuration moved, so TLC's
+\*   outcome cannot differ.
 \*
 \* Scope
 \*   - One bucket, and the mount processes in Mounts.
@@ -1208,7 +1225,8 @@ HeadRoot(m) ==
 \* GetSnapshot: loadOrInit's Get of the snapshot the root pointer named, and
 \* checkSnapshotBytes, which calls decodeSnapshot. A missing snapshot makes New
 \* fail with its "read snapshot" error, which is #88's consequence.
-\* Go (trace.tsv): FS.loadOrInit; checkSnapshotBytes; decodeSnapshot.
+\* Go (trace.tsv): FS.loadOrInit; checkSnapshotBytes; decodeSnapshot;
+\* decodeSnapshotWithin.
 GetSnapshot(m) ==
   /\ pc[m] = "GetSnapshot"
   /\ rpSnapshot' = [rpSnapshot EXCEPT ![m] = NoKey]
