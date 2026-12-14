@@ -44,6 +44,12 @@ request URL. §9's list of the sites review checks gains that site. *What
 this does not decide*, under *`net/http`'s errors*, now says that every
 other method's transport error still quotes its request URL. No decision
 of this ADR moved.
+**Revised:** 2026-12-14 — cross-reference only: ADR 0050 replaces one part
+of §3, that `List` returns a failure to read the body as `io.ReadAll` gives
+it. `(*S3).do` now reads the body, tries again, and gives the error a fixed
+label and the cause. §3 and §9 each gain a sentence. Assumption 26 gains a
+correction: the cause can quote a malformed line after a chunked body. No
+other decision of this ADR moved.
 **Issue:** #21
 
 ## Context
@@ -294,7 +300,8 @@ are those at `3141264`: an error exactly when the read or the unmarshal
 fails. A well-formed document with any root still unmarshals as before
 (*What this does not decide*). A failure to read the body is returned as
 `io.ReadAll` gives it, as now. That error comes from `net/http`'s reading
-of the connection, not from the bytes of the body (Assumption 26).
+of the connection, not from the bytes of the body (Assumption 26). Since
+ADR 0050, `(*S3).do` reads the body and labels that error (its §2).
 
 ### 4. Worked examples
 
@@ -759,7 +766,8 @@ and what each takes from the server:
 - `NewS3`: the operator's `-endpoint`, and nothing from a server.
 - `(*S3).do`: the method, the path and the status, and nothing from a
   server; and `net/http`'s own errors, returned as they come (*What this
-  does not decide*).
+  does not decide*). Since ADR 0050 also the method, the path and the cause
+  when the body of a `GET` cannot be read (its §2).
 - `errorFor`: §3.
 - `List`'s parse error: §3, *A listing that does not parse*.
 - `List`'s error for a request that gets no response: the fixed label and
@@ -935,7 +943,9 @@ Which fix each finding gets, and everything below, is my judgement.
     line with `%q` is read from the Go source (*Sources*). That a failed
     read of a 200 listing body (`io.ReadAll`'s error, from `net/http`'s
     body reader) quotes no byte of the body is from recall and was not
-    checked against the source.
+    checked against the source. ADR 0050 checked it: a chunked body can end
+    with header lines, and the error quotes one that is malformed, with
+    `%q`. That is the case *What this does not decide* leaves open.
 27. **Status stays Accepted.** The revision answers findings the owner
     accepted for #21. The choice of each fix is interface detail the
     architect settles, listed here point by point so it can be pushed

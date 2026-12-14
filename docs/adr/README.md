@@ -135,3 +135,4 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0047](0047-a-name-that-is-not-valid-utf-8-is-refused.md) | A name or link target that is not valid UTF-8 is refused | Accepted |
 | [0048](0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md) | A write stores again a chunk that a fetch found missing | Accepted |
 | [0049](0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md) | A long flag takes two dashes, and a one-letter flag takes one | Accepted |
+| [0050](0050-a-get-whose-body-breaks-off-is-tried-again.md) | A GET whose body breaks off is tried again | Accepted |

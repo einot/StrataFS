@@ -71,6 +71,11 @@ whose root pointer is lost, which this ADR leaves to #10, is now #221. #10
 keeps the commands that only read such a bucket (ADR 0046). §5 and the first
 bullet of *What this does not decide* each gain a sentence saying so. No
 decision moved.
+**Revised:** 2026-12-14 — cross-reference only: ADR 0050 replaces one part
+of §10, that a failure to read a page's body is returned at once and as
+`io.ReadAll` gives it. The request for that page is now tried again, and the
+error has a label. Step 2 and *What an error of `List` can quote* each gain
+a sentence saying so. No other decision moved.
 **Issue:** #79, #80
 
 ## Context
@@ -683,7 +688,9 @@ It works as follows:
 2. **Each response** is handled as now. A status other than 200 returns a
    nil slice and the error
    `errorFor("GET", "?list-type=2", resp, s.withheld())`. The body is read
-   whole. A read error is returned as is. An unmarshal error returns a nil
+   whole. A read error is returned as is. (Since ADR 0050, `s.do` reads the
+   body, tries the request again if that fails, and labels the error of the
+   last try.) An unmarshal error returns a nil
    slice and ADR 0037 §3's fixed text,
    `store: parse listing: body not shown (<n> bytes, not a ListObjectsV2 result)`,
    where `<n>` is that page's byte count and the error wraps nothing.
@@ -768,7 +775,8 @@ neither quotes the request's query:
   does not decide*): a status line or header line it could not parse, and,
   after a redirect, a `Location` header it could not parse;
 - a failure to read a 200's body, which is returned as `io.ReadAll` gives
-  it (step 2).
+  it (step 2). Since ADR 0050 its text is
+  `store: GET <path>: reading the reply: <cause>`.
 
 On any error `List` returns no objects, including the ones earlier pages
 gave. A server that repeats a token is refused (step 8). There is no limit

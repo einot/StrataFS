@@ -615,9 +615,8 @@ func fetchChunks(ctx context.Context, r store.Reader, batch []wantedChunk) []out
 // fetches once more.
 //
 // Wrong bytes are damage only if they came twice, so that a bad transfer is not
-// called a bad object. An error gets a second try because the S3 client tries a
-// request again only until the reply's headers arrive: a connection that breaks
-// while the body is read gives an error at once, also on a healthy bucket.
+// called a bad object. An error gets a second try for a fault that outlasts the
+// S3 client's own tries, which since ADR 0050 cover a body that breaks off too.
 //
 // It is a Get also where only the length is in doubt: an S3 Head gives the
 // length 0 when the reply has no Content-Length.

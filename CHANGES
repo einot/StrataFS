@@ -2,6 +2,7 @@ Changes to strata that a user can see, newest first, one line each, under the re
 
 Unreleased
 
+On S3, a download that breaks off or stalls after it has begun is tried again, up to four times in all, so one broken connection no longer fails a read with an I/O error or stops strata from starting.
 strata verify names each file whose chunks are missing from the bucket or have the wrong size, and writes nothing; --contents also checks the bytes of every chunk, --all also checks the older snapshots, and it exits with status 3 if it finds damage.
 strata info shows the filesystem in a bucket without mounting it and writes nothing; it exits with status 3 if the root pointer is lost or damaged, or if the current snapshot is damaged or missing.
 strata snapshots lists the snapshots in a bucket and whether each is intact, also when the root pointer is lost; it writes nothing, and exits with status 3 if it finds damage.

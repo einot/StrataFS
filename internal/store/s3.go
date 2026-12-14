@@ -29,8 +29,8 @@ type S3 struct {
 	pathStyle bool
 
 	// maxRetries bounds retries of transient failures (5xx, 429, connection
-	// errors). Conditional writes are never retried: a retry could turn a lost
-	// race into a silent overwrite.
+	// errors, a GET body that breaks off). Conditional writes are never
+	// retried: a retry could turn a lost race into a silent overwrite.
 	maxRetries int
 }
 
@@ -93,8 +93,20 @@ func (s *S3) url(key string, query url.Values) *url.URL {
 }
 
 // do signs and sends a request, retrying transient failures. body may be nil.
-// The caller owns closing the returned response body.
-func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, headers map[string]string, retry bool) (*http.Response, error) {
+//
+// A try fails when it gets no reply, a 5xx or a 429, or when it is a GET
+// answered 200 or 206 whose body cannot be read whole. One budget of tries
+// covers them all, before and after the headers, so a broken body does not
+// start the count again. An ended ctx ends the tries.
+//
+// data is the whole body of the reply that resp describes, never of an
+// earlier try, so a header such as the ETag belongs to those bytes. It is nil
+// for anything but a GET answered 200 or 206. The caller still closes
+// resp.Body; for such a GET it reads the same bytes from memory, and closing
+// it does nothing.
+//
+// Spec: docs/adr/0050-a-get-whose-body-breaks-off-is-tried-again.md §1, §2, §3
+func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, headers map[string]string, retry bool) (resp *http.Response, data []byte, err error) {
 	sum := sha256.Sum256(body)
 	payloadHash := hex.EncodeToString(sum[:])
 	if body == nil {
@@ -118,7 +130,7 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 			select {
 			case <-time.After(delay):
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				return nil, nil, ctx.Err()
 			}
 		}
 
@@ -128,7 +140,7 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 		}
 		req, err := http.NewRequestWithContext(ctx, method, u.String(), rdr)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if body != nil {
 			req.ContentLength = int64(len(body))
@@ -148,9 +160,26 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 			lastErr = fmt.Errorf("store: %s %s: HTTP %d", method, u.Path, resp.StatusCode)
 			continue
 		}
-		return resp, nil
+		if method == http.MethodGet && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent) {
+			data, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil {
+				// Checked here and not only in the wait, which the last try
+				// never reaches.
+				if ctx.Err() != nil {
+					return nil, nil, ctx.Err()
+				}
+				lastErr = fmt.Errorf("store: %s %s: reading the reply: %w", method, u.Path, err)
+				continue
+			}
+			// errorFor reads the body if the caller did not expect this status,
+			// such as a 206 to a request without a range.
+			resp.Body = io.NopCloser(bytes.NewReader(data))
+			return resp, data, nil
+		}
+		return resp, nil, nil
 	}
-	return nil, lastErr
+	return nil, nil, lastErr
 }
 
 func drain(resp *http.Response) {
@@ -348,21 +377,17 @@ func (s *S3) Get(ctx context.Context, key string) ([]byte, error) {
 // GetWithETag takes the ETag from the response that carried the body, never
 // from a separate HEAD, so a write landing between two requests cannot pair
 // one body with another's ETag. A retried GET returns a later body with that
-// body's own ETag, so retrying keeps the pair consistent.
+// body's own ETag, so retrying keeps the pair consistent. That holds for a
+// body that breaks off too, which do fetches again whole.
 //
 // TLA+: docs/tla/CommitProtocol.tla GetRoot, ProbeOurs, ProbeUnchanged, ProbeTheirs, ProbeFailed
 func (s *S3) GetWithETag(ctx context.Context, key string) ([]byte, string, error) {
-	resp, err := s.do(ctx, http.MethodGet, s.url(key, nil), nil, nil, true)
+	resp, data, err := s.do(ctx, http.MethodGet, s.url(key, nil), nil, nil, true)
 	if err != nil {
 		return nil, "", err
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", errorFor("GET", key, resp, s.withheld())
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, "", err
 	}
 	return data, cleanETag(resp.Header.Get("ETag")), nil
 }
@@ -374,7 +399,7 @@ func (s *S3) GetRange(ctx context.Context, key string, off, n int64) ([]byte, er
 	h := map[string]string{
 		"Range": fmt.Sprintf("bytes=%d-%d", off, off+n-1),
 	}
-	resp, err := s.do(ctx, http.MethodGet, s.url(key, nil), nil, h, true)
+	resp, data, err := s.do(ctx, http.MethodGet, s.url(key, nil), nil, h, true)
 	if err != nil {
 		return nil, err
 	}
@@ -382,11 +407,6 @@ func (s *S3) GetRange(ctx context.Context, key string, off, n int64) ([]byte, er
 	// the whole object, which we then trim ourselves.
 	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
 		return nil, errorFor("GET", key, resp, s.withheld())
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
 	}
 	if resp.StatusCode == http.StatusOK {
 		if off >= int64(len(data)) {
@@ -402,7 +422,7 @@ func (s *S3) GetRange(ctx context.Context, key string, off, n int64) ([]byte, er
 }
 
 func (s *S3) Head(ctx context.Context, key string) (ObjectInfo, error) {
-	resp, err := s.do(ctx, http.MethodHead, s.url(key, nil), nil, nil, true)
+	resp, _, err := s.do(ctx, http.MethodHead, s.url(key, nil), nil, nil, true)
 	if err != nil {
 		return ObjectInfo{}, err
 	}
@@ -425,7 +445,7 @@ func (s *S3) Put(ctx context.Context, key string, data []byte) error {
 	if data == nil {
 		data = []byte{}
 	}
-	resp, err := s.do(ctx, http.MethodPut, s.url(key, nil), data, nil, true)
+	resp, _, err := s.do(ctx, http.MethodPut, s.url(key, nil), data, nil, true)
 	if err != nil {
 		return err
 	}
@@ -449,7 +469,7 @@ func (s *S3) PutIfMatch(ctx context.Context, key string, data []byte, etag strin
 	}
 	// Never retried: a retried conditional PUT can succeed on the second try
 	// against state the first try already changed.
-	resp, err := s.do(ctx, http.MethodPut, s.url(key, nil), data, h, false)
+	resp, _, err := s.do(ctx, http.MethodPut, s.url(key, nil), data, h, false)
 	if err != nil {
 		return "", err
 	}
@@ -462,7 +482,7 @@ func (s *S3) PutIfMatch(ctx context.Context, key string, data []byte, etag strin
 }
 
 func (s *S3) Delete(ctx context.Context, key string) error {
-	resp, err := s.do(ctx, http.MethodDelete, s.url(key, nil), nil, nil, true)
+	resp, _, err := s.do(ctx, http.MethodDelete, s.url(key, nil), nil, nil, true)
 	if err != nil {
 		return err
 	}
@@ -519,6 +539,10 @@ func listTransportError(err error) error {
 // repeats a continuation token this call has already sent is such a
 // listing, since following it would go round a cycle.
 //
+// A page whose body breaks off is fetched again with the same token
+// (ADR 0050). The error after the last try names the bucket's path and the
+// cause only.
+//
 // No error that List builds quotes a continuation token, a key, the prefix
 // or anything from a response body. A listing that does not parse, or
 // whose root is not ListBucketResult, is reported by its length alone and
@@ -573,24 +597,17 @@ func (s *S3) List(ctx context.Context, prefix, after string, max int) ([]ObjectI
 		u := base
 		u.RawQuery = q.Encode()
 
-		resp, err := s.do(ctx, http.MethodGet, &u, nil, nil, true)
+		resp, data, err := s.do(ctx, http.MethodGet, &u, nil, nil, true)
 		if err != nil {
 			return nil, listTransportError(err)
 		}
 		if resp.StatusCode != http.StatusOK {
 			return nil, errorFor("GET", "?list-type=2", resp, s.withheld())
 		}
-		// Closed here rather than deferred, so a long listing holds one
-		// body open at a time.
-		body, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			return nil, err
-		}
 		var res listBucketResult
-		if err := xml.Unmarshal(body, &res); err != nil {
+		if err := xml.Unmarshal(data, &res); err != nil {
 			// No %w: the error wraps nothing, so no caller can reach xml's text.
-			return nil, fmt.Errorf("store: parse listing: body not shown (%d bytes, not a ListObjectsV2 result)", len(body))
+			return nil, fmt.Errorf("store: parse listing: body not shown (%d bytes, not a ListObjectsV2 result)", len(data))
 		}
 		for _, c := range res.Contents {
 			out = append(out, ObjectInfo{Key: c.Key, Size: c.Size, ETag: cleanETag(c.ETag)})
