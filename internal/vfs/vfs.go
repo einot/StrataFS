@@ -199,6 +199,11 @@ const (
 	AccessExecute uint32 = 0x0020
 )
 
+// MaxSymlinkTarget is the most bytes that the target of a symbolic link may
+// have. It is Linux's NFS3_MAXPATHLEN, so it refuses no target that a Linux
+// client sends (ADR 0052 §1).
+const MaxSymlinkTarget = 4096
+
 // FS is a mountable filesystem. Implementations must be safe for concurrent use.
 //
 // A name that a call adds to a directory, and the target of a symbolic link,
@@ -216,11 +221,22 @@ const (
 // returns. Once the change is durable, that holds after a restart too. A method
 // added later that adds a name or stores a target keeps both rules (ADR 0047).
 //
+// A target of more than MaxSymlinkTarget bytes is refused too: Symlink fails
+// with ErrNameTooLong and changes nothing. Symlink checks its target in this
+// order, before everything else: an empty target fails with ErrInval, then one
+// that is too long with ErrNameTooLong, then one that is not valid UTF-8 with
+// ErrInval. So a target that is too long and not valid UTF-8 fails with
+// ErrNameTooLong, as such a name does. A link whose target is already longer,
+// left by a build that allowed it, is still read whole by ReadLink, and
+// renamed and removed. A method added later that stores a target keeps this
+// limit too (ADR 0052).
+//
 // Lookup, Remove, Rmdir and Rename's fromName add no name, and do not refuse
 // one for not being valid UTF-8. No directory holds such a name, so unless the
 // call is refused for another reason first it fails with ErrNoEnt.
 //
 // Spec: docs/adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md §1, §3, §4
+// Spec: docs/adr/0052-a-symbolic-links-target-is-at-most-4096-bytes.md §1, §2, §4
 type FS interface {
 	Root() Handle
 
@@ -352,9 +368,10 @@ type FS interface {
 	// Create, Mkdir and Symlink fail with ErrInval if sa.Guard is set, which
 	// only SetAttr takes, and create and change nothing. Of the other
 	// refusals, only a mount that takes no changes, a name that is not valid,
-	// Create's size above MaxFileSize, and a Symlink target that is empty or
-	// not valid UTF-8 come first. Of these, that target is refused first,
-	// then any call on a mount that takes no changes, then the name.
+	// Create's size above MaxFileSize, and a Symlink target that is empty,
+	// longer than MaxSymlinkTarget or not valid UTF-8 come first. Of these,
+	// that target is refused first, then any call on a mount that takes no
+	// changes, then the name.
 	//
 	// Create, Mkdir and Symlink each leave unapplied an owner or group that
 	// sa sets and c may not give to the object they make, and do not fail for
