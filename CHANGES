@@ -1,6 +1,8 @@
 Changes to strata that a user can see, newest first, one line each, under the release that first has them. Put a new line at the top of the list under "Unreleased". If that heading is not there, add it above the newest release. A release renames it to its own version.
 
-Unreleased
+v0.2.3
+
+This release shortens the wait of every call, reads included, while strata commits a large filesystem. In return, a commit takes longer and needs more memory. The change is not breaking, and no flag changes. The bucket format is still version 2, so v0.2.2 and v0.2.3 each mount a bucket that the other wrote.
 
 strata copies the namespace under its lock at a commit and encodes the copy after it releases the lock, where before every call, reads included, waited while the whole namespace was encoded: at a million files the longest wait goes from more than a second to about a quarter of a second; a commit takes up to 40% longer and holds a second copy of the inode table in memory while it encodes.
 
