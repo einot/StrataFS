@@ -1012,10 +1012,23 @@ func (f *FS) Mkdir(ctx context.Context, c vfs.Caller, dir vfs.Handle, name strin
 	return f.createEntry(ctx, c, dir, name, vfs.TypeDir, sa, "", true, nil)
 }
 
+// Symlink is vfs.FS.Symlink. It checks its target before anything else, in
+// this order: an empty target is ErrInval, a target longer than
+// vfs.MaxSymlinkTarget bytes is ErrNameTooLong, and a target that is not
+// valid UTF-8 is ErrInval. The length check comes first so that a target
+// that is both too long and invalid is refused as too long.
+//
+// Spec: docs/adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md §1, §4
+// Spec: docs/adr/0052-a-symbolic-links-target-is-at-most-4096-bytes.md §1, §2, §3
 func (f *FS) Symlink(ctx context.Context, c vfs.Caller, dir vfs.Handle, name, target string, sa vfs.SetAttr) (vfs.Handle, vfs.Attr, error) {
-	// A snapshot would store a target that is not valid UTF-8 as another one
-	// (ADR 0047).
-	if target == "" || !utf8.ValidString(target) {
+	switch {
+	case target == "":
+		return nil, vfs.Attr{}, vfs.ErrInval
+	case len(target) > vfs.MaxSymlinkTarget:
+		return nil, vfs.Attr{}, vfs.ErrNameTooLong
+	case !utf8.ValidString(target):
+		// A snapshot would store a target that is not valid UTF-8 as another
+		// one (ADR 0047).
 		return nil, vfs.Attr{}, vfs.ErrInval
 	}
 	return f.createEntry(ctx, c, dir, name, vfs.TypeLnk, sa, target, true, nil)

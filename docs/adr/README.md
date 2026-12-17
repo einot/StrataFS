@@ -137,5 +137,6 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0049](0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md) | A long flag takes two dashes, and a one-letter flag takes one | Accepted |
 | [0050](0050-a-get-whose-body-breaks-off-is-tried-again.md) | A GET whose body breaks off is tried again | Accepted |
 | [0051](0051-what-a-bucket-says-is-checked-before-it-is-used.md) | What a bucket says is checked before it is used | Accepted |
+| [0052](0052-a-symbolic-links-target-is-at-most-4096-bytes.md) | A symbolic link's target is at most 4096 bytes | Accepted |
 | [0053](0053-the-s3-client-follows-no-redirect-and-quotes-no-url.md) | The S3 client follows no redirect, and its errors quote no URL | Accepted |
 | [0054](0054-an-s3-request-fails-after-30-s-without-progress.md) | An S3 request fails after 30 s without progress, not after 30 s in all | Accepted |
