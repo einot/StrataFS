@@ -121,6 +121,8 @@ type Server struct {
 	maxConns int
 	// idleTimeout closes a connection with no activity and no call outstanding, and bounds the time a record may take to arrive (ADR 0056 §4).
 	idleTimeout time.Duration
+	// writeTimeout bounds the write of one reply record (ADR 0058 §1).
+	writeTimeout time.Duration
 	// clockBase anchors each connection's last activity, kept as nanoseconds
 	// since it, so the times compared are monotonic and immune to a wall-clock
 	// step.
@@ -155,18 +157,19 @@ type Server struct {
 func NewServer(log *slog.Logger) *Server {
 	callCtx, cancelCalls := context.WithCancel(context.Background())
 	return &Server{
-		programs:    make(map[progKey]Handler),
-		versions:    make(map[uint32][]uint32),
-		log:         log,
-		maxInFlight: 64,
-		maxConns:    64,
-		idleTimeout: 6 * time.Minute,
-		clockBase:   time.Now(),
-		cache:       newReplyCache(replyCacheMaxEntries, replyCacheMaxAge),
-		serverState: fsm.NewMachine(serverPhases, serverServing),
-		conns:       make(map[*rpcConn]struct{}),
-		callCtx:     callCtx,
-		cancelCalls: cancelCalls,
+		programs:     make(map[progKey]Handler),
+		versions:     make(map[uint32][]uint32),
+		log:          log,
+		maxInFlight:  64,
+		maxConns:     64,
+		idleTimeout:  6 * time.Minute,
+		writeTimeout: 30 * time.Second,
+		clockBase:    time.Now(),
+		cache:        newReplyCache(replyCacheMaxEntries, replyCacheMaxAge),
+		serverState:  fsm.NewMachine(serverPhases, serverServing),
+		conns:        make(map[*rpcConn]struct{}),
+		callCtx:      callCtx,
+		cancelCalls:  cancelCalls,
 	}
 }
 
@@ -500,9 +503,10 @@ func (s *Server) admit(c *rpcConn) bool {
 // admitted, closes the connection unless Shutdown already has, and
 // unregisters it. A call whose goroutine starts only after the calls' context
 // is cancelled skips its handler and writes no reply, so that no handler is
-// called after Shutdown returns (ADR 0033 §4).
+// called after Shutdown returns (ADR 0033 §4). A reply not written within
+// writeTimeout closes the socket, and the connection then ends as usual.
 //
-// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §1, §4; docs/adr/0056-at-most-64-connections-and-an-idle-one-is-closed-after-6-minutes.md §2, §3, §4, §6
+// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §1, §4; docs/adr/0056-at-most-64-connections-and-an-idle-one-is-closed-after-6-minutes.md §2, §3, §4, §6; docs/adr/0058-a-reply-not-written-within-30-s-closes-its-connection.md §1, §2, §3, §4
 //
 // TLA+: docs/tla/NfsDurability.tla Admit, Refuse, StopRead, Reply, Hangup, DrainCalls
 func (s *Server) serveConn(conn net.Conn) {
@@ -618,9 +622,18 @@ read:
 			if c.connState.State() == connClosed {
 				return
 			}
+			// The deadline is set afresh for each reply and never cleared:
+			// the next reply's write sets its own (ADR 0058 §1).
+			conn.SetWriteDeadline(time.Now().Add(s.writeTimeout))
 			if err := writeRecord(conn, reply); err != nil {
 				// The read loop's end fires the Hangup, so a failed write
 				// only closes the socket.
+				if errors.Is(err, os.ErrDeadlineExceeded) {
+					conn.Close()
+					s.log.Warn("reply not written in time, closed the connection",
+						"peer", conn.RemoteAddr(), "timeout", s.writeTimeout)
+					return
+				}
 				s.log.Debug("write failed", "peer", conn.RemoteAddr(), "err", err)
 				conn.Close()
 				return
