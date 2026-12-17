@@ -892,7 +892,7 @@ func readRecord(r io.Reader) (rec []byte, started bool, err error) {
 		h := binary.BigEndian.Uint32(hdr[:])
 		last := h&0x80000000 != 0
 		n := int(h & 0x7fffffff)
-		if claimed+n > maxRecord {
+		if n > maxRecord-claimed {
 			return nil, true, fmt.Errorf("sunrpc: record exceeds %d bytes", maxRecord)
 		}
 		claimed += n
