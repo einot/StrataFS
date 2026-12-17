@@ -17,6 +17,11 @@ So a record that stalls partway holds at most 64 KiB or twice what has arrived,
 not 8 MiB. *Context*,
 *Consequences* and *What this does not decide* each gain a sentence saying so.
 §7 still says what this ADR did not change. No decision moved.
+**Revised:** 2026-12-17 — cross-reference only: ADR 0058 decides #237. A reply
+not written within 30 s closes its connection. So a client that stops reading
+its replies holds its place for at most about 30 s at a time. Assumption 7,
+*Consequences* and *What this does not decide* each gain a sentence saying so.
+No decision moved.
 **Issue:** #119
 
 ## Context
@@ -471,7 +476,7 @@ and 6 minutes are the owner's decisions; I recommended them from knfsd.
 7. **The renewal while a call is outstanding has no limit** (§4). A `WRITE`
    that backpressure holds can wait as long as a commit takes. So a connection
    whose reply write never completes is never closed by this ADR (*What this does
-   not decide*).
+   not decide*). ADR 0058 closes such a connection after 30 s.
 8. **The loop ends before a read when the server is not `serverServing`** (§4),
    rather than reading a record that `admit` would refuse. The outcome for the
    client is the same, and the deadline needs that check anyway.
@@ -531,7 +536,8 @@ and 6 minutes are the owner's decisions; I recommended them from knfsd.
   4096. This is from reading the code, not a test.
 - A local process can still keep new connections out. It keeps a call
   outstanding on each of 64 connections, for example by not reading its
-  replies, so that each reply write blocks.
+  replies, so that each reply write blocks. ADR 0058 closes each such
+  connection after 30 s, but the process can connect again.
 - A local process that opens connections can make strata close a mount's idle
   connection. The client then connects again.
 - Each record costs one more hold of `lifeMu` and one deadline set.
@@ -547,7 +553,8 @@ and 6 minutes are the owner's decisions; I recommended them from knfsd.
   ADR 0057 decides it.
 - **A reply write that never completes.** A client that stops reading its
   replies keeps a call outstanding, so its connection is never idle. A write
-  deadline would bound that. Issue #237 covers it.
+  deadline would bound that. Issue #237 covers it. ADR 0058 decides it: a
+  reply not written within 30 s closes its connection.
 - **Reserved ports**, and any check of which process connects (ADR 0043).
 - **`maxInFlight`**, which stays 64.
 
