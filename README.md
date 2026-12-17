@@ -343,7 +343,7 @@ copy of the source that is not a checkout, says `commit=unknown` and
 | AWS SigV4 spec | The published `get-vanilla` test vector, in `internal/store/sigv4_test.go` | Signature matches byte for byte |
 | MinIO | `--check` plus the full conformance and filesystem suites | All pass |
 | **Dell ECS** (`Server: ViPR/1.0`) | `--check` plus the conformance suite, against a live university cluster, in September 2026 on an earlier build | **10/10 and 7/7** |
-| macOS kernel NFS client (27.2.1, arm64) | A real mount, with a local directory as the bucket: `scripts/smoke-test.sh` on a new filesystem; a one-off script after a clean stop and start of strata under the mount; then the smoke test again | 15/15 with one check skipped, 6/6, then 16/16. A crash and a mount on an S3 bucket are not yet tested |
+| macOS kernel NFS client (27.2.1, arm64) | A real mount, with a local directory as the bucket: `scripts/smoke-test.sh` on a new filesystem; a one-off script after a clean stop and start of strata under the mount; then the smoke test again | 15/15 with one check skipped, 6/6, then 16/16. A crash, a mount on an S3 bucket and use after more than 6 minutes idle are not yet tested |
 | Linux kernel NFS client (Ubuntu 26.04.1, kernel 7.0.0-44-generic, arm64) | A real mount in a virtual machine, with a local directory as the bucket: `scripts/smoke-test.sh` on a new filesystem; a one-off script after a clean stop and start of strata under the mount; a read of two files, one just `fsync`ed, after a `SIGKILL` and a start; then the smoke test again | 15/15 with one check skipped, 6/6, both files intact, then 16/16. The kernel honoured `nosuid`. A crash during writes not yet `fsync`ed and a mount on an S3 bucket are not yet tested |
 
 The result that matters on any new endpoint is **`stale If-Match is
@@ -791,13 +791,21 @@ This is a proof of concept. What that means concretely:
   strata does not ask which process is connecting: the connection of a real
   mount is made by the kernel, not by the user whose request it carries
   ([ADR 0043](docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md)).
-- **Any local user can also stop strata from answering.** It accepts
-  connections without limit and never closes an idle one, so a local process can
-  use up its file descriptors, and then no new connection gets in, a remount
-  included. A local process can also exhaust its memory, since a connection that
-  stalls partway through a request can hold up to 8 MiB and any number may do
-  so. Nothing bounds these yet (#119), so the advice is the same: run strata
-  only on a machine whose every user you trust. The log is limited: strata
+- **Any local user can also stop strata from answering.** strata serves at most
+  64 connections at once, and closes a connection that has been idle for 6
+  minutes. When a new connection arrives past the limit, strata closes the
+  connection that has been idle longest. If every connection has a call in
+  progress, strata refuses the new one
+  ([ADR 0056](docs/adr/0056-at-most-64-connections-and-an-idle-one-is-closed-after-6-minutes.md)).
+  So idle connections can no longer keep a remount out. But a local process
+  can still do so if it keeps a call in progress on each of the 64 connections,
+  for example by not reading its replies. It can also make strata close the
+  idle connection of a mount, and the client then connects again. A request
+  that stalls partway holds up to 8 MiB for up to 6 minutes. Each connection
+  can also hold up to 64 requests in progress, of up to 8 MiB each (#231). So
+  the advice is the same: run strata only on a machine whose every user you
+  trust. That a macOS mount connects again after strata closes its idle
+  connection is not yet tested. The log is limited: strata
   writes each log message at most 10 times at once, and then at most once
   every 5 s. The next record of that message that it writes has `dropped=N`,
   the number of records it left out

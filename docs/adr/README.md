@@ -141,3 +141,4 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0053](0053-the-s3-client-follows-no-redirect-and-quotes-no-url.md) | The S3 client follows no redirect, and its errors quote no URL | Accepted |
 | [0054](0054-an-s3-request-fails-after-30-s-without-progress.md) | An S3 request fails after 30 s without progress, not after 30 s in all | Accepted |
 | [0055](0055-each-log-message-is-limited-to-a-burst-of-10-then-one-every-5-s.md) | Each log message is limited to a burst of 10, then one every 5 s | Accepted |
+| [0056](0056-at-most-64-connections-and-an-idle-one-is-closed-after-6-minutes.md) | At most 64 connections, and an idle one is closed after 6 minutes | Accepted |

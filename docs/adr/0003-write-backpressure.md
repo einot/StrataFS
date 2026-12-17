@@ -266,6 +266,15 @@
   the wait, what a write whose inode goes away returns, the five sites'
   other rules and every test this ADR pins are unchanged, and the text of
   the replaced part stays as the record.
+- **Revised:** 2026-12-17 — cross-reference only, for ADR 0056, which decides
+  #119: `sunrpc` registers at most 64 connections, and a connection with calls
+  in progress stays registered until they end. So `k` is now at most 64 × 64 =
+  4096, and the overshoot at the defaults at most 4096 × 2 MiB, 8 GiB, where §6
+  and Assumption 19 say that connections are uncapped and the total has no
+  bound. The cap was made to keep new connections getting in, not for this
+  pool. §6 and Assumption 19 each gain a sentence saying so. The decision is
+  unchanged, and so is Assumption 19's choice not to bound the overshoot in the
+  budget itself.
 - **Issue:** #4 — *Buffered writes are unbounded: add backpressure*
 - **Affects:** `internal/blobfs`, `cmd/strata`, doc comment on `vfs.FS.Write`
 
@@ -1067,7 +1076,9 @@ is at most `2 × cs` when `cs` is at least 1 MiB, the default included, and less
 than 1 MiB plus `2 × cs` for a smaller chunk size. At the defaults that is up
 to 64 × 2 MiB, 128 MiB, per connection above the limit. It grows with the chunk
 size, and, like the payloads above, it has no bound in total. It is documented
-here and kept (Assumption 19).
+here and kept (Assumption 19). Since ADR 0056, at most 64 connections are
+registered, so `k` is at most 4096 and the overshoot at most 8 GiB at the
+defaults.
 
 ### 7. Logging the stall
 
@@ -1440,7 +1451,9 @@ the repository owner's, not a judgement call of mine.
     §4 pins, and every way out of `Write` would have to settle a reservation.
     **A connection cap** in `sunrpc`: it bounds `k` directly, but it refuses
     clients at the RPC layer, whatever they are doing, to protect one memory
-    pool.
+    pool. ADR 0056 later added a cap of 64 connections for another reason, to
+    keep new connections getting in, and it bounds the overshoot at 8 GiB at
+    the defaults.
 20. **A panic part-way through an accounting site is not accounted for.** §2.
     The five sites' rules assume each site runs to completion. Two can be cut
     short by a panic in a store or cache call that `dispatch` recovers

@@ -17,6 +17,9 @@ user can already cause a Warn record for each request. Since ADR 0055, each log
 message is written at most 10 times at once and then once every 5 s, and that
 holds for `accept failed, retrying` too. Assumption 9 gains a sentence saying
 so. No decision moved.
+**Revised:** 2026-12-17 — cross-reference only: ADR 0056 decides the bound on
+connections and the idle timeout that *What this does not decide* left to a
+follow-up. That bullet gains a sentence naming it. No decision moved.
 **Issue:** #92
 
 ## Context
@@ -289,7 +292,8 @@ Each is mine unless it says otherwise.
   When `run`'s own commit has succeeded, that `Sync` holds only what it left
   out: changes made while `run`'s commit ran, or after it. ADR 0033 decides
   it.
-- Bounding connections, and idle timeouts, which are a follow-up.
+- Bounding connections, and idle timeouts, which are a follow-up. ADR 0056
+  decides them.
 - The lifecycle machines.
 - ENOBUFS and ENOMEM, and the network errors that Linux's accept(2) says to
   retry like EAGAIN: ENETDOWN, EPROTO, ENOPROTOOPT, EHOSTDOWN, ENONET,

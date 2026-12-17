@@ -171,6 +171,13 @@
 - **Revised:** 2026-12-12 — cross-reference only: ADR 0044 removes the mount
   table that §4 and Assumption 5 call informational. §4 gains a sentence saying
   so. MOUNT stays idempotent for every procedure. Status stays `Accepted`.
+- **Revised:** 2026-12-17 — cross-reference only: ADR 0056 limits `sunrpc` to
+  64 registered connections, and a connection with calls in progress stays
+  registered until they end. So at most 64 × 64 = 4096 calls run at once, and
+  a call can no longer find all 4096 entries in flight, which *Consequences*
+  says takes at least 65 connections that `Serve` does not cap. That bullet
+  gains a sentence saying so. This is from reading the code, not a test. §7's
+  degraded path stays as written, and the decision is unchanged.
 - **Issue:** #2 — *Retransmitted requests are re-executed: no duplicate request cache*
 - **Affects:** `internal/sunrpc`, `internal/nfs`
 
@@ -1101,7 +1108,9 @@ two findings from the review of the implementation.
   case). That takes more than 4096 concurrent non-idempotent calls, which at
   64 per connection means at least 65 connections, and `Serve` does not cap
   connections. The result is today's behaviour for that call. It is never a
-  failure, and the cache never grows past its bound.
+  failure, and the cache never grows past its bound. Since ADR 0056, at most 64
+  connections are registered, so this case needs 4097 calls in progress where
+  at most 4096 can be.
 - `sunrpc.Server.dispatch` needs to know which connection a call arrived on,
   which today it does not; `serveConn` takes a serial from the `Server`'s
   counter once per accepted connection and passes it in. Nothing outside

@@ -115,6 +115,15 @@ type Server struct {
 	// client cannot make the server spawn without limit.
 	maxInFlight int
 
+	// maxConns bounds the connections registered at once (ADR 0056 §2).
+	maxConns int
+	// idleTimeout closes a connection with no activity and no call outstanding, and bounds the time a record may take to arrive (ADR 0056 §4).
+	idleTimeout time.Duration
+	// clockBase anchors each connection's last activity, kept as nanoseconds
+	// since it, so the times compared are monotonic and immune to a wall-clock
+	// step.
+	clockBase time.Time
+
 	// cache replays replies to retransmitted non-idempotent calls. connSerial
 	// names each accepted connection for its keys; it starts at zero and is
 	// incremented before use, so no connection is ever 0 and none is reused.
@@ -148,6 +157,9 @@ func NewServer(log *slog.Logger) *Server {
 		versions:    make(map[uint32][]uint32),
 		log:         log,
 		maxInFlight: 64,
+		maxConns:    64,
+		idleTimeout: 6 * time.Minute,
+		clockBase:   time.Now(),
 		cache:       newReplyCache(replyCacheMaxEntries, replyCacheMaxAge),
 		serverState: fsm.NewMachine(serverPhases, serverServing),
 		conns:       make(map[*rpcConn]struct{}),
@@ -349,38 +361,146 @@ type rpcConn struct {
 	// calls counts the calls admit admitted on this connection whose reply
 	// is not yet written or dropped.
 	calls sync.WaitGroup
+	// pending is the same count, readable without waiting. It rises only in
+	// admit, under lifeMu, so a zero read in a hold of lifeMu stays zero for
+	// the rest of that hold (ADR 0056 §3).
+	pending atomic.Int64
+	// lastActive is the connection's last activity, in nanoseconds since the
+	// server's clockBase: its registration, the last record read whole, or
+	// the last reply written whole (ADR 0056 §3, §4).
+	lastActive atomic.Int64
+}
+
+// touch records activity on c now.
+func (s *Server) touch(c *rpcConn) {
+	c.lastActive.Store(int64(time.Since(s.clockBase)))
+}
+
+// lastActivity returns the time of c's last activity, with a monotonic reading.
+func (s *Server) lastActivity(c *rpcConn) time.Time {
+	return s.clockBase.Add(time.Duration(c.lastActive.Load()))
+}
+
+// pickVictim returns the registered connection with no call outstanding and
+// the earliest last activity, or nil if every one has a call outstanding. The
+// caller holds lifeMu. The choice of victim is part of the connection-limit
+// gate E16 exempts from the policy rule (ADR 0056 §8).
+//
+// Spec: docs/adr/0056-at-most-64-connections-and-an-idle-one-is-closed-after-6-minutes.md §2, §3, §8
+func (s *Server) pickVictim() *rpcConn {
+	var victim *rpcConn
+	var oldest int64
+	for c := range s.conns {
+		if c.pending.Load() != 0 {
+			continue
+		}
+		if t := c.lastActive.Load(); victim == nil || t < oldest {
+			victim, oldest = c, t
+		}
+	}
+	return victim
+}
+
+// armReadDeadline sets c's read deadline idleTimeout from now, and reports
+// true, exactly when the server is Serving and c is registered. Making the
+// call only in that hold of lifeMu is what keeps it from overwriting the
+// deadline Shutdown sets after its StopDispatch (ADR 0056 §4).
+func (s *Server) armReadDeadline(c *rpcConn) bool {
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+	if !s.servingLocked(c) {
+		return false
+	}
+	c.conn.SetReadDeadline(time.Now().Add(s.idleTimeout))
+	return true
+}
+
+// servingLocked reports whether the server is Serving and c is registered.
+// The caller holds lifeMu.
+func (s *Server) servingLocked(c *rpcConn) bool {
+	if s.serverState.State() != serverServing {
+		return false
+	}
+	_, ok := s.conns[c]
+	return ok
+}
+
+// idleVerdict is what a read deadline that passed with no byte read means.
+type idleVerdict int
+
+const (
+	idleEnd       idleVerdict = iota // stop reading, and log nothing
+	idleReadAgain                    // the deadline is moved; read again
+	idleClose                        // the connection is idle; close it
+)
+
+// afterIdleDeadline decides what a read deadline that passed before any byte
+// of a record arrived means, and moves the deadline when c is to keep
+// reading. For idleClose it also returns how long c has been idle.
+//
+// Spec: docs/adr/0056-at-most-64-connections-and-an-idle-one-is-closed-after-6-minutes.md §4, §6
+func (s *Server) afterIdleDeadline(c *rpcConn) (idleVerdict, time.Duration) {
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+	if !s.servingLocked(c) {
+		return idleEnd, 0
+	}
+	now := time.Now()
+	if c.pending.Load() > 0 {
+		c.conn.SetReadDeadline(now.Add(s.idleTimeout))
+		return idleReadAgain, 0
+	}
+	last := s.lastActivity(c)
+	if expiry := last.Add(s.idleTimeout); expiry.After(now) {
+		c.conn.SetReadDeadline(expiry)
+		return idleReadAgain, 0
+	}
+	return idleClose, now.Sub(last)
 }
 
 // admit reports whether a record read on c may be executed: exactly when the
-// server is Serving. In the same hold of lifeMu it counts the call in c's
-// WaitGroup, so every admitted call is counted before the drain can look.
-// It judges the server's lifecycle, not the caller, and is the gate E14
-// exempts from the policy rule (ADR 0033 §7).
+// server is Serving and c is still registered. In the same hold of lifeMu it
+// counts the call in c's WaitGroup and in its pending count, so every
+// admitted call is counted before the drain can look, and a connection with a
+// call is never chosen as the connection limit's victim. It judges the
+// server's lifecycle, not the caller, and is the gate E14 exempts from the
+// policy rule (ADR 0033 §7). Its refusal of a connection that is no longer
+// registered, because the connection limit closed it, is part of the gate E16
+// exempts (ADR 0056 §8).
 //
-// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §4, §7
+// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §4, §7; docs/adr/0056-at-most-64-connections-and-an-idle-one-is-closed-after-6-minutes.md §5, §8
 //
 // TLA+: docs/tla/NfsDurability.tla Admit, Refuse
 func (s *Server) admit(c *rpcConn) bool {
 	s.lifeMu.Lock()
 	defer s.lifeMu.Unlock()
-	if s.serverState.State() != serverServing {
+	if !s.servingLocked(c) {
 		return false
 	}
 	c.calls.Add(1)
+	c.pending.Add(1)
 	return true
 }
 
 // serveConn serves one connection. It registers it only while the server is
 // Serving, and otherwise closes it unread: that refusal is part of the gate
-// E14 exempts (ADR 0033 §7). It reads records until end of file, an error,
-// the read deadline Shutdown sets, an oversized record or a record admit
-// refuses, which is dropped unexecuted and unanswered. Then it stops reading,
-// waits for every call it admitted, closes the connection unless Shutdown
-// already has, and unregisters it. A call whose goroutine starts only after
-// the calls' context is cancelled skips its handler and writes no reply, so
-// that no handler is called after Shutdown returns (ADR 0033 §4).
+// E14 exempts (ADR 0033 §7). With maxConns connections registered it closes
+// the one with no call outstanding that has been idle longest to make room,
+// or, if every one has a call outstanding, closes the new connection unread.
+// The connection limit, its choice of victim and its refusal are the gate E16
+// exempts from the policy rule (ADR 0056 §8).
 //
-// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §1, §4
+// It reads records until end of file, an error, the read deadline Shutdown
+// sets, an oversized record or a record admit refuses, which is dropped
+// unexecuted and unanswered. It also stops when idleTimeout passes with no
+// activity and no call outstanding, or when a record takes longer than
+// idleTimeout to arrive whole. Then it stops reading, waits for every call it
+// admitted, closes the connection unless Shutdown already has, and
+// unregisters it. A call whose goroutine starts only after the calls' context
+// is cancelled skips its handler and writes no reply, so that no handler is
+// called after Shutdown returns (ADR 0033 §4).
+//
+// Spec: docs/adr/0033-a-clean-shutdown-answers-no-call-after-its-final-commit.md §1, §4; docs/adr/0056-at-most-64-connections-and-an-idle-one-is-closed-after-6-minutes.md §2, §3, §4, §6
 //
 // TLA+: docs/tla/NfsDurability.tla Admit, Refuse, StopRead, Reply, Hangup, DrainCalls
 func (s *Server) serveConn(conn net.Conn) {
@@ -392,8 +512,31 @@ func (s *Server) serveConn(conn net.Conn) {
 		conn.Close()
 		return
 	}
+	var victim *rpcConn
+	var victimIdle time.Duration
+	if len(s.conns) >= s.maxConns {
+		victim = s.pickVictim()
+		if victim == nil {
+			s.lifeMu.Unlock()
+			conn.Close()
+			s.log.Warn("connection limit reached, refused a connection",
+				"peer", conn.RemoteAddr(), "limit", s.maxConns)
+			return
+		}
+		victimIdle = time.Since(s.lastActivity(victim))
+		// Unregistered, the victim's read loop stops at its next look and
+		// admit refuses whatever it has read, so it ends by the usual path.
+		delete(s.conns, victim)
+	}
+	s.touch(c)
 	s.conns[c] = struct{}{}
 	s.lifeMu.Unlock()
+
+	if victim != nil {
+		victim.conn.Close()
+		s.log.Warn("connection limit reached, closed the longest idle connection",
+			"peer", victim.conn.RemoteAddr(), "idle", victimIdle, "limit", s.maxConns)
+	}
 
 	connID := s.connSerial.Add(1)
 	if tc, ok := conn.(*net.TCPConn); ok {
@@ -403,13 +546,39 @@ func (s *Server) serveConn(conn net.Conn) {
 	sem := make(chan struct{}, s.maxInFlight)
 read:
 	for {
-		rec, err := readRecord(conn)
-		if err != nil {
-			if err != io.EOF && !errors.Is(err, os.ErrDeadlineExceeded) {
-				s.log.Debug("connection closed", "peer", conn.RemoteAddr(), "err", err)
-			}
+		if !s.armReadDeadline(c) {
 			break
 		}
+		var rec []byte
+		// Reading again after an idle deadline does not come back through
+		// armReadDeadline, which would push a deadline set from the last
+		// activity later.
+		for {
+			r, started, err := readRecord(conn)
+			if err == nil {
+				rec = r
+				break
+			}
+			if !errors.Is(err, os.ErrDeadlineExceeded) {
+				if err != io.EOF {
+					s.log.Debug("connection closed", "peer", conn.RemoteAddr(), "err", err)
+				}
+				break read
+			}
+			// A record begun and not finished within idleTimeout is cut off.
+			if started {
+				break read
+			}
+			verdict, idle := s.afterIdleDeadline(c)
+			switch verdict {
+			case idleReadAgain:
+				continue
+			case idleClose:
+				s.log.Debug("idle connection closed", "peer", conn.RemoteAddr(), "idle", idle)
+			}
+			break read
+		}
+		s.touch(c)
 
 		// Waiting for a slot ends at the drain's end, when no call admitted
 		// afterwards could be answered anyway.
@@ -426,7 +595,11 @@ read:
 		// over one connection and match replies by xid, so ordering is not
 		// required and a slow call must not stall the rest.
 		go func(rec []byte) {
+			// Deferred calls run last first: the slot is freed, then the
+			// pending count falls, after the reply's write and its activity
+			// stamp, and only then is the call done for the drain.
 			defer c.calls.Done()
+			defer c.pending.Add(-1)
 			defer func() { <-sem }()
 			// A call admitted before StopDispatch whose goroutine first runs
 			// after the drain's end calls no handler: after Shutdown returns,
@@ -448,7 +621,9 @@ read:
 				// only closes the socket.
 				s.log.Debug("write failed", "peer", conn.RemoteAddr(), "err", err)
 				conn.Close()
+				return
 			}
+			s.touch(c)
 		}(rec)
 	}
 
@@ -688,27 +863,34 @@ func readCred(r *xdr.Reader) (Cred, error) {
 	return Cred{UID: uid, GID: gid, GIDs: gids, Machine: machine}, nil
 }
 
-// readRecord reads one complete RPC record, reassembling continuation fragments.
-func readRecord(r io.Reader) ([]byte, error) {
+// readRecord reads one complete RPC record, reassembling continuation
+// fragments. On an error, started reports whether any byte of the record had
+// been read, a partial header included, so that the caller can tell a quiet
+// connection from a record that is slow to arrive (ADR 0056 §4).
+func readRecord(r io.Reader) (rec []byte, started bool, err error) {
 	var out []byte
 	var hdr [4]byte
 	for {
-		if _, err := io.ReadFull(r, hdr[:]); err != nil {
-			return nil, err
+		got, err := io.ReadFull(r, hdr[:])
+		if got > 0 {
+			started = true
+		}
+		if err != nil {
+			return nil, started, err
 		}
 		h := binary.BigEndian.Uint32(hdr[:])
 		last := h&0x80000000 != 0
 		n := int(h & 0x7fffffff)
 		if len(out)+n > maxRecord {
-			return nil, fmt.Errorf("sunrpc: record exceeds %d bytes", maxRecord)
+			return nil, true, fmt.Errorf("sunrpc: record exceeds %d bytes", maxRecord)
 		}
 		frag := make([]byte, n)
 		if _, err := io.ReadFull(r, frag); err != nil {
-			return nil, err
+			return nil, true, err
 		}
 		out = append(out, frag...)
 		if last {
-			return out, nil
+			return out, true, nil
 		}
 	}
 }

@@ -28,6 +28,15 @@ context is cancelled does not call it. The decision and every other
 assertion are unchanged.
 **Revised:** 2026-12-12 — cross-reference only: ADR 0042 is the ADR for #83
 that *What this does not decide* anticipates, and that bullet now names it.
+**Revised:** 2026-12-17 — cross-reference only: ADR 0056 decides the idle
+timeouts and the bound on connections that *What this does not decide* left to
+a follow-up. Registration now also applies a limit of 64 connections, and can
+unregister an idle connection at once. `admit` also refuses a record on a
+connection that is not registered. The read loop sets a read deadline before
+each record, always in a hold of `lifeMu` in which the server is
+`serverServing`, so `Shutdown`'s deadline still ends every blocked read. §4
+gains two sentences, and that bullet one. `Shutdown`, both machines and §10's
+tests are unchanged.
 **Issue:** #82
 
 ## Context
@@ -263,7 +272,10 @@ adds the call to the connection's WaitGroup. So every record is admitted
 before `StopDispatch` or refused after it, and every admitted call is
 counted before the drain can look. A refused record releases its slot and
 ends the read loop. `admit` reads nothing but the server's state; it is the
-gate E14 exempts (§7).
+gate E14 exempts (§7). Since ADR 0056, registration applies a limit of 64
+connections and can unregister an idle one, and `admit` also refuses a record
+on a connection that is not registered (E16). A connection that the limit
+unregistered has no call, and can end after `Shutdown` returns, writing nothing.
 
 **The read loop's end.** Whatever ends it, end of file, an error, a read
 deadline, a refused record or an oversized one, `serveConn` then:
@@ -881,6 +893,7 @@ says otherwise.
   strata, and confirm that the client resumes and the file holds every
   write. It blocks neither this ADR nor its PR.
 - **Idle timeouts and a bound on connections** (ADR 0016's follow-up).
+  ADR 0056 decides them.
 - **A second signal**, which stays caught until the final commit is done
   (ADR 0016 §2), so only `SIGKILL` cuts the drain short.
 - **A duplicate request cache that survives a restart** (ADR 0002).
