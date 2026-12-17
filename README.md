@@ -343,7 +343,7 @@ copy of the source that is not a checkout, says `commit=unknown` and
 | AWS SigV4 spec | The published `get-vanilla` test vector, in `internal/store/sigv4_test.go` | Signature matches byte for byte |
 | MinIO | `--check` plus the full conformance and filesystem suites | All pass |
 | **Dell ECS** (`Server: ViPR/1.0`) | `--check` plus the conformance suite, against a live university cluster, in September 2026 on an earlier build | **10/10 and 7/7** |
-| macOS kernel NFS client (27.2.1, arm64) | A real mount, with a local directory as the bucket: `scripts/smoke-test.sh` on a new filesystem; a one-off script after a clean stop and start of strata under the mount; then the smoke test again | 15/15 with one check skipped, 6/6, then 16/16. A crash, a mount on an S3 bucket and use after more than 6 minutes idle are not yet tested |
+| macOS kernel NFS client (27.2.1, arm64) | A real mount, with a local directory as the bucket: `scripts/smoke-test.sh` on a new filesystem; a one-off script after a clean stop and start of strata under the mount; then the smoke test again | 15/15 with one check skipped, 6/6, then 16/16. Use after strata closed the connection works: the client connected again in about 1 s, tested on 2026-12-17 by forcing an eviction. The 6-minute idle close does not occur on macOS, because the client sends a call about every 1 to 3 minutes. A crash and a mount on an S3 bucket are not yet tested |
 | Linux kernel NFS client (Ubuntu 26.04.1, kernel 7.0.0-44-generic, arm64) | A real mount in a virtual machine, with a local directory as the bucket: `scripts/smoke-test.sh` on a new filesystem; a one-off script after a clean stop and start of strata under the mount; a read of two files, one just `fsync`ed, after a `SIGKILL` and a start; then the smoke test again | 15/15 with one check skipped, 6/6, both files intact, then 16/16. The kernel honoured `nosuid`. A crash during writes not yet `fsync`ed and a mount on an S3 bucket are not yet tested |
 
 The result that matters on any new endpoint is **`stale If-Match is
@@ -804,8 +804,8 @@ This is a proof of concept. What that means concretely:
   that stalls partway holds up to 8 MiB for up to 6 minutes. Each connection
   can also hold up to 64 requests in progress, of up to 8 MiB each (#231). So
   the advice is the same: run strata only on a machine whose every user you
-  trust. That a macOS mount connects again after strata closes its idle
-  connection is not yet tested. The log is limited: strata
+  trust. A macOS mount connects again after strata closes its connection, in
+  about 1 s. The log is limited: strata
   writes each log message at most 10 times at once, and then at most once
   every 5 s. The next record of that message that it writes has `dropped=N`,
   the number of records it left out
@@ -890,7 +890,7 @@ This is a proof of concept. What that means concretely:
   Other files with different contents make a refusal less likely. If a mount fails with
   `stored bytes decompress to more than`, mount the bucket with v0.1.1. Remove sparse
   files and files that repeat the same data, or first copy them elsewhere. Then stop
-  strata, and mount with v0.2.0. v0.2.0 never writes a snapshot that it
+  strata, and mount with v0.2.0 or later. v0.2.0 never writes a snapshot that it
   refuses ([ADR 0051](docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md)).
 - **A damaged chunk is repaired only after a read has found it.** Every
   chunk fetched from the bucket is checked against the hash that names it,
