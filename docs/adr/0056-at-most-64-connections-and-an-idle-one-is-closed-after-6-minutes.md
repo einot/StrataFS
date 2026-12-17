@@ -11,6 +11,12 @@ macOS client sends a small call every 1 to 3 minutes. So the owner forced the
 close by an eviction, and the client connected again in about 1 s. *Context*,
 §10 and *Consequences* each gain text saying so. The text that said the
 reconnect was unverified stays as the record. No decision moved.
+**Revised:** 2026-12-17 — cross-reference only: ADR 0057 decides #231. A record
+is now at most 1 MiB and 4 KiB, and its buffer grows only as its bytes arrive.
+So a record that stalls partway holds at most 64 KiB or twice what has arrived,
+not 8 MiB. *Context*,
+*Consequences* and *What this does not decide* each gain a sentence saying so.
+§7 still says what this ADR did not change. No decision moved.
 **Issue:** #119
 
 ## Context
@@ -64,6 +70,7 @@ Decision 7 of the same date was filed as #231: the memory of one connection,
 which can hold up to 64 calls of up to 8 MiB each, and a fragment header that
 allocates its full size before its data arrives. It is out of scope here. The
 limit of this ADR only bounds how many connections can do that at once.
+ADR 0057 decides #231.
 
 **Where the values come from.** Linux's NFS server, knfsd, keeps at most 64
 connections from unreserved ports (`XPT_MAX_TMP_CONN`). It closes an idle one
@@ -513,7 +520,8 @@ and 6 minutes are the owner's decisions; I recommended them from knfsd.
   are bounded with them.
 - A record that stalls partway holds up to 8 MiB for at most 6 minutes, and at
   most 64 connections can do so at once: 512 MiB. The calls in flight on each
-  connection are #231's.
+  connection are #231's. ADR 0057 lowers both: a stalled record holds at most
+  64 KiB or twice what has arrived, and a record is at most 1 MiB and 4 KiB.
 - ADR 0003's overshoot is now bounded. A connection with calls in progress
   stays registered until they end, so at most 64 × 64 = 4096 calls run at once,
   and the overshoot is at most 4096 × 2 MiB, 8 GiB, at the defaults. That is a
@@ -536,6 +544,7 @@ and 6 minutes are the owner's decisions; I recommended them from knfsd.
 
 - **The memory of one connection** (#231): up to 64 calls of up to 8 MiB each,
   and a fragment header that allocates its full size before its data arrives.
+  ADR 0057 decides it.
 - **A reply write that never completes.** A client that stops reading its
   replies keeps a call outstanding, so its connection is never idle. A write
   deadline would bound that. Issue #237 covers it.

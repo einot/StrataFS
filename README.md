@@ -801,9 +801,13 @@ This is a proof of concept. What that means concretely:
   can still do so if it keeps a call in progress on each of the 64 connections,
   for example by not reading its replies (#237). It can also make strata close the
   idle connection of a mount, and the client then connects again. A request
-  that stalls partway holds up to 8 MiB for up to 6 minutes. Each connection
-  can also hold up to 64 requests in progress, of up to 8 MiB each (#231). So
-  the advice is the same: run strata only on a machine whose every user you
+  is at most 1 MiB and 4 KiB, and strata takes memory for it only as its bytes
+  arrive. So a request that stalls partway holds at most 64 KiB or twice the
+  bytes that have arrived, whichever is more, for up to 6 minutes. A local
+  process that sends whole requests can still make each connection hold about
+  65 MiB, and all 64 about 4.1 GiB
+  ([ADR 0057](docs/adr/0057-an-rpc-record-is-at-most-1-mib-and-4-kib-and-its-memory-grows-as-it-arrives.md)).
+  So the advice is the same: run strata only on a machine whose every user you
   trust. A macOS mount connects again after strata closes its connection, in
   about 1 s. The log is limited: strata
   writes each log message at most 10 times at once, and then at most once

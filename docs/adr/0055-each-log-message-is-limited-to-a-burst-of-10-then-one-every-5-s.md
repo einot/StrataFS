@@ -7,6 +7,9 @@ connections and idle connections, and adds three log records, which this
 ADR's limit covers as it covers every record. The memory of one connection is
 now #231's. The last bullet of *What this does not decide* gains a sentence
 saying so. No decision moved.
+**Revised:** 2026-12-17 — cross-reference only: ADR 0057 decides #231, the
+memory of one connection. The last bullet of *What this does not decide* gains a
+sentence saying so. No decision moved.
 **Issue:** #208
 
 ## Context
@@ -298,6 +301,7 @@ Each is my judgement, except the owner's decision in *Context*.
   package, not to the mount's logger, so the limit does not cover them.
 - **Connections, memory for records in flight and idle connections.** #119 covers them.
   ADR 0056 decides the connections and the idle connections, and #231 covers the memory.
+  ADR 0057 decides the memory.
 
 ## Sources
 
