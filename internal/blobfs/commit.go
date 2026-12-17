@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -276,6 +278,9 @@ func checkSnapshotDigest(key string, raw []byte, digest string) error {
 // with If-None-Match so that two processes racing to initialize the same bucket
 // cannot both win. It is reached only by a writable mount, and only after
 // loadOrInit's List has shown the bucket empty (ADR 0011 §2; ADR 0039 §1).
+// It calls seal, encodeSealed and commitSealed in that order, holding nothing.
+//
+// Spec: docs/adr/0060-a-commit-copies-the-namespace-under-the-lock-and-encodes-the-copy-outside-it.md §2
 //
 // TLA+: docs/tla/CommitProtocol.tla InitEmpty
 func (f *FS) initEmpty(ctx context.Context) error {
@@ -302,9 +307,13 @@ func (f *FS) initEmpty(ctx context.Context) error {
 
 	f.log.Info("initializing new filesystem", "bucket", f.store.Name())
 	// Nothing runs beside New, so this commit takes neither commitMu nor the
-	// commit gate; seal and commitSealed take mu themselves (ADR 0023 §2).
+	// commit gate; seal and commitSealed take mu themselves, and encodeSealed
+	// takes no lock (ADR 0023 §2; ADR 0060 §2).
 	s, err := f.seal()
 	if err != nil {
+		return err
+	}
+	if err := f.encodeSealed(s); err != nil {
 		return err
 	}
 	return f.commitSealed(ctx, s)
@@ -332,12 +341,14 @@ func fsidFor(name string) uint64 {
 // commit, holding neither mu nor the gate across any store call: a clean
 // namespace returns nil, a diverged mount is refused, and a root in doubt is
 // settled. Then, holding the commit gate for writing, a settle pass that
-// flushes every file a truncate left unsettled, and the seal. Then, the gate
-// released, the flight, which makes the commit's store calls holding neither
-// mu nor the gate. The gate is held from the end of the first pass until the
-// seal, its commit phase, so a truncate is in the commit whole if it returned
-// before the phase began and not at all otherwise (§1, Rule D). An error from
-// either pass commits nothing.
+// flushes every file a truncate left unsettled, and the seal, which copies the
+// namespace. Then, the gate released, the encode of that copy, holding
+// commitMu alone (ADR 0060 §2). Then the flight, which makes the commit's
+// store calls holding neither mu nor the gate. The gate is held from the end
+// of the first pass until the seal, its commit phase, so a truncate is in the
+// commit whole if it returned before the phase began and not at all otherwise
+// (§1, Rule D). An error from either pass, or from the encode, commits
+// nothing.
 //
 // commitMu keeps one commit of the mount in flight at a time. A change made
 // during the flight is not in that commit and leaves the namespace dirty, so
@@ -431,8 +442,11 @@ func (f *FS) syncFirstPass(ctx context.Context) error {
 }
 
 // syncCommit is Sync's commit, everything after its first pass: the refusal
-// of a closed mount, the top of the commit, the settle pass and the seal, and
-// the flight. Caller must hold commitMu and no other lock.
+// of a closed mount, the top of the commit, the settle pass and the seal under
+// the commit gate, then the encode with the gate released, then the flight.
+// Caller must hold commitMu and no other lock.
+//
+// Spec: docs/adr/0060-a-commit-copies-the-namespace-under-the-lock-and-encodes-the-copy-outside-it.md §2, §4
 //
 // TLA+: docs/tla/CommitProtocol.tla Flush, ProbeOurs, ProbeUnchanged, ProbeTheirs, ProbeFailed
 // TLA+: docs/tla/NfsDurability.tla OwnCommit, OwnCommitFails
@@ -493,33 +507,39 @@ func (f *FS) syncCommit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The encode runs with the gate released, so that a size change waits for
+	// the seal's copy and not for the encode (ADR 0060 §2, §4).
+	if err := f.encodeSealed(s); err != nil {
+		return err
+	}
 	return f.commitSealed(ctx, s)
 }
 
-// sealedCommit is one commit attempt as the seal fixed it: the snapshot of
-// the namespace as it stood under FS.mu, the key and the root pointer that
-// name it, and the two values the flight needs from that hold: the ETag the
-// swap conditions on, and the change count the guard compares against
-// (ADR 0023 §2, §3).
+// sealedCommit is one commit attempt as the seal fixed it. The seal sets
+// epoch, snap, rp, rootETag and changes in its hold of FS.mu. encodeSealed
+// sets key, body and rpBody after that hold, and then sets snap to nil
+// (ADR 0023 §2, §3; ADR 0060 §2).
 type sealedCommit struct {
-	epoch    uint64 // FS.epoch + 1 at the seal
-	key      string // the snapshot key, with its nonce
-	body     []byte // the encoded snapshot
-	rpBody   []byte // the encoded root pointer naming key
-	rootETag string // FS.rootETag at the seal: the swap's condition
-	changes  uint64 // FS.changes at the seal: the guard's reference (§3)
+	epoch    uint64      // FS.epoch + 1 at the seal
+	snap     *snapshot   // the seal's copy of the namespace; nil once encoded
+	rp       rootPointer // the root pointer as the seal fixed it, every field but Snapshot
+	key      string      // the snapshot key, with its nonce and digest
+	body     []byte      // the encoded snapshot
+	rpBody   []byte      // the encoded root pointer naming key
+	rootETag string      // FS.rootETag at the seal: the swap's condition
+	changes  uint64      // FS.changes at the seal: the guard's reference
 }
 
-// seal takes mu for writing and fixes one commit attempt: it refuses while
-// any file is unsettled (ADR 0012 §4), encodes the namespace as it stands,
-// picks the attempt's key, and copies rootETag and changes out of the hold.
-// It makes no store call. Caller must hold commitMu and the commit gate for
-// writing, or run before the FS is shared, and must not hold mu.
+// seal takes mu for writing and fixes one commit attempt: it refuses while any
+// file is unsettled (ADR 0012 §4), copies the namespace, and copies epoch,
+// rootETag and changes out of the hold. It encodes nothing and makes no store
+// call. Caller must hold commitMu and the commit gate for writing, or run
+// before the FS is shared, and must not hold mu.
 //
-// It writes format version 2: the body carries the mount's fsid, and the key
-// ends in the SHA-256 of the encoded body, so it is fixed before the
-// snapshot's Put and the root pointer names the bytes as well as the epoch
-// (ADR 0038 §1, §5).
+// The attempt it fixes writes format version 2: the body carries the mount's
+// fsid, and encodeSealed ends the key in the SHA-256 of the encoded body, so
+// it is fixed before the snapshot's Put and the root pointer names the bytes
+// as well as the epoch (ADR 0038 §1, §5).
 //
 // The unsettled-file refusal stores nothing. Sync's settle pass makes it
 // impossible, so a refusal means a path changed a chunk list without the
@@ -527,6 +547,7 @@ type sealedCommit struct {
 // silent exposure of removed bytes (ADR 0012 §1, Rule C; §4).
 //
 // Spec: docs/adr/0038-a-snapshots-key-names-its-digest-and-a-mount-verifies-what-it-loads.md §1, §5
+// Spec: docs/adr/0060-a-commit-copies-the-namespace-under-the-lock-and-encodes-the-copy-outside-it.md §1, §2, §3
 //
 // TLA+: docs/tla/CommitProtocol.tla PutSnapshot
 func (f *FS) seal() (*sealedCommit, error) {
@@ -541,54 +562,101 @@ func (f *FS) seal() (*sealedCommit, error) {
 		}
 	}
 
+	// The copy, not f.inodes, goes to the encode, which runs after this hold
+	// is released and must read nothing a change can write (ADR 0060 §3).
 	epoch := f.epoch + 1
 	snap := &snapshot{
 		Version:   snapshotVersion,
 		Epoch:     epoch,
 		NextIno:   f.nextIno,
 		ChunkSize: f.chunkSize,
-		Inodes:    f.inodes,
+		Inodes:    cloneInodes(f.inodes),
 		CreatedNS: time.Now().UnixNano(),
 		FSID:      f.fsid,
 	}
-	body, err := encodeSnapshot(snap)
+
+	// Snapshot is left empty: the key needs the body's digest, and
+	// encodeSealed sets it.
+	rp := rootPointer{
+		Version:   snapshotVersion,
+		Epoch:     epoch,
+		FSID:      f.fsid,
+		WrittenNS: time.Now().UnixNano(),
+		Writer:    f.writerID,
+	}
+
+	return &sealedCommit{
+		epoch:    epoch,
+		snap:     snap,
+		rp:       rp,
+		rootETag: f.rootETag,
+		changes:  f.changes,
+	}, nil
+}
+
+// encodeSealed encodes s.snap, draws the nonce, takes the digest, builds
+// s.key, marshals the root pointer into s.rpBody, and sets s.snap to nil. It
+// takes no lock and reads no field that mu guards. Caller must hold commitMu,
+// or run before the FS is shared, and must hold neither mu nor the gate.
+//
+// Spec: docs/adr/0060-a-commit-copies-the-namespace-under-the-lock-and-encodes-the-copy-outside-it.md §2, §5, §6
+//
+// TLA+: docs/tla/CommitProtocol.tla PutSnapshot
+func (f *FS) encodeSealed(s *sealedCommit) error {
+	encode := encodeSnapshot
+	if f.encodeSnap != nil {
+		encode = f.encodeSnap
+	}
+	body, err := encode(s.snap)
 	if err != nil {
-		return nil, fmt.Errorf("encode snapshot: %w", err)
+		return fmt.Errorf("encode snapshot: %w", err)
 	}
 
 	// The snapshot key includes random bytes so that two writers racing to
 	// commit the same epoch cannot overwrite each other's snapshot; only one
 	// of them will win the root-pointer swap. The digest follows the epoch and
 	// the nonce, so string order is still epoch order, then nonce order (ADR
-	// 0038 §1). It is taken here, in the hold, beside the gzip of the same
-	// bytes, which costs more.
+	// 0038 §1).
 	var nonce [6]byte
 	rand.Read(nonce[:])
 	sum := sha256.Sum256(body)
-	key := fmt.Sprintf("%s%020d-%s-%s.json.gz", snapshotPrefix, epoch, hex.EncodeToString(nonce[:]),
+	key := fmt.Sprintf("%s%020d-%s-%s.json.gz", snapshotPrefix, s.epoch, hex.EncodeToString(nonce[:]),
 		hex.EncodeToString(sum[:]))
 
-	rp := rootPointer{
-		Version:   snapshotVersion,
-		Epoch:     epoch,
-		Snapshot:  key,
-		FSID:      f.fsid,
-		WrittenNS: time.Now().UnixNano(),
-		Writer:    f.writerID,
-	}
+	rp := s.rp
+	rp.Snapshot = key
 	rpBody, err := json.Marshal(rp)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	return &sealedCommit{
-		epoch:    epoch,
-		key:      key,
-		body:     body,
-		rpBody:   rpBody,
-		rootETag: f.rootETag,
-		changes:  f.changes,
-	}, nil
+	s.key = key
+	s.body = body
+	s.rpBody = rpBody
+	// Dropped so that the copy can be collected before the snapshot's Put
+	// (ADR 0060 §5).
+	s.snap = nil
+	return nil
+}
+
+// cloneInodes returns a copy of m that shares no memory a change to the
+// namespace can write: a new map, a new inode for each entry, and new Entries
+// and Chunks (ADR 0060 §3). Caller must hold mu.
+//
+// Spec: docs/adr/0060-a-commit-copies-the-namespace-under-the-lock-and-encodes-the-copy-outside-it.md §3
+func cloneInodes(m map[uint64]*inode) map[uint64]*inode {
+	out := make(map[uint64]*inode, len(m))
+	for id, n := range m {
+		if n == nil {
+			out[id] = nil
+			continue
+		}
+		c := *n
+		c.Entries = maps.Clone(n.Entries)
+		c.Chunks = slices.Clone(n.Chunks)
+		out[id] = &c
+	}
+	return out
 }
 
 // commitSealed is a commit's flight: its snapshot Put, its swap of the root
@@ -599,10 +667,10 @@ func (f *FS) seal() (*sealedCommit, error) {
 // must hold neither mu nor the gate.
 //
 // Nothing it decides reads the namespace: the snapshot and the root pointer
-// are bytes the seal fixed, and the swap conditions on s.rootETag, the seal's
-// copy. Between the seal and the swap nothing writes FS.rootETag, since only
-// an apply and a probe's verdict write it and commitMu serialises both
-// (ADR 0023 §2, §5).
+// are bytes encodeSealed made from the seal's copy, and the swap conditions on
+// s.rootETag, the seal's copy. Between the seal and the swap nothing writes
+// FS.rootETag, since only an apply and a probe's verdict write it and commitMu
+// serialises both (ADR 0023 §2, §5; ADR 0060 §2).
 //
 // Every write of the root pointer whose reply does not give the root
 // pointer's ETag leaves the root in doubt, and resolveRoot reads it once in

@@ -64,6 +64,12 @@ makes it the package's rule. Assumption 38, *Consequences* and *What this
 does not decide* gain a sentence each. E13's register row gains ADR 0024.
 The rule, the pipeline, the guard, the model and the configurations are
 unchanged, and the model needs no run.
+**Revised:** 2026-12-17 — cross-reference only: ADR 0060 decided #204. The
+seal's hold of `FS.mu` now copies the namespace, and a new step,
+`encodeSealed`, encodes, hashes and names the copy after the gate is released.
+That replaces the part of §1 and of §2 step 5 that has the seal encode the
+namespace in its hold. Each gains a sentence pointing to ADR 0060. The guard,
+the lock order, the flight, the model and the configurations are unchanged.
 
 ## Context
 
@@ -211,6 +217,8 @@ only commits write, which this lock serialises (§5). "A later commit
 supersedes an earlier one" is §3's guard: a `Sync` queued behind a commit in
 flight finds the namespace dirty exactly when a change was made since that
 commit's seal, and commits it then.
+Since ADR 0060 the seal copies the namespace in its hold, and the encode runs
+on the copy after the hold and the gate are released.
 
 ### 2. The pipeline
 
@@ -241,7 +249,9 @@ at each step.
    *The functions*). Then release the gate, before any store call, whether
    the seal succeeded or not. The commit phase of ADR 0012 §2 is since this
    ADR the span from the end of the first pass to the end of the seal
-   (Assumption 4).
+   (Assumption 4). Since ADR 0060 the seal copies the namespace and does not
+   encode it, and a step after this one, `encodeSealed`, encodes the copy
+   holding `FS.commitMu` alone.
 6. **The flight**, `f.commitSealed(ctx, s)`: the store calls, holding
    `FS.commitMu` and nothing else, and the holds of `FS.mu` for writing in
    which it fires the machines and applies the outcome.

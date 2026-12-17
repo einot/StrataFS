@@ -145,3 +145,4 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0057](0057-an-rpc-record-is-at-most-1-mib-and-4-kib-and-its-memory-grows-as-it-arrives.md) | An RPC record is at most 1 MiB and 4 KiB, and its memory grows as it arrives | Accepted |
 | [0058](0058-a-reply-not-written-within-30-s-closes-its-connection.md) | A reply not written within 30 s closes its connection | Accepted |
 | [0059](0059-a-line-from-gos-standard-logger-becomes-a-warning-that-shows-none-of-its-text.md) | A line from Go's standard logger becomes a warning that shows none of its text | Accepted |
+| [0060](0060-a-commit-copies-the-namespace-under-the-lock-and-encodes-the-copy-outside-it.md) | A commit copies the namespace under the lock and encodes the copy outside it | Accepted |
