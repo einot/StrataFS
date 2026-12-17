@@ -11,20 +11,21 @@ This file says what the directory holds, how to read it and how to run it.
 - **`CommitProtocol.tla`**: how a mount reads the root pointer, commits,
   settles a root pointer in doubt, prunes snapshots and diverges, against
   other mounts, failing store calls and crashes (ADR 0013 §1, item 1). It is
-  checked against `976540b`, the commit for ADR 0051, for forty-seven rows:
+  checked against `56f0079`, coder's commit for ADR 0053 and ADR 0054, for
+  eighteen rows: the eleven that name `S3.GetWithETag`, `S3.Put` and
+  `S3.PutIfMatch`, and the seven that name `errorFor`, whose rows rest on
+  `S3.do`, which that commit changed and no row names; against `976540b`,
+  the commit for ADR 0051, for thirty-six rows:
   the thirty-three that name a function that commit changed or adds,
   `FS.loadOrInit`, `decodeSnapshot`, `decodeSnapshotWithin`,
   `FS.commitSealed`, `FS.resolveRoot`, `prunable` and `Local.GetWithETag`,
-  and the fourteen that name `S3.GetWithETag`, `S3.Put`, `S3.PutIfMatch`,
-  `FS.seal` and `FS.pruneSnapshots`, whose rows rest on `S3.do`,
-  `encodeSnapshot` and `S3.List`, which that commit changed and no row names;
-  against `b9a0685`, the commit for ADR 0046, for the three rows that
+  and the three that name `FS.seal` and `FS.pruneSnapshots`, whose rows rest
+  on `encodeSnapshot` and `S3.List`, which that commit changed and no row
+  names; against `b9a0685`, the commit for ADR 0046, for the three rows that
   name the functions that commit took out of `FS.loadOrInit`,
   `decodeRootPointer`, `checkSnapshotKey` and `checkSnapshotBytes`; against
   `7e1f2b9`, coder's commit for ADR 0038, for the four rows that name
-  `classifyRoot`, which that commit changed; against `3141264`, coder's
-  commit for ADR 0037, for the seven rows that name `errorFor`, which that
-  commit changed; against
+  `classifyRoot`, which that commit changed; against
   `eaad27e`, coder's commit for ADR 0033, for every other row that
   names a function that commit changed or adds, and every other row whose
   locks name `Close`; against `0863080` for the six rows that name
@@ -33,7 +34,8 @@ This file says what the directory holds, how to read it and how to run it.
   `FS.createEntry`, which ADR 0041 and ADR 0047 (`854ca07`) changed, and
   `FS.Rename`, which ADR 0047 changed; the rest were read against `4bc9378`,
   coder's commit for ADR 0032's second check of a write's permission
-  (ADR 0051 §8; ADR 0050 §7; ADR 0046 §7; ADR 0039 §7; ADR 0038 §11; ADR 0037 §6;
+  (ADR 0053 §7; ADR 0054 §8; ADR 0051 §8; ADR 0050 §7; ADR 0046 §7; ADR 0039 §7;
+  ADR 0038 §11; ADR 0037 §6;
   ADR 0033, its `Revised` line;
   ADR 0023 Assumption 23; ADR 0024 §5, Assumption 29; ADR 0014 Assumption 49;
   ADR 0026 §9, Assumption 25; ADR 0027 §11, Assumption 25; ADR 0028 §9,

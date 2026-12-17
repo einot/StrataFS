@@ -117,7 +117,8 @@ error names the status. A probe for redirects would add nothing to that.
 - **The trace pass.** `S3.Put`, `S3.PutIfMatch`, `S3.GetWithETag` and `errorFor` have rows
   in `docs/tla/trace.tsv`. The architect reads those rows against coder's commit and then
   moves the *Checked against* statements (ADR 0013 §8). The session then runs
-  `bash scripts/tla.sh full`.
+  `bash scripts/tla.sh full`. Done on 2026-12-17 against `56f0079`, for ADR 0053 and
+  ADR 0054 together: the eighteen rows stood unchanged.
 
 **What review checks:**
 

@@ -164,9 +164,9 @@ The tests are in `internal/store/s3_progress_test.go`. They set a short limit th
 `S3Config.Timeout`, with path-style addressing and the bucket `b`.
 
 - **P1. A slow download that keeps moving succeeds.** The limit is 1 s. The server
-  answers `GetWithETag` of `root` with `200` and sends the body in pieces, one every
-  100 ms, for at least 2.5 s. The call returns the whole body, after at least 2.5 s. The
-  server receives one request.
+  answers `GetWithETag` of `root` with `200` and sends the body in 25 pieces, with a
+  wait of 100 ms after each. The client has the last piece after 24 waits, so the call
+  returns the whole body after at least 2.4 s. The server receives one request.
 - **P2. A slow upload that keeps moving succeeds.** The limit is 1 s. `PutIfMatch` sends
   32 MiB. The server reads 64 KiB of the body every 25 ms for at least 2.5 s, then reads
   the rest at once, and answers `200` with an ETag. The call returns that ETag. The

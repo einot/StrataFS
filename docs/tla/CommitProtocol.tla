@@ -10,7 +10,7 @@
 \* Go symbols that perform each action, and docs/vocabulary.md, V3, gives
 \* every name.
 \*
-\* Checked against 976540b.
+\* Checked against 56f0079.
 \* Revised: 2026-10-24 -- ADR 0019 (#88): with the Fixes member
 \*   PruneBelowCurrent, a prune pass deletes only the keys that sort below the
 \*   one its commit swapped the root pointer to, and keeps the Retention newest
@@ -164,7 +164,8 @@
 \*   decodeSnapshotWithin, which GetSnapshot's comment and a new row of
 \*   trace.tsv name. With that row, forty-seven were read against the commit
 \*   for ADR 0051, 976540b, on 2026-12-14, which the Checked against line
-\*   names; docs/tla/README.md says which, and gives the commit for every
+\*   named until the pass for ADR 0053 and ADR 0054; docs/tla/README.md says
+\*   which, and gives the commit for every
 \*   other row. No action, variable, property or configuration moved, so TLC's
 \*   outcome cannot differ.
 \* Revised: 2026-12-16 -- ADR 0053 (#191) and ADR 0054 (#226), comments
@@ -175,11 +176,12 @@
 \*   try now fails after 30 s without progress, not after 30 s in all; a
 \*   swap that stalls still gives an error that is not typed, and the
 \*   Leaves-out line on requests that take effect after they return, and
-\*   timeouts, stands. The rows that name S3.GetWithETag, S3.Put,
-\*   S3.PutIfMatch and errorFor are read against the code commit for these
-\*   ADRs in a later pass, which moves the Checked against line (ADR 0013
-\*   section 8). No action, variable, property or configuration moved, so
-\*   TLC's outcome cannot differ.
+\*   timeouts, stands. The eighteen rows that name S3.GetWithETag, S3.Put,
+\*   S3.PutIfMatch and errorFor were read against coder's commit for these
+\*   ADRs, 56f0079, on 2026-12-17, which the Checked against line names, and
+\*   stood unchanged; docs/tla/README.md gives the commit for every other
+\*   row. No action, variable, property or configuration moved, so TLC's
+\*   outcome cannot differ.
 \*
 \* Scope
 \*   - One bucket, and the mount processes in Mounts.
