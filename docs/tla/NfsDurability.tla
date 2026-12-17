@@ -29,7 +29,25 @@
 \* seventh, CommitBeforeReply, no code has: it is the redesign's (ADR 0042
 \* section 4).
 \*
-\* Checked against ac2188d.
+\* Checked against 5967457.
+\* Revised: 2026-12-17 -- comments only. The trace pass for ADR 0056, made
+\*   by reading coder's commit for it, 5967457, which changed only
+\*   internal/sunrpc/rpc.go among the code. The eight rows of trace.tsv that
+\*   name Server.admit and Server.serveConn (Admit, Refuse, StopRead, Reply,
+\*   Hangup, DrainCalls) were read there, and each holds as it is, its locks
+\*   included. admit now also reads, in the same hold of Server.lifeMu,
+\*   whether the connection is registered, and adds the call to its pending
+\*   count beside its WaitGroup; its Refuse is still the refusal once the server is not Serving, and its
+\*   refusal of an unregistered connection is J10's eviction. A loop end
+\*   that finds the server not Serving releases Server.lifeMu before the
+\*   Fire of connStopRead under rpcConn.writeMu, as StopRead's row says.
+\*   Eviction, the idle close and a late record each close as J10 says, and
+\*   no admitted call is answered or dropped but by Reply or at Hangup.
+\*   Shutdown did not change, so its rows stay read at a78089a. The row
+\*   that names run stays read at ac2188d, those that name main,
+\*   stopServing and finalCommit at b9a0685, those that name createEntry and
+\*   Rename at 0863080, and every other row at a78089a. No row of trace.tsv
+\*   changes, and no action, variable, property or configuration moved.
 \* Revised: 2026-12-17 -- comments only. ADR 0056 (#119) adds three ways
 \*   for a connection to close while the server is Serving: an eviction at
 \*   the limit of 64 connections, an idle close after 6 minutes, and a

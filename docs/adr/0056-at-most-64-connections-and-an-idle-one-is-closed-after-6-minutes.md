@@ -274,7 +274,11 @@ any read error other than end of file does.
   changes, such as `admit`'s hold now reading whether the connection is
   registered, the architect rewrites it. Then the architect moves
   NfsDurability's *Checked against* statements (ADR 0013 §8). The session then
-  runs `bash scripts/tla.sh full`. `Shutdown`'s rows do not change.
+  runs `bash scripts/tla.sh full`. `Shutdown`'s rows do not change. Done on
+  2026-12-17 against `5967457`: each of the eight rows stood unchanged, its
+  locks included. `admit`'s extra read of whether the connection is registered
+  is made in the same hold of `lifeMu` that its rows name, so neither row was
+  rewritten.
 
 **What review checks:**
 
