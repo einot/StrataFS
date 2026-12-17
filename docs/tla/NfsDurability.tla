@@ -29,7 +29,31 @@
 \* seventh, CommitBeforeReply, no code has: it is the redesign's (ADR 0042
 \* section 4).
 \*
-\* Checked against 5967457.
+\* Checked against e94beb9.
+\* Revised: 2026-12-17 -- comments only. The trace pass for ADR 0058, made
+\*   by reading coder's commit for it, e94beb9. The six rows of trace.tsv
+\*   that name Server.serveConn (Admit, Refuse, StopRead, Reply, Hangup,
+\*   DrainCalls) were read there, and each holds as it is, its locks
+\*   included. The reply goroutine sets the write deadline, writes, and on
+\*   a missed deadline closes the socket and logs, all in the hold of
+\*   rpcConn.writeMu that Reply's row names, after its check that
+\*   connState is not Closed. It fires nothing and takes no Server.lifeMu.
+\*   The read loop's end then fires connStopRead and, after the Wait,
+\*   connHangup, as StopRead's and Hangup's rows say. So a missed deadline
+\*   closes as J10 says. The rows that name Server.admit stay read at
+\*   5967457, Shutdown's at a78089a, the row that names run at ac2188d,
+\*   those that name main, stopServing and finalCommit at b9a0685, those
+\*   that name createEntry and Rename at 0863080, and every other row at
+\*   a78089a. No row of trace.tsv changes, and no action, variable,
+\*   property or configuration moved.
+\* Revised: 2026-12-17 -- comments only. ADR 0058 (#237) adds a fourth way
+\*   for a connection to close while the server is Serving: a reply not
+\*   written within 30 s closes its socket, as a client that leaves does.
+\*   Leaves out's bullet on a connection closing on its own, and J10, now
+\*   name it. No action, variable, property or configuration moved. The
+\*   rows of trace.tsv that name Server.serveConn are read again against
+\*   coder's commit for that ADR, and the Checked against line then moves
+\*   to it.
 \* Revised: 2026-12-17 -- comments only. The trace pass for ADR 0056, made
 \*   by reading coder's commit for it, 5967457, which changed only
 \*   internal/sunrpc/rpc.go among the code. The eight rows of trace.tsv that
@@ -136,8 +160,9 @@
 \*     that ends serving begins shutdown as a signal does (StopDispatch).
 \*   - Delivery of a reply once it is written, and a connection closing on
 \*     its own while the server is Serving: by its client, by an eviction at
-\*     the connection limit, by an idle close, or because a record did not
-\*     arrive in time (ADR 0056; Assumption J10).
+\*     the connection limit, by an idle close, because a record did not
+\*     arrive in time (ADR 0056), or because a reply was not written in time
+\*     (ADR 0058; Assumption J10).
 \*   - A second signal, which ADR 0016 section 2 keeps caught until the final
 \*     commit is done, and a panic in run.
 \*
@@ -240,7 +265,12 @@
 \*        nothing after. A record that does not arrive in time ends reading,
 \*        and the connection then answers every call it admitted, as on end
 \*        of file. StopRead and Refuse need the server not Serving, so none
-\*        of the three is an action here.
+\*        of the three is an action here. A fourth way is ADR 0058's: a reply
+\*        not written within 30 s closes the socket, as a client that leaves
+\*        does. That reply, and every reply written on the connection after
+\*        it, is lost with the connection, as above. Reply still counts each
+\*        of them as written, which only adds answers that Go does not give,
+\*        so every property about answered calls still covers the code.
 \*   J11. NFS, MOUNT and NULL calls alike: admission and the drain are the
 \*        RPC layer's, and do not read the program.
 \*   J12. The configurations' bounds and tiers are judgement calls.
