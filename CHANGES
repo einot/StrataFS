@@ -1,6 +1,8 @@
 Changes to strata that a user can see, newest first, one line each, under the release that first has them. Put a new line at the top of the list under "Unreleased". If that heading is not there, add it above the newest release. A release renames it to its own version.
 
-Unreleased
+v0.2.1
+
+This release hardens strata against a local process and a badly behaved S3 endpoint. It limits the connections strata serves, the log records a client can cause and the length of a symbolic link's target, and it follows no redirect from the endpoint. A request to S3 now fails only when no data moves for 30 s. The bucket format is still version 2, so v0.2.0 and v0.2.1 each mount a bucket that the other wrote. No flag changes. Read the line marked BREAKING before you upgrade: if your endpoint redirects, give --endpoint the address that it redirects to.
 
 strata serves at most 64 connections at once: a new connection past that closes the connection that has been idle longest, or is refused if every connection has a call in progress, and a connection idle for 6 minutes is closed.
 strata writes each log message at most 10 times in a burst and then at most once every 5 s, and the next record of that message that it writes has dropped=N, the number it left out, where before a local process could make it write records without limit, such as with a loop of mount requests.

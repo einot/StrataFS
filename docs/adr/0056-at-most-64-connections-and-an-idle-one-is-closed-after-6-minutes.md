@@ -2,6 +2,15 @@
 
 **Status:** Accepted, by the owner's decision of 2026-12-16
 **Date:** 2026-12-17
+**Revised:** 2026-12-17 — cross-reference only: issue #237 now covers a reply
+write that never completes. The bullet on it under *What this does not decide*
+said that no issue covered it, and now names #237. No decision moved.
+**Revised:** 2026-12-17 — the manual check on macOS of §10 passed, as the
+owner ran it on 2026-12-17. The 6-minute idle close never occurred, because the
+macOS client sends a small call every 1 to 3 minutes. So the owner forced the
+close by an eviction, and the client connected again in about 1 s. *Context*,
+§10 and *Consequences* each gain text saying so. The text that said the
+reconnect was unverified stays as the record. No decision moved.
 **Issue:** #119
 
 ## Context
@@ -48,7 +57,8 @@ recommended it):
 - Exemption E16 from the policy rule's "in `internal/policy`", with E14's
   reasons.
 - Before the release, a manual check: a macOS mount idle for more than 6
-  minutes, and then used. Until then the macOS reconnect is unverified.
+  minutes, and then used. Until then the macOS reconnect is unverified. The
+  check passed on 2026-12-17 (§10).
 
 Decision 7 of the same date was filed as #231: the memory of one connection,
 which can hold up to 64 calls of up to 8 MiB each, and a fragment header that
@@ -396,6 +406,26 @@ this does not decide*). Before the release is tagged, a manual check:
 Until that check passes, the macOS reconnect is unverified. The check blocks
 neither this ADR nor its PR.
 
+**The check passed on 2026-12-17.** The owner ran it, as the session reported
+it, with a build of `c030c0c`, `--bucket /tmp/strata-idle-demo --verbose` and
+the README's macOS mount command.
+
+- **The idle close did not occur.** A packet capture showed the macOS client
+  sending a small call every 1 to 3 minutes, probably `FSSTAT`. So the mount's
+  connection was never idle for 6 minutes. The packets with no data every 15 s
+  were TCP keepalives from strata, which are not activity (§3).
+- **So the owner forced the close by an eviction.** Right after a call from the
+  macOS client, 64 connections that sent nothing were opened with
+  `nc 127.0.0.1 20490`. The 65th connection evicted the connection of the
+  mount, which was the one idle longest.
+- **The client connected again.** The next `ls -l` took about 1.02 s, which is
+  the reconnect, and listed the file. A `cat` and an append to the file then
+  worked, with no hang and no error.
+
+The exact `Warn` record and the port numbers were not captured. Steps 2 and 3
+were met in their aim, use after strata closed the connection, but not in their
+letter, since the close came by an eviction and not after 6 minutes idle.
+
 ### 11. CHANGES
 
 This line is pinned. The session has it added under *Unreleased*:
@@ -497,7 +527,10 @@ and 6 minutes are the owner's decisions; I recommended them from knfsd.
 - A local process that opens connections can make strata close a mount's idle
   connection. The client then connects again.
 - Each record costs one more hold of `lifeMu` and one deadline set.
-- The macOS reconnect stays unverified until the manual check of §10.
+- The macOS reconnect stays unverified until the manual check of §10. That
+  check passed on 2026-12-17: the client connected again in about 1 s. The
+  6-minute idle close does not reach a macOS mount, whose client sends a call
+  every 1 to 3 minutes.
 
 ## What this does not decide
 
@@ -505,7 +538,7 @@ and 6 minutes are the owner's decisions; I recommended them from knfsd.
   and a fragment header that allocates its full size before its data arrives.
 - **A reply write that never completes.** A client that stops reading its
   replies keeps a call outstanding, so its connection is never idle. A write
-  deadline would bound that. No issue covers it yet.
+  deadline would bound that. Issue #237 covers it.
 - **Reserved ports**, and any check of which process connects (ADR 0043).
 - **`maxInFlight`**, which stays 64.
 
