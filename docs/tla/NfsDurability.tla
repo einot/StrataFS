@@ -30,6 +30,14 @@
 \* section 4).
 \*
 \* Checked against ac2188d.
+\* Revised: 2026-12-17 -- comments only. ADR 0056 (#119) adds three ways
+\*   for a connection to close while the server is Serving: an eviction at
+\*   the limit of 64 connections, an idle close after 6 minutes, and a
+\*   record that does not arrive in time. Leaves out's bullet on a
+\*   connection closing on its own, and J10, now name them. No action,
+\*   variable, property or configuration moved. The rows of trace.tsv that
+\*   name Server.serveConn and Server.admit are read again against coder's
+\*   commit for that ADR, and the Checked against line then moves to it.
 \* Revised: 2026-12-17 -- comments only. Coder's commit for ADR 0055,
 \*   ac2188d, changed one line of run in cmd/strata/main.go: its logger is
 \*   now newLogger's, the text handler behind the log limit. So the row of
@@ -108,8 +116,10 @@
 \*     diverged one refuses every commit (ADR 0011, ADR 0022).
 \*   - The accept loop and its retries (ADR 0016 section 1): a failed Accept
 \*     that ends serving begins shutdown as a signal does (StopDispatch).
-\*   - Delivery of a reply once it is written, and a client's connection
-\*     closing on its own (Assumption J10).
+\*   - Delivery of a reply once it is written, and a connection closing on
+\*     its own while the server is Serving: by its client, by an eviction at
+\*     the connection limit, by an idle close, or because a record did not
+\*     arrive in time (ADR 0056; Assumption J10).
 \*   - A second signal, which ADR 0016 section 2 keeps caught until the final
 \*     commit is done, and a panic in run.
 \*
@@ -204,7 +214,15 @@
 \*        reply lost with the connection makes a hard-mounted client resend
 \*        the call after the restart, which then executes it again. That
 \*        loses no change, though a non-idempotent call executed twice can
-\*        answer an error, as after any restart (ADR 0002).
+\*        answer an error, as after any restart (ADR 0002). The server closes
+\*        a connection while Serving in three ways (ADR 0056 section 8), and
+\*        none leaves an admitted call unanswered by a new path. An eviction
+\*        closes a connection with no call outstanding, which admits none
+\*        after it. An idle close decides with no call outstanding and reads
+\*        nothing after. A record that does not arrive in time ends reading,
+\*        and the connection then answers every call it admitted, as on end
+\*        of file. StopRead and Refuse need the server not Serving, so none
+\*        of the three is an action here.
 \*   J11. NFS, MOUNT and NULL calls alike: admission and the drain are the
 \*        RPC layer's, and do not read the program.
 \*   J12. The configurations' bounds and tiers are judgement calls.

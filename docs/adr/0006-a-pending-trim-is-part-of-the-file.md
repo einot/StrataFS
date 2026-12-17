@@ -40,6 +40,11 @@ clean shutdown that keeps dispatching calls while its final `Sync`s run;
 since that ADR no record read after shutdown begins is executed, and the one
 final commit follows the drain. The bullet gains one sentence saying so, and
 the decision and everything else are unchanged.
+**Revised:** 2026-12-17 — cross-reference only: ADR 0056 limits `sunrpc` to 64
+registered connections, so the calls running at once, and with them the flushes
+in progress, are at most 64 × 64, where §7 says that connections are uncapped
+and the total has no bound. §7 gains a sentence saying so. The decision is
+unchanged.
 **Issue:** #40, #56
 
 ## Context
@@ -281,7 +286,8 @@ After it:
   every configured pool, with no bound in total. Per call it is no more than a
   `READ` can hold at its peak: its reply, up to 1 MiB (`maxReadSize` in
   `internal/nfs/nfs3.go`), a chunk it fetched, and the cache's copy of that
-  chunk, up to 3 MiB at the defaults.
+  chunk, up to 3 MiB at the defaults. Since ADR 0056, at most 64 connections
+  are registered, so at most 4096 calls run at once.
 
 These figures are arithmetic from the code, not measurements (Assumption 13).
 

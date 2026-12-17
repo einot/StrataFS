@@ -25,6 +25,14 @@ every 5 s, and the next record written carries `dropped=N`. So the number of
 records is now bounded, which §3 and Assumption 7 said it was not. §3,
 Assumption 7 and the bullet on log records under *What this does not decide*
 each gain a sentence saying so. No decision of this ADR moved.
+**Revised:** 2026-12-17 — cross-reference only: ADR 0056 decides #119. At most
+64 connections are registered, an idle one is closed after 6 minutes, and a
+record must arrive whole within 6 minutes. So a client that stalls within a
+record holds its 8 MiB for at most 6 minutes, and at most 64 can do so at once,
+where the bullet on memory for records in flight under *What this does not
+decide* says that connections are not limited. That bullet gains a sentence
+saying so. The memory of one connection is #231's. No decision of this ADR
+moved.
 **Issue:** #95
 
 ## Context
@@ -253,6 +261,8 @@ relayed it ("Accept all"), so none of them is any longer awaiting confirmation.
   before cutting it to 1 MiB, so a large one takes a second buffer. Connections
   are not limited. Open issues cover this: #119 for bounding connections and
   closing idle ones, and #58 for measuring a stalled `WRITE`'s record buffer.
+  ADR 0056 decides #119: a stalled record is cut off after 6 minutes, and at
+  most 64 connections can hold one, while #231 covers one connection's memory.
 - **A limit on how many log records a client can cause** (§3). Open issue #208
   covers it. ADR 0055 decides it.
 - **MOUNT version 1**, so macOS's `UMNT` still gets `PROG_MISMATCH`, which that
