@@ -298,12 +298,18 @@ Each is my judgement, except the owner's decisions in *Context*.
 - A connection whose client stops reading its replies is closed within 30 s of
   the blocked write's start. Its place among the 64 is then free.
 - A local process can still fill the places again. It connects again, keeps a
-  call in progress, and stops reading. But each connection now holds a place for
-  at most about 30 s at a time, and a remount competes for each place that frees.
-  This is a bound, not a cure.
-- A local process can still keep a call in progress by other means, such as a
-  `WRITE` that backpressure holds (ADR 0003). The deadline does not reach a call
-  whose reply is not yet written.
+  call in progress, and stops reading. A connection that stops reading holds its
+  place for at most about 30 s at a time, and a remount competes for each place
+  that frees. This is a bound, not a cure.
+- The deadline does not reach a connection whose replies are each written in
+  time. So a local process can still hold all 64 places, with no time limit and
+  without connecting again, in either of two ways:
+  - it reads its replies slowly, each within 30 s, and keeps calls in progress;
+  - it keeps a call in progress whose reply is not yet written, such as a
+    `WRITE` that backpressure holds (ADR 0003).
+
+  In both, the call count keeps the connection safe from eviction and from the
+  idle close (ADR 0056 §3, §4).
 - `Shutdown`'s drain is no longer held by a reply that a client does not read. It
   ends within `writeTimeout` of that write's start, if no other call holds it.
 - A client that stops reading loses the replies still to be written on that

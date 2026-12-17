@@ -802,7 +802,8 @@ This is a proof of concept. What that means concretely:
   ([ADR 0058](docs/adr/0058-a-reply-not-written-within-30-s-closes-its-connection.md)).
   But a local process can still keep a call in progress on each of the 64
   connections, and connect again each time strata closes one. A remount must
-  then compete with it for each free place. It can also make strata close the
+  then compete with it for each free place. A process that reads its replies
+  slowly, each within 30 s, is not closed at all. It can also make strata close the
   idle connection of a mount, and the client then connects again. A request
   is at most 1 MiB and 4 KiB, and strata takes memory for it only as its bytes
   arrive. So a request that stalls partway holds at most 64 KiB or twice the

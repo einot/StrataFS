@@ -19,9 +19,10 @@ not 8 MiB. *Context*,
 §7 still says what this ADR did not change. No decision moved.
 **Revised:** 2026-12-17 — cross-reference only: ADR 0058 decides #237. A reply
 not written within 30 s closes its connection. So a client that stops reading
-its replies holds its place for at most about 30 s at a time. Assumption 7,
-*Consequences* and *What this does not decide* each gain a sentence saying so.
-No decision moved.
+its replies holds its place for at most about 30 s at a time. A client that
+reads its replies slowly, each within 30 s, is not closed, and keeps its place.
+Assumption 7 and *What this does not decide* each gain a sentence saying so, and
+*Consequences* gains two. No decision moved.
 **Issue:** #119
 
 ## Context
@@ -537,7 +538,8 @@ and 6 minutes are the owner's decisions; I recommended them from knfsd.
 - A local process can still keep new connections out. It keeps a call
   outstanding on each of 64 connections, for example by not reading its
   replies, so that each reply write blocks. ADR 0058 closes each such
-  connection after 30 s, but the process can connect again.
+  connection after 30 s, but the process can connect again. A process that
+  reads its replies slowly, each within 30 s, is not closed at all.
 - A local process that opens connections can make strata close a mount's idle
   connection. The client then connects again.
 - Each record costs one more hold of `lifeMu` and one deadline set.
