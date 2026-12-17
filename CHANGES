@@ -2,6 +2,7 @@ Changes to strata that a user can see, newest first, one line each, under the re
 
 Unreleased
 
+strata closes a connection whose client does not read a reply within 30 s, where before that connection kept one of the 64 places until its client left, so that 64 such connections could keep a remount out.
 strata refuses an RPC record longer than 1 MiB and 4 KiB by closing the connection, where before it took records up to 8 MiB, and it takes memory for a record only as its bytes arrive, so a client that sends only a record's header no longer makes it hold 8 MiB.
 
 v0.2.1

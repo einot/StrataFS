@@ -29,7 +29,23 @@
 \* seventh, CommitBeforeReply, no code has: it is the redesign's (ADR 0042
 \* section 4).
 \*
-\* Checked against 5967457.
+\* Checked against e94beb9.
+\* Revised: 2026-12-17 -- comments only. The trace pass for ADR 0058, made
+\*   by reading coder's commit for it, e94beb9. The six rows of trace.tsv
+\*   that name Server.serveConn (Admit, Refuse, StopRead, Reply, Hangup,
+\*   DrainCalls) were read there, and each holds as it is, its locks
+\*   included. The reply goroutine sets the write deadline, writes, and on
+\*   a missed deadline closes the socket and logs, all in the hold of
+\*   rpcConn.writeMu that Reply's row names, after its check that
+\*   connState is not Closed. It fires nothing and takes no Server.lifeMu.
+\*   The read loop's end then fires connStopRead and, after the Wait,
+\*   connHangup, as StopRead's and Hangup's rows say. So a missed deadline
+\*   closes as J10 says. The rows that name Server.admit stay read at
+\*   5967457, Shutdown's at a78089a, the row that names run at ac2188d,
+\*   those that name main, stopServing and finalCommit at b9a0685, those
+\*   that name createEntry and Rename at 0863080, and every other row at
+\*   a78089a. No row of trace.tsv changes, and no action, variable,
+\*   property or configuration moved.
 \* Revised: 2026-12-17 -- comments only. ADR 0058 (#237) adds a fourth way
 \*   for a connection to close while the server is Serving: a reply not
 \*   written within 30 s closes its socket, as a client that leaves does.
