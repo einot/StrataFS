@@ -128,9 +128,9 @@ type FS struct {
 	// truncate whole or not at all (ADR 0012 §1, Rule D; §2). truncate holds it
 	// for reading, from after the checks it makes before getOpen until it
 	// returns. Sync holds it for writing from the end of its first pass until
-	// the seal, across its settle pass and the encode: its commit phase, which
-	// ends before any of the commit's own store calls (ADR 0023 §2). Nothing
-	// else takes it. truncate takes it holding no other lock, and Sync holding
+	// the seal, across its settle pass and the seal's copy of the namespace:
+	// its commit phase, which ends before the encode and any of the commit's
+	// own store calls (ADR 0023 §2; ADR 0060 §4). Nothing else takes it. truncate takes it holding no other lock, and Sync holding
 	// commitMu alone, and neither reaches the other while holding it: truncate
 	// never flushes or syncs, and Sync never truncates (§5).
 	commitGate sync.RWMutex
