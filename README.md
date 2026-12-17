@@ -20,7 +20,7 @@ These are the macOS mount options; *Running it* gives the Linux ones.
 > snapshots under `.snapshot/`, and exact garbage collection. The code in this
 > repository is still the proof of concept described here.
 
-**Status:** v0.2.1 is the newest release. It is a proof of concept for one user,
+**Status:** v0.2.2 is the newest release. It is a proof of concept for one user,
 on a machine whose every user you trust. Keep another copy of anything that you
 cannot lose, because no tool yet repairs a damaged snapshot or a lost root
 pointer. Read *Honest limitations* before you use it, and *Compatibility* before
@@ -119,7 +119,7 @@ suite.
 
 ## Running it
 
-v0.2.1 has no prebuilt binaries. Building needs git and Go 1.24 or newer. Build
+v0.2.2 has no prebuilt binaries. Building needs git and Go 1.24 or newer. Build
 from a clone: `go install` with the repository's URL does not work, because the
 Go module is named `strata`.
 
@@ -128,7 +128,7 @@ Go module is named `strata`.
    ```bash
    git clone https://github.com/einot/StrataFS.git
    cd StrataFS
-   git checkout v0.2.1
+   git checkout v0.2.2
    ```
 
 2. Build strata:
@@ -137,7 +137,7 @@ Go module is named `strata`.
    go build ./cmd/strata
    ```
 
-3. Make sure that `./strata --version` prints `version=v0.2.1` and `dirty=false`.
+3. Make sure that `./strata --version` prints `version=v0.2.2` and `dirty=false`.
 
 Then start it. No credentials needed — a local directory stands in for a bucket:
 
@@ -324,7 +324,7 @@ bucket:
 
 ```
 $ ./strata --version
-strata version=v0.2.1 commit=0123456789abcdef0123456789abcdef01234567 dirty=false go=go1.27.1
+strata version=v0.2.2 commit=0123456789abcdef0123456789abcdef01234567 dirty=false go=go1.27.1
 ```
 
 strata logs the same pairs as its first record, with the message `starting`,
@@ -993,22 +993,56 @@ An older release may refuse a bucket that a newer one has written to. A flag may
 change its name, its meaning or its default, or be removed
 ([ADR 0045](docs/adr/0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md)).
 
-v0.1.0, v0.1.1, v0.2.0 and v0.2.1 use the same bucket format, and each mounts a
-bucket that another of them wrote. There is one exception. v0.2.0 and v0.2.1 can
-refuse a very large filesystem from v0.1.0 or v0.1.1 that is almost all holes, or the
+v0.1.0, v0.1.1, v0.2.0, v0.2.1 and v0.2.2 use the same bucket format, and each
+mounts a bucket that another of them wrote. There is one exception. v0.2.0, v0.2.1
+and v0.2.2 can refuse a very large filesystem from v0.1.0 or v0.1.1 that is almost all holes, or the
 same data repeated. *Honest limitations* gives the sizes, in the entry *A filesystem
 from v0.1 with very large sparse or repetitive files can be refused*.
 
+### Upgrade from v0.2.1
+
+v0.2.2 changes no flag and no bucket format, and has no breaking change. So the
+upgrade needs no other action.
+
+1. Copy the old `strata` program to another name. A return to v0.2.1 needs it.
+2. Build v0.2.2 as *Running it* says. If you still have the clone, run
+   `git fetch --tags` in it in place of `git clone`.
+3. Unmount the filesystem.
+4. Stop strata.
+5. Start the new build with the same command line.
+6. Mount the filesystem again.
+7. Make sure that the first record in strata's log has `version=v0.2.2`, and that
+   your files are in the mount.
+
+### Return to v0.2.1
+
+v0.2.1 mounts a bucket that v0.2.2 has written to, because the bucket format is the
+same.
+
+> **Caution:** v0.2.1 does not have the hardening of v0.2.2. A local process can
+> again make it hold 8 MiB on a connection with a fragment header alone. A
+> connection whose client does not read its replies again keeps its place until the
+> client leaves. Go's own log lines again reach standard error. [CHANGES](CHANGES)
+> lists these changes under `v0.2.2`.
+
+1. If you have no v0.2.1 program, build the tag `v0.2.1`.
+2. Unmount the filesystem.
+3. Stop strata.
+4. Start v0.2.1 with the same command line.
+5. Mount the filesystem again.
+6. Make sure that the first record in strata's log has `version=v0.2.1`, and that your
+   files are in the mount.
+
 ### Upgrade from v0.2.0
 
-v0.2.1 changes no flag and no bucket format. Its one breaking change is for an S3
-endpoint that redirects, for example from `http://` to `https://`. v0.2.1 follows
-no redirect, and fails the request.
+v0.2.1 and v0.2.2 change no flag and no bucket format. The one breaking change since
+v0.2.0 is in v0.2.1, for an S3 endpoint that redirects, for example from `http://`
+to `https://`. From v0.2.1, strata follows no redirect, and fails the request.
 
 1. In [CHANGES](CHANGES), read each line marked `BREAKING:` above the heading
    `v0.2.0`.
 2. Copy the old `strata` program to another name. A return to v0.2.0 needs it.
-3. Build v0.2.1 as *Running it* says. If you still have the clone, run
+3. Build v0.2.2 as *Running it* says. If you still have the clone, run
    `git fetch --tags` in it in place of `git clone`.
 4. If your endpoint redirects, find the address that it redirects to.
 5. Run `./strata info` of the new build with the `--bucket`, `--endpoint`, `--region`
@@ -1016,7 +1050,7 @@ no redirect, and fails the request.
    release can keep running.
 
    > **Caution:** If `info` fails with an error that names a redirect status, such
-   > as 301 or 307, v0.2.1 cannot mount the bucket at that `--endpoint`. Do step 6
+   > as 301 or 307, v0.2.2 cannot mount the bucket at that `--endpoint`. Do step 6
    > before you go on.
 
 6. If `info` fails in that way, give `--endpoint` the address that the endpoint
@@ -1025,17 +1059,17 @@ no redirect, and fails the request.
 8. Stop strata.
 9. Start the new build with the same `--endpoint` that `info` used in step 5.
 10. Mount the filesystem again.
-11. Make sure that the first record in strata's log has `version=v0.2.1`, that
+11. Make sure that the first record in strata's log has `version=v0.2.2`, that
     `./strata info` exits with status 0, and that your files are in the mount.
 
 ### Return to v0.2.0
 
-v0.2.0 mounts a bucket that v0.2.1 has written to, because the bucket format is the
-same.
+v0.2.0 mounts a bucket that v0.2.1 or v0.2.2 has written to, because the bucket
+format is the same.
 
 > **Caution:** v0.2.0 follows a redirect from the endpoint. It sends the session
 > token to the new address, and can report as stored a write that the bucket never
-> received. Give it the same `--endpoint` that v0.2.1 used.
+> received. Give it the same `--endpoint` that v0.2.1 or v0.2.2 used.
 
 1. If you have no v0.2.0 program, build the tag `v0.2.0`.
 2. Unmount the filesystem.
@@ -1053,13 +1087,13 @@ same.
    accept a long flag with two dashes, so you can change the dashes before you upgrade.
 3. Copy the old `strata` program to another name. Step 6 can need it, and so does a
    return to the old release.
-4. Build v0.2.1 as *Running it* says. If you still have the clone, run
+4. Build v0.2.2 as *Running it* says. If you still have the clone, run
    `git fetch --tags` in it in place of `git clone`.
 5. Run `./strata info` of the new build with the `--bucket`, `--endpoint`, `--region`
    and `--path-style` flags that you use for the mount. It writes nothing, so the old
    release can keep running.
 
-   > **Caution:** If `info` fails with `stored bytes decompress to more than`, v0.2.1
+   > **Caution:** If `info` fails with `stored bytes decompress to more than`, v0.2.2
    > refuses to mount the bucket. Do step 6 with the old release before you go on.
 
 6. If `info` fails with that text, remove files as the entry in *Honest limitations*
@@ -1068,13 +1102,13 @@ same.
 8. Stop strata.
 9. Start the new build with the corrected command line.
 10. Mount the filesystem again.
-11. Make sure that the first record in strata's log has `version=v0.2.1`, that
+11. Make sure that the first record in strata's log has `version=v0.2.2`, that
     `./strata info` exits with status 0, and that your files are in the mount.
 
 ### Return to v0.1.1
 
 v0.1.0 and v0.1.1 were tested with a bucket that v0.2.0 had written to. Each opened it
-and read its files. v0.2.1 writes the same bucket format as v0.2.0.
+and read its files. v0.2.1 and v0.2.2 write the same bucket format as v0.2.0.
 
 > **Caution:** Do not return to v0.1.0. It has two faults that can lose data without an
 > error, and v0.1.1 fixes them.
