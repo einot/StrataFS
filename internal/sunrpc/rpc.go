@@ -46,9 +46,11 @@ const (
 	rpcVersion = 2
 )
 
-// maxRecord bounds a single RPC record. NFS writes cap out well under this;
-// anything larger is a malformed or hostile client.
-const maxRecord = 8 << 20
+// maxRecord bounds a single RPC record (ADR 0057 §1). The largest NFS WRITE
+// carries wtmax, 1 MiB, plus at most 928 bytes of headers, so one page above
+// the payload holds it; that is knfsd's sv_max_mesg rule. Anything larger is
+// a malformed or hostile client.
+const maxRecord = 1<<20 + 4<<10 // 1052672 bytes
 
 // The bounds RFC 5531 §8.2 and Appendix A set on a call's credential and
 // verifier, and the auth_stat values that refuse a call past them
@@ -867,9 +869,18 @@ func readCred(r *xdr.Reader) (Cred, error) {
 // fragments. On an error, started reports whether any byte of the record had
 // been read, a partial header included, so that the caller can tell a quiet
 // connection from a record that is slow to arrive (ADR 0056 §4).
+//
+// A header's length is only a claim, so the buffer grows with the bytes that
+// actually arrive, never ahead of them by more than a doubling or 64 KiB, and
+// never past what the headers claim. A client that sends headers and then
+// stalls therefore pins little memory however much it claims.
+//
+// Spec: docs/adr/0057-an-rpc-record-is-at-most-1-mib-and-4-kib-and-its-memory-grows-as-it-arrives.md §1, §2, §3
 func readRecord(r io.Reader) (rec []byte, started bool, err error) {
-	var out []byte
+	const minGrow = 64 << 10
+	var buf []byte
 	var hdr [4]byte
+	claimed := 0
 	for {
 		got, err := io.ReadFull(r, hdr[:])
 		if got > 0 {
@@ -881,16 +892,30 @@ func readRecord(r io.Reader) (rec []byte, started bool, err error) {
 		h := binary.BigEndian.Uint32(hdr[:])
 		last := h&0x80000000 != 0
 		n := int(h & 0x7fffffff)
-		if len(out)+n > maxRecord {
+		if claimed+n > maxRecord {
 			return nil, true, fmt.Errorf("sunrpc: record exceeds %d bytes", maxRecord)
 		}
-		frag := make([]byte, n)
-		if _, err := io.ReadFull(r, frag); err != nil {
-			return nil, true, err
+		claimed += n
+		for len(buf) < claimed {
+			if len(buf) == cap(buf) {
+				// Explicit capacities rather than append, whose growth
+				// could overshoot what the headers claim.
+				newCap := max(minGrow, 2*len(buf))
+				newCap = min(newCap, claimed)
+				grown := make([]byte, len(buf), newCap)
+				copy(grown, buf)
+				buf = grown
+			}
+			// Read no further than this fragment's end, so the next
+			// header is never taken as data.
+			end := min(cap(buf), claimed)
+			if _, err := io.ReadFull(r, buf[len(buf):end]); err != nil {
+				return nil, true, err
+			}
+			buf = buf[:end]
 		}
-		out = append(out, frag...)
 		if last {
-			return out, true, nil
+			return buf, true, nil
 		}
 	}
 }
