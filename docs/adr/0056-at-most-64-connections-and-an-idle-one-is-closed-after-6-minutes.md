@@ -2,6 +2,9 @@
 
 **Status:** Accepted, by the owner's decision of 2026-12-16
 **Date:** 2026-12-17
+**Revised:** 2026-12-17 — cross-reference only: issue #237 now covers a reply
+write that never completes. The bullet on it under *What this does not decide*
+said that no issue covered it, and now names #237. No decision moved.
 **Issue:** #119
 
 ## Context
@@ -505,7 +508,7 @@ and 6 minutes are the owner's decisions; I recommended them from knfsd.
   and a fragment header that allocates its full size before its data arrives.
 - **A reply write that never completes.** A client that stops reading its
   replies keeps a call outstanding, so its connection is never idle. A write
-  deadline would bound that. No issue covers it yet.
+  deadline would bound that. Issue #237 covers it.
 - **Reserved ports**, and any check of which process connects (ADR 0043).
 - **`maxInFlight`**, which stays 64.
 
