@@ -2,6 +2,12 @@
 
 **Status:** Accepted
 **Date:** 2026-12-16
+**Revised:** 2026-12-17 — cross-reference only: ADR 0057 decides #231. A record
+is now at most 1 MiB and 4 KiB, and its buffer grows only as its bytes arrive.
+The bullet on the memory of one connection under *What this does not decide*
+gains a sentence saying so. The 8 MiB that *Context*, §7, *Assumptions* and
+*Alternatives considered* give as a bound on a record stays true, and is not
+rewritten. No decision moved.
 **Issue:** #172
 
 ## Context
@@ -240,7 +246,7 @@ mark are the owner's decision of 2026-12-16. Each of these is my judgement.
 ## What this does not decide
 
 - **The memory that one connection can take**, up to 64 calls of up to 8 MiB
-  each. That is #231.
+  each. That is #231. ADR 0057 decides it: a record is at most 1 MiB and 4 KiB.
 - **The length of a whole path** that a client walks through links. strata
   does not follow links. The client does.
 - **The limit in the redesign.** `docs/DESIGN.md` gives its own format. It

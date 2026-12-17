@@ -1,5 +1,9 @@
 Changes to strata that a user can see, newest first, one line each, under the release that first has them. Put a new line at the top of the list under "Unreleased". If that heading is not there, add it above the newest release. A release renames it to its own version.
 
+Unreleased
+
+strata refuses an RPC record longer than 1 MiB and 4 KiB by closing the connection, where before it took records up to 8 MiB, and it takes memory for a record only as its bytes arrive, so a client that sends only a record's header no longer makes it hold 8 MiB.
+
 v0.2.1
 
 This release hardens strata against a local process and a badly behaved S3 endpoint. It limits the connections strata serves, the log records a client can cause and the length of a symbolic link's target, and it follows no redirect from the endpoint. A request to S3 now fails only when no data moves for 30 s. The bucket format is still version 2, so v0.2.0 and v0.2.1 each mount a bucket that the other wrote. No flag changes. Read the line marked BREAKING before you upgrade: if your endpoint redirects, give --endpoint the address that it redirects to.

@@ -279,9 +279,8 @@ smaller limit, so none is rewritten:
 - **ADR 0052**, *Context*, §7, *Assumptions* and *Alternatives considered*: a
   target in a record of up to 8 MiB.
 
-ADR 0044, ADR 0055 and ADR 0056 leave this memory to #231. Each has a revision
-that names this ADR. ADR 0052's *What this does not decide* also names #231, and
-has no such revision yet. `docs/nfsv4-assessment.md` names the new value.
+ADR 0044, ADR 0052, ADR 0055 and ADR 0056 leave this memory to #231. Each has
+a revision that names this ADR. `docs/nfsv4-assessment.md` names the new value.
 
 ### 11. CHANGES
 
