@@ -138,3 +138,4 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0050](0050-a-get-whose-body-breaks-off-is-tried-again.md) | A GET whose body breaks off is tried again | Accepted |
 | [0051](0051-what-a-bucket-says-is-checked-before-it-is-used.md) | What a bucket says is checked before it is used | Accepted |
 | [0052](0052-a-symbolic-links-target-is-at-most-4096-bytes.md) | A symbolic link's target is at most 4096 bytes | Accepted |
+| [0055](0055-each-log-message-is-limited-to-a-burst-of-10-then-one-every-5-s.md) | Each log message is limited to a burst of 10, then one every 5 s | Accepted |

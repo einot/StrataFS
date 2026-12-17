@@ -796,9 +796,12 @@ This is a proof of concept. What that means concretely:
   use up its file descriptors, and then no new connection gets in, a remount
   included. A local process can also exhaust its memory, since a connection that
   stalls partway through a request can hold up to 8 MiB and any number may do
-  so, and fill its log, since mount requests are logged however many come.
-  Nothing bounds these yet (#119, #208), so the advice is the same: run strata
-  only on a machine whose every user you trust.
+  so. Nothing bounds these yet (#119), so the advice is the same: run strata
+  only on a machine whose every user you trust. The log is limited: strata
+  writes each log message at most 10 times at once, and then at most once
+  every 5 s. The next record of that message that it writes has `dropped=N`,
+  the number of records it left out
+  ([ADR 0055](docs/adr/0055-each-log-message-is-limited-to-a-burst-of-10-then-one-every-5-s.md)).
 - **Root is nobody, and that does not protect your files from other users.** A
   request that claims uid or gid 0 is treated as 65534 instead, unless strata
   runs with `--allow-root` (see *Root inside the mount*). That stops a client
