@@ -135,6 +135,12 @@ type FS struct {
 	// never flushes or syncs, and Sync never truncates (§5).
 	commitGate sync.RWMutex
 
+	// encodeSnap encodes a sealed snapshot. Nil means encodeSnapshot. Only a test
+	// sets it, after New returns and before the FS is shared (ADR 0060 §6).
+	//
+	// Spec: docs/adr/0060-a-commit-copies-the-namespace-under-the-lock-and-encodes-the-copy-outside-it.md §6
+	encodeSnap func(*snapshot) ([]byte, error)
+
 	// mu guards the namespace: the inode table, the allocator, the epoch, the
 	// dirty flags and the change count.
 	//

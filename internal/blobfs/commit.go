@@ -551,7 +551,11 @@ func (f *FS) seal() (*sealedCommit, error) {
 		CreatedNS: time.Now().UnixNano(),
 		FSID:      f.fsid,
 	}
-	body, err := encodeSnapshot(snap)
+	encode := encodeSnapshot
+	if f.encodeSnap != nil {
+		encode = f.encodeSnap
+	}
+	body, err := encode(snap)
 	if err != nil {
 		return nil, fmt.Errorf("encode snapshot: %w", err)
 	}
