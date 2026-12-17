@@ -425,3 +425,54 @@ func TestRouteStdLogRestore(t *testing.T) {
 		t.Errorf("after restore, log.Prefix() = %q, want %q", got, ownPrefix)
 	}
 }
+
+// S5. The bounds of the rule for source: a file name of 1 to 64 allowed bytes
+// that ends in .go, then ":", then 1 to 10 ASCII digits, then ": "; otherwise
+// unknown (ADR 0059 §2, Assumption 1; review item 3 of §5).
+func TestRouteStdLogSourceRuleBounds(t *testing.T) {
+	name64 := strings.Repeat("a", 61) + ".go"
+	name65 := strings.Repeat("a", 62) + ".go"
+	if len(name64) != 64 || len(name65) != 65 {
+		t.Fatalf("test setup: name lengths %d and %d, want 64 and 65", len(name64), len(name65))
+	}
+	const digits10 = "1234567890"
+	const digits11 = "12345678901"
+
+	cases := []struct {
+		line string
+		want string
+	}{
+		{name64 + ":7: x\n", name64 + ":7"},
+		{name65 + ":7: x\n", "unknown"},
+		{"f.go:" + digits10 + ": x\n", "f.go:" + digits10},
+		{"f.go:" + digits11 + ": x\n", "unknown"},
+		{"f.go:12\n", "unknown"},
+		{"f.go:12:x\n", "unknown"},
+		{"f.go:: x\n", "unknown"},
+		// The name ".go" is 3 bytes, each allowed, and ends in ".go", so the
+		// rule as written accepts it.
+		{".go:1: x\n", ".go:1"},
+		{"???:0: x\n", "unknown"},
+		{"f.txt:3: x\n", "unknown"},
+	}
+
+	lg, st := s059Capture()
+	s059Route(t, lg)
+
+	for i, c := range cases {
+		n, err := log.Writer().Write([]byte(c.line))
+		if err != nil || n != len(c.line) {
+			t.Errorf("Write(%q) = %d, %v; want %d, nil", c.line, n, err, len(c.line))
+		}
+		recs := st.snapshot()
+		if len(recs) != i+1 {
+			t.Fatalf("after Write(%q): captured %d records in all, want %d: %+v", c.line, len(recs), i+1, recs)
+		}
+		rec := recs[i]
+		if src := s059CheckRecord(t, rec); src != c.want {
+			t.Errorf("Write(%q): source = %q, want %q", c.line, src, c.want)
+		}
+		// The text after the header, "x", is in no record.
+		s059CheckAbsent(t, []s059Record{rec}, "x")
+	}
+}

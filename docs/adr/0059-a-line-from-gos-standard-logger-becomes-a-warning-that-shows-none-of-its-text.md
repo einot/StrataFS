@@ -266,9 +266,17 @@ Each is my judgement, except the owner's decisions in *Context*.
    `snapshots` and `verify`, each line makes a record. No client can reach them.
 6. **The writer always reports success** (§2), so that the `log` package never
    treats a dropped record as a failed write.
-7. **`restore` exists for tests.** In the binary, `run` and `execCommand` return
-   just before the process ends. Two calls of `routeStdLog` at once are not
-   supported, and nothing in strata makes them.
+7. **`restore` exists for tests, and it leaves a window in the binary.** In the
+   binary, `run` and `execCommand` return just before the process ends, and their
+   deferred `restore` puts standard error back as the standard logger's output.
+   The S3 transport's idle connections, and the goroutines that read them, outlive
+   both functions. So if a server sends bytes on an idle connection after
+   `restore` and before the process ends, Go's line, with those bytes quoted, goes
+   to standard error as before this ADR. For `run` that is after the final
+   commit. For `execCommand` it is while `runCommand` prints its error and
+   returns. The window is short, from microseconds to milliseconds, and I accept
+   it. Two calls of `routeStdLog` at once are not supported, and nothing in strata
+   makes them.
 8. **`GODEBUG=http2debug`.** With option C, a header that the HTTP/2 transport
    logs becomes a record with no text, so no credential reaches the log that way.
    The operator sets `GODEBUG`, so this was not a remote path.
@@ -293,8 +301,9 @@ Each is my judgement, except the owner's decisions in *Context*.
 
 ## Consequences
 
-- No byte that an S3 server sends reaches standard error through Go's standard
-  logger.
+- While `run` or `execCommand` runs, no byte that an S3 server sends reaches
+  standard error through Go's standard logger. A short window remains after each
+  returns, before the process ends (Assumption 7).
 - Each such line is one `Warn` record of strata's log. In the mount, ADR 0055's
   limit covers it. A server that floods the transport causes at most 10 records
   at once and then one every 5 s.
@@ -309,6 +318,14 @@ Each is my judgement, except the owner's decisions in *Context*.
 
 - **Other writers to standard error.** Go's runtime writes a panic and a fatal
   error to standard error directly, not through the `log` package.
+- **The window after `restore`** (Assumption 7). Two changes would close it, and
+  each would change an owner decision of 2026-12-17:
+  - close the store's idle connections before `restore` runs. That adds a close
+    to `internal/store`'s API or to its callers, which decisions 8 and 9 do not
+    include;
+  - do not restore in the binary path, so that `run` and `execCommand` leave the
+    standard logger routed until the process ends. Decisions 8 and 9 have them
+    defer `restore`.
 - **The cause of a body that breaks off** (ADR 0053, *What this does not
   decide*). It is an error value, not a log line.
 - **The proxy from the environment** (ADR 0053).
