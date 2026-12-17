@@ -19,6 +19,12 @@ bullet names it. Nothing else changed.
 strata too (README, *Verified against*), so macOS is no longer the only one, as
 *Context* says it was. What *Context* says of macOS and the mount table stands,
 and no decision moved.
+**Revised:** 2026-12-17 — cross-reference only: ADR 0055 decides #208. Each log
+message, MOUNT's included, is written at most 10 times at once and then once
+every 5 s, and the next record written carries `dropped=N`. So the number of
+records is now bounded, which §3 and Assumption 7 said it was not. §3,
+Assumption 7 and the bullet on log records under *What this does not decide*
+each gain a sentence saying so. No decision of this ADR moved.
 **Issue:** #95
 
 ## Context
@@ -150,7 +156,8 @@ log record are a path of 1024 bytes and a name of 255. `log/slog`'s text handler
 escapes what is not printable, which can make them several times longer.
 
 The number of records is not bounded: a client can still send `MNT` or `UMNT`
-in a loop and get one record each time.
+in a loop and get one record each time. Since ADR 0055, each message is written
+at most 10 times at once and then once every 5 s.
 
 ### 4. State machines and policies
 
@@ -204,6 +211,7 @@ relayed it ("Accept all"), so none of them is any longer awaiting confirmation.
 7. **The length of a log record is bounded, the number is not** (§3). The issue
    says "log lines without limit", and its boxes do not mention the log. A rate
    limit would have to cover every record a call can cause, not only MOUNT's.
+   ADR 0055 adds such a limit, for every record of the mount's logger.
 8. **#95 closes with this pull request.** Its boxes are §1, §2 and §2.
 
 ## Alternatives considered
@@ -246,7 +254,7 @@ relayed it ("Accept all"), so none of them is any longer awaiting confirmation.
   are not limited. Open issues cover this: #119 for bounding connections and
   closing idle ones, and #58 for measuring a stalled `WRITE`'s record buffer.
 - **A limit on how many log records a client can cause** (§3). Open issue #208
-  covers it.
+  covers it. ADR 0055 decides it.
 - **MOUNT version 1**, so macOS's `UMNT` still gets `PROG_MISMATCH`, which that
   client ignores.
 

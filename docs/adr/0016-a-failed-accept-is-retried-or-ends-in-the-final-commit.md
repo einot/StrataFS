@@ -12,6 +12,11 @@ waits for `Run`, and its `sync` is `FS.Close`. `finalCommit`,
 `shutdownTimeout`, §1, and the tests S1 to S6 and C1 to C4 are unchanged.
 §2 and *What this does not decide* each gain a sentence pointing to
 ADR 0033.
+**Revised:** 2026-12-17 — cross-reference only: Assumption 9 says that a local
+user can already cause a Warn record for each request. Since ADR 0055, each log
+message is written at most 10 times at once and then once every 5 s, and that
+holds for `accept failed, retrying` too. Assumption 9 gains a sentence saying
+so. No decision moved.
 **Issue:** #92
 
 ## Context
@@ -227,7 +232,8 @@ Each is mine unless it says otherwise.
 9. One Warn record per retry, as net/http logs one. A local user can already
    cause a Warn record per request, by asking MOUNT for a path that is not the
    export (`MountServer.Call`'s "mount refused for unknown export"), so this
-   adds no new way to flood the log.
+   adds no new way to flood the log. Since ADR 0055, both records are limited
+   to 10 at once and then one every 5 s.
 10. The child serving context, and `stop`'s place, keep a second signal caught
     through the final commit (`signal.NotifyContext`'s documentation).
 11. A failure to listen goes through the final commit too, although nothing is
