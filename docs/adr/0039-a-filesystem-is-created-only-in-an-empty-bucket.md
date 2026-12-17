@@ -81,6 +81,15 @@ of §10, that `List` checks neither that a key begins with `prefix` nor that
 it sorts after `after`. Both are now checked, and a page has a size limit.
 The paragraph after *What an error of `List` can quote* says so. No other
 decision moved.
+**Revised:** 2026-12-16 — cross-reference only: ADR 0053 §4 and §5 replace
+§10's *A request that gets no response*. The rule moved into `(*S3).do` for
+every method, and `List` returns the error of `do` as it is. Its label is now
+`store: GET <path>: `, which is `store: GET /b: ` in test items 13 and 14,
+where it was `store: GET ?list-type=2: `. The label still quotes no query, so
+*What an error of `List` can quote* still holds. ADR 0054 replaces the limit of
+30 s on a whole request with a limit of 30 s without progress. §10, test item
+13, which speaks for item 14 too, and Assumptions 21 and 29 each gain a
+sentence saying so. No other decision moved.
 **Issue:** #79, #80
 
 ## Context
@@ -743,7 +752,8 @@ It works as follows:
 **A request that gets no response.** When `s.do` returns an error for any
 request of a `List`, the first included, `List` returns a nil slice and the
 error below. This applies to every request, not only to the continuation
-requests that carry a token.
+requests that carry a token. Since ADR 0053, `List` returns the error of
+`s.do` as it is, and `s.do` gives it the label `store: GET <path>: `.
 
 - If `errors.As` finds a `*url.Error` in the error, `List` returns
   `fmt.Errorf("store: GET ?list-type=2: %w", ue.Err)`, where `ue` is that
@@ -893,7 +903,8 @@ optional `<NextContinuationToken>`. A test may rely on:
     exact number is not pinned: `s.do` retries a transport error, and
     `net/http` may itself resend a `GET` whose reused connection was closed.
     `s.do`'s backoff makes the call take up to about 1.4 seconds
-    (Assumption 30).
+    (Assumption 30). Since ADR 0053, the text begins `store: GET /b: `,
+    here and in item 14.
 14. **A first request that gets no response.** The handler records each
     request's query and then answers every request, the first included,
     by taking the connection with `http.Hijacker` and closing it without
@@ -1049,7 +1060,8 @@ and 22 on 2026-12-09, as the session relayed it; each says so.
     fails closed (Assumption 4). A server that invents a fresh token for
     every page is not caught. Only the caller's context ends that loop, and
     each request is bounded by the client's per-request timeout, 30 s by
-    default. `pruneSnapshots` runs under a 60 s context (ADR 0019 §2). `New`
+    default. Since ADR 0054, that is 30 s without progress, so a request
+    that keeps moving has no bound. `pruneSnapshots` runs under a 60 s context (ADR 0019 §2). `New`
     runs under `signal.NotifyContext` with no deadline
     (`cmd/strata/main.go:152` at `7a839e8`), so an interrupt or `SIGTERM`
     ends it. `-check` runs under `context.Background()` (`:149`), so only
@@ -1136,7 +1148,8 @@ and 22 on 2026-12-09, as the session relayed it; each says so.
     error, which is beyond the finding. `(*S3).do` is not traced, but ADR
     0037 §9 lists it as a site that review checks. So whether every method
     drops the URL, and whether that rule belongs in `s.do`, is a separate
-    question, proposed as an issue by the report of this revision.
+    question, proposed as an issue by the report of this revision. ADR
+    0053 §4 answers it: the rule is in `s.do`, for every method.
 30. **The two new tests wait for the backoff.** `s.do` retries a transport
     error three times, after 200, 400 and 800 ms. A test of this path
     therefore takes about 1.4 seconds unless it changes the retry count.

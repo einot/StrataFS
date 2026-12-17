@@ -2,6 +2,11 @@
 
 **Status:** Accepted
 **Date:** 2026-12-14
+**Revised:** 2026-12-16, cross-reference only: ADR 0054 replaces the limit of 30 s on a
+whole request with a limit of 30 s without progress. §3 says that a request must end within
+30 s, and the speeds in *Consequences* and one alternative rest on that. They describe the
+limit until ADR 0054. §3, *Consequences* and the bullet on the stored size of a snapshot
+each gain a sentence saying so. No decision moved.
 **Issue:** none. It decides findings 1 to 5 and 7 of the security audit before v0.2.
 
 ## Context
@@ -158,6 +163,8 @@ These sizes are calculated, both columns, from the ratios in the first table:
 
 The size matters because a request to S3, its body included, must end within 30 s, and a
 changed filesystem commits every 5 s by default. A commit that does not end in time fails.
+Since ADR 0054, a request fails only after 30 s without progress, so the size costs time
+but no longer makes a commit fail. The final commit at shutdown still has 60 s in all.
 
 **A build of v0.1 reads this form.** Its `decodeSnapshot` uses `gzip.NewReader` and
 `json.NewDecoder`, as this one does. A gzip file is a series of members, and Go's reader
@@ -359,7 +366,8 @@ Each is my judgement.
   64 MiB of JSON for holes, a commit needs an uplink of about 0.2 Mbit/s to end within 30 s,
   where v0.1.1 needed 0.04. At 23 TiB of holes it needs about 1.1 Mbit/s, where v0.1.1
   needed 0.2. These four speeds are calculated from the sizes in §3. On a slower link its
-  commits fail, and changes are lost when strata stops.
+  commits fail, and changes are lost when strata stops. Since ADR 0054, only the final
+  commit at shutdown has such a limit, of 60 s, so each speed is half of what is given here.
 - Each commit of such a filesystem encodes the namespace twice. It holds the namespace lock
   for both, so other calls wait longer than with v0.1.1. In the case that §3 measured, the
   whole commit took 0.43 s, where v0.1.1 took 0.22 s. The time in the lock alone was not
@@ -369,7 +377,8 @@ Each is my judgement.
 
 - **Who may write the bucket.** Someone who can is still trusted with every file.
 - **The stored size of a snapshot.** An object is read whole, and only the client timeout
-  bounds it. It costs the sender as many bytes as strata.
+  bounds it. It costs the sender as many bytes as strata. Since ADR 0054, a body that keeps
+  moving has no time limit either.
 - **The memory that decoding takes** (§3). A tighter bound exists. Every build writes an
   inode's fixed fields, which take about 75 bytes of JSON at least, and a reference's size,
   which makes it 8 bytes at least. A snapshot whose items are shorter is not honest. To

@@ -67,6 +67,13 @@ the K-tests are unchanged.
 **Revised:** 2026-12-13 — cross-reference only: the repair of a root pointer
 deleted by hand, which *What this does not decide* leaves to #10, is now
 #221. Its bullet gains a sentence saying so. Nothing else changed.
+**Revised:** 2026-12-16 — cross-reference only: ADR 0053 removes the
+`http.Client`, so no redirect is followed, and ADR 0054 replaces its 30 s limit
+on a whole request with a limit of 30 s without progress. Assumption 30 says
+that `PutIfMatch` is one attempt under the client's timeout. It is now one
+attempt under the progress limit, and `do` cancels it, not the client. The
+residual stands as written, and Assumption 30 gains a sentence saying so.
+Nothing else changed.
 **Issue:** #5
 
 ## Context
@@ -1829,7 +1836,10 @@ Each is mine unless it says otherwise.
     returned its untyped error, which ADR 0013 §4, where a call takes
     effect between its call and its return, and the module's Leaves-out
     list, "Requests that take effect after they return, and timeouts", put
-    outside the model. The route: a swap of `K2a` with `If-Match E(K1)`
+    outside the model. Since ADR 0054, the limit is 30 s without progress,
+    and `(*S3).do` cancels the request through its own context; a `PUT`
+    already sent can still apply after the call returned, so this residual
+    stands. The route: a swap of `K2a` with `If-Match E(K1)`
     outlives the timeout, so the root is in doubt; the read shows `K1`
     unchanged, the mount takes `E(K1)` and is `Known`; the delayed `PUT`
     then applies, its condition still holding; the next swap, `K2b` with

@@ -50,6 +50,13 @@ it. `(*S3).do` now reads the body, tries again, and gives the error a fixed
 label and the cause. §3 and §9 each gain a sentence. Assumption 26 gains a
 correction: the cause can quote a malformed line after a chunked body. No
 other decision of this ADR moved.
+**Revised:** 2026-12-16 — cross-reference only: ADR 0053 decides two questions
+that *What this does not decide* left open. The S3 client follows no redirect,
+and a `3xx` reaches `errorFor` as any other status does. Every method's
+transport error is now `store: <METHOD> <path>: ` and the cause, with no
+`*url.Error`, and a cause that spells a credential or the SigV4 marker is
+replaced by `[redacted]`. The bullets *Redirects* and *`net/http`'s errors*
+each gain a sentence saying so. No decision of this ADR moved.
 **Issue:** #21
 
 ## Context
@@ -1019,7 +1026,8 @@ Which fix each finding gets, and everything below, is my judgement.
   `X-Amz-Security-Token` is forwarded, and which turns a redirected `PUT`
   into a `GET` (*Sources*). That is a credential exposure and a correctness
   question of its own (audit findings 1 and 2), proposed as an issue by the
-  revision's report, not decided here.
+  revision's report, not decided here. ADR 0053 decides it: the client follows
+  no redirect, and `errorFor` reports a `3xx`.
 - **`net/http`'s errors about a malformed response.** `(*S3).do` returns
   `client.Do`'s error as it is. When a response's status line or header
   block is malformed, that error quotes the offending line with `%q`, for
@@ -1034,7 +1042,9 @@ Which fix each finding gets, and everything below, is my judgement.
   `Get`, `GetWithETag`, `GetRange`, `Head`, `Put`, `PutIfMatch` and
   `Delete` still return it as it is. Their URLs hold no query, only the
   endpoint and the bucket, which the operator gave, and the key, which
-  their other errors show too.
+  their other errors show too. ADR 0053 §4 replaces this for every method:
+  the error is `store: <METHOD> <path>: ` and the cause, the cause is
+  `[redacted]` if it spells a credential, and no `Location` is parsed.
 - **A listing with another root.** `List` unmarshals a 200's body into a
   struct with no `XMLName`, so a well-formed document of any root, such as
   an XHTML page from a proxy, reads as an empty listing with no error

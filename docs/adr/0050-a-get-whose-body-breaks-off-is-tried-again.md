@@ -4,6 +4,12 @@
 **Date:** 2026-12-14
 **Revised:** 2026-12-14, cross-reference only: ADR 0051 §2 adds one reply that `do`
 does not try again, an object above the read's limit. §1 gains a sentence saying so.
+**Revised:** 2026-12-16, cross-reference only: ADR 0054 decides the timeout that *What
+this does not decide* left to #226. A try now fails after 30 s without progress, with the
+error `store: <METHOD> <path>: no progress for <limit>: context deadline exceeded`. A body
+that stalls gets that error, not `reading the reply`. A slow body that keeps moving no
+longer fails. §2, §4 and that bullet each gain a sentence saying so. Every other decision
+stands.
 **Issue:** #224
 
 ## Context
@@ -65,7 +71,9 @@ error is the one that `do` gave before. `List` returns the new error as it is.
 - `errors.Is` finds `io.ErrUnexpectedEOF` if a body is shorter than its
   `Content-Length`. The error never matches a sentinel of `store`.
 - The error of the client timeout matches `context.DeadlineExceeded`, although the
-  caller's context is alive. A caller that wants to know asks its own `ctx.Err()`.
+  caller's context is alive. A caller that wants to know asks its own `ctx.Err()`. Since
+  ADR 0054, a body that stalls gives `store: GET <path>: no progress for <limit>: ...`,
+  which still matches `context.DeadlineExceeded`.
 
 ### 3. A context that ends
 
@@ -85,7 +93,8 @@ with the first and not with the second. Both are tried again:
   a page of a listing are small.
 
 The right repair for a slow link is another timeout, not fewer tries (*What this does
-not decide*).
+not decide*). ADR 0054 makes that repair: a slow body that keeps moving no longer fails,
+and a stalled one is still tried again.
 
 ### 5. A listing that arrives whole but does not parse is not tried again
 
@@ -144,7 +153,7 @@ Each is my judgement.
 - **The timeout itself.** The 30 s covers the whole request. An object that needs longer
   can never be fetched, and a `Put` that needs longer can never succeed. A snapshot that
   is too large for the link then stops every start or every commit. A limit on the time
-  without progress would fix both. That is #226.
+  without progress would fix both. That is #226. ADR 0054 decides it.
 - **A body with neither a length nor chunked encoding** that ends early. It looks whole.
   The checks of what was fetched find it: a parse, or a digest.
 

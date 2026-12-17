@@ -843,8 +843,11 @@ This is a proof of concept. What that means concretely:
   file, `fsync`s it and renames it over the old one finds one or the other
   whole after a crash, but can have been told of a rename the crash undid.
   Stopping strata with Ctrl-C (`SIGINT`) or `SIGTERM` loses nothing it has
-  confirmed, unless its final commit fails, when it exits with status 1. Any
-  other signal that ends it is a crash, a closing terminal's `SIGHUP` included.
+  confirmed, unless its final commit fails, when it exits with status 1. The
+  final commit must end within 60 s. If it needs longer, as for a large
+  snapshot on a slow link, it fails, and the changes since the last commit are
+  lost. Any other signal that ends it is a crash, a closing terminal's `SIGHUP`
+  included.
   A bucket in a local directory is not flushed to the disk, so there a power
   failure can lose even committed changes
   ([ADR 0042](docs/adr/0042-a-namespace-change-is-answered-before-it-is-committed.md)).
