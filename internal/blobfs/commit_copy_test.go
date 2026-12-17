@@ -552,15 +552,66 @@ func TestAChangeMadeDuringTheEncodeStaysDirty(t *testing.T) {
 // detector reports it. Without -race such a copy fails the JSON comparison,
 // since the changes reach it. Before the fix the first change waits for the
 // release and fails the test at the 5 s fail-safe.
+//
+// Besides C2's changes, w.txt's stored chunk is rewritten in place during the
+// hold: an Unstable Write of 100 new bytes at 0, which returns while held, and
+// then a Commit of w.txt, whose flush stores the chunk and writes the element
+// of w.txt's Chunks in place. None of C2's changes writes an element of a
+// Chunks slice, so without this one a copy that shared Chunks would pass;
+// ADR 0060 section 3 requires Chunks to be cloned (ADR 0060 section 9, C3).
+// The Commit is not required to return while held: it makes the change
+// durable, so it waits on FS.commitMu for the held commit (vfs.FS.Commit;
+// ADR 0060 section 4; ADR 0023 section 11, U7). The test waits, under the
+// fail-safe, until FS.changes advances past its value before the Commit,
+// which marks the flush's change made (ADR 0023 section 3; U10); that read
+// takes FS.mu, which the hook never takes, so nothing orders the hook's
+// encode and the flush.
 func TestTheSealsCopySharesNothing(t *testing.T) {
 	const where = "ADR 0060 section 9, C3"
 	tr := cc204Setup(t, where)
-	e := tr.e
+	e, fs, ctx, wH := tr.e, tr.fs, tr.e.ctx, tr.wH
 
 	mark := tr.hk.count()
 	op := tr.startSyncHeld(true, where)
 	tr.changesWhileHeld(op, "the held Sync", where)
+
+	// Rewrite w.txt's stored chunk in place, during the hold.
+	const wWhat = `Write of 100 new bytes at 0 of "w.txt", vfs.Unstable`
+	if err := cc204Held(e, tr.hk, op, "the held Sync", wWhat, where, func() error {
+		n, _, err := fs.Write(ctx, uc43Caller, wH, 0, cc204Bytes(100, 'y'), vfs.Unstable)
+		if err == nil && n != 100 {
+			return fmt.Errorf("wrote %d bytes, want 100", n)
+		}
+		return err
+	}); err != nil {
+		t.Errorf("%s, while the Sync's encode is held, = %v, want success (ADR 0060 section 9, C3; %s)", wWhat, err,
+			where)
+	}
+	readChanges := func(what string) uint64 {
+		t.Helper()
+		return cc204Held(e, tr.hk, op, "the held Sync", what, where, func() uint64 {
+			fs.mu.RLock()
+			defer fs.mu.RUnlock()
+			return fs.changes
+		})
+	}
+	before := readChanges(`reading FS.changes before the Commit of "w.txt"`)
+	commit := uc43Go(e, func() error { return fs.Commit(ctx, wH, 0, 0) })
+	deadline := time.Now().Add(cc204Bound)
+	for readChanges(`reading FS.changes while the Commit of "w.txt" flushes`) <= before {
+		if time.Now().After(deadline) {
+			t.Fatalf("FS.changes has not advanced past %d %v after the Commit of %q started, while the Sync's "+
+				"encode is held: the Commit's flush of the chunk waits for the encode (ADR 0060 sections 1 and 4; "+
+				"ADR 0023 section 3; %s)", before, cc204Bound, "w.txt", where)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
 	tr.finish(op, "the held Sync", where)
+	if err := cc204Wait(e, commit, `the Commit of "w.txt"`, where); err != nil {
+		t.Errorf("the Commit of %q, once the held Sync's encode was released, = %v, want nil (vfs.FS.Commit; %s)",
+			"w.txt", err, where)
+	}
 
 	var held []cc204Call
 	for _, c := range tr.hk.since(mark) {

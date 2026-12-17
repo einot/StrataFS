@@ -145,17 +145,19 @@ name the verdicts those branches take (ADR 0022 §3), and are no events.
 
 ## V3. Commit protocol
 
-`docs/tla/CommitProtocol.tla`, checked against `56f0079`, coder's commit for
+`docs/tla/CommitProtocol.tla`, checked against `5ec6b73`, coder's commit for
+ADR 0060, for eight rows of `trace.tsv`: the ones that name `seal`,
+`encodeSealed` and `initEmpty`, and the five that name `syncCommit`; against
+`56f0079`, coder's commit for
 ADR 0053 and ADR 0054, for eighteen rows of `trace.tsv`: the eleven that name
 `S3.GetWithETag`, `S3.Put` and `S3.PutIfMatch`, and the seven that name
 `errorFor`, whose rows rest on `S3.do`, which that commit changed and no row
 names; against `976540b`, the commit for
-ADR 0051, for thirty-six rows of `trace.tsv`: the thirty-three that name a
+ADR 0051, for thirty-five rows of `trace.tsv`: the thirty-three that name a
 function that commit changed or adds, `loadOrInit`, `decodeSnapshot`,
 `decodeSnapshotWithin`, `commitSealed`, `resolveRoot`, `prunable` and
-`Local.GetWithETag`, and the three that name `seal` and `pruneSnapshots`,
-whose rows rest on `encodeSnapshot` and `S3.List`, which that commit changed
-and no row names;
+`Local.GetWithETag`, and the two that name `pruneSnapshots`, whose rows rest
+on `S3.List`, which that commit changed and no row names;
 against `b9a0685`, the commit for ADR 0046, for the three rows of `trace.tsv`
 that name the functions that commit took out of `loadOrInit`,
 `decodeRootPointer`, `checkSnapshotKey` and `checkSnapshotBytes`; against
@@ -168,7 +170,7 @@ other row of `trace.tsv` that names a function that commit changed or adds, `Syn
 (`c471ff6`), `SetAttr`, `bufferWrite` and `truncate`, which ADR 0041 changed
 (`a78089a`), `createEntry`, which ADR 0041 and ADR 0047 (`854ca07`) changed,
 and `Rename`, which ADR 0047 changed; the rest were read against `4bc9378`,
-coder's commit for ADR 0032's second check of a write's permission (ADR 0053 §7; ADR 0054 §8; ADR 0051 §8; ADR 0050 §7; ADR 0046 §7; ADR 0039 §7; ADR 0038 §11; ADR 0037 §6; ADR 0033, its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5,
+coder's commit for ADR 0032's second check of a write's permission (ADR 0060 §7; ADR 0053 §7; ADR 0054 §8; ADR 0051 §8; ADR 0050 §7; ADR 0046 §7; ADR 0039 §7; ADR 0038 §11; ADR 0037 §6; ADR 0033, its `Revised` line; ADR 0023 Assumption 23; ADR 0024 §5,
 Assumption 29; ADR 0014 Assumption 49; ADR 0026 §9, Assumption 25; ADR 0027 §11,
 Assumption 25; ADR 0028 §9, Assumption 19; ADR 0029 §10, Assumption 24;
 ADR 0030 §10, Assumption 14; ADR 0031 §10, Assumption 19; ADR 0032 §9,
@@ -198,7 +200,10 @@ reading, in the code at `d0fdcdf`: `internal/blobfs/commit.go` declares
 `sealedCommit`, `(*FS).seal`, `(*FS).commitSealed` and `(*FS).applyLocked`,
 and `internal/blobfs/fs.go` declares `(*FS).markDirty`, `FS.commitMu` and
 `FS.changes`, with `markDirty` the one non-test site that writes `FS.dirty`
-true and the one that advances `FS.changes`.
+true and the one that advances `FS.changes`. Since ADR 0060, `(*FS).encodeSealed`
+in `internal/blobfs/commit.go` is a Go site of `PutSnapshot` too, as of
+`5ec6b73`: it encodes the copy that `seal` takes, draws the nonce and builds
+the key.
 `docs/tla/trace.tsv` gives each action's symbols. Of the entries ADR 0019
 added, `PruneBelowCurrent`, `Prunable`, and `prunable` in V7 exist, as of
 `cc38ca6`, `prunable` in `internal/blobfs/commit.go`; `Below`, which only the
@@ -258,7 +263,7 @@ Go performs it. The Go column is indicative, and `trace.tsv` is authoritative
 | `Mutate` | any namespace-changing `vfs.FS` method, and since ADR 0023 `markDirty`, the one site that sets `FS.dirty` and advances `FS.changes`; since ADR 0038 also `loadOrInit`'s call of it on a writable mount's load of a format-1 root pointer (ADR 0038 §4) | guarded by `Mutable`. With `UnlockedCommit` it is also enabled while a commit is in flight (`InFlight`), and then records `changedSinceSeal[m]` (ADR 0023 §3) |
 | `StrayDirty` | none | a path that dirties a read-only mount: ADR 0011 §7's seam, through which a test sets `FS.dirty` on a read-only FS. No path does so at `043927f` |
 | `Flush` | `Sync`'s `flushAll` and `settleAll`; `flushOpen`; `putChunk` | a step of its own only without `ChunksFirst`; with it, part of `PutSnapshot` |
-| `PutSnapshot` | the seal and the snapshot `Put`: `commitLocked`'s before ADR 0023, and since it `seal`'s encode under `FS.mu` and `commitSealed`'s `Put` holding no lock (the module's R15) | refused by `store.ReadOnly` when the mount is fenced; otherwise it reaches the bucket, and is applied, not applied (`"PutFailed"`), or applied with an error returned (`"SnapshotReplyLost"`). Every branch resets `changedSinceSeal[m]` |
+| `PutSnapshot` | the seal and the snapshot `Put`: `commitLocked`'s before ADR 0023, and since it `seal`'s encode under `FS.mu` and `commitSealed`'s `Put` holding no lock; since ADR 0060 `seal`'s copy of the namespace under `FS.mu`, `encodeSealed`'s encode of that copy holding no `FS.mu`, and `commitSealed`'s `Put` (the module's R15) | refused by `store.ReadOnly` when the mount is fenced; otherwise it reaches the bucket, and is applied, not applied (`"PutFailed"`), or applied with an error returned (`"SnapshotReplyLost"`). Every branch resets `changedSinceSeal[m]` |
 | `SwapOK` | the commit's `PutIfMatch`, then its success path: `commitLocked`'s before ADR 0023, and since it `commitSealed`'s swap holding no lock and `applyLocked` in the hold after it | applied, and the reply carries the ETag; also V2's `SwapOK` event, `Known` to `Known` |
 | `SwapReplyLost` | the same | applied, and an error is returned. With `RootProbe` the root is in doubt (`SwapUnknown`, through `Unresolved`); without it `commitLocked` keeps its old `rootETag` |
 | `SwapFailed` | the same | not applied, and an error is returned; the mount cannot tell it from a lost reply, so with `RootProbe` the root is in doubt too (`Unresolved`) |
@@ -298,7 +303,7 @@ beside it.
 | `rootETag[m]` | `FS.rootETag` | | exists |
 | `epoch[m]` | `FS.epoch` | | exists |
 | `nsDirty[m]` | `FS.dirty` | | exists |
-| `attempt[m]` | `sealedCommit.key`, which `seal` picks and `commitSealed` reads as `s.key`, since ADR 0023; `commitLocked`'s `key` before it | the key of the commit attempt in progress, from its first write that takes effect until the attempt ends; `NoKey` otherwise | exists |
+| `attempt[m]` | `sealedCommit.key`, which `seal` picks and `commitSealed` reads as `s.key`, since ADR 0023, and which `encodeSealed` picks since ADR 0060; `commitLocked`'s `key` before it | the key of the commit attempt in progress, from its first write that takes effect until the attempt ends; `NoKey` otherwise | exists |
 | `rpSnapshot[m]` | `loadOrInit`'s `rp.Snapshot` | the snapshot key the root pointer named when `GetRoot` read it, until `GetSnapshot`; `NoKey` otherwise | exists |
 | `base[m]` | `FS.inodes` | the set of commit ids the namespace in memory includes | exists |
 | `pruning[m]` | `FS.pruning` | in {`"Idle"`, `"Listing"`, `"Deleting"`}, which refine the bool: `FS.pruning` is true unless `"Idle"`. The three strings are reserved, ADR 0013 | exists |
@@ -336,7 +341,7 @@ machine's states (rule 3).
 | `Start` | `"Empty"`, `"Loaded"` or `"Lost"` | none | the bucket as a behaviour begins (below) | reserved, ADR 0013; `"Lost"`, ADR 0039 |
 | `Retention` | a natural number | `FS.retention` | how many snapshots a prune pass keeps; 0 turns pruning off | exists |
 | `MaxEpoch` | a positive natural number | none | a bound: the highest epoch a commit may reach | reserved, ADR 0013 |
-| `Nonces` | a non-empty set of positive natural numbers | none | a bound: the nonces a snapshot key may carry, standing for the six random bytes `seal` puts in a key (`commitLocked` before ADR 0023); nonce 0 means none | reserved, ADR 0013 |
+| `Nonces` | a non-empty set of positive natural numbers | none | a bound: the nonces a snapshot key may carry, standing for the six random bytes `encodeSealed` puts in a key (`seal` from ADR 0023 to ADR 0060, `commitLocked` before); nonce 0 means none | reserved, ADR 0013 |
 | `MaxCrashes` | a natural number | none | a bound on how many `Crash` steps a behaviour takes | reserved, ADR 0013 |
 
 - **`Capability`.** `"Conditional"` and `"Unconditional"` are `commitSealed`'s
@@ -436,7 +441,7 @@ is never deleted (ADR 0039 §5).
 | Member | What the fix does | Status |
 |---|---|---|
 | `IfNoneMatchInit` | `initEmpty` commits with an empty `rootETag`, so its swap is If-None-Match and two first mounts cannot both create a filesystem | exists |
-| `Nonce` | `seal` (`commitLocked` before ADR 0023) puts six random bytes in every snapshot key, so two writers committing one epoch cannot overwrite each other's snapshot | exists |
+| `Nonce` | `encodeSealed` (`seal` from ADR 0023 to ADR 0060, `commitLocked` before) puts six random bytes in every snapshot key, so two writers committing one epoch cannot overwrite each other's snapshot | exists |
 | `ChunksFirst` | `Sync` stores every chunk before the snapshot that names it, and the snapshot before the swap | exists |
 | `ReadOnlyFence` | `New` puts a read-only mount's store behind `store.ReadOnly` (ADR 0011 §3) | exists |
 | `PruneBelowCurrent` | a prune pass deletes only the snapshot keys that sort below the one its commit swapped the root pointer to, and keeps the `Retention` newest of them, so the snapshot the root pointer names is never deleted (ADR 0019 §1, §2) | exists |
@@ -579,11 +584,13 @@ ADR 0013 §8 has a change of behaviour go spec first, and was checked against
 `eaad27e`, coder's commit for ADR 0033, the lifecycle ADR. Its second slice,
 the synchronous procedures (#83), is ADR 0042's, and uses two names the
 first does not: the property `SyncOpsDurable` and the member
-`CommitBeforeReply`. The module is checked against `5967457`, coder's commit
-for ADR 0056, for the eight rows of `trace.tsv` that name `Server.admit` and
-`Server.serveConn`, which that commit changed; against `ac2188d`, coder's commit
-for ADR 0055, for the row of `trace.tsv` that names `run`, which that commit
-changed; against `b9a0685`, the commit for ADR 0046, for the five other rows of
+`CommitBeforeReply`. The module is checked against `5ec6b73`, coder's commit
+for ADR 0060, for the two rows of `trace.tsv` that name `syncCommit`, which that
+commit changed; against `5a50d84`, coder's commit for ADR 0059, for the row of
+`trace.tsv` that names `run`, which that commit changed; against `e94beb9`,
+coder's commit for ADR 0058, for the six rows of `trace.tsv` that name
+`Server.serveConn`; against `5967457`, coder's commit for ADR 0056, for the two
+rows of `trace.tsv` that name `Server.admit`; against `b9a0685`, the commit for ADR 0046, for the five other rows of
 `trace.tsv` that name functions of `cmd/strata/main.go`; against `0863080` for the rows that name `createEntry` and
 `Rename`, which ADR 0047 changed; and against `a78089a` for the rest. Every entry
 with a Go name, the two machines' states and events, their Go types, tables

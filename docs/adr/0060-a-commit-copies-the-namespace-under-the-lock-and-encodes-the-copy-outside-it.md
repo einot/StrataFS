@@ -4,6 +4,18 @@
 **Date:** 2026-12-17
 **Issue:** #204
 
+**Revised:** 2026-12-17 — the measurement of §10, which the session made after
+coder's commit `5ec6b73`, and the review of that commit. §10 now gives the
+figures and how they were taken. At 1M files the wait met the expectation. At
+3M files it was 0.80–0.84 s. That is above the expected 0.6 s, but under the
+bound that sends the fix back, so the decision stands. The remaining wait is
+about a fifth of the earlier one, not the fifteenth that §1 derived from a
+plain copy. So §1, *Consequences* and *What this does not decide* now give the
+measured figures, and *Consequences* says that a commit takes 20% to 40%
+longer. After the review, §3 names the in-place write of `Chunks` that its
+clone guards against, and §9 C3 makes that write. The session also ran C3
+against a mutant without the clone of `Chunks`, and C3 failed in 5 of 5 runs.
+
 ## Context
 
 **The defect.** #204, as the session gave it: `seal`, in
@@ -106,8 +118,10 @@ outside the gate too.
 **Why that fixes #204.** A call now waits for a copy of the inode table, not for
 an encode of it. The session measured that copy at about 0.08 s for 1M files,
 where the encode took about 1.5 s. The wait still grows with the number of
-files, but about fifteen times more slowly. §10 measures what the copy really
-costs.
+files. From that plain copy I expected it to grow about fifteen times more
+slowly. §10's measurement found about five times more slowly, so the real copy
+costs more than a plain one. The likely reason is that it clones every map
+and slice, but no one measured that on its own.
 
 ### 2. The pipeline
 
@@ -191,6 +205,18 @@ the original: every field is copied by value, `Entries` by `maps.Clone` and
 `*inode`, an `Entries` map, an element of a `Chunks` slice, or the `f.inodes`
 map itself. The copy shares none of these, and strings cannot be changed. So no
 change can reach the copy, and the encode can read it with no lock.
+
+**Why `Chunks` needs its own copy.** A flush writes the elements of `Chunks` in
+place. `flushOpen` sets `n.Chunks[idx]` when it has stored a chunk, holding
+`FS.mu` and not `FS.commitMu`. These calls flush a file during an encode, before
+they wait on `FS.commitMu`:
+
+- an NFS `COMMIT`, through `vfs.FS.Commit`;
+- a `FILE_SYNC` or `DATA_SYNC` write;
+- the first pass of a later `Sync`, which runs before it takes `FS.commitMu`.
+
+A copy of the inode that shared its `Chunks` slice would let that flush change
+what the encode reads.
 
 **Why the bytes stay the same.** The copy holds the values the live namespace
 held at the seal, so `encodeSnapshot` writes the bytes it would have written
@@ -313,10 +339,23 @@ Each test is written from this ADR. The test file is
   commits them, and a fresh mount then shows every one.
 - **C3. The copy shares nothing.** The test keeps the snapshot that
   `FS.encodeSnap` received, and its JSON from the moment the hook was entered.
-  It makes C2's changes while the hook encodes the same snapshot with
-  `encodeSnapshot`, in its own goroutine. After the release, the snapshot's JSON
-  is byte for byte what it was. The test runs under `-race`, which reports a
-  copy that shares a map or a slice.
+  While the hook encodes the same snapshot with `encodeSnapshot`, in its own
+  goroutine, the test changes the namespace:
+  - It makes C2's changes. Each returns while the encode is held.
+  - It makes an `Unstable` `Write` of 100 new bytes at offset 0 of a file whose
+    chunk is stored. The `Write` returns while the encode is held.
+  - It starts `Commit` on that file in a goroutine. The flush in that `Commit`
+    stores the chunk and writes the file's `Chunks` element in place (§3). The
+    `Commit` then waits on `FS.commitMu` for the held commit, so the test does
+    not require it to return while the encode is held.
+  - It waits, under the fail-safe, until `FS.changes` advances past its value
+    just before the `Commit`. That shows that the flush's change is made (ADR
+    0023 §3). The test reads `FS.changes` under `FS.mu`, which the hook never
+    takes.
+
+  After the release, the `Commit` returns nil, and the snapshot's JSON is byte
+  for byte what it was. The test runs under `-race`, which reports a copy that
+  shares a map or a slice.
 - **C4. A size change waits for no encode.** While the encode is held, a
   `SetAttr` that changes a file's size returns. A fresh mount after the release
   shows the old size. A fresh mount after a second `Sync` shows the new size.
@@ -349,6 +388,41 @@ twice: at `881b8ad`, and at the branch's head. Each run records:
 that grows by more than 1.5 times the live heap. Either goes back to the
 architect before merge. The figures are recorded in a `Revised` line of this ADR.
 
+**What the session measured on 2026-12-17.** The harness of 2026-12-12 was gone,
+so the session built it again to this description:
+
+- `blobfs` called directly, on a local bucket;
+- files of one small chunk each, 1,000 to a directory, written unstable and then
+  committed with `Sync`;
+- then one change, and a `Sync` while a goroutine called `GetAttr` on the root
+  in a loop;
+- three rounds in each run, and each run alone on the machine, an M5 Pro with
+  48 GiB, with the Go toolchain that `go.mod` names.
+
+*Before* is `881b8ad`. *After* is `5ec6b73`, with both of coder's rounds.
+
+| Files | Longest `GETATTR` wait, before | After | Commit time, before | After | Peak RSS, before → after | Live heap after a forced GC |
+|---|---|---|---|---|---|---|
+| 1,000,000 | 1.13–1.24 s | 0.18–0.26 s | 1.19–1.29 s | 1.58–1.69 s | 7.36 → 7.30 GB | 0.77 GB |
+| 3,000,000 | 4.14–4.50 s | 0.80–0.84 s | 4.33–4.72 s | 5.65–5.89 s | 15.22 → 15.41 GB | 2.26 GB |
+
+The peak RSS is from `/usr/bin/time -l`. Its peak memory footprint went from
+7.01 to 7.29 GB at 1M files, and from 20.60 to 21.74 GB at 3M files.
+
+Against the bounds above:
+
+- At 1M files the wait meets the expectation of about 0.2 s.
+- At 3M files the wait is above the expected 0.6 s. It is under the bound that
+  sends the fix back, a quarter of the earlier wait, which is 1.03–1.13 s.
+- The peak RSS grew by at most 0.19 GB, and the peak footprint by at most
+  1.14 GB. Both are under the live heap, as §5 expected.
+- A commit took 20% to 40% longer. During a commit, the `GetAttr` loop
+  completed 10 to 20 times more calls.
+
+The harness was built again, so these figures compare with each other and not
+with the table in *Context*. Its live heap at 1M files, for example, is about
+twice the 0.35 GB in *Context*.
+
 ### 11. Scope, and `CHANGES`
 
 **Not breaking.** No bucket format, flag, wire format or command output changes,
@@ -358,7 +432,7 @@ needs to act.
 The `CHANGES` line is pinned. The architect adds it under *Unreleased* after
 coder's commit:
 
-> strata copies the namespace under its lock at a commit and encodes the copy after it releases the lock, where before every call, reads included, waited while the whole namespace was encoded, about 1.5 s at a million files; a commit now holds a second copy of the inode table in memory while it encodes.
+> strata copies the namespace under its lock at a commit and encodes the copy after it releases the lock, where before every call, reads included, waited while the whole namespace was encoded: at a million files the longest wait goes from more than a second to about a quarter of a second; a commit takes up to 40% longer and holds a second copy of the inode table in memory while it encodes.
 
 ## Assumptions
 
@@ -413,7 +487,12 @@ Each is my judgement. The owner's decision is only the direction in *Context*.
 ## Consequences
 
 - A commit makes every call wait for a copy of the inode table, not for its
-  encode: about 0.08 s at 1M files, where it was about 1.5 s.
+  encode. At 1M files the longest wait was 0.18–0.26 s, where it was
+  1.13–1.24 s in the same harness. At 3M files it was 0.80–0.84 s, where it was
+  4.14–4.50 s (§10).
+- A commit takes 20% to 40% longer from start to end (§10). The copy is a new
+  step, and it is probably most of that time, but no one measured it on its
+  own. A `Sync` queued behind a commit waits that much longer.
 - A size change waits for the settle pass and the copy, not for the encode.
 - While a commit encodes, the process holds a second copy of the inode table.
 - The bytes a commit writes do not change, and no bucket needs any action.
@@ -421,9 +500,10 @@ Each is my judgement. The owner's decision is only the direction in *Context*.
 
 ## What this does not decide
 
-- **The wait that remains.** It still grows with the number of files: about
-  0.6 s at 5M. Removing it needs a namespace that is not written whole, which is
-  #15.
+- **The wait that remains.** It still grows with the number of files: 0.80–0.84 s
+  at 3M (§10). At the same rate it would be about 1.4 s at 5M, but no one
+  measured that. Removing it needs a namespace that is not written whole, which
+  is #15.
 - **The upload of the whole namespace at every commit**, and the memory of the
   namespace itself. Both are #15's.
 - **A bound on the copy's memory.** None is added. A filesystem large enough

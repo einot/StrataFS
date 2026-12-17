@@ -29,7 +29,22 @@
 \* seventh, CommitBeforeReply, no code has: it is the redesign's (ADR 0042
 \* section 4).
 \*
-\* Checked against 5a50d84.
+\* Checked against 5ec6b73.
+\* Revised: 2026-12-17 -- comments only. The trace pass for ADR 0060, made
+\*   by reading coder's commit for it, 5ec6b73. That commit changed
+\*   FS.syncCommit, which now encodes the seal's copy of the namespace after
+\*   it releases the commit gate and before the flight. The two rows of
+\*   trace.tsv that name FS.syncCommit, OwnCommit's and OwnCommitFails',
+\*   were read there, and each holds as it is: syncCommit runs holding
+\*   commitMu, which Sync holds, and it refuses a Closed mount before it
+\*   reads FS.dirty. R1 holds too. The flight's store calls send bytes that
+\*   encodeSealed made from the copy the seal took, and they read no state
+\*   FS.mu protects. The row that names run stays read at 5a50d84, the
+\*   rows that name Server.serveConn at e94beb9, those that name
+\*   Server.admit at 5967457, those that name main, stopServing and
+\*   finalCommit at b9a0685, those that name createEntry and Rename at
+\*   0863080, and every other row at a78089a. No row of trace.tsv changes,
+\*   and no action, variable, property or configuration moved.
 \* Revised: 2026-12-17 -- comments only. The trace pass for ADR 0059, made
 \*   by reading coder's commit for it, 5a50d84, which changed run in
 \*   cmd/strata/main.go and no other traced function. The row of trace.tsv

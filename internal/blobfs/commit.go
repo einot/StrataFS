@@ -667,10 +667,10 @@ func cloneInodes(m map[uint64]*inode) map[uint64]*inode {
 // must hold neither mu nor the gate.
 //
 // Nothing it decides reads the namespace: the snapshot and the root pointer
-// are bytes the seal fixed, and the swap conditions on s.rootETag, the seal's
-// copy. Between the seal and the swap nothing writes FS.rootETag, since only
-// an apply and a probe's verdict write it and commitMu serialises both
-// (ADR 0023 §2, §5).
+// are bytes encodeSealed made from the seal's copy, and the swap conditions on
+// s.rootETag, the seal's copy. Between the seal and the swap nothing writes
+// FS.rootETag, since only an apply and a probe's verdict write it and commitMu
+// serialises both (ADR 0023 §2, §5; ADR 0060 §2).
 //
 // Every write of the root pointer whose reply does not give the root
 // pointer's ETag leaves the root in doubt, and resolveRoot reads it once in

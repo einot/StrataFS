@@ -10,7 +10,7 @@
 \* Go symbols that perform each action, and docs/vocabulary.md, V3, gives
 \* every name.
 \*
-\* Checked against 56f0079.
+\* Checked against 5ec6b73.
 \* Revised: 2026-10-24 -- ADR 0019 (#88): with the Fixes member
 \*   PruneBelowCurrent, a prune pass deletes only the keys that sort below the
 \*   one its commit swapped the root pointer to, and keeps the Retention newest
@@ -159,8 +159,8 @@
 \*   0038's are: one that refuses only makes New fail, having written nothing.
 \*   S3.List fails on a key that was not asked for, which J14 covers, and
 \*   prunable drops a key that is not a snapshot's, which DOMAIN snapshots
-\*   never holds. A seal may encode the namespace twice, in the one hold of
-\*   FS.mu that R15 folds. The body of decodeSnapshot moved into
+\*   never holds. A seal may encode the namespace twice, in the encode that
+\*   R15 folds. The body of decodeSnapshot moved into
 \*   decodeSnapshotWithin, which GetSnapshot's comment and a new row of
 \*   trace.tsv name. With that row, forty-seven were read against the commit
 \*   for ADR 0051, 976540b, on 2026-12-14, which the Checked against line
@@ -178,10 +178,26 @@
 \*   Leaves-out line on requests that take effect after they return, and
 \*   timeouts, stands. The eighteen rows that name S3.GetWithETag, S3.Put,
 \*   S3.PutIfMatch and errorFor were read against coder's commit for these
-\*   ADRs, 56f0079, on 2026-12-17, which the Checked against line names, and
-\*   stood unchanged; docs/tla/README.md gives the commit for every other
-\*   row. No action, variable, property or configuration moved, so TLC's
-\*   outcome cannot differ.
+\*   ADRs, 56f0079, on 2026-12-17, which the Checked against line named
+\*   until ADR 0060's pass, and stood unchanged; docs/tla/README.md gives the
+\*   commit for every other row. No action, variable, property or
+\*   configuration moved, so TLC's outcome cannot differ.
+\* Revised: 2026-12-17 -- ADR 0060 (#204), comments only: the seal's hold
+\*   of FS.mu copies the namespace, rootETag and changes, and no longer
+\*   encodes the namespace. A new step, FS.encodeSealed, encodes the copy,
+\*   draws the nonce and builds the key after that hold and the commit gate
+\*   are released. It holds FS.commitMu alone, or nothing from initEmpty. It
+\*   reads only the copy and writes only the attempt, so it commutes with
+\*   every change, and it folds into PutSnapshot with the seal (R15). A
+\*   failed encode writes nothing and leaves the namespace dirty, which is a
+\*   stuttering step. R15, J23 and the comments of InFlight and PutSnapshot
+\*   are reworded. The ADR 0051 line's "in the one hold of FS.mu that R15
+\*   folds" now reads "in the encode that R15 folds". The eight rows that
+\*   name FS.seal, FS.encodeSealed, FS.initEmpty and FS.syncCommit were read
+\*   against coder's commit for ADR 0060, 5ec6b73, on 2026-12-17, which the
+\*   Checked against line names; docs/tla/README.md gives the commit for
+\*   every other row. No action, variable, property or configuration moved,
+\*   so TLC's outcome cannot differ.
 \*
 \* Scope
 \*   - One bucket, and the mount processes in Mounts.
@@ -363,13 +379,20 @@
 \*        with nsDirty already set describes it. On ProbeFailed at "Ready"
 \*        nothing moves, which is a stuttering step.
 \*   R15. With UnlockedCommit, the seal, the hold of FS.mu in which seal
-\*        encodes the namespace and copies rootETag and changes, folds into
-\*        PutSnapshot, the store call after it (ADR 0023 section 2). A change
-\*        between the seal and the Put in Go maps to a Mutate after
-\*        PutSnapshot here: the change touches no key, and the Put reads no
-\*        field the change writes, so the state after both is the same either
-\*        way, with changedSinceSeal set and the snapshot holding the
-\*        namespace as sealed. Every branch of PutSnapshot resets
+\*        copies the namespace, rootETag and changes, folds into PutSnapshot,
+\*        the store call after it (ADR 0023 section 2). Since ADR 0060 the
+\*        encode folds in with it: encodeSealed encodes the seal's copy,
+\*        draws the nonce and builds the key after the seal, holding no FS.mu
+\*        and no commit gate (ADR 0060 section 2). A change between the seal
+\*        and the Put in Go, during the encode or after it, maps to a Mutate
+\*        after PutSnapshot here: the change touches no key, and neither the
+\*        encode nor the Put reads a field the change writes, since both read
+\*        only the seal's copy and the attempt. So the state after both is
+\*        the same either way, with changedSinceSeal set and the snapshot
+\*        holding the namespace as sealed. A failed encode returns before
+\*        any store call and leaves the namespace dirty, so it is a
+\*        stuttering step, and a change made during it is one too, since the
+\*        namespace is already dirty. Every branch of PutSnapshot resets
 \*        changedSinceSeal, since the seal precedes the Put whether or not the
 \*        Put is applied or refused.
 \*   R16. With UnlockedCommit, each apply, the hold of FS.mu in which
@@ -599,8 +622,9 @@
 \*   J23. changedSinceSeal is a boolean standing for FS.changes # s.changes,
 \*        since the guard reads nothing else of the count (ADR 0023
 \*        Assumption 14). InFlight needs ChunksFirst, since the seal is the
-\*        encode before the snapshot Put, which is the commit's first call
-\*        only in that order; every configuration has it.
+\*        copy, and the encode follows it before the snapshot Put, which is
+\*        the commit's first call only in that order; every configuration
+\*        has it.
 \*   J24. Only one MustFail configuration shows the guard, though Committed
 \*        also runs on the failure-site adoption (ProbeOurs at "Probe"): that
 \*        route is five steps where the swap's is four, and TLC reports the
@@ -915,9 +939,10 @@ NextStep(m) ==
     ELSE pc[m]
 
 \* A commit of m is in flight: sealed, and not yet ended. With ChunksFirst the
-\* seal is the encode before the snapshot Put (R15), so the flight runs from
-\* the Put's return to the commit's end, through the swap, the probe at the
-\* failure site and the fallback's Head (ADR 0023 section 2; J23).
+\* seal and the encode after it come before the snapshot Put (R15), so the
+\* flight runs from the Put's return to the commit's end, through the swap,
+\* the probe at the failure site and the fallback's Head (ADR 0023 section 2;
+\* J23).
 InFlight(m) ==
   /\ "ChunksFirst" \in Fixes
   /\ pc[m] \in {"Swap", "Probe", "FallbackHead"}
@@ -1309,7 +1334,9 @@ StrayDirty(m) ==
 \* PutSnapshot: the seal, which at d75d14a is commitLocked's refusal once
 \* diverged, its encode and nonce, and since ADR 0023 is seal's encode, nonce
 \* and copies of rootETag and changes, with the diverged refusal Sync's
-\* (ADR 0023 section 2); then the Put of the snapshot (R15). With ChunksFirst
+\* (ADR 0023 section 2), and since ADR 0060 is seal's copy of the namespace,
+\* rootETag and changes, then encodeSealed's encode, nonce and key (ADR 0060
+\* section 2); then the Put of the snapshot (R15). With ChunksFirst
 \* it includes Flush (R6). store.ReadOnly refuses the Put when the mount is
 \* fenced, and the call reaches nothing. Otherwise it reaches the bucket, and
 \* is not applied (PutFailed), is applied, or is applied and answers with an
@@ -1317,7 +1344,8 @@ StrayDirty(m) ==
 \* The refusal while a file is unsettled (ADR 0012 section 4) is FileData's.
 \* It is never due while the root pointer is in doubt (NextStep). Every
 \* branch resets changedSinceSeal, since the seal precedes the Put (R15).
-\* Go (trace.tsv): FS.seal; FS.commitSealed; ReadOnly.Put; S3.Put.
+\* Go (trace.tsv): FS.seal; FS.encodeSealed; FS.commitSealed; ReadOnly.Put;
+\* S3.Put.
 PutSnapshot(m) ==
   /\ NextStep(m) = "PutSnapshot"
   /\ changedSinceSeal' = [changedSinceSeal EXCEPT ![m] = FALSE]

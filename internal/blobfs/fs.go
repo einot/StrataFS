@@ -130,9 +130,10 @@ type FS struct {
 	// returns. Sync holds it for writing from the end of its first pass until
 	// the seal, across its settle pass and the seal's copy of the namespace:
 	// its commit phase, which ends before the encode and any of the commit's
-	// own store calls (ADR 0023 §2; ADR 0060 §4). Nothing else takes it. truncate takes it holding no other lock, and Sync holding
-	// commitMu alone, and neither reaches the other while holding it: truncate
-	// never flushes or syncs, and Sync never truncates (§5).
+	// own store calls (ADR 0023 §2; ADR 0060 §4). Nothing else takes it.
+	// truncate takes it holding no other lock, and Sync holding commitMu alone,
+	// and neither reaches the other while holding it: truncate never flushes or
+	// syncs, and Sync never truncates (§5).
 	commitGate sync.RWMutex
 
 	// encodeSnap encodes a sealed snapshot. Nil means encodeSnapshot. Only a test
