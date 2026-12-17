@@ -33,6 +33,13 @@ code at `48aa23a`, and the decision and everything else are unchanged.
 namespace operations answered before they are committed, which *What this does
 not decide* left to an issue. That bullet gains a sentence saying so; nothing
 else changes.
+**Revised:** 2026-12-16 — cross-reference only: ADR 0054 replaces the S3
+client's limit of 30 s on a whole request with a limit of 30 s without
+progress, and ADR 0053 removes the `http.Client` and its redirects. So a store
+call that keeps making progress has no bound, and neither has a flush that
+makes it. The bullet that begins "The S3 client caps each request" gains a
+sentence saying so. Rules C and D, the gate, the mark and the settle pass are
+unchanged.
 **Issue:** #64
 
 ## Context
@@ -367,7 +374,8 @@ table's second row).
   `maxRetries` + 1, four, requests for every call but `PutIfMatch`, 200, 400
   and 800 ms apart, so one store call can last about two minutes, and every
   call a flush makes is retried so. A local-directory store, `store.Local`,
-  sets no timeout of its own.
+  sets no timeout of its own. Since ADR 0054, a request fails only after 30 s
+  without progress, so a call that keeps making progress has no bound.
 - What is new since `48aa23a` is that size changes of other files wait for a
   file's whole flush. Commits already did, since every first pass,
   `flushAll`, takes each open file's `openFile.mu` to flush it; a size change

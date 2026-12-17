@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -21,18 +22,34 @@ import (
 // S3 is a dependency-free S3 client covering the five verbs strata needs.
 // It works against AWS S3 and against S3-compatible servers such as MinIO.
 type S3 struct {
-	client    *http.Client
+	// transport sends each try as it is, with no client in front of it, so
+	// nothing follows a redirect: a 3xx reaches the caller as an answer, and
+	// no request, credential or body goes to the host it names.
+	transport *http.Transport
 	endpoint  *url.URL
 	bucket    string
 	region    string
 	creds     Credentials
 	pathStyle bool
 
+	// noProgress is the longest time a try may go without progress; zero or
+	// less means no limit.
+	noProgress time.Duration
+
 	// maxRetries bounds retries of transient failures (5xx, 429, connection
-	// errors, a GET body that breaks off). Conditional writes are never
-	// retried: a retry could turn a lost race into a silent overwrite.
+	// errors, a GET body that breaks off, a try that makes no progress).
+	// Conditional writes are never retried: a retry could turn a lost race
+	// into a silent overwrite.
 	maxRetries int
 }
+
+// defaultNoProgress is the limit of a try without progress when S3Config sets
+// none.
+const defaultNoProgress = 30 * time.Second
+
+// errNoProgress is the cause a try's context is cancelled with when the try
+// made no progress for the limit.
+var errNoProgress = errors.New("store: no progress")
 
 // S3Config configures an S3 backend.
 type S3Config struct {
@@ -41,9 +58,16 @@ type S3Config struct {
 	Region    string
 	Creds     Credentials
 	PathStyle bool
-	Timeout   time.Duration
+
+	// Timeout is the longest time a try may go without progress: without a
+	// piece of the request body read, the reply's headers, or bytes of the
+	// reply body. 0 means 30 s, and a negative value means no limit. Nothing
+	// limits the total time of a request.
+	Timeout time.Duration
 }
 
+// Spec: docs/adr/0053-the-s3-client-follows-no-redirect-and-quotes-no-url.md §1
+// Spec: docs/adr/0054-an-s3-request-fails-after-30-s-without-progress.md §1
 func NewS3(cfg S3Config) (*S3, error) {
 	if cfg.Bucket == "" {
 		return nil, fmt.Errorf("store: bucket is required")
@@ -59,15 +83,18 @@ func NewS3(cfg S3Config) (*S3, error) {
 		return nil, fmt.Errorf("store: bad endpoint %q: %w", cfg.Endpoint, err)
 	}
 	if cfg.Timeout == 0 {
-		cfg.Timeout = 30 * time.Second
+		cfg.Timeout = defaultNoProgress
 	}
+	// A clone keeps the default's proxy, dial and TLS handshake limits,
+	// HTTP/2 and idle settings.
 	return &S3{
-		client:     &http.Client{Timeout: cfg.Timeout},
+		transport:  http.DefaultTransport.(*http.Transport).Clone(),
 		endpoint:   u,
 		bucket:     cfg.Bucket,
 		region:     cfg.Region,
 		creds:      cfg.Creds,
 		pathStyle:  cfg.PathStyle,
+		noProgress: cfg.Timeout,
 		maxRetries: 3,
 	}, nil
 }
@@ -109,8 +136,21 @@ func (s *S3) url(key string, query url.Values) *url.URL {
 // that wraps a *TooLargeError, and at most one byte more than the limit is
 // read. That is not tried again: the next reply would be the same object.
 //
+// Each try goes to the transport as it is, so a redirect is never followed: a
+// 3xx is an answer, returned like a 400, and not tried again. The error of a
+// try that got no reply names the method and the path and never the URL; if
+// its cause spells a credential, the cause is dropped.
+//
+// A try fails when it goes s.noProgress without progress: without the
+// transport reading a piece of the request body, without the reply's headers,
+// or without a read of the reply body that returns bytes. The timer runs until
+// the reply body is closed, so the caller's close ends it. Nothing limits the
+// total time.
+//
 // Spec: docs/adr/0050-a-get-whose-body-breaks-off-is-tried-again.md §1, §2, §3
 // Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
+// Spec: docs/adr/0053-the-s3-client-follows-no-redirect-and-quotes-no-url.md §1, §2, §3, §4
+// Spec: docs/adr/0054-an-s3-request-fails-after-30-s-without-progress.md §1, §2, §3, §4, §5
 func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, headers map[string]string, retry bool) (resp *http.Response, data []byte, err error) {
 	sum := sha256.Sum256(body)
 	payloadHash := hex.EncodeToString(sum[:])
@@ -141,16 +181,15 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 			}
 		}
 
-		var rdr io.Reader
-		if body != nil {
-			rdr = bytes.NewReader(body)
-		}
-		req, err := http.NewRequestWithContext(ctx, method, u.String(), rdr)
+		tryCtx, cancel := context.WithCancelCause(ctx)
+		p := newProgress(s.noProgress, cancel)
+		req, err := http.NewRequestWithContext(tryCtx, method, u.String(), nil)
 		if err != nil {
+			p.end()
 			return nil, nil, err
 		}
 		if body != nil {
-			req.ContentLength = int64(len(body))
+			setBody(req, body, p)
 		}
 		if method == http.MethodGet {
 			// Without it the transport asks for gzip and decompresses the reply
@@ -163,13 +202,33 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 		}
 		signV4(req, s.creds, s.region, "s3", payloadHash, time.Now())
 
-		resp, err := s.client.Do(req)
+		resp, err := s.transport.RoundTrip(req)
 		if err != nil {
-			lastErr = err
+			p.end()
+			// Checked here and not only in the wait, which the last try
+			// never reaches.
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+			switch {
+			case context.Cause(tryCtx) == errNoProgress:
+				lastErr = s.stalled(method, u)
+			case spellsSecret(err.Error(), s.withheld()):
+				// The cause is net/http's text, which can quote what a server
+				// sent, so it is dropped whole and not wrapped.
+				lastErr = errors.New("store: " + method + " " + u.Path + ": " + errRedacted)
+			default:
+				lastErr = fmt.Errorf("store: %s %s: %w", method, u.Path, err)
+			}
 			continue
 		}
+		p.touch()
+		resp.Body = &progressBody{rc: resp.Body, p: p}
 		if retry && (resp.StatusCode >= 500 || resp.StatusCode == 429) {
 			drain(resp)
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
 			lastErr = fmt.Errorf("store: %s %s: HTTP %d", method, u.Path, resp.StatusCode)
 			continue
 		}
@@ -194,7 +253,13 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 				if ctx.Err() != nil {
 					return nil, nil, ctx.Err()
 				}
-				lastErr = fmt.Errorf("store: %s %s: reading the reply: %w", method, u.Path, err)
+				// The close above cancelled tryCtx too, but the cause of the
+				// first cancel stays, so a stall is still told apart.
+				if context.Cause(tryCtx) == errNoProgress {
+					lastErr = s.stalled(method, u)
+				} else {
+					lastErr = fmt.Errorf("store: %s %s: reading the reply: %w", method, u.Path, err)
+				}
 				continue
 			}
 			// errorFor reads the body if the caller did not expect this status,
@@ -205,6 +270,120 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 		return resp, nil, nil
 	}
 	return nil, nil, lastErr
+}
+
+// stalled is the error of a try that made no progress for the limit.
+func (s *S3) stalled(method string, u *url.URL) error {
+	return fmt.Errorf("store: %s %s: no progress for %v: %w", method, u.Path, s.noProgress, context.DeadlineExceeded)
+}
+
+// setBody gives req the body, and a GetBody that returns the same bytes again,
+// so that the transport can send again a request it never wrote on a reused
+// connection.
+func setBody(req *http.Request, body []byte, p *progress) {
+	if len(body) == 0 {
+		// A body other than http.NoBody with a length of 0 would be sent
+		// chunked.
+		req.Body = http.NoBody
+		req.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
+		req.ContentLength = 0
+		return
+	}
+	req.Body = &progressReader{r: bytes.NewReader(body), p: p}
+	req.GetBody = func() (io.ReadCloser, error) {
+		return &progressReader{r: bytes.NewReader(body), p: p}, nil
+	}
+	req.ContentLength = int64(len(body))
+}
+
+// progress is the no-progress timer of one try. When it fires it cancels the
+// try's context with errNoProgress. touch and end run on the transport's
+// goroutines and the caller's, so the timer is held under mu.
+//
+// Spec: docs/adr/0054-an-s3-request-fails-after-30-s-without-progress.md §2, §3
+type progress struct {
+	limit  time.Duration
+	cancel context.CancelCauseFunc
+
+	mu      sync.Mutex
+	timer   *time.Timer // nil when there is no limit
+	stopped bool
+}
+
+// newProgress arms the timer of a try, unless limit is zero or less, which
+// means no limit.
+func newProgress(limit time.Duration, cancel context.CancelCauseFunc) *progress {
+	p := &progress{limit: limit, cancel: cancel}
+	if limit > 0 {
+		p.timer = time.AfterFunc(limit, func() { cancel(errNoProgress) })
+	}
+	return p
+}
+
+// touch records progress: the timer starts the full limit again.
+func (p *progress) touch() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// After end a late read of the request body must not arm it again.
+	if p.timer != nil && !p.stopped {
+		p.timer.Reset(p.limit)
+	}
+}
+
+// end stops the timer and cancels the try's context. A cause set before,
+// such as errNoProgress, stays.
+func (p *progress) end() {
+	p.mu.Lock()
+	p.stopped = true
+	if p.timer != nil {
+		p.timer.Stop()
+	}
+	p.mu.Unlock()
+	p.cancel(nil)
+}
+
+// progressReader is a request body that counts each piece the transport reads
+// as progress. It has no WriteTo on purpose: with one, io.Copy would hand it
+// the connection and the body would go in a single call, one progress event.
+//
+// Spec: docs/adr/0054-an-s3-request-fails-after-30-s-without-progress.md §2, §3
+type progressReader struct {
+	r *bytes.Reader
+	p *progress
+}
+
+func (b *progressReader) Read(q []byte) (int, error) {
+	n, err := b.r.Read(q)
+	if n > 0 {
+		b.p.touch()
+	}
+	return n, err
+}
+
+func (b *progressReader) Close() error { return nil }
+
+// progressBody is a reply body that counts each read that returns bytes as
+// progress. Close ends the try's timer and context, so every path that closes
+// the body stops the timer.
+//
+// Spec: docs/adr/0054-an-s3-request-fails-after-30-s-without-progress.md §2, §3
+type progressBody struct {
+	rc io.ReadCloser
+	p  *progress
+}
+
+func (b *progressBody) Read(q []byte) (int, error) {
+	n, err := b.rc.Read(q)
+	if n > 0 {
+		b.p.touch()
+	}
+	return n, err
+}
+
+func (b *progressBody) Close() error {
+	err := b.rc.Close()
+	b.p.end()
+	return err
 }
 
 func drain(resp *http.Response) {
@@ -462,8 +641,8 @@ func (s *S3) Head(ctx context.Context, key string) (ObjectInfo, error) {
 }
 
 // Put writes an object unconditionally. do sends it again after a
-// transport error, a 5xx or a 429, so an attempt can take effect while
-// Put still returns an error.
+// transport error, a 5xx, a 429 or a try that made no progress for the
+// limit, so an attempt can take effect while Put still returns an error.
 //
 // TLA+: docs/tla/CommitProtocol.tla PutSnapshot, FallbackPut
 func (s *S3) Put(ctx context.Context, key string, data []byte) error {
@@ -542,23 +721,6 @@ type listBucketResult struct {
 // 1,000 of the longest keys takes about 7 MB (ADR 0051 §2, Assumption 2).
 const maxListPage = 32 << 20
 
-// listTransportError returns the error List gives when s.do fails. A
-// *url.Error, which is how http.Client.Do reports a request that got no
-// response, quotes the request URL, and a listing's query holds the
-// prefix, start-after and the continuation token. So it is replaced by a
-// fixed label and its cause, and only the cause is wrapped, so that no
-// caller can reach the URL. Any other error from s.do quotes no query and
-// is returned as it is.
-//
-// Spec: docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md §10
-func listTransportError(err error) error {
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		return fmt.Errorf("store: GET ?list-type=2: %w", ue.Err)
-	}
-	return err
-}
-
 // List returns the objects whose keys begin with prefix and sort after
 // after, in the order the server lists them: the first max of them when
 // max is positive, and all of them otherwise. It follows the listing's
@@ -584,16 +746,14 @@ func listTransportError(err error) error {
 // whose root is not ListBucketResult, is reported by its length alone and
 // wraps nothing: encoding/xml's error quotes element names and values from
 // the body, which is where a server echoes what it was sent. A request
-// that gets no response is reported by a fixed label and the cause
-// net/http gives, wrapped, without the *url.Error around it, whose text
-// quotes the request URL and so the query. That cause is net/http's own
-// wording, which can quote what a server sent in a line it could not parse
-// or in a Location header after a redirect (ADR 0037, What this does not
-// decide).
+// that gets no response is reported by do's error, which is labelled
+// `store: GET <path>: `, with the bucket's path and no query, so it quotes
+// no part of the query. A cause that spells a credential is dropped by do.
 //
 // Spec: docs/adr/0037-an-s3-error-is-reported-by-its-named-fields-never-its-body.md §3
 // Spec: docs/adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md §10
 // Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §1, §2
+// Spec: docs/adr/0053-the-s3-client-follows-no-redirect-and-quotes-no-url.md §5
 func (s *S3) List(ctx context.Context, prefix, after string, max int) ([]ObjectInfo, error) {
 	base := *s.endpoint
 	if s.pathStyle {
@@ -636,7 +796,7 @@ func (s *S3) List(ctx context.Context, prefix, after string, max int) ([]ObjectI
 
 		resp, data, err := s.do(WithMaxBytes(ctx, maxListPage), http.MethodGet, &u, nil, nil, true)
 		if err != nil {
-			return nil, listTransportError(err)
+			return nil, err
 		}
 		if resp.StatusCode != http.StatusOK {
 			return nil, errorFor("GET", "?list-type=2", resp, s.withheld())

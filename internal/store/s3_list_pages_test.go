@@ -518,9 +518,10 @@ func TestS3ListAnotherRoot(t *testing.T) {
 }
 
 // pgNoResponseLabel is the fixed label that begins the error of a listing
-// request that got no response (ADR 0039 section 10, "A request that gets no
-// response").
-const pgNoResponseLabel = "store: GET ?list-type=2: "
+// request that got no response: the method and u.Path, which is /b with
+// path-style addressing (ADR 0053 section 5, which replaces ADR 0039 section
+// 10's label "store: GET ?list-type=2: ").
+const pgNoResponseLabel = "store: GET /b: "
 
 // pgWantNoResponseErr requires the error of a listing request that got no
 // response: no objects, a non-nil error whose text begins with
@@ -560,8 +561,9 @@ func pgWantNoResponseErr(t *testing.T, what string, objs []ObjectInfo, err error
 
 // TestS3ListContinuationTransportErrorQuotesNoToken is ADR 0039 section 10,
 // test item 13: a continuation request whose connection is closed without a
-// response gives no objects and an error that begins with the fixed label,
-// wraps net/http's cause but not the *url.Error, and quotes neither the token
+// response gives no objects and an error that begins with the fixed label
+// (ADR 0053 section 5), wraps net/http's cause but not the *url.Error, and
+// quotes neither the token
 // nor the server's URL. The client retries with backoff, so this takes about
 // 1.4 s; the number of retries is not pinned.
 func TestS3ListContinuationTransportErrorQuotesNoToken(t *testing.T) {
@@ -628,8 +630,9 @@ func TestS3ListContinuationTransportErrorQuotesNoToken(t *testing.T) {
 
 // TestS3ListFirstRequestTransportErrorQuotesNoQuery is ADR 0039 section 10,
 // test item 14: a first request whose connection is closed without a response
-// gives no objects and an error that begins with the fixed label, wraps
-// net/http's cause but not the *url.Error, and quotes neither the prefix, the
+// gives no objects and an error that begins with the fixed label (ADR 0053
+// section 5), wraps net/http's cause but not the *url.Error, and quotes
+// neither the prefix, the
 // start-after key nor the server's URL; every request the server saw was that
 // first request. The same wait as item 13 applies. It no longer closes the
 // server to get a refused dial: another test binary could bind the freed port

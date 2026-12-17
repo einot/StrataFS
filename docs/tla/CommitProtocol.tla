@@ -167,6 +167,19 @@
 \*   names; docs/tla/README.md says which, and gives the commit for every
 \*   other row. No action, variable, property or configuration moved, so TLC's
 \*   outcome cannot differ.
+\* Revised: 2026-12-16 -- ADR 0053 (#191) and ADR 0054 (#226), comments
+\*   only: S3.do sends each request to the endpoint through the transport
+\*   and follows no redirect, so J28 is added: a 2xx is the bucket's answer
+\*   to the request as it was sent, which SwapOK's WriteRoot needs. A 3xx on
+\*   the swap is an error that is not typed, which SwapFailed stands for. A
+\*   try now fails after 30 s without progress, not after 30 s in all; a
+\*   swap that stalls still gives an error that is not typed, and the
+\*   Leaves-out line on requests that take effect after they return, and
+\*   timeouts, stands. The rows that name S3.GetWithETag, S3.Put,
+\*   S3.PutIfMatch and errorFor are read against the code commit for these
+\*   ADRs in a later pass, which moves the Checked against line (ADR 0013
+\*   section 8). No action, variable, property or configuration moved, so
+\*   TLC's outcome cannot differ.
 \*
 \* Scope
 \*   - One bucket, and the mount processes in Mounts.
@@ -633,6 +646,14 @@
 \*        with every fix. That needs a delete during the List and a List of
 \*        more than one request, which on S3 needs a page that holds no key
 \*        (ADR 0039 section 10, Assumption 24).
+\*   J28. A 2xx is the bucket's answer to the request as it was sent: the
+\*        same method, key, body and condition, from the endpoint. SwapOK
+\*        always applies WriteRoot, and PutSnapshot's success stores the
+\*        snapshot, which both need. S3.do follows no redirect (ADR 0053),
+\*        so a 2xx cannot be another server's answer, or the answer to a
+\*        GET that a redirect made of a PUT. Before ADR 0053 it could be, and
+\*        a write the bucket never received was reported as done. The
+\*        endpoint itself is trusted, as ADR 0051 says.
 
 EXTENDS Naturals, FiniteSets
 

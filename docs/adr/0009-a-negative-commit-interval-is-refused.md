@@ -12,6 +12,11 @@ saying that ADR 0011 decides it. Nothing else changed.
 one part of §3: a refused command line exits with status 2, and one line after
 the error names `--help`. §3 gains a sentence pointing there. What is refused,
 and before what, did not change.
+**Revised:** 2026-12-16 — cross-references only, for ADR 0054, which gives
+`store.S3Config.Timeout` a new meaning: the longest time that a request may go
+without progress, not the time of the whole request. Zero still means 30 s, a
+negative value still means no limit, and no flag reaches it. The bullet on it
+under *What this does not decide* gains a sentence saying so. No decision moved.
 **Issue:** #73
 
 ## Context
@@ -401,6 +406,8 @@ approved say so (Assumption 11).
   (`internal/store/s3.go:58-60`), and `http.Client` sets no deadline for a
   timeout that is not positive (*Sources*), so a negative one means no
   timeout. No flag reaches it: `openStore` never sets it (`main.go:223-229`).
+  Since ADR 0054, the value limits the time that a request may go without
+  progress, and `NewS3` builds no `http.Client`.
 - **`-uid` and `-gid` (#72).** ADR 0010 decides it.
 - **`-read-only` on an empty bucket (#68).** `New` still creates and commits
   a filesystem there, since `Config.ReadOnly` refuses changes at the VFS
