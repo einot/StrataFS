@@ -29,7 +29,21 @@
 \* seventh, CommitBeforeReply, no code has: it is the redesign's (ADR 0042
 \* section 4).
 \*
-\* Checked against e94beb9.
+\* Checked against 5a50d84.
+\* Revised: 2026-12-17 -- comments only. The trace pass for ADR 0059, made
+\*   by reading coder's commit for it, 5a50d84, which changed run in
+\*   cmd/strata/main.go and no other traced function. The row of trace.tsv
+\*   that names run, Init's, was read there, and holds as it is: run now
+\*   routes Go's standard logger right after it makes its logger, and
+\*   defers the restore before anything else that row names, so run still
+\*   makes the server and starts Run before its deferred final commit, and
+\*   then serves. The restore runs after the final commit. No lock is
+\*   taken, and the module models no log. The rows that name
+\*   Server.serveConn stay read at e94beb9, those that name Server.admit at
+\*   5967457, Shutdown's at a78089a, those that name main, stopServing and
+\*   finalCommit at b9a0685, those that name createEntry and Rename at
+\*   0863080, and every other row at a78089a. No row of trace.tsv changes,
+\*   and no action, variable, property or configuration moved.
 \* Revised: 2026-12-17 -- comments only. The trace pass for ADR 0058, made
 \*   by reading coder's commit for it, e94beb9. The six rows of trace.tsv
 \*   that name Server.serveConn (Admit, Refuse, StopRead, Reply, Hangup,
