@@ -15,6 +15,10 @@ and no decision moved.
 that the checks exclude a deliberate change. They do not, and the text now says so. A
 read has a size limit, so §4 and Assumption 26 changed, and §7's table has a new case in
 its first and third rows.
+**Revised:** 2026-12-16, cross-reference only, for ADR 0054. A request to S3 now fails
+after 30 s without progress, not after 30 s in all. Assumption 4's figure for a bucket that
+never answers still holds. A bucket that answers slowly but steadily is not given up, and
+Assumption 4 gains a sentence saying so. No decision moved.
 
 ## Context
 
@@ -1107,7 +1111,9 @@ proposals, and *Context* says who decided them since.
    to change one. A bucket that accepts requests and never answers is given up after one
    batch, about 32 minutes: eight rounds, each with two `Get` calls of four tries of 30 s.
    If it stops answering in the middle of a batch, the next one is needed too. A bucket
-   that refuses the connection is given up after less than a minute.
+   that refuses the connection is given up after less than a minute. Since ADR 0054, the
+   30 s are 30 s without progress, so a bucket that answers slowly but steadily is not
+   given up.
 5. **Exit status 3 for damage.** The issue asks only for non-zero. A script must
    be able to tell damage from an endpoint that is down.
 6. **No JSON.** The issue does not ask for it. The `key=value` lines are easy to
