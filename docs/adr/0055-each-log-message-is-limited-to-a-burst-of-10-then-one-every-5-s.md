@@ -166,7 +166,8 @@ runs.
   commit, and then serves. The one changed line keeps that true, and the module models no
   log. So no action, variable, property or configuration changes. After coder's commit,
   the architect reads that row against it and moves NfsDurability's *Checked against*
-  statements (ADR 0013 §8). The session then runs `bash scripts/tla.sh full`.
+  statements (ADR 0013 §8). The session then runs `bash scripts/tla.sh full`. Done on
+  2026-12-17 against `ac2188d`: the row of `run` stood unchanged.
 
 **What review checks:**
 

@@ -29,7 +29,18 @@
 \* seventh, CommitBeforeReply, no code has: it is the redesign's (ADR 0042
 \* section 4).
 \*
-\* Checked against b9a0685.
+\* Checked against ac2188d.
+\* Revised: 2026-12-17 -- comments only. Coder's commit for ADR 0055,
+\*   ac2188d, changed one line of run in cmd/strata/main.go: its logger is
+\*   now newLogger's, the text handler behind the log limit. So the row of
+\*   trace.tsv that names run, Init's, was read there on 2026-12-17, and
+\*   holds as it is: run still makes the server and starts Run before its
+\*   deferred final commit, and then serves. A dropped record changes no
+\*   path, and the limit's mutex is never held while it writes or while it
+\*   takes another lock. The rows that name main, stopServing and
+\*   finalCommit, which that commit did not change, stay read at b9a0685.
+\*   No row of trace.tsv changes, and no action, variable, property or
+\*   configuration moved.
 \* Revised: 2026-12-13 -- comments only. The commit for ADR 0046, b9a0685,
 \*   split run in cmd/strata/main.go, so the six rows of trace.tsv that name
 \*   run, main, stopServing and finalCommit were read there. ADR 0047

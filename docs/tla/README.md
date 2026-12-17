@@ -74,8 +74,10 @@ This file says what the directory holds, how to read it and how to run it.
   twin without one (*Configuration files*).
 - **`NfsDurability.tla`**: two slices of the module ADR 0013 §1 names, which
   the owner's decision of 2026-12-06 put second (ADR 0013's `Revised` line of
-  that date). It is checked against `b9a0685`, the commit for ADR 0046, for the
-  six rows that name functions of `cmd/strata/main.go`; against `0863080` for the
+  that date). It is checked against `ac2188d`, coder's commit for ADR 0055, for
+  the row that names `run`, which that commit changed; against `b9a0685`, the
+  commit for ADR 0046, for the five other rows that name functions of
+  `cmd/strata/main.go`; against `0863080` for the
   rows that name `FS.createEntry` and `FS.Rename`, which ADR 0047 changed; and
   against `a78089a`, read whole, for every other row.
   - The shutdown slice: what a clean shutdown does to the calls strata is

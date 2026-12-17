@@ -579,9 +579,10 @@ ADR 0013 §8 has a change of behaviour go spec first, and was checked against
 `eaad27e`, coder's commit for ADR 0033, the lifecycle ADR. Its second slice,
 the synchronous procedures (#83), is ADR 0042's, and uses two names the
 first does not: the property `SyncOpsDurable` and the member
-`CommitBeforeReply`. The module is checked against `b9a0685`, the commit for
-ADR 0046, for the six rows of `trace.tsv` that name functions of
-`cmd/strata/main.go`; against `0863080` for the rows that name `createEntry` and
+`CommitBeforeReply`. The module is checked against `ac2188d`, coder's commit
+for ADR 0055, for the row of `trace.tsv` that names `run`, which that commit
+changed; against `b9a0685`, the commit for ADR 0046, for the five other rows of
+`trace.tsv` that name functions of `cmd/strata/main.go`; against `0863080` for the rows that name `createEntry` and
 `Rename`, which ADR 0047 changed; and against `a78089a` for the rest. Every entry
 with a Go name, the two machines' states and events, their Go types, tables
 and fields, and the six `Fixes` members of ADR 0033 exist, as of `eaad27e`,

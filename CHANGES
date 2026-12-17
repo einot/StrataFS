@@ -2,6 +2,7 @@ Changes to strata that a user can see, newest first, one line each, under the re
 
 Unreleased
 
+strata writes each log message at most 10 times in a burst and then at most once every 5 s, and the next record of that message that it writes has dropped=N, the number it left out, where before a local process could make it write records without limit, such as with a loop of mount requests.
 BREAKING: strata follows no redirect from the S3 endpoint and fails the request with an error that names its status, where before it followed the redirect, sent the session token to the new address, and could report as stored a write that the bucket never received; if your endpoint redirects, give --endpoint the address that it redirects to.
 A request to S3 fails after 30 s in which no data moves, where before it failed after 30 s in all, so a large snapshot can be stored and read over a slow link; a request that keeps moving has no time limit, but the final commit at shutdown must still end within 60 s.
 strata refuses to make a symbolic link whose target is longer than 4096 bytes, and answers NFS3ERR_NAMETOOLONG, where before it took a target of any length that a request could carry; a link made before with a longer target can still be read, renamed and removed.
