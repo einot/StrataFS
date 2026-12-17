@@ -79,6 +79,8 @@ func commandName(name string) string { return mountName + " " + name }
 // Everything that can be judged from the command line is judged before the
 // bucket is opened, so a refused command line opens nothing. damaged says that
 // a printed line reports damage.
+//
+// Spec: docs/adr/0059-a-line-from-gos-standard-logger-becomes-a-warning-that-shows-none-of-its-text.md §3
 func execCommand(ctx context.Context, name string, args []string, stdout, stderr io.Writer) (damaged bool, err error) {
 	if _, ok := commandTitles[name]; !ok {
 		return false, usageErrorf("unknown command %q: the commands are info, snapshots and verify", name)
@@ -101,6 +103,8 @@ func execCommand(ctx context.Context, name string, args []string, stdout, stderr
 	}
 
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	restoreStdLog := routeStdLog(log)
+	defer restoreStdLog()
 	logBuild(log, currentBuild())
 
 	if *source.bucket == "" {

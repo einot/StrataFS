@@ -2,6 +2,11 @@
 
 **Status:** Accepted, by the owner's decision of 2026-12-16
 **Date:** 2026-12-16
+**Revised:** 2026-12-17 — cross-reference only: ADR 0059 decides #233, Go's own
+log line. Each line of the standard logger becomes one `Warn` record of strata's
+log that names the source file and line and shows none of the line's text. The
+bullet on Go's own log line under *What this does not decide* gains a sentence
+saying so. No decision moved.
 **Issue:** #191
 
 ## Context
@@ -238,7 +243,8 @@ Each is my judgement, except the decision that the owner made.
 - **Go's own log line.** The transport writes `Unsolicited response received on idle HTTP
   channel starting with %q` to the standard logger when a server sends bytes on an idle
   connection. Those bytes reach strata's standard error, not an error value. This is
-  proposed as an issue.
+  proposed as an issue. It became #233, and ADR 0059 decides it: the line becomes a
+  record of strata's log that shows none of its text.
 - **The proxy from the environment.** `HTTPS_PROXY` and the other variables still apply,
   as before.
 

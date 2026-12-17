@@ -77,7 +77,8 @@ const drainTimeout = 10 * time.Second
 // docs/adr/0035-the-binary-names-the-build-that-made-it.md §3, §4;
 // docs/adr/0036-bucket-names-a-whole-bucket-and-read-only-creates-nothing.md §4;
 // docs/adr/0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md;
-// docs/adr/0055-each-log-message-is-limited-to-a-burst-of-10-then-one-every-5-s.md §1, §5
+// docs/adr/0055-each-log-message-is-limited-to-a-burst-of-10-then-one-every-5-s.md §1, §5;
+// docs/adr/0059-a-line-from-gos-standard-logger-becomes-a-warning-that-shows-none-of-its-text.md §3
 //
 // TLA+: docs/tla/NfsDurability.tla Init
 func run(args []string, stdout, stderr io.Writer) (err error) {
@@ -130,6 +131,8 @@ func run(args []string, stdout, stderr io.Writer) (err error) {
 		level = slog.LevelDebug
 	}
 	log := newLogger(stderr, level)
+	restoreStdLog := routeStdLog(log)
+	defer restoreStdLog()
 	// First, so that even a run refused for a bad flag names its build in its
 	// log (ADR 0035 §4).
 	logBuild(log, currentBuild())

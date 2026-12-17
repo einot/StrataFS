@@ -10,6 +10,11 @@ saying so. No decision moved.
 **Revised:** 2026-12-17 — cross-reference only: ADR 0057 decides #231, the
 memory of one connection. The last bullet of *What this does not decide* gains a
 sentence saying so. No decision moved.
+**Revised:** 2026-12-17 — cross-reference only: ADR 0059 decides #233. Each line
+of Go's standard logger now becomes one record of the mount's logger, with one
+fixed message, so this ADR's limit covers those lines too. The bullet on the log
+of Go's own packages under *What this does not decide* gains a sentence saying
+so. No decision moved.
 **Issue:** #208
 
 ## Context
@@ -298,7 +303,9 @@ Each is my judgement, except the owner's decision in *Context*.
   5 s is still a steady stream, if a client can drive all of them.
 - **A report of drops at shutdown** (Assumption 7).
 - **The log of Go's own packages.** `net/http` and others write to the standard `log`
-  package, not to the mount's logger, so the limit does not cover them.
+  package, not to the mount's logger, so the limit does not cover them. ADR 0059
+  routes each of their lines into the mount's logger as one record with a fixed
+  message, so the limit now covers them.
 - **Connections, memory for records in flight and idle connections.** #119 covers them.
   ADR 0056 decides the connections and the idle connections, and #231 covers the memory.
   ADR 0057 decides the memory.
