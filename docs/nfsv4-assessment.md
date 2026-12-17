@@ -73,7 +73,7 @@ writes under `writeMu` — a COMPOUND is just a long call, and NFSv4 has exactly
 two procedures (NULL=0, COMPOUND=1), so the v4 server is a `sunrpc.Handler` with
 `HasProc(p) = p < 2`. Registering `(100003, 4)` beside `(100003, 3)` needs no
 code: `Server.versions` already produces a correct `PROG_MISMATCH` range.
-`maxRecord`'s 8 MiB cap stops being a silent limit and becomes a *negotiated*
+`maxRecord`'s cap of 1 MiB + 4 KiB (ADR 0057) stops being a silent limit and becomes a *negotiated*
 value declared in `CREATE_SESSION` (`ca_maxrequestsize` / `ca_maxresponsesize`),
 which is an improvement.
 

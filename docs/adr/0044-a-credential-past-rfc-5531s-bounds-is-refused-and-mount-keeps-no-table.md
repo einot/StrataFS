@@ -33,6 +33,10 @@ where the bullet on memory for records in flight under *What this does not
 decide* says that connections are not limited. That bullet gains a sentence
 saying so. The memory of one connection is #231's. No decision of this ADR
 moved.
+**Revised:** 2026-12-17 — cross-reference only: ADR 0057 decides #231. A record
+is now at most 1 MiB and 4 KiB, and its buffer grows only as its bytes arrive.
+The bullet on memory for records in flight under *What this does not decide*
+gains a sentence saying so. No decision of this ADR moved.
 **Issue:** #95
 
 ## Context
@@ -263,6 +267,8 @@ relayed it ("Accept all"), so none of them is any longer awaiting confirmation.
   closing idle ones, and #58 for measuring a stalled `WRITE`'s record buffer.
   ADR 0056 decides #119: a stalled record is cut off after 6 minutes, and at
   most 64 connections can hold one, while #231 covers one connection's memory.
+  ADR 0057 decides #231: a record is at most 1 MiB and 4 KiB, and its buffer
+  grows only as its bytes arrive.
 - **A limit on how many log records a client can cause** (§3). Open issue #208
   covers it. ADR 0055 decides it.
 - **MOUNT version 1**, so macOS's `UMNT` still gets `PROG_MISMATCH`, which that

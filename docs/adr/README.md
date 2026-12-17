@@ -142,3 +142,4 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0054](0054-an-s3-request-fails-after-30-s-without-progress.md) | An S3 request fails after 30 s without progress, not after 30 s in all | Accepted |
 | [0055](0055-each-log-message-is-limited-to-a-burst-of-10-then-one-every-5-s.md) | Each log message is limited to a burst of 10, then one every 5 s | Accepted |
 | [0056](0056-at-most-64-connections-and-an-idle-one-is-closed-after-6-minutes.md) | At most 64 connections, and an idle one is closed after 6 minutes | Accepted |
+| [0057](0057-an-rpc-record-is-at-most-1-mib-and-4-kib-and-its-memory-grows-as-it-arrives.md) | An RPC record is at most 1 MiB and 4 KiB, and its memory grows as it arrives | Accepted |
