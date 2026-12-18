@@ -15,11 +15,13 @@ import (
 // doc comment).
 //
 // No test depends on how fine the clock is. An mtime or an atime is set to a
-// chosen past value before the call, so a move shows as a difference from it. A
-// ctime cannot be chosen, so the server's clock is first seen to pass it.
+// chosen past value before the call. A ctime cannot be chosen, so the server's
+// clock is first seen to pass every ctime watched, and a time that moves is then
+// after them.
 //
-// Nothing here tests that two changes may get the same time, or that a clock may
-// be set back: "a caller must allow for" both.
+// These tests assume that the clock is not set back while they run. Nothing here
+// tests that it may be, or that two changes may get the same time: "a caller must
+// allow for" both.
 var timesTests = []conformanceTest{
 	{"CreationMovesItsDirectory", testCreationMovesItsDirectory},
 	{"RemovalMovesItsDirectory", testRemovalMovesItsDirectory},
@@ -38,6 +40,7 @@ var timesTests = []conformanceTest{
 type timeChange struct {
 	ctime bool // the ctime moves
 	mtime bool // the mtime moves
+	atime bool // the atime moves
 
 	// anyATime leaves the atime unchecked.
 	anyATime bool
@@ -67,6 +70,12 @@ type timeWatch struct {
 	e       *env
 	probe   vfs.Handle
 	objects []*timeWatched
+
+	// latest is the latest ctime that arm recorded, which the clock has passed.
+	latest time.Time
+
+	// probed counts the changes to the probe file.
+	probed int
 }
 
 // newTimeWatch makes a filesystem with a probe file, in a directory of its own,
@@ -91,27 +100,31 @@ func (w *timeWatch) watch(name string, h vfs.Handle, want timeChange) *timeWatch
 // attributes, and returns once the server's clock has passed every ctime.
 func (w *timeWatch) arm() {
 	w.e.t.Helper()
-	var latest time.Time
+	w.latest = time.Time{}
 	for _, o := range w.objects {
 		if !o.asMade {
 			sa := vfs.SetAttr{ATime: clientTime(chosenATime), MTime: clientTime(chosenMTime)}
 			w.e.setAttr(callerOwner, o.h, sa)
 		}
 		o.before = w.e.getAttr(o.h)
-		if o.before.CTime.After(latest) {
-			latest = o.before.CTime
+		if o.before.CTime.After(w.latest) {
+			w.latest = o.before.CTime
 		}
 	}
-	w.waitPast(latest)
+	w.waitPast(w.latest)
 }
 
 // waitPast returns once a change gets a ctime after t. It repeats a SetAttr on
-// the probe file, which no test watches, and ends the test after about 10 s.
+// the probe file, which no test watches, and ends the test after about 10 s. The
+// mode is a new one each time, so that a backend that wrongly leaves the ctime
+// alone when nothing differs fails SetAttrToPresentValues and not every test.
 func (w *timeWatch) waitPast(t time.Time) {
 	w.e.t.Helper()
+	modes := [2]uint32{0o600, 0o644}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		a := w.e.setAttr(callerOwner, w.probe, vfs.SetAttr{Mode: ptr(uint32(0o644))})
+		a := w.e.setAttr(callerOwner, w.probe, vfs.SetAttr{Mode: ptr(modes[w.probed%2])})
+		w.probed++
 		if a.CTime.After(t) {
 			return
 		}
@@ -128,7 +141,11 @@ func (w *timeWatch) check(what string) {
 		got := w.e.getAttr(o.h)
 		where := what + ": " + o.name
 
-		if !o.want.anyATime {
+		if o.want.atime {
+			if !got.ATime.After(w.latest) {
+				w.e.t.Errorf("%s: atime is %v, want one after %v", where, got.ATime, w.latest)
+			}
+		} else if !o.want.anyATime {
 			want := o.before.ATime
 			if !o.want.setATime.IsZero() {
 				want = o.want.setATime
@@ -139,8 +156,8 @@ func (w *timeWatch) check(what string) {
 		}
 
 		if o.want.mtime {
-			if got.MTime.Equal(o.before.MTime) {
-				w.e.t.Errorf("%s: mtime is still %v, and it must move", where, got.MTime)
+			if !got.MTime.After(w.latest) {
+				w.e.t.Errorf("%s: mtime is %v, want one after %v", where, got.MTime, w.latest)
 			}
 		} else {
 			want := o.before.MTime
@@ -179,7 +196,7 @@ func testCreationMovesItsDirectory(t *testing.T, b backend) {
 	w := newTimeWatch(t, b)
 	e := w.e
 	dir := e.mkdir(callerOwner, e.root(), "dir", 0o755)
-	w.watch("the directory", dir, timeChange{ctime: true, mtime: true})
+	o := w.watch("the directory", dir, timeChange{ctime: true, mtime: true})
 
 	calls := []struct {
 		name string
@@ -207,6 +224,10 @@ func testCreationMovesItsDirectory(t *testing.T, b backend) {
 			if err == nil && (!a.ATime.Equal(a.CTime) || !a.MTime.Equal(a.CTime)) {
 				t.Errorf("%s made an object with atime %v, mtime %v and ctime %v, which are not equal", c.name, a.ATime,
 					a.MTime, a.CTime)
+			}
+			if err == nil && !a.CTime.After(o.before.CTime) {
+				t.Errorf("%s made an object with ctime %v, want one after %v, the directory's before the call", c.name,
+					a.CTime, o.before.CTime)
 			}
 			return err
 		})
@@ -382,6 +403,16 @@ func testSetAttrOfOneTime(t *testing.T, b backend) {
 	o.want = timeChange{ctime: true, setMTime: set}
 	w.during("SetAttr of the mtime alone", func() error {
 		_, err := e.fs.SetAttr(e.ctx, callerOwner, file, vfs.SetAttr{MTime: clientTime(set)})
+		return err
+	})
+	o.want = timeChange{ctime: true, atime: true}
+	w.during("SetAttr of the atime alone to the server's time", func() error {
+		_, err := e.fs.SetAttr(e.ctx, callerOwner, file, vfs.SetAttr{ATime: serverTime()})
+		return err
+	})
+	o.want = timeChange{ctime: true, mtime: true}
+	w.during("SetAttr of the mtime alone to the server's time", func() error {
+		_, err := e.fs.SetAttr(e.ctx, callerOwner, file, vfs.SetAttr{MTime: serverTime()})
 		return err
 	})
 }

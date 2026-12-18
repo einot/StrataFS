@@ -135,12 +135,17 @@ func (f hashOrderFS) ReadDir(ctx context.Context, c vfs.Caller, dir vfs.Handle, 
 // first row returns nil.
 type commitEachFS struct{ vfs.FS }
 
-// stored returns err, or what a Commit returns if err is nil.
+// stored returns err, or what a Commit returns if err is nil. It commits through
+// the commit file, which newEnv makes with its first call.
 func (f commitEachFS) stored(ctx context.Context, err error) error {
 	if err != nil {
 		return err
 	}
-	return f.FS.Commit(ctx, f.FS.Root(), 0, 0)
+	h, _, err := f.FS.Lookup(ctx, callerRoot, f.FS.Root(), commitFileName)
+	if err != nil {
+		return err
+	}
+	return f.FS.Commit(ctx, h, 0, 0)
 }
 
 func (f commitEachFS) Create(ctx context.Context, c vfs.Caller, dir vfs.Handle, name string, sa vfs.SetAttr,

@@ -212,7 +212,7 @@ var keptNames = []string{
 func testNamesAndTargetsAreKept(t *testing.T, b backend) {
 	e := newEnv(t, b)
 	root := e.root()
-	types := make(map[string]vfs.FileType)
+	types := map[string]vfs.FileType{commitFileName: vfs.TypeReg}
 	targets := make(map[string]string)
 	for _, n := range keptNames {
 		e.create(callerOwner, root, "create-"+n, 0o644)

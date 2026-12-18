@@ -13,6 +13,31 @@ var accessTests = []conformanceTest{
 	{"DirectoryNeedsSearch", testAccessOfADirectory},
 	{"ReadOnlyMountGrantsNoChange", testAccessOnAReadOnlyMount},
 	{"Root", testAccessForRoot},
+	{"SymbolicLink", testAccessOfALink},
+}
+
+// testAccessOfALink: "On any other object, a symbolic link included, AccessRead
+// if c has read permission, AccessModify and AccessExtend if c has write
+// permission and the mount takes changes, and AccessExecute if c has execute
+// permission." A link made with no mode has 0o777, which gives them to everyone.
+//
+// Source: the Access doc comment, and the Create doc comment for the mode; ADR
+// 0029 section 3.
+func testAccessOfALink(t *testing.T, b backend) {
+	callers := []vfs.Caller{callerOwner, callerMember, callerOther, callerRoot}
+	e := newEnv(t, b)
+	link := e.symlink(callerOwner, e.root(), "link", "target")
+	for _, c := range callers {
+		want := vfs.AccessRead | vfs.AccessModify | vfs.AccessExtend | vfs.AccessExecute
+		e.wantAccess(fmt.Sprintf("uid %d, a symbolic link", c.UID), c, link, want)
+	}
+	e.close()
+	e.openReadOnly()
+	link, _ = e.lookup(e.root(), "link")
+	for _, c := range callers {
+		what := fmt.Sprintf("uid %d, a symbolic link on a read-only mount", c.UID)
+		e.wantAccess(what, c, link, vfs.AccessRead|vfs.AccessExecute)
+	}
 }
 
 const (
@@ -31,10 +56,21 @@ type accessCase struct {
 	want uint32
 }
 
-// wantAccess requires Access to grant c exactly want of h, asked for every bit
-// at once and for each bit alone.
+// wantAccess requires Access to grant c exactly want of h, asked for the six bits
+// at once, for each bit alone, for none, and for all 32 bits of a mask: "It
+// grants each bit of want that this list grants, and no other".
 func (e *env) wantAccess(what string, c vfs.Caller, h vfs.Handle, want uint32) {
 	e.t.Helper()
+	none, err := e.fs.Access(e.ctx, c, h, 0)
+	e.must(what+": Access", err)
+	if none != 0 {
+		e.t.Errorf("%s: asked for nothing, Access grants %#x", what, none)
+	}
+	full, err := e.fs.Access(e.ctx, c, h, 0xFFFFFFFF)
+	e.must(what+": Access", err)
+	if full != want {
+		e.t.Errorf("%s: asked for all 32 bits, Access grants %#x, want %#x", what, full, want)
+	}
 	got, err := e.fs.Access(e.ctx, c, h, accessAll)
 	e.must(what+": Access", err)
 	if got != want {

@@ -128,12 +128,19 @@ type env struct {
 	cur *mount
 }
 
-// newEnv creates an empty filesystem in a directory of the test's own and opens
-// it for writing.
+// commitFileName names an empty regular file in the root directory of every
+// filesystem here, which commit commits through. What Commit answers for the
+// handle of any other object is open (issue #173).
+const commitFileName = "commit-file"
+
+// newEnv creates a filesystem in a directory of the test's own and opens it for
+// writing. It holds the commit file alone, made here, before a test can record
+// anything, so that no later Commit changes a listing or a time.
 func newEnv(t *testing.T, b backend) *env {
 	t.Helper()
 	e := &env{t: t, b: b, ctx: context.Background(), dir: t.TempDir()}
 	e.openWritable()
+	e.create(callerOwner, e.root(), commitFileName, 0o644)
 	return e
 }
 
@@ -395,10 +402,13 @@ func (e *env) wantContents(what string, h vfs.Handle, want []byte) {
 	}
 }
 
-// commit makes every earlier change durable, which must succeed.
+// commit makes every earlier change durable, which must succeed. It finds the
+// commit file by its name, so that it does not rest on a handle that a test of
+// restarts is about.
 func (e *env) commit() {
 	e.t.Helper()
-	e.must("Commit", e.fs.Commit(e.ctx, e.root(), 0, 0))
+	h, _ := e.lookup(e.root(), commitFileName)
+	e.must("Commit", e.fs.Commit(e.ctx, h, 0, 0))
 }
 
 // listing is what a walk of a directory returned: the entries in the order they

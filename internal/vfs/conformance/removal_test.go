@@ -1,9 +1,7 @@
 package conformance
 
 import (
-	"errors"
 	"fmt"
-	"slices"
 	"testing"
 
 	"strata/internal/vfs"
@@ -21,6 +19,130 @@ var removalTests = []conformanceTest{
 	{"RmdirOfADirectoryThatIsNotEmpty", testRmdirNotEmpty},
 	{"LinkCounts", testLinkCounts},
 	{"StickyDirectory", testStickyDirectory},
+	{"RenameOntoItselfInAStickyDirectory", testStickyRenameOntoItself},
+	{"RenameIntoItsOwnSubtree", testRenameIntoOwnSubtree},
+	{"RemoveAndRmdirOfTheWrongKind", testRemovalOfTheWrongKind},
+}
+
+// testStickyRenameOntoItself: "A Rename of a name onto itself takes no name out,
+// so the sticky bit does not refuse it, whoever asks", and it "returns nil and
+// changes nothing". The caller has write and search permission, since whether it
+// needs them is open.
+//
+// Source: the Remove doc comment; ADR 0026 section 2.
+func testStickyRenameOntoItself(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	dir := e.mkdir(callerOwner, e.root(), "shared", 0o1777)
+	objects := []struct {
+		name string
+		h    vfs.Handle
+	}{
+		{"file", e.create(callerOther, dir, "file", 0o644)},
+		{"sub", e.mkdir(callerOther, dir, "sub", 0o755)},
+	}
+	before := e.dirState(dir)
+	for _, obj := range objects {
+		what := fmt.Sprintf("a third user's Rename of %q onto itself in a sticky directory", obj.name)
+		attr := e.getAttr(obj.h)
+		if err := e.fs.Rename(e.ctx, callerMember, dir, obj.name, dir, obj.name); err != nil {
+			t.Errorf("%s: %v, want no error", what, err)
+		}
+		e.wantAttr("after "+what, obj.h, attr)
+		e.wantDir("after "+what, dir, before)
+	}
+}
+
+// testRenameIntoOwnSubtree: "A Rename that would move a directory into that
+// directory itself, or into one below it at any depth, fails and changes nothing
+// [...] Its status is open", so the test takes any error.
+//
+// Source: the Remove doc comment; ADR 0026 section 2, as that comment cites it.
+func testRenameIntoOwnSubtree(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	root := e.root()
+	d := e.mkdir(callerOwner, root, "d", 0o755)
+	data := []byte("data")
+	file := e.createWith(callerOwner, d, "file", 0o644, data)
+	child := e.mkdir(callerOwner, d, "child", 0o755)
+	grandchild := e.mkdir(callerOwner, child, "grandchild", 0o755)
+	dirs := []struct {
+		name string
+		h    vfs.Handle
+	}{{"the root", root}, {"d", d}, {"d/child", child}, {"d/child/grandchild", grandchild}}
+	var before []dirState
+	for _, dir := range dirs {
+		before = append(before, e.dirState(dir.h))
+	}
+
+	for _, into := range dirs[1:] {
+		what := "Rename of d into " + into.name
+		if err := e.fs.Rename(e.ctx, callerOwner, root, "d", into.h, "x"); err == nil {
+			t.Errorf("%s returned nil, want an error", what)
+		}
+		for i, dir := range dirs {
+			e.wantDir("after "+what+", "+dir.name, dir.h, before[i])
+		}
+		e.wantContents("after "+what+", the file in d", file, data)
+		at := root
+		for _, name := range []string{"d", "child", "grandchild"} {
+			at, _ = e.lookup(at, name)
+		}
+		wantSame(t, "after "+what+", the grandchild found from the root", at, grandchild)
+	}
+}
+
+// testRemovalOfTheWrongKind: "Remove of a directory, empty or not, fails with
+// ErrIsDir, and Rmdir of any other object, a symbolic link included, fails with
+// ErrNotDir. Each changes nothing".
+//
+// Source: the Remove doc comment; ADR 0026 section 2, as that comment cites it.
+func testRemovalOfTheWrongKind(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	parent := e.mkdir(callerOwner, e.root(), "parent", 0o755)
+	data := []byte("data")
+	empty := e.mkdir(callerOwner, parent, "empty", 0o755)
+	full := e.mkdir(callerOwner, parent, "full", 0o755)
+	child := e.createWith(callerOwner, full, "child", 0o644, data)
+	file := e.createWith(callerOwner, parent, "file", 0o644, data)
+	link := e.symlink(callerOwner, parent, "link", "target")
+	before := e.dirState(parent)
+	emptyBefore, fullBefore := e.dirState(empty), e.dirState(full)
+	childBefore, fileBefore, linkBefore := e.getAttr(child), e.getAttr(file), e.getAttr(link)
+
+	calls := []struct {
+		name string
+		call func() error
+		want vfs.Status
+	}{
+		{"Remove of an empty directory", func() error {
+			return e.fs.Remove(e.ctx, callerOwner, parent, "empty")
+		}, vfs.ErrIsDir},
+		{"Remove of a directory with an entry", func() error {
+			return e.fs.Remove(e.ctx, callerOwner, parent, "full")
+		}, vfs.ErrIsDir},
+		{"Rmdir of a file", func() error {
+			return e.fs.Rmdir(e.ctx, callerOwner, parent, "file")
+		}, vfs.ErrNotDir},
+		{"Rmdir of a symbolic link", func() error {
+			return e.fs.Rmdir(e.ctx, callerOwner, parent, "link")
+		}, vfs.ErrNotDir},
+	}
+	for _, c := range calls {
+		wantStatus(t, c.name, c.call(), c.want)
+		e.wantDir("after "+c.name+", the parent", parent, before)
+		e.wantDir("after "+c.name+", the empty directory", empty, emptyBefore)
+		e.wantDir("after "+c.name+", the full directory", full, fullBefore)
+		e.wantAttr("after "+c.name+", the full directory's child", child, childBefore)
+		e.wantContents("after "+c.name+", the full directory's child", child, data)
+		e.wantAttr("after "+c.name+", the file", file, fileBefore)
+		e.wantContents("after "+c.name+", the file", file, data)
+		e.wantAttr("after "+c.name+", the link", link, linkBefore)
+		target, err := e.fs.ReadLink(e.ctx, link)
+		e.must("ReadLink", err)
+		if target != "target" {
+			t.Errorf("after %s the link's target is %q, want %q", c.name, target, "target")
+		}
+	}
 }
 
 // testHandleOfARemovedObject: "An object left with no name is gone [...] From
@@ -39,14 +161,20 @@ func testHandleOfARemovedObject(t *testing.T, b backend) {
 	e.wantAbsent(root, "file")
 	e.wantAbsent(root, "link")
 
-	e.wantGone("the removed file", file, vfs.TypeReg, vfs.ErrStale)
-	e.wantGone("the removed link", link, vfs.TypeLnk, vfs.ErrStale)
+	e.wantGone("the removed file", file, vfs.TypeReg)
+	e.wantGone("the removed link", link, vfs.TypeLnk)
 }
 
 // wantGone requires every call given h, the handle that an object of type typ
-// had before it lost its name, to fail with one of the statuses allowed.
-func (e *env) wantGone(what string, h vfs.Handle, typ vfs.FileType, allowed ...vfs.Status) {
+// had before it was gone, to fail with ErrStale. A Commit is tried for a regular
+// file alone: what it answers for another object's handle is open (issue #173).
+// The Renames into and out of a directory that is gone name the commit file and
+// the root directory, which must not change.
+func (e *env) wantGone(what string, h vfs.Handle, typ vfs.FileType) {
 	e.t.Helper()
+	root := e.root()
+	live, liveBefore := e.lookup(root, commitFileName)
+	rootBefore := e.dirState(root)
 	calls := []namedCall{
 		{"GetAttr", func() error {
 			_, err := e.fs.GetAttr(e.ctx, h)
@@ -60,11 +188,15 @@ func (e *env) wantGone(what string, h vfs.Handle, typ vfs.FileType, allowed ...v
 			_, err := e.fs.Access(e.ctx, callerOwner, h, vfs.AccessRead)
 			return err
 		}},
-		{"Commit", func() error { return e.fs.Commit(e.ctx, h, 0, 0) }},
+		{"FSStat", func() error {
+			_, err := e.fs.FSStat(e.ctx, h)
+			return err
+		}},
 	}
 	switch typ {
 	case vfs.TypeReg:
 		calls = append(calls,
+			namedCall{"Commit", func() error { return e.fs.Commit(e.ctx, h, 0, 0) }},
 			namedCall{"Read", func() error {
 				_, _, err := e.fs.Read(e.ctx, callerOwner, h, 0, 4)
 				return err
@@ -91,26 +223,48 @@ func (e *env) wantGone(what string, h vfs.Handle, typ vfs.FileType, allowed ...v
 			namedCall{"Create", func() error {
 				_, _, err := e.fs.Create(e.ctx, callerOwner, h, "name", vfs.SetAttr{}, true)
 				return err
+			}},
+			namedCall{"Create without excl", func() error {
+				_, _, err := e.fs.Create(e.ctx, callerOwner, h, "name", vfs.SetAttr{}, false)
+				return err
+			}},
+			namedCall{"CreateExclusive", func() error {
+				_, _, err := e.fs.CreateExclusive(e.ctx, callerOwner, h, "name", verfA)
+				return err
+			}},
+			namedCall{"Mkdir", func() error {
+				_, _, err := e.fs.Mkdir(e.ctx, callerOwner, h, "name", vfs.SetAttr{})
+				return err
+			}},
+			namedCall{"Symlink", func() error {
+				_, _, err := e.fs.Symlink(e.ctx, callerOwner, h, "name", "target", vfs.SetAttr{})
+				return err
+			}},
+			namedCall{"Remove", func() error { return e.fs.Remove(e.ctx, callerOwner, h, "name") }},
+			namedCall{"Rmdir", func() error { return e.fs.Rmdir(e.ctx, callerOwner, h, "name") }},
+			namedCall{"Rename out of it", func() error {
+				return e.fs.Rename(e.ctx, callerOwner, h, "name", root, "taken")
+			}},
+			namedCall{"Rename into it", func() error {
+				return e.fs.Rename(e.ctx, callerOwner, root, commitFileName, h, "name")
 			}})
 	}
 	for _, nc := range calls {
-		err := nc.call()
-		if !slices.ContainsFunc(allowed, func(st vfs.Status) bool { return errors.Is(err, st) }) {
-			e.t.Errorf("%s: %s with its old handle: error is %v, want one of %v", what, nc.name, err, allowed)
-		}
+		wantStatus(e.t, what+": "+nc.name+" with its old handle", nc.call(), vfs.ErrStale)
 	}
+	e.wantAttr(what+": after the calls with its old handle, a live file", live, liveBefore)
+	e.wantDir(what+": after the calls with its old handle, the root", root, rootBefore)
 }
 
 // testHandleAfterReuse: an object's old handle never reaches another object,
 // though many have been made since and may have taken its place in the backend's
-// tables. DESIGN section 4 has the inode record's generation "bumped on reuse;
-// makes a stale NFS handle detectable".
+// tables: "no call given it ever reaches another object, not even one that has
+// taken over the first one's FileID. That holds once the object is gone, after a
+// restart". With a restart, the removal is committed first.
 //
-// With a restart, the removal is committed first. No contract says yet that a
-// handle survives a restart, so ErrBadHandle is as good as ErrStale there.
-//
-// Source: the Remove doc comment, "From then on every method given the object's
-// handle fails"; docs/DESIGN.md section 4, the inode record.
+// Source: the Handle doc comment; the Remove doc comment, "From then on every
+// method given the object's handle fails, with ErrStale"; docs/DESIGN.md section
+// 4, the text on generation.
 func testHandleAfterReuse(t *testing.T, b backend) {
 	for _, restart := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restart %v", restart), func(t *testing.T) {
@@ -134,26 +288,26 @@ func testHandleAfterReuse(t *testing.T, b backend) {
 			e.must("Remove of a link", e.fs.Remove(e.ctx, callerOwner, root, "link"))
 			e.must("Rmdir", e.fs.Rmdir(e.ctx, callerOwner, root, "dir"))
 			e.must("Rename", e.fs.Rename(e.ctx, callerOwner, root, "moving", root, "replaced"))
-			allowed := []vfs.Status{vfs.ErrStale}
 			if restart {
 				e.commit()
 				e.crash()
 				e.openWritable()
-				allowed = append(allowed, vfs.ErrBadHandle)
 			}
 
 			made := e.makeNewObjects()
 			for _, obj := range gone {
-				e.wantGone(obj.name+", after new objects were made", obj.h, obj.typ, allowed...)
+				e.wantGone(obj.name+", after new objects were made", obj.h, obj.typ)
 			}
 			e.wantNewObjects(made)
 		})
 	}
 }
 
-// newObject is one of the objects that makeNewObjects makes.
+// newObject is one of the objects that makeNewObjects makes. Its typ is what was
+// made, and not what GetAttr reported.
 type newObject struct {
 	name string
+	typ  vfs.FileType
 	h    vfs.Handle
 	attr vfs.Attr
 }
@@ -168,13 +322,19 @@ func (e *env) makeNewObjects() []newObject {
 		o := newObject{name: fmt.Sprintf("new-%d", i)}
 		switch i % 4 {
 		case 0, 1:
+			o.typ = vfs.TypeReg
 			o.h = e.createWith(callerOwner, e.root(), o.name, 0o644, []byte(o.name))
 		case 2:
+			o.typ = vfs.TypeLnk
 			o.h = e.symlink(callerOwner, e.root(), o.name, o.name)
 		case 3:
+			o.typ = vfs.TypeDir
 			o.h = e.mkdir(callerOwner, e.root(), o.name, 0o755)
 		}
 		o.attr = e.getAttr(o.h)
+		if o.attr.Type != o.typ {
+			e.t.Errorf("GetAttr of %q reports type %d, want %d", o.name, o.attr.Type, o.typ)
+		}
 		made = append(made, o)
 	}
 	return made
@@ -187,7 +347,9 @@ func (e *env) wantNewObjects(made []newObject) {
 	for _, o := range made {
 		what := "after calls with old handles, " + o.name
 		e.wantAttr(what, o.h, o.attr)
-		switch o.attr.Type {
+		switch o.typ {
+		default:
+			e.t.Fatalf("the harness is at fault: %s was made with type %d", o.name, o.typ)
 		case vfs.TypeReg:
 			e.wantContents(what, o.h, []byte(o.name))
 		case vfs.TypeLnk:
@@ -214,7 +376,7 @@ func testHandleOfARemovedDirectory(t *testing.T, b backend) {
 	dir := e.mkdir(callerOwner, root, "dir", 0o755)
 	e.must("Rmdir", e.fs.Rmdir(e.ctx, callerOwner, root, "dir"))
 	e.wantAbsent(root, "dir")
-	e.wantGone("the removed directory", dir, vfs.TypeDir, vfs.ErrStale)
+	e.wantGone("the removed directory", dir, vfs.TypeDir)
 }
 
 // testRenameOntoAnExistingName: Rename takes away "the target name it replaces,
@@ -229,7 +391,7 @@ func testRenameOntoAnExistingName(t *testing.T, b backend) {
 	replaced := e.createWith(callerOwner, root, "replaced", 0o644, []byte("replaced"))
 	id := e.getAttr(moving).FileID
 	e.must("Rename onto a file", e.fs.Rename(e.ctx, callerOwner, root, "moving", root, "replaced"))
-	e.wantGone("the replaced file", replaced, vfs.TypeReg, vfs.ErrStale)
+	e.wantGone("the replaced file", replaced, vfs.TypeReg)
 	e.wantMoved(root, "moving", "replaced", moving, id)
 	e.wantContents("the moved file, by its old handle", moving, []byte("moving"))
 
@@ -239,7 +401,7 @@ func testRenameOntoAnExistingName(t *testing.T, b backend) {
 	id = e.getAttr(movingDir).FileID
 	e.must("Rename onto an empty directory",
 		e.fs.Rename(e.ctx, callerOwner, root, "moving-dir", root, "empty-dir"))
-	e.wantGone("the replaced directory", emptyDir, vfs.TypeDir, vfs.ErrStale)
+	e.wantGone("the replaced directory", emptyDir, vfs.TypeDir)
 	e.wantMoved(root, "moving-dir", "empty-dir", movingDir, id)
 	e.lookup(movingDir, "child")
 }
@@ -387,7 +549,7 @@ func testLinkCounts(t *testing.T, b backend) {
 			t.Errorf("%s: the link count of %s is %d, want %d", when, name, got, n)
 		}
 	}
-	want("in an empty filesystem", "the root directory", root, 2)
+	want("with no subdirectory", "the root directory", root, 2)
 
 	p := e.mkdir(callerOwner, root, "p", 0o755)
 	q := e.mkdir(callerOwner, root, "q", 0o755)
@@ -427,11 +589,15 @@ func testLinkCounts(t *testing.T, b backend) {
 // testStickyDirectory: in a directory whose mode has 01000 set, "a call takes an
 // entry's name out of the directory only if its caller is root, owns the
 // directory, or owns the object the entry names", and any other caller with
-// write and search permission is refused with ErrPerm and changes nothing.
+// write and search permission is refused with ErrPerm and changes nothing. That
+// holds for a Rename whose other directory anyone may change.
 //
-// Source: ADR 0026 sections 1, 3 and 4.
+// Source: ADR 0026 sections 1, 3 and 4; the Remove doc comment.
 func testStickyDirectory(t *testing.T, b backend) {
 	e := newEnv(t, b)
+	open := e.mkdir(callerOwner, e.root(), "open", 0o777)
+	own := e.create(callerMember, open, "own", 0o644)
+	openBefore, ownBefore := e.dirState(open), e.getAttr(own)
 	dir := e.mkdir(callerOwner, e.root(), "shared", 0o1777)
 	entry := e.create(callerOther, dir, "entry", 0o666)
 	e.mkdir(callerOther, dir, "entry-dir", 0o777)
@@ -447,12 +613,20 @@ func testStickyDirectory(t *testing.T, b backend) {
 		{"Rename onto it", func() error {
 			return e.fs.Rename(e.ctx, callerMember, dir, "mine", dir, "entry")
 		}},
+		{"Rename of it into an open directory", func() error {
+			return e.fs.Rename(e.ctx, callerMember, dir, "entry", open, "taken")
+		}},
+		{"Rename onto it from an open directory", func() error {
+			return e.fs.Rename(e.ctx, callerMember, open, "own", dir, "entry")
+		}},
 	}
 	for _, nc := range refused {
 		what := "a third user's " + nc.name + ", another's entry in a sticky directory"
 		wantStatus(t, what, nc.call(), vfs.ErrPerm)
 		e.wantDir("after "+what, dir, before)
 		e.wantAttr("after "+what+": the entry", entry, entryBefore)
+		e.wantDir("after "+what+": the open directory", open, openBefore)
+		e.wantAttr("after "+what+": the caller's file in it", own, ownBefore)
 	}
 
 	allowed := []struct {

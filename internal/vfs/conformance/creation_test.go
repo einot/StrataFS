@@ -3,6 +3,7 @@ package conformance
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"strata/internal/vfs"
@@ -253,12 +254,17 @@ func testCreationAppliesNoTime(t *testing.T, b backend) {
 // Source: the Create doc comment; ADR 0027 section 1 (adding an entry needs
 // both); ADR 0028 section 3 (the refusal is ErrAcces).
 func testCreationNeedsWriteAndSearch(t *testing.T, b backend) {
+	unchecked := maker{"Create without excl", vfs.TypeReg, func(e *env, c vfs.Caller, dir vfs.Handle, name string,
+		sa vfs.SetAttr) (vfs.Handle, vfs.Attr, error) {
+		return e.fs.Create(e.ctx, c, dir, name, sa, false)
+	}}
+	all := slices.Concat(makers, []maker{unchecked})
 	e := newEnv(t, b)
 	root := e.root()
 	for _, mode := range []uint32{0o700, 0o705, 0o702, 0o701} {
 		dir := e.mkdir(callerOwner, root, fmt.Sprintf("dir-%o", mode), mode)
 		before := e.dirState(dir)
-		for _, m := range makers {
+		for _, m := range all {
 			what := fmt.Sprintf("%s by another user in a directory of mode %#o", m.name, mode)
 			_, _, err := m.call(e, callerOther, dir, "new", vfs.SetAttr{})
 			wantStatus(t, what, err, vfs.ErrAcces)
@@ -266,7 +272,7 @@ func testCreationNeedsWriteAndSearch(t *testing.T, b backend) {
 		}
 	}
 	dir := e.mkdir(callerOwner, root, "dir-703", 0o703)
-	for _, m := range makers {
+	for _, m := range all {
 		_, _, err := m.call(e, callerOther, dir, "new-"+m.name, vfs.SetAttr{})
 		e.must(m.name+" by another user with write and search permission", err)
 	}

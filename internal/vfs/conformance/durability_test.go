@@ -24,6 +24,110 @@ var durabilityTests = []conformanceTest{
 	{"NamespaceChangeIsDurableOnReturn", testNamespaceChangeIsDurableOnReturn},
 	{"CommitOfARemovedFile", testCommitOfARemovedFile},
 	{"HandleOfAnObjectThatACrashUndid", testHandleOfAnUndoneObject},
+	{"HandlesSurviveARestart", testHandlesSurviveARestart},
+	{"HandleAfterACrashDuringARemoval", testHandleOfAnUndoneRemoval},
+}
+
+// testHandlesSurviveARestart: "Once the object's creation is durable, that holds
+// after a restart and after a crash too: no call fails because it is given the
+// old handle. [...] An object has one handle, so every call that returns it
+// returns the same bytes, before a restart and after it. [...] FS.Root always
+// returns the same handle."
+//
+// Source: the Handle doc comment.
+func testHandlesSurviveARestart(t *testing.T, b backend) {
+	ends := []struct {
+		name string
+		end  func(e *env)
+	}{{"a crash", (*env).crash}, {"a close", (*env).close}}
+	opens := []struct {
+		name string
+		open func(e *env)
+	}{{"a writable reopen", (*env).openWritable}, {"a read-only reopen", (*env).openReadOnly}}
+
+	for _, end := range ends {
+		for _, open := range opens {
+			when := "after " + end.name + " and " + open.name
+			t.Run(when, func(t *testing.T) {
+				e := newEnv(t, b)
+				root := e.root()
+				data := []byte("contents")
+				dir := e.mkdir(callerOwner, root, "dir", 0o755)
+				objects := []struct {
+					name string
+					dir  vfs.Handle
+					h    vfs.Handle
+					typ  vfs.FileType
+				}{
+					{"file", root, e.createWith(callerOwner, root, "file", 0o644, data), vfs.TypeReg},
+					{"renamed", root, e.createWith(callerOwner, root, "old-name", 0o644, data), vfs.TypeReg},
+					{"link", root, e.symlink(callerOwner, root, "link", "the/target"), vfs.TypeLnk},
+					{"dir", root, dir, vfs.TypeDir},
+					{"inside", dir, e.createWith(callerOwner, dir, "inside", 0o644, data), vfs.TypeReg},
+				}
+				e.must("Rename", e.fs.Rename(e.ctx, callerOwner, root, "old-name", root, "renamed"))
+				e.commit()
+				end.end(e)
+				open.open(e)
+
+				wantSame(t, when+", Root", e.root(), root)
+				for _, obj := range objects {
+					what := when + ", " + obj.name
+					a, err := e.fs.GetAttr(e.ctx, obj.h)
+					if err != nil {
+						t.Errorf("%s: GetAttr of the old handle: %v, want no error", what, err)
+						continue
+					}
+					if a.Type != obj.typ {
+						t.Errorf("%s: the old handle has type %d, want %d", what, a.Type, obj.typ)
+					}
+					h, _, err := e.fs.Lookup(e.ctx, callerOwner, obj.dir, obj.name)
+					if err != nil {
+						t.Errorf("%s: Lookup in the old handle of its directory: %v, want no error", what, err)
+					} else {
+						wantSame(t, what+": Lookup", h, obj.h)
+					}
+					if _, ok := e.entries(obj.dir)[obj.name]; !ok {
+						t.Errorf("%s: ReadDir of the old handle of its directory does not list it", what)
+					}
+					switch obj.typ {
+					case vfs.TypeReg:
+						e.wantContents(what+", by its old handle", obj.h, data)
+					case vfs.TypeLnk:
+						target, err := e.fs.ReadLink(e.ctx, obj.h)
+						if err != nil || target != "the/target" {
+							t.Errorf("%s: ReadLink of the old handle returned %q and %v, want %q and nil", what, target, err,
+								"the/target")
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// testHandleOfAnUndoneRemoval: a handle's rule "holds as well for an object whose
+// removal a crash undid". Nothing promises that the crash undoes a removal, so
+// the test looks: where the name is there, the handle works as before, and where
+// it is not, the object is gone.
+//
+// Source: the Handle doc comment; the Remove doc comment for ErrStale.
+func testHandleOfAnUndoneRemoval(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	data := []byte("contents")
+	h := e.createWith(callerOwner, e.root(), "file", 0o644, data)
+	e.commit()
+	e.must("Remove", e.fs.Remove(e.ctx, callerOwner, e.root(), "file"))
+	e.crash()
+	e.openWritable()
+	found, _, err := e.fs.Lookup(e.ctx, callerOwner, e.root(), "file")
+	if errors.Is(err, vfs.ErrNoEnt) {
+		e.wantGone("the file whose removal outlived the crash", h, vfs.TypeReg)
+		return
+	}
+	e.must("Lookup after a crash", err)
+	wantSame(t, "Lookup of a file whose removal a crash undid", found, h)
+	e.wantContents("a file whose removal a crash undid, by its old handle", h, data)
 }
 
 // testHandleOfAnUndoneObject: "no call given it ever reaches another object [...]
@@ -34,28 +138,53 @@ var durabilityTests = []conformanceTest{
 // Nothing promises that the crash undoes a creation, so the test looks: where the
 // name is still there, its old handle names that object or fails.
 //
-// Source: the Handle doc comment; the Remove doc comment for ErrStale.
+// There are two crashes, with objects made before each and no Commit between
+// them. What tells objects apart may itself be something that a crash takes back,
+// such as a count of mounts that only a Commit stores, and that shows only once
+// two mounts start from the same stored state.
+//
+// Source: the Handle doc comment, with "If two file handles from the same server
+// are equal, they must refer to the same file"; the Remove doc comment for
+// ErrStale; docs/DESIGN.md section 4, the text on generation.
 func testHandleOfAnUndoneObject(t *testing.T, b backend) {
-	e := newEnv(t, b)
-	e.create(callerOwner, e.root(), "committed", 0o644)
-	e.commit()
-	undone := []struct {
+	type object struct {
 		name string
 		h    vfs.Handle
 		typ  vfs.FileType
-	}{
-		{"old-file", e.create(callerOwner, e.root(), "old-file", 0o644), vfs.TypeReg},
-		{"old-link", e.symlink(callerOwner, e.root(), "old-link", "target"), vfs.TypeLnk},
-		{"old-dir", e.mkdir(callerOwner, e.root(), "old-dir", 0o755), vfs.TypeDir},
 	}
-	e.crash()
-	e.openWritable()
+	e := newEnv(t, b)
+	e.create(callerOwner, e.root(), "committed", 0o644)
+	e.commit()
+	var undone []object
+	for _, set := range []string{"first", "second"} {
+		file, link, dir := set+"-file", set+"-link", set+"-dir"
+		undone = append(undone,
+			object{file, e.create(callerOwner, e.root(), file, 0o644), vfs.TypeReg},
+			object{link, e.symlink(callerOwner, e.root(), link, "target"), vfs.TypeLnk},
+			object{dir, e.mkdir(callerOwner, e.root(), dir, 0o755), vfs.TypeDir})
+		e.crash()
+		e.openWritable()
+	}
 	made := e.makeNewObjects()
+
+	owner := make(map[string]string)
+	unique := func(name string, h vfs.Handle) {
+		if other, dup := owner[string(h)]; dup {
+			t.Errorf("%s and %s, two objects, got the same handle, %x", other, name, h)
+		}
+		owner[string(h)] = name
+	}
+	for _, obj := range undone {
+		unique(obj.name, obj.h)
+	}
+	for _, obj := range made {
+		unique(obj.name, obj.h)
+	}
 
 	for _, obj := range undone {
 		_, found, err := e.fs.Lookup(e.ctx, callerOwner, e.root(), obj.name)
 		if errors.Is(err, vfs.ErrNoEnt) {
-			e.wantGone("after a crash undid its creation, "+obj.name, obj.h, obj.typ, vfs.ErrStale)
+			e.wantGone("after a crash undid its creation, "+obj.name, obj.h, obj.typ)
 			continue
 		}
 		e.must(fmt.Sprintf("Lookup of %q after a crash", obj.name), err)
@@ -273,7 +402,7 @@ func testCommitsDuringChanges(t *testing.T, b backend) {
 	const workers, perWorker, commits = 6, 10, 40
 	e := newEnv(t, b)
 	dir := e.mkdir(callerOwner, e.root(), "dir", 0o755)
-	root := e.root()
+	committed, _ := e.lookup(e.root(), commitFileName)
 	contents := func(w, i int) []byte { return patterned(uint64(100*w+i), 3000+700*i) }
 	finalName := func(w, i int) string { return fmt.Sprintf("final-%d-%d", w, i) }
 
@@ -327,7 +456,7 @@ func testCommitsDuringChanges(t *testing.T, b backend) {
 		defer wg.Done()
 		<-start
 		for range commits {
-			if err := e.fs.Commit(e.ctx, root, 0, 0); err != nil {
+			if err := e.fs.Commit(e.ctx, committed, 0, 0); err != nil {
 				t.Errorf("Commit while files change: %v", err)
 				return
 			}
