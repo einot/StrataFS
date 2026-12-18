@@ -693,18 +693,21 @@ block.
 
 ## 11. What this fixes relative to the proof of concept
 
-| | Proof of concept | This design |
-|---|---|---|
-| Namespace storage | One gzipped JSON document | Merkle tree of 64 KiB blocks |
-| Cost of one create | Rewrite **entire** namespace | Rewrite root→leaf path, ~3 blocks |
-| Commit cost | O(filesystem) | O(changed paths) |
-| Directory of 1M files | Whole map re-serialized per change | Two or three blocks touched |
-| Metadata cache | Whole-namespace, invalidated per commit | Per-block, never invalidated |
-| Snapshots | None | Free; user-visible under `.snapshot/` |
-| Garbage collection | None — chunks leak on delete | Mark-and-sweep, exact |
-| Bucket growth | 440 snapshots from one smoke test | Bounded by live set plus sweep lag |
-| Mount time | Download and parse whole namespace | One GET of `fsinfo` |
-| Memory | Entire namespace resident | Working set only |
+| | Proof of concept | v0.3: phases 1 to 4 | With v0.4's phases 5 and 6 |
+|---|---|---|---|
+| Namespace storage | One gzipped JSON document | Merkle tree of 64 KiB blocks | The same |
+| Cost of one create | Rewrite **entire** namespace | Rewrite the root→leaf paths: about 2 blocks in a small filesystem, 4 to 7 at the envelope (section 15) | The same |
+| Commit cost | O(filesystem) | O(changed paths) | The same |
+| Directory of 1M files | Whole map re-serialized per change | Two or three blocks touched | The same |
+| Metadata cache | Whole-namespace, invalidated per commit | Per-block, never invalidated | The same |
+| Snapshots | None that a user can see | None that a user can see; `fsinfo` keeps the 16 most recent roots | Free; user-visible under `.snapshot/` |
+| Garbage collection | Old namespace snapshots are pruned; chunks leak on delete | None: no block is deleted ([ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md) §3) | Mark-and-sweep, exact |
+| Bucket growth | The newest `--snapshot-retention` snapshots, 10 by default, each the whole namespace, and every chunk ever written | Every block ever written: about 0.2 to 0.4 MiB of superseded metadata per consistency point at the envelope (section 15) | Bounded by live set plus sweep lag |
+| Mount time | Download and parse whole namespace | One GET of `fsinfo` | The same |
+| Memory | Entire namespace resident | Working set only | The same |
+
+v0.3 is not better than the PoC in every row. Its bucket grows without bound
+until phase 6 exists, where the PoC prunes its snapshots (section 14).
 
 The first row causes all the others. Writing the namespace as one document is
 what makes commits O(filesystem), forces whole-namespace caching, and makes
@@ -749,7 +752,10 @@ and exactly the trade convergent encryption tries to blur.
 ## 14. Implementation order
 
 Each phase is independently testable, and the existing NFS, RPC and store layers
-carry over unchanged — only `blobfs` is replaced.
+carry over unchanged — only `blobfs` is replaced. Until the cutover, one
+conformance suite tests both backends against the `vfs.FS` contract
+([ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md)
+§10).
 
 1. **Block layer.** Typed blocks, hashing, prefix routing, cache — section 3's
    four rules, over opaque bodies. The indirect-block format belongs to phase 2,
@@ -777,21 +783,36 @@ carry over unchanged — only `blobfs` is replaced.
    Test: churn, sweep, assert nothing reachable was deleted — the one test that
    must never be flaky.
 
-Phases 1–4 give a filesystem strictly better than the PoC. 5 and 6 are the
-features the PoC cannot have at all.
+**Releases.** v0.3 ships phases 1 to 4, with client-side encryption designed
+into phase 1, on bucket format 3. v0.4 ships phases 5 and 6
+([ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md)
+§1).
+
+Phases 1 to 4 are not strictly better than the PoC. They are better in commit
+cost, memory, mount time and large directories (section 11). They are worse in
+two ways:
+
+- **Bucket growth.** The PoC prunes its old snapshots. v0.3 deletes no block, so
+  every block that a consistency point supersedes, and every block of a deleted
+  file, stays in the bucket until phase 6 exists. Section 15 gives the cost.
+- **Cold reads of a small filesystem** (section 12).
+
+Phases 5 and 6 are the features the PoC cannot have at all.
 
 **Buckets in the PoC's format.** Releases from v0.1.0 write them, so users can
-have them. Whether this design mounts or converts such a bucket is not decided,
-and no release promises that it does. If it does neither, it refuses the bucket
-and writes nothing to it. If it converts one, the object `root` must not stay
-behind as a root pointer of format version 1 or 2. A PoC build that found one
-would mount the old namespace and write to it
+have them. This design neither mounts nor converts such a bucket. It refuses
+one by name and writes nothing to it. A user copies the files into a new
+bucket through two mounts
+([ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md)
+§5, §6). So the object `root` never stays behind as a root pointer of format
+version 1 or 2, which a PoC build would mount and write to
 ([ADR 0045](adr/0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md)).
 
-**Hard links come after phase 4.** The repo owner decided on 2026-12-12 that
-strata will support them (#14). None of the phases above builds `LINK`, and it
-stays refused until it is built. Whether it comes before or after phases 5 and
-6 is not decided. The format is ready for it: in section 4 a name is already
+**Hard links come after phase 4, and are not in v0.3.** The repo owner decided
+on 2026-12-12 that strata will support them (#14), and on 2026-12-17 that v0.3
+does not (ADR 0061 §1). None of the phases above builds `LINK`, and it stays
+refused until it is built. Whether it comes before or after phases 5 and 6 is
+not decided. The format is ready for it: in section 4 a name is already
 separate from its inode, and phase 3 writes the link count in every inode
 record. So a hard link is one more directory entry and a higher count, which
 one consistency point stores together. Deduplication and snapshots can do the
@@ -815,6 +836,75 @@ links for.
 
 ## 15. Open questions
 
+### At what scale?
+
+*Decided.* The design is for up to 10^8 files and 1 PiB in one bucket, for
+cloud-like storage patterns, with a weekly reclaim target. The repo owner
+decided it on 2026-11-05, in these words: "It's not going to be a universal
+fit-for-all filesystem. The most use cases will be cloud like storage patterns.
+I think weekly target is fine here."
+([ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md)
+§2). "Cloud-like" is read as files written whole and read back, rarely rewritten
+in place, and more often larger than one chunk than not.
+
+Every figure below is derived from the envelope, with fixed 1 MiB chunks and
+full 64 KiB metadata blocks. None is measured.
+
+| At the envelope | Count | Read by a full mark |
+|---|---|---|
+| Data blocks, 1 PiB in 1 MiB chunks | 2^30, about 1.07 × 10^9 | no |
+| Inode-file blocks, 256 inodes each | about 3.9 × 10^5, 25.6 GB | yes |
+| The inode file's indirect blocks | 239 at level 0 and 1 at level 1 | yes |
+| Indirect blocks of files and directories, *N* | about 0.66 × 10^6 if a few huge files hold the bytes; about 10^8 if most files are larger than one chunk | yes |
+| `dirent` blocks | at least one for each directory that has entries | no |
+
+- **Depth.** The inode file has depth 2. A file of up to 1,638 MiB has depth 1,
+  one of up to about 2.6 TiB has depth 2, and depth 3 covers about 4 PiB
+  (section 7).
+- **Memory.** The inode file is 25.6 GB, so it is never resident in memory. The
+  metadata cache holds the working set.
+- **A full mark** makes about 0.4 × 10^6 + *N* GETs. A leaf's hash is read from
+  its parent, so the mark fetches no data block and no `dirent` block. At a
+  planning rate of 2,000 requests per second, which is unmeasured on the target
+  cluster, that is:
+  - about 9 minutes if a few huge files hold the bytes;
+  - about 1.4 hours if 10^7 files are larger than one chunk;
+  - about 14 hours if most files are, which is the cloud-like reading. The
+    sweeper is sized against this end.
+- **A full listing** is about 1.1 × 10^6 pages of 1,000 keys. Read in parallel
+  across prefixes at the planning rate, it takes about 9 minutes. Read one page
+  at a time, as `S3.List` reads today, at 50 to 100 ms a page, it takes about 15
+  to 30 hours.
+- **The mark set** holds up to about 1.2 × 10^9 hashes. As a Bloom filter at a 1%
+  false-positive rate, 9.6 bits for each entry, that is about 1.5 GB.
+- **Deletes** are not sized. AWS takes up to 1,000 keys in one multi-object
+  delete. ECS before 3.8 handles one serially, and about 200 keys are suggested.
+
+So whether a weekly sweep fits on ECS is not shown until the listing and delete
+rates are measured there. That is a condition of the v0.4 sweeper ADR.
+
+**What v0.3 keeps.** v0.3 deletes no block (ADR 0061 §3). The metadata that one
+consistency point supersedes, when it holds one `CREATE` at the envelope:
+
+| Superseded block | Size |
+|---|---|
+| The inode-file block that holds the new inode | 64 KiB |
+| The inode-file block that holds the parent's inode, if it is another block | 0 or 64 KiB |
+| The inode file's level-0 indirect blocks above them | 64 or 128 KiB |
+| The inode file's level-1 block | about 9.4 KiB |
+| The directory's `dirent` block | up to 64 KiB |
+| The directory's level-0 block, if it has more than one `dirent` block | up to 64 KiB |
+| **Total** | **about 0.2 to 0.4 MiB** |
+
+The low end is a new inode in its parent's inode-file block. In a filesystem of
+a hundred files the total is about 30 KiB, since its blocks are small. A client
+that makes one namespace call at a time gets one consistency point for each
+call. So an untar of 100,000 files can leave about 20 to 40 GB of superseded
+metadata at the envelope. Data that is deleted, truncated or written over is
+kept too.
+
+### Still open
+
 - **Which chunker?** *Narrowed.* The layout question is settled: references
   carry spans, so the tree is indifferent to where boundaries fall
   ([ADR 0001](adr/0001-file-trees-carry-chunk-spans.md)), and phase 2 of section
@@ -823,6 +913,7 @@ links for.
   own bar: measured dedup ratios over a documented corpus, at parameters derived
   for object storage rather than borrowed from backup tools. Adopting it later
   replaces the chunker and the write path's re-chunking rule, and nothing else.
+  It does not gate v0.3 (ADR 0061 §1).
 - **Should the inode file be sparse?** Freed inodes leave holes. WAFL keeps an
   inode-map file (§3.2). A free list in `fsinfo` is simpler and probably enough.
 - **Multi-writer.** Single-writer-with-detection is correct and limiting. Doing
@@ -901,3 +992,4 @@ those ADRs do. A long flag now takes two, so read `-bucket` there as `--bucket`.
 | [0049](adr/0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md) | A long flag takes two dashes, and a one-letter flag takes one: `cmd/strata` reads its command line with `parseFlags`, over Go's `flag.FlagSet`; a long flag with one dash is refused with the right form in the error; the value of a letter is the next argument; a word that is not a flag, an empty value and a value that looks like a flag are refused; a command line refused before a bucket is opened exits with status 2, and a `--chunk-size` below `blobfs.MinChunkSize` is refused there too | none — it constrains `cmd/strata`, which section 14 carries over unchanged, and has `internal/blobfs` export the least chunk size |
 | [0050](adr/0050-a-get-whose-body-breaks-off-is-tried-again.md) | A GET whose body breaks off is tried again: the S3 client reads the body of a `GET` inside the try, so a body that is cut or stalls counts towards the same four tries as a request with no reply; the bytes and the ETag come from one reply, and `List` fetches only the broken page again; a conditional write is still sent once | none — it constrains `internal/store`, which section 14 carries over unchanged |
 | [0051](adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md) | What a bucket says is checked before it is used: a listed key outside the prefix or start asked for is refused, and a prune pass deletes only snapshots; a read carries a size limit in its context; a snapshot may decompress to at most 64 MiB or 100 times its size, whichever is more; a chunk size, a chunk reference and an entry's name that no build could write are refused; an error at exit is one ASCII line; the commands find accidental damage, not a deliberate change | none — `internal/store` and `cmd/strata`, which section 14 carries over unchanged, and `internal/blobfs`, which it replaces; the replacement has to bound and check what it reads too |
+| [0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md) | v0.3 is phases 1 to 4 with client-side encryption, on bucket format 3; it deletes no block; it refuses a format-2 bucket by name, and users copy their files through two mounts; format 3 holds 16 retained roots, a window W of 24 hours, an empty snapshot table and the name `.snapshot` refused in the root directory, for v0.4; the owner's decisions of 2026-11-05 are recorded; the reclaim draft is harvested, and its open findings are the v0.4 sweeper's entry criteria | 11, 14, 15 — and, through the ADRs its §9 names, 3, 4, 5, 7, 9 and 13; 8 through the v0.4 sweeper ADR |
