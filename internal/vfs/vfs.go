@@ -169,6 +169,17 @@ type DirEntry struct {
 // requires it: "If two file handles from the same server are equal, they must
 // refer to the same file". So a backend that gives an object's number out again
 // must tell the two objects apart by something that a crash does not take back.
+//
+// A handle goes on naming its object for as long as the object exists. Once the
+// object's creation is durable, that holds after a restart and after a crash
+// too: no call fails because it is given the old handle. It holds as well
+// for an object whose removal a crash undid. An object has one handle, so every
+// call that returns it returns the same bytes, before a restart and after it. The
+// root directory exists for as long as its filesystem does, so FS.Root always
+// returns the same handle. A handle must therefore hold nothing that a restart
+// changes. This rule is the contract's own. RFC 1813 §2.5 lets a server revoke a
+// handle at any time, but a client would then get NFS3ERR_STALE for an object
+// that is still there.
 type Handle []byte
 
 // Stat is the filesystem-wide information behind FSSTAT.
@@ -271,10 +282,12 @@ const MaxSymlinkTarget = 4096
 // Nor does a call change a time that returns nil and has nothing to change: a
 // Write of no bytes, a SetAttr that sets no attribute, a Create or
 // CreateExclusive that answers with an object that exists, and a Rename of a
-// name onto itself. A call that fails changes no time either, except a Write
-// that wrote its bytes and could not make them durable. Whether another call
-// can fail because its change could not be made durable, and what it then
-// leaves changed, is open (ADR 0042, "What this does not decide").
+// name onto itself. A call that fails changes no time either, unless it fails
+// because its change could not be made durable. A Write that fails so has written
+// its bytes and moved the file's times. A SetAttr that fails has changed nothing,
+// whatever the reason, as SetAttr says. Whether any other call can fail so, and
+// what it then leaves changed, its times included, is open (ADR 0042, "What this
+// does not decide").
 //
 // The server's clock is a wall clock. Whether a change must move ctime to a
 // value that it never had before is open (ADR 0030, "What this does not
@@ -353,15 +366,26 @@ type FS interface {
 
 	// Access returns the bits of want that it grants c on the object, judged
 	// at one moment during the call. A bit it withholds is not an error. It
-	// grants a bit only if the object's mode gives c every permission that the
-	// bit needs and, for AccessModify, AccessExtend and AccessDelete, the mount
-	// takes changes. Root has every permission on a directory, whatever its
-	// mode. On any other object root has read and write permission, whatever the
-	// mode, and execute permission only if at least one of the mode's three
-	// execute bits is set. The answer is advice and promises nothing about a
-	// later call, which may be refused for the sticky bit, or allowed because c
-	// owns the file or may execute it (ADR 0027 §1, §3, §5; RFC 1813 §3.3.4,
-	// §4.4).
+	// grants each bit of want that this list grants, and no other:
+	//
+	//   - On a directory, AccessRead if c has read permission, AccessLookup if c
+	//     has search permission, and AccessModify, AccessExtend and AccessDelete
+	//     if c has both write and search permission and the mount takes changes.
+	//     AccessExecute is never granted.
+	//   - On any other object, a symbolic link included, AccessRead if c has read
+	//     permission, AccessModify and AccessExtend if c has write permission and
+	//     the mount takes changes, and AccessExecute if c has execute permission.
+	//     AccessLookup and AccessDelete are never granted.
+	//
+	// The permissions are those that the object's mode gives c: the owner's bits
+	// if c owns the object, else the group's if c is in its group, else the
+	// others'. Root has every permission on a directory, whatever its mode. On
+	// any other object root has read and write permission, whatever the mode, and
+	// execute permission only if at least one of the mode's three execute bits is
+	// set. The answer is advice and promises nothing about a later call, which
+	// may be refused for the sticky bit or the object's type, or allowed because
+	// c owns the file or may execute it (ADR 0014 §5; ADR 0027 §1, §3, §5; ADR
+	// 0029 §3; RFC 1813 §3.3.4, §4.4).
 	Access(ctx context.Context, c Caller, h Handle, want uint32) (uint32, error)
 
 	// Read reads a regular file. Given a directory it fails with ErrIsDir,
@@ -547,7 +571,15 @@ type FS interface {
 	// If a directory's mode has the sticky bit, 0o1000, set, only root, the
 	// directory's owner and the owner of the object may take that object's name
 	// out of it, and so may move or replace it. Any other caller whom the mode
-	// lets change the directory gets ErrPerm (ADR 0026 §1, §3).
+	// lets change the directory gets ErrPerm (ADR 0026 §1, §3). A Rename of a
+	// name onto itself takes no name out, so the sticky bit does not refuse it,
+	// whoever asks (ADR 0026 §2).
+	//
+	// Remove is for an object that is not a directory, and Rmdir is for a
+	// directory. Remove of a directory, empty or not, fails with ErrIsDir, and
+	// Rmdir of any other object, a symbolic link included, fails with ErrNotDir.
+	// Each changes nothing, and either may be refused for another reason first
+	// (ADR 0026 §2; RFC 1813 §3.3.12 lets a server restrict REMOVE so).
 	//
 	// Rmdir of a directory that has entries, and a Rename of a directory onto
 	// one, fail with ErrNotEmpty and change nothing, unless the call is refused
@@ -555,6 +587,11 @@ type FS interface {
 	// 2026-12-18). A Rename of a directory onto an object that is not one, or of
 	// such an object onto a directory, empty or not, fails and changes nothing.
 	// Its status is open (ADR 0026, "What this does not decide").
+	//
+	// A Rename that would move a directory into that directory itself, or into
+	// one below it at any depth, fails and changes nothing (ADR 0026 §2). It would
+	// otherwise cut the directory off from the root. Its status is open (ADR 0017,
+	// "What this does not decide" and Assumption 9).
 	//
 	// A Rename of a name onto itself that is not refused returns nil and changes
 	// nothing (RFC 1813 §3.3.14; ADR 0026 §2).
