@@ -58,12 +58,14 @@ changes, since `trace.tsv` names no symbol of `internal/vfs`.
 **Revised:** 2026-12-18 — cross-reference only: `vfs.FS`'s doc comments now
 state, for every backend, the permission rules for changing a directory and for
 `Access`, and that a creation refused for want of the directory's permission
-fails with `vfs.ErrAcces`. Assumption 13 says that they state no permission rule
-and name no status. An item of *What this does not decide* said the first, and
-is corrected. The other questions listed there stay open, whether a `CREATE` of
-a name that exists should be judged as an open among them, and the contract
-still does not say which permission such a call needs. The text of Assumption 13
-stays as the record, and nothing else changes.
+fails with `vfs.ErrAcces`. Assumption 13 says that the comments state no
+permission rule, and that the sentence on `dir` in `Create`'s comment names no
+status. That sentence is unchanged, and a later paragraph of the same comment
+names the status. An item of *What this does not decide* said that the comments
+state no permission rule, and is corrected. The other questions listed there
+stay open, whether a `CREATE` of a name that exists should be judged as an open
+among them, and the contract still does not say which permission such a call
+needs. The text of Assumption 13 stays as the record, and nothing else changes.
 **Issue:** #98
 
 ## Context
@@ -1688,9 +1690,12 @@ Each is mine unless it says otherwise.
   give** (Assumption 13). Decided since: by the session's brief the owner
   decided on 2026-11-25 that `vfs.FS` says it (*Context*, decision 5), and
   the doc comment above `Create` does, for `Create`, `Mkdir` and
-  `Symlink`. Until 2026-12-18 `vfs.FS`'s doc comments stated no permission
-  rule, as ADR 0026 left it (its Assumption 16). Since then they state the
-  rules for changing a directory and for `Access`.
+  `Symlink`. Assumption 13 and ADR 0026's Assumption 16 say that `vfs.FS`'s
+  doc comments state no permission rule. Later ADRs changed that. ADR 0031,
+  of 2026-11-29, has `SetAttr`'s comment say who may set a time. ADR 0032, of
+  2026-11-30, has `Write`'s say when the caller's permission is judged. Since
+  2026-12-18 the comments also state the rules for changing a directory and
+  for `Access`.
 - **Root squash and the AUTH_SYS trust boundary** (#6, #90, #95), and
   whether a member's group at creation should narrow under them.
 - **Whether a `CREATE` of a name that exists should be judged as the open

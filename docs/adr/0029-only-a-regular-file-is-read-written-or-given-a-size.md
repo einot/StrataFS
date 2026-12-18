@@ -1870,9 +1870,12 @@ Each is mine unless it says otherwise.
 - What `vfs.FS`'s doc comments say (Assumption 13). Decided since: by the
   session's brief the owner decided on 2026-11-28 that they say the rule
   (*Context*, decision 5), and the doc comments of `SetAttr`, `Read` and
-  `Write` do. Until 2026-12-18 `vfs.FS`'s doc comments stated no permission
-  rule, as ADR 0026 left it (its Assumption 16). Since then they state the
-  rules for changing a directory and for `Access`.
+  `Write` do. Assumption 13 and ADR 0026's Assumption 16 say that `vfs.FS`'s
+  doc comments state no permission rule. Later ADRs changed that. ADR 0031,
+  of 2026-11-29, has `SetAttr`'s comment say who may set a time. ADR 0032, of
+  2026-11-30, has `Write`'s say when the caller's permission is judged. Since
+  2026-12-18 the comments also state the rules for changing a directory and
+  for `Access`.
 - Root squash and the AUTH_SYS trust boundary (#6, #90, #95).
 - A test against a kernel client (Assumption 17).
 
