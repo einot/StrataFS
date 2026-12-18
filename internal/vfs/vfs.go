@@ -556,7 +556,9 @@ type FS interface {
 	// refuses the call for another reason first, except that a Write of no
 	// bytes may succeed without looking at the handle. A Pinner can hold an
 	// object back from going; nothing else does. The object Rename moves
-	// keeps its handle.
+	// keeps its handle. If a crash undoes the call, as Commit says it may, but
+	// not the creation of the object that lost its name, that object is not
+	// gone, and its handle names it as before, as Handle says.
 	//
 	// To take a name away or move one, the caller needs write and search
 	// permission on the directory, and for Rename on both of its directories, by

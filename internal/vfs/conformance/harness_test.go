@@ -129,17 +129,24 @@ type env struct {
 }
 
 // commitFileName names an empty regular file in the root directory of every
-// filesystem here, which commit commits through. What Commit answers for the
-// handle of any other object is open (issue #173).
+// filesystem that newEnv makes, which commit commits through. What Commit answers
+// for the handle of any other object is open (issue #173).
 const commitFileName = "commit-file"
 
-// newEnv creates a filesystem in a directory of the test's own and opens it for
-// writing. It holds the commit file alone, made here, before a test can record
-// anything, so that no later Commit changes a listing or a time.
-func newEnv(t *testing.T, b backend) *env {
+// newBareEnv creates a filesystem in a directory of the test's own and opens it
+// for writing, and makes nothing in it. A test that uses it cannot call commit.
+func newBareEnv(t *testing.T, b backend) *env {
 	t.Helper()
 	e := &env{t: t, b: b, ctx: context.Background(), dir: t.TempDir()}
 	e.openWritable()
+	return e
+}
+
+// newEnv is newBareEnv with the commit file, made here, before a test can record
+// anything, so that no later Commit changes a listing or a time.
+func newEnv(t *testing.T, b backend) *env {
+	t.Helper()
+	e := newBareEnv(t, b)
 	e.create(callerOwner, e.root(), commitFileName, 0o644)
 	return e
 }

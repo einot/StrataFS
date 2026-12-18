@@ -26,6 +26,73 @@ var durabilityTests = []conformanceTest{
 	{"HandleOfAnObjectThatACrashUndid", testHandleOfAnUndoneObject},
 	{"HandlesSurviveARestart", testHandlesSurviveARestart},
 	{"HandleAfterACrashDuringARemoval", testHandleOfAnUndoneRemoval},
+	{"CommitOfTheWrittenFile", testCommitOfTheWrittenFile},
+	{"NewFilesystemThatNeverChanged", testNewFilesystemThatNeverChanged},
+}
+
+// testCommitOfTheWrittenFile: a Commit through a file's own handle, after an
+// Unstable Write to it, makes the bytes and the size durable, and the file itself
+// if that is new. "A Commit that returns nil has made durable every change, to
+// any object, whose call returned nil before the Commit began, whatever h, off
+// and count name." So the Create is durable too, and so are the bytes outside the
+// range that the Commit names.
+//
+// Source: the Commit doc comment.
+func testCommitOfTheWrittenFile(t *testing.T, b backend) {
+	ranges := []struct {
+		name  string
+		off   uint64
+		count uint32
+	}{
+		{"the whole file", 0, 0},
+		{"a part of the written bytes", 5000, 100},
+	}
+	for _, isNew := range []bool{false, true} {
+		for _, r := range ranges {
+			t.Run(fmt.Sprintf("new file %v, Commit of %s", isNew, r.name), func(t *testing.T) {
+				e := newEnv(t, b)
+				h := e.create(callerOwner, e.root(), "file", 0o644)
+				if !isNew {
+					e.commit()
+				}
+				data := patterned(6, 10000)
+				e.write(callerOwner, h, 0, data, vfs.Unstable)
+				e.must("Commit through the written file's handle", e.fs.Commit(e.ctx, h, r.off, r.count))
+				e.crash()
+				e.openReadOnly()
+				h, _ = e.lookup(e.root(), "file")
+				e.wantContents("after a Commit of the written file and a crash", h, data)
+			})
+		}
+	}
+}
+
+// testNewFilesystemThatNeverChanged: a filesystem in which nothing was made has
+// an empty root directory with a link count of 2, and closes and reopens as it
+// was, with the same root handle: "FS.Root always returns the same handle."
+//
+// Source: the Handle doc comment; docs/DESIGN.md section 4, the nlink table.
+func testNewFilesystemThatNeverChanged(t *testing.T, b backend) {
+	e := newBareEnv(t, b)
+	root := e.root()
+	check := func(when string) {
+		t.Helper()
+		wantSame(t, when+", Root", e.root(), root)
+		// A listing that does not reach eof ends the test.
+		if got := e.entries(e.root()); len(got) != 0 {
+			t.Errorf("%s: the root directory lists %v, want nothing", when, got)
+		}
+		if n := e.getAttr(e.root()).NLink; n != 2 {
+			t.Errorf("%s: the root directory's link count is %d, want 2", when, n)
+		}
+	}
+	check("when new")
+	e.close()
+	e.openWritable()
+	check("after a close and a writable reopen")
+	e.close()
+	e.openReadOnly()
+	check("after a close and a read-only reopen")
 }
 
 // testHandlesSurviveARestart: "Once the object's creation is durable, that holds
