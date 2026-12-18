@@ -452,31 +452,51 @@ refusal:
    as format 2 (ADR 0061 §5). If not, list the bucket to say what it holds, and refuse.
 4. Judge the configuration object and the key (§6, §10).
 5. Look for `root`. If it exists, refuse the bucket as format 2 (ADR 0061 §5).
-6. Read and open `fsinfo` (§5).
+6. Read and open `fsinfo` (§5). If it is missing, list the bucket to say which case it
+   is, and refuse: `strata-config` alone, a block, or only foreign objects beside it.
+   The first block that the listing shows settles it.
 
 So a mount that is refused at step 4 has read `strata-config` and nothing else.
 
 Every refusal below writes nothing. A row that does not name `root` is about a bucket
 without it, unless the row says "whatever else the bucket holds".
 
+**The words of the table:**
+
+- A `strata-config` is *damaged* if step 1, 2 or 4 of §6 refuses it, or if it is plain
+  and step 5 does. It has *another format* if step 3 refuses it.
+- It is *altered* if it is encrypted, and only step 5 fails under the key that the
+  filesystem was created with. That key is "the right key".
+- It is *sound* if it is none of these. For a plain one, both columns with a key mean
+  any key.
+- A *plain* or an *encrypted filesystem* has a sound `strata-config`, and an `fsinfo`
+  that passes §5.
+- A *block* is any object under `b/` or `m/`. A *foreign object* is neither a block,
+  `fsinfo`, `strata-config` nor `root`.
+
+A `strata-config` is missing, damaged, of another format, altered or sound, and never
+two of these. Each of these cases is then divided by what else the bucket holds. So
+every bucket fits exactly one row.
+
 | The bucket holds | No key | The right key | Another key |
 |---|---|---|---|
 | nothing | refused: no filesystem, run `strata create` | the same | the same |
 | `root` and no `strata-config`, whatever else the bucket holds | refused: format 2 | the same | the same |
-| `root` and a plain `strata-config`, whatever else the bucket holds | refused: format 2 | refused: a key was given and the filesystem is not encrypted | the same |
-| `root` and an encrypted `strata-config`, whatever else the bucket holds | refused: encrypted, give `--key-file` | refused: format 2 | refused: the key is not this filesystem's, or `strata-config` was altered |
+| `root` and a sound, plain `strata-config`, whatever else the bucket holds | refused: format 2 | refused: a key was given and the filesystem is not encrypted | the same |
+| `root` and a sound, encrypted `strata-config`, whatever else the bucket holds | refused: encrypted, give `--key-file` | refused: format 2 | refused: the key is not this filesystem's, or `strata-config` was altered |
 | a plain filesystem | **mounts** | refused: a key was given and the filesystem is not encrypted | the same |
 | an encrypted filesystem | refused: encrypted, give `--key-file` | **mounts** | refused: the key is not this filesystem's, or `strata-config` was altered |
 | `fsinfo` or a block, and no `strata-config` | refused: `strata-config` is missing from a bucket that holds data, restore it from a copy | the same | the same |
-| only objects that are not strata's | refused: not a strata filesystem | the same | the same |
-| a `strata-config` that is damaged or too long, whatever else the bucket holds | refused: `strata-config` is damaged | the same | the same |
+| only foreign objects | refused: not a strata filesystem | the same | the same |
+| a damaged `strata-config`, one that is too long included, whatever else the bucket holds | refused: `strata-config` is damaged | the same | the same |
 | a `strata-config` of another format, whatever else the bucket holds | refused, naming the format | the same | the same |
-| an encrypted `strata-config` whose content was altered, but whose form is right, whatever else the bucket holds | refused: encrypted, give `--key-file` | refused: the key is not this filesystem's, or `strata-config` was altered | the same |
-| a well-formed `strata-config` that says `none`, and an encrypted `fsinfo` | refused: `fsinfo` belongs to another configuration object | refused: a key was given and the filesystem is not encrypted | the same |
-| `strata-config` alone, plain | refused: creation did not finish, run `strata create` again | refused: a key was given and the filesystem is not encrypted | the same |
-| `strata-config` alone, encrypted | refused: encrypted, give `--key-file` | refused: creation did not finish, run `strata create` again | refused: not this filesystem's key |
-| `strata-config` and blocks, and no `fsinfo` | plain: refused, `fsinfo` is missing, so creation did not finish or `fsinfo` was lost. Encrypted: refused, give `--key-file` | plain: refused, a key was given and the filesystem is not encrypted. Encrypted: refused, `fsinfo` is missing, as for plain without a key | refused by the key gate (§10) |
-| `strata-config`, and an `fsinfo` that fails §5 | plain: refused, `fsinfo` is damaged, or belongs to another configuration object, or has another format, which is named. Encrypted: refused, give `--key-file` | plain: refused, a key was given and the filesystem is not encrypted. Encrypted: refused, as for plain without a key | refused by the key gate (§10) |
+| an altered `strata-config`, whatever else the bucket holds | refused: encrypted, give `--key-file` | refused: the key is not this filesystem's, or `strata-config` was altered | the same |
+| a sound, plain `strata-config`, and an `fsinfo` that passes steps 1 and 2 of §5 and says that it is encrypted | refused: `fsinfo` belongs to another configuration object | refused: a key was given and the filesystem is not encrypted | the same |
+| a sound, plain `strata-config` alone | refused: creation did not finish, run `strata create` again | refused: a key was given and the filesystem is not encrypted | the same |
+| a sound, encrypted `strata-config` alone | refused: encrypted, give `--key-file` | refused: creation did not finish, run `strata create` again | refused: not this filesystem's key |
+| a sound `strata-config` and a block, and no `fsinfo` | plain: refused, `fsinfo` is missing, so creation did not finish or `fsinfo` was lost. Encrypted: refused, give `--key-file` | plain: refused, a key was given and the filesystem is not encrypted. Encrypted: refused, `fsinfo` is missing, as for plain without a key | refused by the key gate (§10) |
+| a sound `strata-config` and foreign objects, and neither a block nor `fsinfo` | plain: refused, `fsinfo` is missing, and the bucket holds an object that is not strata's, which is named. Encrypted: refused, give `--key-file` | plain: refused, a key was given and the filesystem is not encrypted. Encrypted: refused, as for plain without a key | refused by the key gate (§10) |
+| a sound `strata-config`, and any other `fsinfo` that fails §5 | plain: refused, `fsinfo` is damaged, or belongs to another configuration object, or has another format, which is named. Encrypted: refused, give `--key-file` | plain: refused, a key was given and the filesystem is not encrypted. Encrypted: refused, as for plain without a key | refused by the key gate (§10) |
 
 **A wrong key and an altered object look the same**, because the check is one value.
 The error gives both reasons.
@@ -884,6 +904,9 @@ marked **owner** to the owner.
     were not refused first. The look costs one small request at each mount.
 19. **Status Proposed**, unlike ADR 0061, because the construction is mine and D14
     asks for a reading before it is settled.
+20. **A mount that finds no `fsinfo` lists the bucket** (§9), only to make its refusal
+    exact. Beside foreign objects it names one of them, and does not advise
+    `strata create`, which refuses such a bucket too. ADR 0067 may refine the listing.
 
 ## Alternatives considered
 

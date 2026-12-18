@@ -355,7 +355,7 @@ fixed key. It is the only object in the bucket that is ever modified.
 | Parameter | Value | Reasoning |
 |---|---|---|
 | Metadata block | 64 KiB | One round trip fetches 1638 references or 256 inodes |
-| Reference | 40 B | 32-byte SHA-256 plus the 8-byte span it covers |
+| Reference | 40 B | The child's 32-byte name (section 3) plus the 8-byte span it covers |
 | Fanout | 1638 | `16 + 1638 × 40 = 65536`; ≈ 3 levels for a billion chunks |
 | Inode record | 256 B | Fits pointers, times, and small files inline |
 | Data chunk | fixed 1 MiB today | Amortizes request cost; where the boundaries fall is policy, not format |
@@ -396,7 +396,7 @@ header  offset size field
         6      2    count     entries present, 1..1638
         8      8    reserved  zero
 
-entry   0      32   hash      SHA-256 of the child, or 32 zero bytes: a hole
+entry   0      32   hash      the child's name (section 3), or 32 zero bytes: a hole
         32     8    span      file bytes covered by this child's subtree
 ```
 
@@ -818,10 +818,15 @@ objects, which the sweeper collects later. On restart the filesystem reads
 `fsinfo` and is immediately consistent. No log replay, no scan, no `fsck`, and
 mount time is independent of filesystem size.
 
-Partially-uploaded blocks cannot be mistaken for good ones: a block's key is the
-hash of its contents, so a truncated body is simply an object nothing will ever
-ask for. Object stores also make a PUT atomic, so no reader sees a half-written
-block.
+Partially-uploaded blocks cannot be mistaken for good ones. The block's name does
+not prevent that by itself. It is computed before the upload, so a truncated body
+would be stored under the key that a reader asks for. Two things protect the
+reader:
+
+- **The store's PUT is atomic.** An upload that breaks off leaves the key as it
+  was, so no reader sees a half-written block.
+- **Every fetch is verified** (section 3). If a store kept a truncated body all the
+  same, the fetch would report corruption, and nothing would use the bytes.
 
 ---
 
