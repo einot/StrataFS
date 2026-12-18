@@ -31,6 +31,23 @@ the first of the two readings §5 leaves #97. ADR 0027 says the same of
 `vfs.AccessModify`, which §5 did not name. §5 gains a sentence saying so.
 The rows, the fields, the status, the stages and every test this ADR pins
 are unchanged, and the text of the replaced part stays as the record.
+**Revised:** 2026-12-18 — one status that *What this does not decide* left open
+is decided. A `Rename` of a directory onto a directory that has entries answers
+`vfs.ErrNotEmpty`, `NFS3ERR_NOTEMPTY`, as the code already did. By the session's
+report the owner approved keeping it. The reason is this. RFC 1813 §3.3.14 says
+that the server "should return the error, NFS3ERR_EXIST", and it also lists
+`NFS3ERR_NOTEMPTY` among the errors of `RENAME`. POSIX `rename()` allows either,
+"[EEXIST] or [ENOTEMPTY]". `NFS3ERR_NOTEMPTY` tells the caller what is wrong, and
+it is what `Rmdir` of such a directory answers. That last sentence is the
+architect's reason, not the owner's. `vfs.FS` now states the status for every
+backend. The status for an incompatible target stays open. The rows, the fields,
+the stages and every test this ADR pins are unchanged.
+**Revised:** 2026-12-18, second — cross-reference only: `vfs.FS`'s doc comments
+now state, for every backend, the permission rules for changing a directory,
+§1's rule for the sticky bit among them, and for `Access`. §3 and Assumption 16
+say that they state none. The last item of *What this does not decide* says so.
+The other questions listed there stay open. The text of §3 and of Assumption 16
+stays as the record, and nothing else changes.
 **Issue:** #94, #148
 
 ## Context
@@ -1718,17 +1735,22 @@ Each is mine unless it says otherwise.
   (Assumption 11).
 - Whether a `Rename` of a directory to another parent should ask write
   permission of that directory, as Linux does (Assumption 24).
-- Which status a `Rename` onto an incompatible or non-empty target answers.
-  RFC 1813's `RENAME` says the server "should return the error,
-  NFS3ERR_EXIST"; this server answers `NFS3ERR_ISDIR`, `NFS3ERR_NOTDIR` or
-  `NFS3ERR_NOTEMPTY`, as ADR 0014 §6's stage E lists them. That was found
-  while reading the RFC for this ADR and is not touched.
+- Which status a `Rename` onto an incompatible target answers: a directory
+  onto an object that is not one, or such an object onto a directory, empty or
+  not. RFC 1813's `RENAME` says the server "should return the error,
+  NFS3ERR_EXIST"; this server answers `NFS3ERR_ISDIR` or `NFS3ERR_NOTDIR`, as
+  ADR 0014 §6's stage E lists them. That was found while reading the RFC for
+  this ADR and is not touched. Until 2026-12-18 this item also held the status
+  for a directory renamed onto a directory that has entries. That one is
+  decided: `NFS3ERR_NOTEMPTY`, as the `Revised` line of that day says.
 - Whether the bit may be set on a non-directory, and by whom
   (Assumption 23).
 - Hard links, and with them what the rule would say of an entry reached by
   another name.
 - A test against a kernel client, macOS's above all (Assumption 15).
-- What `vfs.FS`'s doc comments say of permissions (Assumption 16).
+- What `vfs.FS`'s doc comments say of permissions (Assumption 16). Since
+  2026-12-18 they state the rules for changing a directory, the sticky bit's
+  among them, and for `Access`.
 
 ## Sources
 
@@ -1783,6 +1805,12 @@ an instruction.
   by old, and, if it exists, the directory named by new."; and "Otherwise,
   if the directory entry named by new exists, it shall be removed and old
   renamed to new." (§1, §2; Assumptions 11 and 24)
+- **For the revision of 2026-12-18**, fetched that day through the same kind of
+  tool. From the POSIX `rename()` page above, under "[EEXIST] or [ENOTEMPTY]":
+  "The new argument names a directory that is not empty." From RFC 1813
+  §3.3.14: "If they are not compatible or if the target is a directory but not
+  empty, the server should return the error, NFS3ERR_EXIST."; and its ERRORS,
+  eighteen codes, with `NFS3ERR_EXIST` and `NFS3ERR_NOTEMPTY` both among them.
 - **RFC 1813**, from the RFC Editor:
   <https://www.rfc-editor.org/rfc/rfc1813.txt>, 229,793 characters. Read
   from 0 to 200,000 in two parts; 200,000 to the end was not read.

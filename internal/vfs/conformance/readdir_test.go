@@ -121,9 +121,10 @@ func testReadDirCookies(t *testing.T, b backend) {
 }
 
 // testReadDirPlus: "Handle and Attr are filled for READDIRPLUS; Handle is nil
-// when the backend cannot cheaply produce one".
+// when the backend cannot cheaply produce one". An object has one handle, "so
+// every call that returns it returns the same bytes".
 //
-// Source: the DirEntry doc comment.
+// Source: the DirEntry and Handle doc comments.
 func testReadDirPlus(t *testing.T, b backend) {
 	e := newEnv(t, b)
 	dir, _ := fillDir(e)
@@ -145,8 +146,12 @@ func testReadDirPlus(t *testing.T, b backend) {
 		}
 	}
 	for _, ent := range realEntries(all) {
-		if _, a := e.lookup(dir, ent.Name); a.FileID != ent.FileID {
+		h, a := e.lookup(dir, ent.Name)
+		if a.FileID != ent.FileID {
 			t.Errorf("%q has file id %d by ReadDir and %d by Lookup", ent.Name, ent.FileID, a.FileID)
+		}
+		if ent.Handle != nil {
+			wantSame(t, fmt.Sprintf("ReadDir with plus against Lookup of %q", ent.Name), ent.Handle, h)
 		}
 	}
 }

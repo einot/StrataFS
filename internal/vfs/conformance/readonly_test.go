@@ -94,16 +94,15 @@ func testReadOnlyRefusesEveryChange(t *testing.T, b backend) {
 }
 
 // testReadOnlyCommitSucceeds: "Sync and Commit return nil: nothing is ever
-// buffered or changed, so there is nothing to commit."
+// buffered or changed, so there is nothing to commit." What Commit answers for
+// the handle of an object that is not a regular file is open (issue #173).
 //
 // Source: ADR 0011 section 4.
 func testReadOnlyCommitSucceeds(t *testing.T, b backend) {
 	e := newReadOnlyEnv(t, b)
 	file, _ := e.lookup(e.root(), "file")
-	for _, h := range []vfs.Handle{e.root(), file} {
-		if err := e.fs.Commit(e.ctx, h, 0, 0); err != nil {
-			t.Errorf("Commit on a read-only mount: %v, want nil", err)
-		}
+	if err := e.fs.Commit(e.ctx, file, 0, 0); err != nil {
+		t.Errorf("Commit on a read-only mount: %v, want nil", err)
 	}
 }
 

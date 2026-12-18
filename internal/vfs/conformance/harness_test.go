@@ -92,8 +92,8 @@ var (
 
 // largeMax is a max for ReadDir that is ample for every directory here, and
 // smallMax one from which pagingMax looks for a max that needs several calls.
-// The contract does not say whether max counts bytes or entries, so no test
-// depends on how many entries one call returns.
+// Both are in bytes, as max is (the ReadDir doc comment). A call "may return
+// fewer" entries than fit, so no test depends on how many one call returns.
 const (
 	largeMax = 1 << 16
 	smallMax = 512
@@ -128,12 +128,26 @@ type env struct {
 	cur *mount
 }
 
-// newEnv creates an empty filesystem in a directory of the test's own and opens
-// it for writing.
-func newEnv(t *testing.T, b backend) *env {
+// commitFileName names an empty regular file in the root directory of every
+// filesystem that newEnv makes, which commit commits through. What Commit answers
+// for the handle of any other object is open (issue #173).
+const commitFileName = "commit-file"
+
+// newBareEnv creates a filesystem in a directory of the test's own and opens it
+// for writing, and makes nothing in it. A test that uses it cannot call commit.
+func newBareEnv(t *testing.T, b backend) *env {
 	t.Helper()
 	e := &env{t: t, b: b, ctx: context.Background(), dir: t.TempDir()}
 	e.openWritable()
+	return e
+}
+
+// newEnv is newBareEnv with the commit file, made here, before a test can record
+// anything, so that no later Commit changes a listing or a time.
+func newEnv(t *testing.T, b backend) *env {
+	t.Helper()
+	e := newBareEnv(t, b)
+	e.create(callerOwner, e.root(), commitFileName, 0o644)
 	return e
 }
 
@@ -395,10 +409,13 @@ func (e *env) wantContents(what string, h vfs.Handle, want []byte) {
 	}
 }
 
-// commit makes every earlier change durable, which must succeed.
+// commit makes every earlier change durable, which must succeed. It finds the
+// commit file by its name, so that it does not rest on a handle that a test of
+// restarts is about.
 func (e *env) commit() {
 	e.t.Helper()
-	e.must("Commit", e.fs.Commit(e.ctx, e.root(), 0, 0))
+	h, _ := e.lookup(e.root(), commitFileName)
+	e.must("Commit", e.fs.Commit(e.ctx, h, 0, 0))
 }
 
 // listing is what a walk of a directory returned: the entries in the order they
@@ -445,10 +462,10 @@ func (e *env) readDirFrom(c vfs.Caller, dir vfs.Handle, cookie uint64, verf [8]b
 	return l.entries, l.verf
 }
 
-// pagingMax returns a max with which a listing of dir takes two calls or more,
-// whether max counts bytes or entries. It halves smallMax until one does. A max
-// that cannot hold one entry may be refused, so it stops at an error, and the
-// test ends if no larger max took two calls.
+// pagingMax returns a max, in bytes, with which a listing of dir takes two calls
+// or more. It halves smallMax until one does. A max in which the next entry does
+// not fit is refused with ErrTooSmall, so it stops at an error, and the test ends
+// if no larger max took two calls.
 func (e *env) pagingMax(c vfs.Caller, dir vfs.Handle, plus bool) uint32 {
 	e.t.Helper()
 	for limit := uint32(smallMax); limit > 0; limit /= 2 {
@@ -543,16 +560,13 @@ func (e *env) dirState(dir vfs.Handle) dirState {
 	return dirState{attr: e.getAttr(dir), entries: entries}
 }
 
-// wantDir requires dir to be as it was when want was recorded, but for its
-// access time, which the listings that dirState and wantDir make themselves may
-// move.
+// wantDir requires dir to be as it was when want was recorded, its access time
+// included: the listings that dirState and wantDir make themselves do not move
+// it, since "reading an object leaves its atime as it was" (the vfs.FS doc
+// comment).
 func (e *env) wantDir(what string, dir vfs.Handle, want dirState) {
 	e.t.Helper()
-	attr := e.getAttr(dir)
-	attr.ATime = want.attr.ATime
-	if d := attrDiff(attr, want.attr); d != "" {
-		e.t.Errorf("%s: the directory: %s", what, d)
-	}
+	e.wantAttr(what+": the directory", dir, want.attr)
 	got := e.entries(dir)
 	for name, id := range want.entries {
 		gotID, ok := got[name]

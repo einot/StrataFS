@@ -67,6 +67,12 @@ refused today, holds. §1, §3 and §6 each gain a sentence saying so. The rows
 for a regular file and a directory, §2, §4, `Permits` and every other
 assertion of A1 to A10 are unchanged, and the text of the replaced parts
 stays as the record.
+**Revised:** 2026-12-18 — cross-reference only: `vfs.FS`'s doc comments now
+state, for every backend, the permission rules for changing a directory and for
+`Access`, where Assumption 17 says that they state none. The last item of *What
+this does not decide* says so. The other questions listed there stay open,
+whether a `CREATE` of a name that exists should be judged as an open among them.
+The text of Assumption 17 stays as the record, and nothing else changes.
 **Issue:** #93
 
 ## Context
@@ -1460,7 +1466,8 @@ Each is mine unless it says otherwise.
   the server cannot tell from any other write of the owner's
   (Assumptions 20 and 23).
 - A test against a kernel client (Assumption 16).
-- What `vfs.FS`'s doc comments say of permissions (Assumption 17).
+- What `vfs.FS`'s doc comments say of permissions (Assumption 17). Since
+  2026-12-18 they state the rules for changing a directory and for `Access`.
 
 ## Sources
 

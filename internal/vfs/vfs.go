@@ -159,6 +159,27 @@ type DirEntry struct {
 }
 
 // Handle is an opaque NFS file handle. NFSv3 caps these at 64 bytes.
+//
+// A handle names one object of its filesystem for good: no call given it ever
+// reaches another object, not even one that has taken over the first one's
+// FileID. That holds once the object is gone, after a restart, and after a
+// crash that undid the call that made the object, whatever is made afterwards.
+// A call given the handle of an object that a crash undid fails as one given
+// the handle of an object that is gone, as FS.Remove describes. RFC 1813 §2.5
+// requires it: "If two file handles from the same server are equal, they must
+// refer to the same file". So a backend that gives an object's number out again
+// must tell the two objects apart by something that a crash does not take back.
+//
+// A handle goes on naming its object for as long as the object exists. Once the
+// object's creation is durable, that holds after a restart and after a crash
+// too: no call fails because it is given the old handle. It holds as well
+// for an object whose removal a crash undid. An object has one handle, so every
+// call that returns it returns the same bytes, before a restart and after it. The
+// root directory exists for as long as its filesystem does, so FS.Root always
+// returns the same handle. A handle must therefore hold nothing that a restart
+// changes. This rule is the contract's own. RFC 1813 §2.5 lets a server revoke a
+// handle at any time, but a client would then get NFS3ERR_STALE for an object
+// that is still there.
 type Handle []byte
 
 // Stat is the filesystem-wide information behind FSSTAT.
@@ -235,6 +256,48 @@ const MaxSymlinkTarget = 4096
 // one for not being valid UTF-8. No directory holds such a name, so unless the
 // call is refused for another reason first it fails with ErrNoEnt.
 //
+// A client judges by an object's times whether what it has cached is stale, so
+// which call moves which time is part of the contract. To move a time is to set
+// it to the server's clock, as read in the step that makes the call's change.
+// These calls move times, each when it returns nil:
+//
+//   - Create, CreateExclusive, Mkdir and Symlink, when they make an object, set
+//     its three times, as Create says, and move the mtime and ctime of its
+//     directory.
+//   - Remove and Rmdir move the mtime and ctime of the directory. Rename moves
+//     those of both its directories, and the ctime of the object it moves, but
+//     not that object's mtime.
+//   - Write, of at least one byte, moves the mtime and ctime of the file.
+//   - SetAttr, if it sets at least one attribute, moves the ctime of the object,
+//     and if it sets a size, the mtime too, unless sa.MTime sets that. It does so
+//     even if each value it sets is the one the object had.
+//
+// No other time changes, except that SetAttr sets those that sa.ATime and
+// sa.MTime ask for, and that a Write of at least one byte may move the file's
+// atime too. So GetAttr, Lookup, Access, Read, ReadDir, ReadLink, FSStat and
+// Commit change no time, and reading an object leaves its atime as it was. That
+// rule is this contract's own. ADR 0014, Assumption 52, infers it for Read and
+// lets a later ADR change it; docs/DESIGN.md section 15 gives the reason.
+//
+// Nor does a call change a time that returns nil and has nothing to change: a
+// Write of no bytes, a SetAttr that sets no attribute, a Create or
+// CreateExclusive that answers with an object that exists, and a Rename of a
+// name onto itself. A call that fails changes no time either, unless it fails
+// because its change could not be made durable. A Write that fails so has written
+// its bytes and moved the file's times. A SetAttr that fails has changed nothing,
+// whatever the reason, as SetAttr says. Whether any other call can fail so, and
+// what it then leaves changed, its times included, is open (ADR 0042, "What this
+// does not decide").
+//
+// The server's clock is a wall clock. Whether a change must move ctime to a
+// value that it never had before is open (ADR 0030, "What this does not
+// decide"), and this contract does not answer it. So a caller must allow for
+// two changes that get the same time, and for a change made after the clock was
+// set back that gets an earlier time than the one before it. A time that
+// differs from one seen before shows that something changed, but one that is
+// the same does not show that nothing did (RFC 1813 §2.5, of wcc_attr;
+// docs/DESIGN.md section 4).
+//
 // Spec: docs/adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md §1, §3, §4
 // Spec: docs/adr/0052-a-symbolic-links-target-is-at-most-4096-bytes.md §1, §2, §4
 type FS interface {
@@ -300,6 +363,29 @@ type FS interface {
 	// sets nothing, a guard alone included, clears nothing.
 	SetAttr(ctx context.Context, c Caller, h Handle, sa SetAttr) (Attr, error)
 	Lookup(ctx context.Context, c Caller, dir Handle, name string) (Handle, Attr, error)
+
+	// Access returns the bits of want that it grants c on the object, judged
+	// at one moment during the call. A bit it withholds is not an error. It
+	// grants each bit of want that this list grants, and no other:
+	//
+	//   - On a directory, AccessRead if c has read permission, AccessLookup if c
+	//     has search permission, and AccessModify, AccessExtend and AccessDelete
+	//     if c has both write and search permission and the mount takes changes.
+	//     AccessExecute is never granted.
+	//   - On any other object, a symbolic link included, AccessRead if c has read
+	//     permission, AccessModify and AccessExtend if c has write permission and
+	//     the mount takes changes, and AccessExecute if c has execute permission.
+	//     AccessLookup and AccessDelete are never granted.
+	//
+	// The permissions are those that the object's mode gives c: the owner's bits
+	// if c owns the object, else the group's if c is in its group, else the
+	// others'. Root has every permission on a directory, whatever its mode. On
+	// any other object root has read and write permission, whatever the mode, and
+	// execute permission only if at least one of the mode's three execute bits is
+	// set. The answer is advice and promises nothing about a later call, which
+	// may be refused for the sticky bit or the object's type, or allowed because
+	// c owns the file or may execute it (ADR 0014 §5; ADR 0027 §1, §3, §5; ADR
+	// 0029 §3; RFC 1813 §3.3.4, §4.4).
 	Access(ctx context.Context, c Caller, h Handle, want uint32) (uint32, error)
 
 	// Read reads a regular file. Given a directory it fails with ErrIsDir,
@@ -364,6 +450,26 @@ type FS interface {
 	//
 	// Create fails with ErrFBig, before it creates or changes anything and
 	// whether or not name exists, if sa.Size is set and above MaxFileSize.
+	// Whether it applies a size that it accepts to a file it makes is open (ADR
+	// 0028, "What this does not decide"), so a caller that wants the size
+	// applied calls SetAttr with it once Create has returned.
+	//
+	// If name names an object, whatever its type, Create with excl true, Mkdir
+	// and Symlink fail with ErrExist, unless they refuse the call for another
+	// reason first (RFC 1813 §3.3.8, of GUARDED).
+	//
+	// If name names a regular file, Create with excl false either refuses the
+	// call or returns the file's handle and its attributes as GetAttr would
+	// report them. Either way it applies nothing of sa and changes nothing (ADR
+	// 0041 §3). A call that it refuses does not fail with ErrExist, because
+	// UNCHECKED means that the file is created "without checking for the
+	// existence of a duplicate file in the same directory" (RFC 1813 §3.3.8). The
+	// RFC does not say what else such a create does with a name that exists, and
+	// this contract leaves two questions open. One is which permission such a
+	// call needs, on dir or on the file (ADR 0025, ADR 0028 and its Assumption
+	// 13). The other is what it answers if name names an object that is not a
+	// regular file (ADR 0029, ADR 0041), so a caller that needs a regular file
+	// checks Attr.Type.
 	//
 	// Create, Mkdir and Symlink fail with ErrInval if sa.Guard is set, which
 	// only SetAttr takes, and create and change nothing. Of the other
@@ -380,6 +486,20 @@ type FS interface {
 	// that group, and otherwise c.GID. A call that would make an object fails
 	// if c may not add name to dir. SetAttr differs: given an owner or group
 	// that c may not set, it fails and applies none of sa.
+	//
+	// To make an object in dir, c needs write and search permission on dir, by
+	// dir's mode. The mode binds dir's owner too, but not root, who has every
+	// permission on a directory whatever its mode. A call that would make an
+	// object for a caller without them fails with ErrAcces, unless it is refused
+	// for another reason first (ADR 0027 §1; ADR 0028 §3). This paragraph says
+	// nothing of a call that makes no object.
+	//
+	// A regular file or a directory that a call makes has the mode sa.Mode sets,
+	// of which only the bits in 0o7777 are kept. If sa sets no mode, a regular
+	// file gets 0o644, a directory 0o755 and a symbolic link 0o777 (ADR 0028 §6,
+	// §8; ADR 0041 §2). Two questions are open: whether a symbolic link takes the
+	// mode that sa.Mode sets (ADR 0029), and what the set-group-ID bit in dir's
+	// mode does to the mode of an object made there (ADR 0028).
 	//
 	// Create, Mkdir and Symlink do not apply sa.ATime or sa.MTime, and do not
 	// fail for anything either holds: the object a call makes has an access,
@@ -436,13 +556,61 @@ type FS interface {
 	// refuses the call for another reason first, except that a Write of no
 	// bytes may succeed without looking at the handle. A Pinner can hold an
 	// object back from going; nothing else does. The object Rename moves
-	// keeps its handle.
+	// keeps its handle. If a crash undoes the call, as Commit says it may, but
+	// not the creation of the object that lost its name, that object is not
+	// gone, and its handle names it as before, as Handle says.
+	//
+	// To take a name away or move one, the caller needs write and search
+	// permission on the directory, and for Rename on both of its directories, by
+	// the directory's mode. The mode binds the directory's owner too, but not
+	// root, who has every permission on a directory whatever its mode. A caller
+	// without them gets ErrAcces, unless the call is refused for another reason
+	// first (ADR 0026 §1; ADR 0027 §1). Two questions are open (ADR 0026, "What
+	// this does not decide"): whether a Rename of a name onto itself needs these
+	// permissions, and whether a Rename that gives a directory another parent
+	// needs write permission on that directory too.
+	//
+	// If a directory's mode has the sticky bit, 0o1000, set, only root, the
+	// directory's owner and the owner of the object may take that object's name
+	// out of it, and so may move or replace it. Any other caller whom the mode
+	// lets change the directory gets ErrPerm (ADR 0026 §1, §3). A Rename of a
+	// name onto itself takes no name out, so the sticky bit does not refuse it,
+	// whoever asks (ADR 0026 §2).
+	//
+	// Remove is for an object that is not a directory, and Rmdir is for a
+	// directory. Remove of a directory, empty or not, fails with ErrIsDir, and
+	// Rmdir of any other object, a symbolic link included, fails with ErrNotDir.
+	// Each changes nothing, and either may be refused for another reason first
+	// (ADR 0026 §2; RFC 1813 §3.3.12 lets a server restrict REMOVE so).
+	//
+	// Rmdir of a directory that has entries, and a Rename of a directory onto
+	// one, fail with ErrNotEmpty and change nothing, unless the call is refused
+	// for another reason first (ADR 0017 §1; ADR 0026, as revised on
+	// 2026-12-18). A Rename of a directory onto an object that is not one, or of
+	// such an object onto a directory, empty or not, fails and changes nothing.
+	// Its status is open (ADR 0026, "What this does not decide").
+	//
+	// A Rename that would move a directory into that directory itself, or into
+	// one below it at any depth, fails and changes nothing (ADR 0026 §2). It would
+	// otherwise cut the directory off from the root. Its status is open (ADR 0017,
+	// "What this does not decide" and Assumption 9).
+	//
+	// A Rename of a name onto itself that is not refused returns nil and changes
+	// nothing (RFC 1813 §3.3.14; ADR 0026 §2).
 	Remove(ctx context.Context, c Caller, dir Handle, name string) error
 	Rmdir(ctx context.Context, c Caller, dir Handle, name string) error
 	Rename(ctx context.Context, c Caller, fromDir Handle, fromName string, toDir Handle, toName string) error
 
 	// ReadDir lists dir starting at cookie. See DirEntry.Cookie for the cookie
 	// values a backend may and may not issue.
+	//
+	// max is in bytes. It is READDIR's count or, with plus set, READDIRPLUS's
+	// maxcount: the most that the READDIR3resok or READDIRPLUS3resok which
+	// carries the entries may take, its other fields and all XDR overhead
+	// included (RFC 1813 §3.3.16, §3.3.17). ReadDir never returns more entries
+	// than fit in max, and may return fewer, but it returns at least one if any
+	// is left to list. If the first of those does not fit in max, it fails with
+	// ErrTooSmall. If none is left, it returns none and eof, whatever max is.
 	ReadDir(ctx context.Context, c Caller, dir Handle, cookie uint64, verf [8]byte, max uint32, plus bool) (entries []DirEntry, eof bool, outVerf [8]byte, err error)
 
 	FSStat(ctx context.Context, h Handle) (Stat, error)

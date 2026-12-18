@@ -6,7 +6,7 @@ import (
 )
 
 // conformanceTest is one subtest of the suite. Its function makes its own
-// filesystem with newEnv.
+// filesystem, with newEnv or newBareEnv.
 type conformanceTest struct {
 	name string
 	fn   func(t *testing.T, b backend)
@@ -32,6 +32,7 @@ func testGroups() []testGroup {
 		{"ReadDir", readDirTests},
 		{"Access", accessTests},
 		{"Permission", permissionTests},
+		{"Times", timesTests},
 		{"ReadOnly", readOnlyTests},
 	}
 }
