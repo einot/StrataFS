@@ -13,7 +13,8 @@ answer on the choices under *Assumptions*.
 later change would be another format, and every user would copy again. So the block
 layer (ADR 0063) needs these rules before its code is written.
 
-**The owner's decisions**, as the session gave them. This ADR does not reopen them.
+**The owner's decisions**, as the session gave them. This ADR changes one of them, D5,
+and says so there. It does not reopen the others.
 
 - **The threat** is anyone who can read the bucket: storage administrators, backups
   and leaked credentials. ECS encryption at rest is not enough.
@@ -27,10 +28,27 @@ layer (ADR 0063) needs these rules before its code is written.
   - a key is given for an unencrypted filesystem;
   - the configuration object is missing from a bucket that holds data.
 - **D4.** Encryption ships in v0.3.
-- **D5.** Every key comes from the key file through HKDF. A block's name is the
-  HMAC-SHA-256 of its plaintext. Its body is AES-256-GCM with a zero nonce, under a
-  key derived from its name. A fetch checks the tag and the HMAC. `fsinfo` is
-  encrypted with a random nonce under its own key. Plain mode keeps SHA-256 names.
+- **D5**, the construction:
+  - Every key comes from the key file through HKDF. The name key gives block names:
+    HMAC-SHA-256 of the plaintext. Each block's own encryption key comes from HKDF
+    over its name.
+  - Bodies are AES-256-GCM with a zero nonce. With one key for each plaintext, that is
+    safe. A second upload has the same bytes, so deduplication and the idempotent
+    upload keep working.
+  - Associated data: the block's kind and the format version. The block's name can be
+    in it too, because it is not a digest of the ciphertext.
+  - A fetch checks the GCM tag, and computes the HMAC again as well.
+  - `fsinfo` is encrypted with a random nonce under its own key. A nonce made from the
+    epoch would repeat after a failed point is tried again.
+  - Plain mode keeps SHA-256 names.
+  - Documented limits: object sizes, counts and times stay visible. Rollback by
+    someone with write access is not detected. Deduplication works only within one
+    filesystem. In encrypted mode, a block's hash no longer grants read access.
+  - **Owner:** this ADR changes D5. D5 has one name key, and puts the kind in the
+    associated data only. Here each kind has its own name key, and the kind also enters
+    the key of the body. §3 makes the change, §4's case 2 gives the reason, and
+    Assumption 1 gives the cost. The session has told the owner, who has not yet ruled
+    on it.
 - **D6.** No data key is wrapped. A new key means a new filesystem and a copy.
 - **D7.** The key file holds 32 random bytes. It is not a passphrase.
 - **D8.** `strata create` needs `--key-file F` or `--no-encryption`.
@@ -158,7 +176,8 @@ one. The chance is 2^-256.
 
 **The kind is part of the name** in encrypted mode, where in plain mode it is not. D5
 asked for the kind in the associated data only. That is not safe with a zero nonce
-(§4, case 2). So this ADR gives each kind its own name key.
+(§4, case 2). So this ADR gives each kind its own name key. That changes D5, and the
+owner has not yet ruled on it (Assumption 1).
 
 ### 4. Why a zero nonce is safe here
 
@@ -429,30 +448,35 @@ refusal:
 
 1. Judge the flags, and read the key file.
 2. Read `strata-config`.
-3. Look for `root`. If it exists, refuse the bucket as format 2 (ADR 0061 §5). If it
-   does not, and `strata-config` is missing too, list the bucket to say what it holds,
-   and refuse.
+3. If `strata-config` is missing, look for `root`. If `root` exists, refuse the bucket
+   as format 2 (ADR 0061 §5). If not, list the bucket to say what it holds, and refuse.
 4. Judge the configuration object and the key (§6, §10).
-5. Read and open `fsinfo` (§5).
+5. Look for `root`. If it exists, refuse the bucket as format 2 (ADR 0061 §5).
+6. Read and open `fsinfo` (§5).
 
-Every refusal below writes nothing.
+So a mount that is refused at step 4 has read `strata-config` and nothing else.
+
+Every refusal below writes nothing. A row that does not name `root` is about a bucket
+without it, unless the row says "whatever else the bucket holds".
 
 | The bucket holds | No key | The right key | Another key |
 |---|---|---|---|
 | nothing | refused: no filesystem, run `strata create` | the same | the same |
-| `root`, whatever else it holds | refused: format 2 | the same | the same |
+| `root` and no `strata-config`, whatever else the bucket holds | refused: format 2 | the same | the same |
+| `root` and a plain `strata-config`, whatever else the bucket holds | refused: format 2 | refused: a key was given and the filesystem is not encrypted | the same |
+| `root` and an encrypted `strata-config`, whatever else the bucket holds | refused: encrypted, give `--key-file` | refused: format 2 | refused: the key is not this filesystem's, or `strata-config` was altered |
 | a plain filesystem | **mounts** | refused: a key was given and the filesystem is not encrypted | the same |
 | an encrypted filesystem | refused: encrypted, give `--key-file` | **mounts** | refused: the key is not this filesystem's, or `strata-config` was altered |
 | `fsinfo` or a block, and no `strata-config` | refused: `strata-config` is missing from a bucket that holds data, restore it from a copy | the same | the same |
 | only objects that are not strata's | refused: not a strata filesystem | the same | the same |
-| a `strata-config` that is damaged or too long | refused: `strata-config` is damaged | the same | the same |
-| a `strata-config` of another format | refused, naming the format | the same | the same |
-| an encrypted `strata-config` whose content was altered, but whose form is right | refused: encrypted, give `--key-file` | refused: the key is not this filesystem's, or `strata-config` was altered | the same |
+| a `strata-config` that is damaged or too long, whatever else the bucket holds | refused: `strata-config` is damaged | the same | the same |
+| a `strata-config` of another format, whatever else the bucket holds | refused, naming the format | the same | the same |
+| an encrypted `strata-config` whose content was altered, but whose form is right, whatever else the bucket holds | refused: encrypted, give `--key-file` | refused: the key is not this filesystem's, or `strata-config` was altered | the same |
 | a well-formed `strata-config` that says `none`, and an encrypted `fsinfo` | refused: `fsinfo` belongs to another configuration object | refused: a key was given and the filesystem is not encrypted | the same |
 | `strata-config` alone, plain | refused: creation did not finish, run `strata create` again | refused: a key was given and the filesystem is not encrypted | the same |
 | `strata-config` alone, encrypted | refused: encrypted, give `--key-file` | refused: creation did not finish, run `strata create` again | refused: not this filesystem's key |
-| `strata-config` and blocks, and no `fsinfo` | plain: refused, `fsinfo` is missing, so creation did not finish or `fsinfo` was lost. Encrypted: refused, give `--key-file` | encrypted: refused, `fsinfo` is missing, as for plain | refused by the key gate (§10) |
-| `strata-config`, and an `fsinfo` that fails §5 | plain: refused, `fsinfo` is damaged, or belongs to another configuration object, or has another format, which is named. Encrypted: refused, give `--key-file` | encrypted: refused, as for plain | refused by the key gate (§10) |
+| `strata-config` and blocks, and no `fsinfo` | plain: refused, `fsinfo` is missing, so creation did not finish or `fsinfo` was lost. Encrypted: refused, give `--key-file` | plain: refused, a key was given and the filesystem is not encrypted. Encrypted: refused, `fsinfo` is missing, as for plain without a key | refused by the key gate (§10) |
+| `strata-config`, and an `fsinfo` that fails §5 | plain: refused, `fsinfo` is damaged, or belongs to another configuration object, or has another format, which is named. Encrypted: refused, give `--key-file` | plain: refused, a key was given and the filesystem is not encrypted. Encrypted: refused, as for plain without a key | refused by the key gate (§10) |
 
 **A wrong key and an altered object look the same**, because the check is one value.
 The error gives both reasons.
@@ -560,8 +584,10 @@ this gives each group of users its own filesystem.
 **What W can still do:**
 
 - **Roll back.** W can put back an earlier `fsinfo` of this filesystem, and its blocks
-  still exist, because v0.3 deletes none. A running mount notices at its next swap,
-  because the ETag differs (ADR 0022). A new mount does not notice.
+  still exist, because v0.3 deletes none. On a store with conditional writes, a running
+  writable mount notices at its next swap. The ETag differs, so the store refuses the
+  swap. One read then shows neither the mount's attempt nor the state that it descends
+  from, and the mount diverges (ADR 0022 §3). A new mount does not notice.
 - **Delete or withhold** any object. strata reports an error and not wrong data.
 - **Replace the whole bucket** with another filesystem made with the same key file.
 
@@ -721,7 +747,9 @@ type UnknownFormatError struct{ Format uint64 }
 7. `SealFsinfo` draws a new nonce at each call. `Seal` draws nothing.
 8. No error, name or method shows key material.
 
-An error that wraps `ErrCorrupt` is the block layer's `VerifyFailed` (ADR 0040).
+When `Open` fails with an error that wraps `ErrCorrupt`, the block layer fires
+`VerifyFailed` for that block (ADR 0040 §2). An error of `OpenFsinfo` fires nothing
+there, because `fsinfo` is not a block.
 
 ### 14. How the design is verified
 
@@ -773,7 +801,9 @@ on. `pat(n)` is *n* bytes, where byte *i* is *i* mod 251.
 5. **Kinds.** One plaintext sealed as four kinds gives four names and four keys in
    encrypted mode.
 6. **Filesystems.** One key and two ids share no name and no body.
-7. **The wrong key** is refused at `Unlock`, before any other object is read.
+7. **The key comes first.** A wrong key, a missing key, and a key for a plain filesystem
+   are refused at `Unlock`. The recorded calls show one read, of `strata-config`, and no
+   other request. That holds for a bucket with `root` in it too.
 8. **Every cell of §9's tables**, over a store that records its calls: the result, the
    error's identity, and no `Put`, `PutIfMatch` or `Delete` in a refusal.
 9. **Downgrade.** Every row of §7's table but the two that nothing stops.
@@ -802,18 +832,20 @@ that every path to a block goes through `Unlock`.
   and that of `strata-config`, and the limits of §11.
 - **`CHANGES`** gains no line now, since no user can see any of this before the
   cutover (ADR 0061 §12).
-- **`docs/tla/`** does not change. No protocol of ADR 0013 changes here. Creation is ADR
-  0067's.
+- **`docs/tla/`** does not change. None of the four protocols of ADR 0013 §1 changes
+  here. That section gives the verification of chunks to Go tests, as §14 does here.
+  Creation is in `CommitProtocol` today, and is ADR 0067's in format 3.
 
 ## Assumptions
 
 Each is my judgement. The owner's decisions are in *Context*. The session puts those
 marked **owner** to the owner.
 
-1. **Each kind has its own name key, and the kind is in the key of a body** (§3). D5
-   names one name key, and puts the kind in the associated data. §4's case 2 says why
-   that alone is not safe. The cost is that one plaintext stored as two kinds is stored
-   twice, which plain mode does too when the prefixes differ.
+1. **Each kind has its own name key, and the kind is in the key of a body** (§3).
+   **Owner:** this changes D5, which names one name key, and puts the kind in the
+   associated data. §4's case 2 says why that alone is not safe. The cost is that one
+   plaintext stored as two kinds is stored twice, which plain mode does too when the
+   prefixes differ.
 2. **`id` is the HKDF salt, and is 32 random bytes** (§2). **Owner:** the price is that
    `strata-config` becomes as necessary as the key file. The `fsinfo` header holds `id`
    again to soften that.
@@ -845,8 +877,11 @@ marked **owner** to the owner.
 16. **The key gate is a policy, and the key file's checks are not** (§10).
 17. ***N* = 2^40** in §4's bounds, and the rates in §5's table. They are derived and not
     measured.
-18. **`root` is looked for at every mount** (§9). ADR 0061 §5 refuses a bucket that
-    holds `root` "whatever else it holds". It costs one small request.
+18. **`root` is looked for once the key is accepted, or when `strata-config` is missing**
+    (§9). The owner's decision puts the configuration object and the key first. ADR 0061
+    §5 refuses a bucket that holds `root` "whatever else it holds", and no such bucket
+    mounts. But the refusal names format 2 only if the configuration object and the key
+    were not refused first. The look costs one small request at each mount.
 19. **Status Proposed**, unlike ADR 0061, because the construction is mine and D14
     asks for a reading before it is settled.
 
@@ -989,6 +1024,7 @@ says otherwise.
   of §4; how two tags over one ciphertext reveal GCM's authentication key; and that
   PBKDF2 is the only password hash in Go's standard library.
 
-In this repository: ADRs 0001, 0013, 0018, 0022, 0039, 0040, 0043, 0045, 0051 and
-0061; `docs/DESIGN.md`; `internal/store/store.go`, `internal/store/limit.go`,
-`internal/policy/policy.go` and `cmd/strata/main.go`, at `358a371`.
+In this repository: ADRs 0001, 0018, 0039, 0045, 0051 and 0061; `docs/DESIGN.md`;
+`internal/store/store.go`, `internal/store/limit.go`, `internal/policy/policy.go` and
+`cmd/strata/main.go`, at `358a371`. Of three ADRs, only the parts that this ADR relies
+on were read, at `e5ede59`: ADR 0013 §1, ADR 0022 §1 to §4, and ADR 0040 §1 and §2.
