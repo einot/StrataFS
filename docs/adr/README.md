@@ -147,3 +147,4 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0059](0059-a-line-from-gos-standard-logger-becomes-a-warning-that-shows-none-of-its-text.md) | A line from Go's standard logger becomes a warning that shows none of its text | Accepted |
 | [0060](0060-a-commit-copies-the-namespace-under-the-lock-and-encodes-the-copy-outside-it.md) | A commit copies the namespace under the lock and encodes the copy outside it | Accepted |
 | [0061](0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md) | The foundations of v0.3: phases 1 to 4 on bucket format 3, no block deleted, and migration by copy | Accepted |
+| [0062](0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md) | Client-side encryption derives every key from one key file, and a configuration object says how to open the bucket | Proposed |

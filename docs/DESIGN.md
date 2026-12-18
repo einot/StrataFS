@@ -121,16 +121,23 @@ they name it with the same hash. That property does real work in §8.
 
 ## 3. Blocks, and the single bucket
 
-A **block** is an immutable object named by the SHA-256 of its contents. There
-are five kinds, distinguished only by how their referrer interprets them:
+A **block** is an immutable object named by a hash of its contents. A
+filesystem is **plain** or **encrypted**, which is chosen when it is created and
+never changes. In a plain filesystem the hash is SHA-256. In an encrypted one it
+is a keyed hash, and the stored bytes are ciphertext. Where this document says a
+block's hash, it means this name, in either mode.
 
-| Kind | Contents | Key prefix |
+There are four kinds of block, distinguished by how their referrer interprets
+them, and two objects that are not blocks:
+
+| Kind | Contents | Key |
 |---|---|---|
-| `data` | raw file bytes | `b/` |
-| `indirect` | array of block references | `m/` |
-| `inode-file` | a run of packed inode records | `m/` |
-| `dirent` | a run of directory entries | `m/` |
+| `data` | raw file bytes | prefix `b/` |
+| `indirect` | array of block references | prefix `m/` |
+| `inode-file` | a run of packed inode records | prefix `m/` |
+| `dirent` | a run of directory entries | prefix `m/` |
 | `fsinfo` | the root; the one mutable object | `fsinfo` |
+| the configuration object | how to open the filesystem; written once | `strata-config` |
 
 Everything lives in **one bucket**. An earlier iteration split data and metadata
 across two, so the chunk half could be shared read-only without revealing
@@ -146,18 +153,21 @@ content-addressed bytes, with no filenames or directory structure. Nothing in
 the format depends on that, and no code distinguishes the two beyond choosing a
 prefix.
 
-Worth noting for its own sake: because block names are unguessable hashes,
-granting `s3:GetObject` *without* `s3:ListBucket` turns a hash into a
-capability. A holder can fetch exactly the subtree whose root they were given
-and enumerate nothing else. That is a finer-grained sharing primitive than any
-bucket split, and it needs no structural support.
+Worth noting for its own sake: in a plain filesystem, because block names are
+unguessable hashes, granting `s3:GetObject` *without* `s3:ListBucket` turns a
+hash into a capability. A holder can fetch exactly the subtree whose root they
+were given and enumerate nothing else. That is a finer-grained sharing primitive
+than any bucket split, and it needs no structural support. An encrypted
+filesystem does not have it: without the key, the holder of a name gets
+ciphertext.
 
 ### Keys, integrity and the cache
 
-A block's key is its prefix followed by the SHA-256 of its body as 64 lowercase
-hex characters: `b/9f86d081…` or `m/9f86d081…`. The kind selects the prefix and
-nothing else — bodies are opaque at this level, and what a body *means* is
-decided by the referrer that led you to it.
+A block's key is its prefix followed by its name as 64 lowercase hex characters:
+`b/9f86d081…` or `m/9f86d081…`. The kind selects the prefix, and in an encrypted
+filesystem also the key that names and encrypts the block. Bodies are opaque at
+this level, and what a body *means* is decided by the referrer that led you to
+it.
 
 Four rules govern every block, and they are the whole of the block layer's
 contract:
@@ -172,8 +182,9 @@ contract:
   flight when the fetch failed, restores the trust
   ([ADR 0040](adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md),
   [ADR 0048](adr/0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md)).
-- **Fetching verifies.** The body is hashed and compared against the key it was
-  asked for. A mismatch is corruption, not staleness: the object will not
+- **Fetching verifies.** The block is hashed and compared against the name it was
+  asked for. In an encrypted filesystem the body is first decrypted, which
+  checks its tag. A mismatch is corruption, not staleness: the object will not
   become correct by itself, so it is never cached and never retried as though
   the failure were transient; it becomes correct only when its contents are
   stored again, which the rule above provides. This applies to data and
@@ -198,7 +209,115 @@ limit counts the memory it actually holds
 ([ADR 0004](adr/0004-chunk-cache-owns-its-bytes.md)).
 
 `fsinfo` is not a block. It is mutable and lives at a fixed key, so none of
-this applies to it.
+this applies to it. Nor is the configuration object.
+
+### Plain and encrypted filesystems
+
+[ADR 0062](adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md)
+gives the reasons, the bounds and the limits of what follows. `‖` joins byte
+strings, labels are ASCII with no terminator, and integers are big-endian. `P`
+is a block's plaintext: the bytes that section 4 defines.
+
+**The keys of an encrypted filesystem** come from `K`, the 32 bytes of the key
+file, and `id`, 32 random bytes in the configuration object. The derivation is
+HKDF (RFC 5869) with SHA-256:
+
+```
+PRK = HKDF-Extract(salt = id, IKM = K)
+key = HKDF-Expand(PRK, info = label, L = 32)
+```
+
+| Key | Label |
+|---|---|
+| `checkKey` | `strata/3/check` |
+| `fsinfoKey` | `strata/3/fsinfo` |
+| `nameKey[kind]`, one for each kind of block | `strata/3/name/` ‖ kind |
+| `bodyKey` | `strata/3/body` |
+
+The `3` is the bucket format. The kinds are the words of the table above: `data`,
+`indirect`, `inode-file` and `dirent`.
+
+**A block:**
+
+| | Plain | Encrypted |
+|---|---|---|
+| Name | SHA-256(`P`) | HMAC-SHA-256(`nameKey[kind]`, `P`) |
+| Body | `P` | the AES-256-GCM ciphertext of `P`, then the 16-byte tag |
+
+```
+A        = "strata/3/block/" ‖ kind ‖ "/" ‖ name     the name's 32 raw bytes
+blockKey = HKDF-Expand(bodyKey, info = A, L = 32)
+body     = AES-256-GCM(key = blockKey, nonce = 12 zero bytes, plaintext = P, associated data = A)
+```
+
+The nonce can be constant because one `blockKey` only ever encrypts one plaintext
+with one associated data. Three rules keep that true. The kind is part of both
+the name and the key. The bytes that are named are the bytes that are encrypted.
+And no code seals a plaintext under a name that it was given.
+
+So the same plaintext always gives the same body, and storing stays idempotent.
+Nothing is compressed or padded in format 3.
+
+**Every size in this document is a plaintext size.** A 64 KiB metadata block holds
+at most 65,536 bytes of plaintext, and is stored as up to 65,552 bytes in an
+encrypted filesystem.
+
+### The configuration object
+
+The object `strata-config` says how to open the filesystem. It is the first
+object that creation writes, it is written only if it does not exist, and nothing
+changes it afterwards. Every mount reads it before anything else. It holds
+nothing secret. It is six lines of ASCII, each ended by one line feed:
+
+```text
+strata filesystem configuration
+format 3
+encryption aes-256-gcm
+max-chunk 1048576
+id <64 lowercase hex characters>
+check <64 lowercase hex characters>
+```
+
+| Line | Value |
+|---|---|
+| `format` | The bucket format. Every later format keeps the first two lines, so that a release can name a format it does not know |
+| `encryption` | `aes-256-gcm` or `none` |
+| `max-chunk` | The largest plaintext of a `data` block in bytes, a multiple of 1,024 from 4,096 to 4,294,966,272 |
+| `id` | 32 random bytes, in both modes |
+| `check` | Encrypted: HMAC-SHA-256(`checkKey`, `C`). Plain: SHA-256(`C`). `C` is every byte before this line |
+
+A reader takes at most 1,024 bytes. It refuses an object that differs from the
+encoding of the values it parsed, so one configuration has one encoding.
+
+**The operator's key decides the mode, never the bucket.** With a key, strata opens
+only an encrypted filesystem whose `check` matches. Without one, it opens only a
+plain filesystem. Any mismatch is refused, with nothing written.
+
+### The `fsinfo` envelope
+
+`fsinfo` is an envelope around a payload. The header is readable without a key:
+
+```
+offset size field
+0      4    magic       ASCII "SFSI"
+4      2    format      3
+6      1    encryption  1 = none, 2 = AES-256-GCM
+7      1    reserved    zero
+8      32   id          the configuration object's id
+40     32   config      SHA-256 of the whole configuration object
+
+encrypted:
+72     12   nonce       random, new for every sealing
+84     n    payload     ciphertext, under fsinfoKey
+84+n   16   tag         the associated data is bytes 0 to 71
+
+plain:
+72     n    payload
+72+n   32   digest      SHA-256 of every byte before it
+```
+
+A reader refuses an `fsinfo` whose `encryption`, `id` or `config` is not that of
+the configuration object it read.
 
 ## 4. The tree
 
@@ -738,14 +857,33 @@ Worth stating plainly, because the PoC is better at some things:
 
 ## 13. Security note on content addressing
 
-Because a block's key is the hash of its contents, anyone who can list the data
-bucket can test whether you store a *particular* file: hash the candidate, look
-for the key. Against a shared or public bucket this is a confirmation-of-file
-attack, and it is inherent to convergent addressing, not a bug in this design.
+**In a plain filesystem**, a block's key is the SHA-256 of its contents. So anyone
+who can list the bucket can test whether you store a *particular* file: hash the
+candidate, look for the key. Against a shared or public bucket this is a
+confirmation-of-file attack, and it is inherent to convergent addressing, not a
+bug in this design. Anyone who can read the bucket can also read every file.
 
-If that matters, encrypt data blocks with a key held in the metadata tree.
-Dedup then stops working across trust boundaries — which is the honest trade,
-and exactly the trade convergent encryption tries to blur.
+**In an encrypted filesystem**, names are keyed hashes and every block and
+`fsinfo` are encrypted (section 3). Someone who reads the bucket without the key
+learns no content, no file name, no attribute and no hash of plaintext. The same
+content in two filesystems has two names, even with one key file, so
+deduplication works only inside one filesystem. That is the trade.
+
+Encryption does not hide or prevent these
+([ADR 0062](adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md)
+§11):
+
+- **Sizes, counts and times.** Every object's size shows the size of its
+  plaintext. Objects that were written together show what one consistency point
+  wrote.
+- **A guess tested from inside.** Someone who can write files through the mount
+  and also list the bucket can see whether a block they write was already there.
+- **Rollback, deletion and withholding.** Someone who can write the bucket cannot
+  forge a block or an `fsinfo`. They can put back an earlier `fsinfo`, and a new
+  mount does not notice. They can also remove objects.
+- **A compromised host.** It holds the key and the plaintext.
+
+Losing the key file loses the data.
 
 ---
 
@@ -993,3 +1131,4 @@ those ADRs do. A long flag now takes two, so read `-bucket` there as `--bucket`.
 | [0050](adr/0050-a-get-whose-body-breaks-off-is-tried-again.md) | A GET whose body breaks off is tried again: the S3 client reads the body of a `GET` inside the try, so a body that is cut or stalls counts towards the same four tries as a request with no reply; the bytes and the ETag come from one reply, and `List` fetches only the broken page again; a conditional write is still sent once | none — it constrains `internal/store`, which section 14 carries over unchanged |
 | [0051](adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md) | What a bucket says is checked before it is used: a listed key outside the prefix or start asked for is refused, and a prune pass deletes only snapshots; a read carries a size limit in its context; a snapshot may decompress to at most 64 MiB or 100 times its size, whichever is more; a chunk size, a chunk reference and an entry's name that no build could write are refused; an error at exit is one ASCII line; the commands find accidental damage, not a deliberate change | none — `internal/store` and `cmd/strata`, which section 14 carries over unchanged, and `internal/blobfs`, which it replaces; the replacement has to bound and check what it reads too |
 | [0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md) | v0.3 is phases 1 to 4 with client-side encryption, on bucket format 3; it deletes no block; it refuses a format-2 bucket by name, and users copy their files through two mounts; format 3 holds 16 retained roots, a window W of 24 hours, an empty snapshot table and the name `.snapshot` refused in the root directory, for v0.4; the owner's decisions of 2026-11-05 are recorded; the reclaim draft is harvested, and its open findings are the v0.4 sweeper's entry criteria | 11, 14, 15 — and, through the ADRs its §9 names, 3, 4, 5, 7, 9 and 13; 8 through the v0.4 sweeper ADR |
+| [0062](adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md) | A filesystem is plain or encrypted from its creation; every key comes from a 32-byte key file and the filesystem's random id through HKDF; each kind of block has its own name key, a block's name is the HMAC of its plaintext, and its body is AES-256-GCM with a zero nonce under a key derived from its kind and name; `fsinfo` is sealed with a random nonce and bound to the configuration object; the create-only object `strata-config` holds the format, the mode, the largest chunk, the id and a check of the key; the operator's key decides the mode, never the bucket, through `policy.OpenFilesystem`; nothing is compressed or padded | 3, 13 — and 4, whose hashes are the names of section 3; ADRs 0063, 0064, 0066, 0067, 0070 and 0072 build on it |
