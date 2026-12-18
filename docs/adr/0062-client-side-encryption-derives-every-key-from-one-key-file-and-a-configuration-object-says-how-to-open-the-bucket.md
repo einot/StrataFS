@@ -44,11 +44,12 @@ and says so there. It does not reopen the others.
   - Documented limits: object sizes, counts and times stay visible. Rollback by
     someone with write access is not detected. Deduplication works only within one
     filesystem. In encrypted mode, a block's hash no longer grants read access.
-  - **Owner:** this ADR changes D5. D5 has one name key, and puts the kind in the
-    associated data only. Here each kind has its own name key, and the kind also enters
-    the key of the body. §3 makes the change, §4's case 2 gives the reason, and
-    Assumption 1 gives the cost. The session has told the owner, who has not yet ruled
-    on it.
+  - **Changed here, and accepted by the owner.** D5 has one name key, and puts the kind
+    in the associated data only. Here each kind has its own name key, and the kind also
+    enters the key of the body. §3 makes the change, §4's case 2 gives the reason, and
+    Assumption 1 gives the cost. The session asked: "Do you accept the change to D5, a
+    separate name key for each kind of block?" The owner answered on 2026-12-18:
+    "Accept the change". The security review still judges the reasoning.
 - **D6.** No data key is wrapped. A new key means a new filesystem and a copy.
 - **D7.** The key file holds 32 random bytes. It is not a passphrase.
 - **D8.** `strata create` needs `--key-file F` or `--no-encryption`.
@@ -177,7 +178,7 @@ one. The chance is 2^-256.
 **The kind is part of the name** in encrypted mode, where in plain mode it is not. D5
 asked for the kind in the associated data only. That is not safe with a zero nonce
 (§4, case 2). So this ADR gives each kind its own name key. That changes D5, and the
-owner has not yet ruled on it (Assumption 1).
+owner accepted the change on 2026-12-18 (*Context*, D5).
 
 ### 4. Why a zero nonce is safe here
 
@@ -458,48 +459,59 @@ refusal:
 
 So a mount that is refused at step 4 has read `strata-config` and nothing else.
 
-Every refusal below writes nothing. A row that does not name `root` is about a bucket
-without it, unless the row says "whatever else the bucket holds".
+Every refusal writes nothing.
 
-**The words of the table:**
+**What each step says.** The steps define the behaviour, and each table belongs to its
+steps. The tables use only what strata can observe. They do not say how the bucket came
+to be so. A *block* is any object under `b/` or `m/`. A *foreign object* is neither a
+block, `fsinfo`, `strata-config` nor `root`.
 
-- A `strata-config` is *damaged* if step 1, 2 or 4 of §6 refuses it, or if it is plain
-  and step 5 does. It has *another format* if step 3 refuses it.
-- It is *altered* if it is encrypted, and only step 5 fails under the key that the
-  filesystem was created with. That key is "the right key".
-- It is *sound* if it is none of these. For a plain one, both columns with a key mean
-  any key.
-- A *plain* or an *encrypted filesystem* has a sound `strata-config`, and an `fsinfo`
-  that passes §5.
-- A *block* is any object under `b/` or `m/`. A *foreign object* is neither a block,
-  `fsinfo`, `strata-config` nor `root`.
+Step 3, when `strata-config` is missing. The key makes no difference:
 
-A `strata-config` is missing, damaged, of another format, altered or sound, and never
-two of these. Each of these cases is then divided by what else the bucket holds. So
-every bucket fits exactly one row.
+| The bucket holds | Result |
+|---|---|
+| `root`, whatever else it holds | refused: format 2 |
+| no `root`, but `fsinfo` or a block | refused: `strata-config` is missing from a bucket that holds data, restore it from a copy |
+| only foreign objects | refused: not a strata filesystem |
+| nothing | refused: no filesystem, run `strata create` |
 
-| The bucket holds | No key | The right key | Another key |
+Step 4, when `strata-config` is there. What else the bucket holds makes no difference:
+
+| `strata-config` | No key | A key that its `check` matches | Any other key |
 |---|---|---|---|
-| nothing | refused: no filesystem, run `strata create` | the same | the same |
-| `root` and no `strata-config`, whatever else the bucket holds | refused: format 2 | the same | the same |
-| `root` and a sound, plain `strata-config`, whatever else the bucket holds | refused: format 2 | refused: a key was given and the filesystem is not encrypted | the same |
-| `root` and a sound, encrypted `strata-config`, whatever else the bucket holds | refused: encrypted, give `--key-file` | refused: format 2 | refused: the key is not this filesystem's, or `strata-config` was altered |
-| a plain filesystem | **mounts** | refused: a key was given and the filesystem is not encrypted | the same |
-| an encrypted filesystem | refused: encrypted, give `--key-file` | **mounts** | refused: the key is not this filesystem's, or `strata-config` was altered |
-| `fsinfo` or a block, and no `strata-config` | refused: `strata-config` is missing from a bucket that holds data, restore it from a copy | the same | the same |
-| only foreign objects | refused: not a strata filesystem | the same | the same |
-| a damaged `strata-config`, one that is too long included, whatever else the bucket holds | refused: `strata-config` is damaged | the same | the same |
-| a `strata-config` of another format, whatever else the bucket holds | refused, naming the format | the same | the same |
-| an altered `strata-config`, whatever else the bucket holds | refused: encrypted, give `--key-file` | refused: the key is not this filesystem's, or `strata-config` was altered | the same |
-| a sound, plain `strata-config`, and an `fsinfo` that passes steps 1 and 2 of §5 and says that it is encrypted | refused: `fsinfo` belongs to another configuration object | refused: a key was given and the filesystem is not encrypted | the same |
-| a sound, plain `strata-config` alone | refused: creation did not finish, run `strata create` again | refused: a key was given and the filesystem is not encrypted | the same |
-| a sound, encrypted `strata-config` alone | refused: encrypted, give `--key-file` | refused: creation did not finish, run `strata create` again | refused: not this filesystem's key |
-| a sound `strata-config` and a block, and no `fsinfo` | plain: refused, `fsinfo` is missing, so creation did not finish or `fsinfo` was lost. Encrypted: refused, give `--key-file` | plain: refused, a key was given and the filesystem is not encrypted. Encrypted: refused, `fsinfo` is missing, as for plain without a key | refused by the key gate (§10) |
-| a sound `strata-config` and foreign objects, and neither a block nor `fsinfo` | plain: refused, `fsinfo` is missing, and the bucket holds an object that is not strata's, which is named. Encrypted: refused, give `--key-file` | plain: refused, a key was given and the filesystem is not encrypted. Encrypted: refused, as for plain without a key | refused by the key gate (§10) |
-| a sound `strata-config`, and any other `fsinfo` that fails §5 | plain: refused, `fsinfo` is damaged, or belongs to another configuration object, or has another format, which is named. Encrypted: refused, give `--key-file` | plain: refused, a key was given and the filesystem is not encrypted. Encrypted: refused, as for plain without a key | refused by the key gate (§10) |
+| is damaged: step 1, 2 or 4 of §6 refuses it, or it is plain and step 5 does | refused: `strata-config` is damaged | the same | the same |
+| has another format: step 3 of §6 refuses it | refused, naming the format | the same | the same |
+| is plain | goes on to step 5 | refused: a key was given and the filesystem is not encrypted | the same |
+| is encrypted | refused: encrypted, give `--key-file` | goes on to step 5 | refused: the key is not this filesystem's, or `strata-config` was altered |
+
+§6 stops at the first of its steps that refuses, so the first two rows never both fit.
+The last two rows are about an object that neither of them fits. The `check` of a plain
+object involves no key, so both columns with a key say the same there.
+
+Steps 5 and 6, when step 4 lets the mount go on. Both modes are alike:
+
+| The bucket holds, beside `strata-config` | Result |
+|---|---|
+| `root`, whatever else it holds | refused: format 2 |
+| no `root`, and an `fsinfo` that passes §5 | **mounts** |
+| no `root`, and an `fsinfo` that fails §5 | refused: `fsinfo` is damaged, has another format, which is named, or belongs to another configuration object. The first step of §5 that fails gives the reason |
+| no `root` and no `fsinfo`, but a block | refused: `fsinfo` is missing, so creation did not finish or `fsinfo` was lost |
+| only foreign objects | refused: `fsinfo` is missing, and the bucket holds an object that is not strata's, which is named |
+| nothing | refused: creation did not finish, run `strata create` again |
 
 **A wrong key and an altered object look the same**, because the check is one value.
 The error gives both reasons.
+
+**A `strata-config` from another filesystem** is judged like any other. If the key that
+was given matches its `check`, step 4 lets the mount go on. If there is a `root`, step 5
+refuses it. If not, step 6 refuses the `fsinfo` that was there before, because it
+belongs to another configuration object.
+
+**No step looks at a block.** So if W puts in both the `strata-config` and the `fsinfo`
+of another filesystem, a mount with that filesystem's key succeeds. It is a mount of
+that filesystem, with its blocks withheld, and a read of a missing block fails (§11).
+The key of the filesystem that was there before is refused at step 4, unless both
+were made with one key file (§2).
 
 **`strata create`:**
 
@@ -824,8 +836,12 @@ on. `pat(n)` is *n* bytes, where byte *i* is *i* mod 251.
 7. **The key comes first.** A wrong key, a missing key, and a key for a plain filesystem
    are refused at `Unlock`. The recorded calls show one read, of `strata-config`, and no
    other request. That holds for a bucket with `root` in it too.
-8. **Every cell of §9's tables**, over a store that records its calls: the result, the
-   error's identity, and no `Put`, `PutIfMatch` or `Delete` in a refusal.
+8. **§9's steps and tables.** Every row of each table, and every column of step 4's and
+   of `strata create`'s, over a store that records its calls. A test shows the result,
+   the error's identity, no request of a later step, and no `Put`, `PutIfMatch` or
+   `Delete` in a refusal. The buckets include these, each with and without `root`: a
+   `strata-config` with one byte altered; one swapped in from another filesystem; and
+   one swapped in together with its `fsinfo`.
 9. **Downgrade.** Every row of §7's table but the two that nothing stops.
 10. **No plaintext.** A filesystem is written with marked file contents, names and link
     targets. No object key, body or request header holds a marked string, its SHA-256,
@@ -862,10 +878,11 @@ Each is my judgement. The owner's decisions are in *Context*. The session puts t
 marked **owner** to the owner.
 
 1. **Each kind has its own name key, and the kind is in the key of a body** (§3).
-   **Owner:** this changes D5, which names one name key, and puts the kind in the
-   associated data. §4's case 2 says why that alone is not safe. The cost is that one
-   plaintext stored as two kinds is stored twice, which plain mode does too when the
-   prefixes differ.
+   This changes D5, which names one name key, and puts the kind in the associated data.
+   The owner accepted the change on 2026-12-18 (*Context*, D5). §4's case 2 says why
+   D5's form alone is not safe, and the security review still judges that reasoning.
+   The cost is that one plaintext stored as two kinds is stored twice, which plain mode
+   does too when the prefixes differ.
 2. **`id` is the HKDF salt, and is 32 random bytes** (§2). **Owner:** the price is that
    `strata-config` becomes as necessary as the key file. The `fsinfo` header holds `id`
    again to soften that.
