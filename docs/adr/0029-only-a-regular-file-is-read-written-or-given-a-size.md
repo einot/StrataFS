@@ -63,6 +63,13 @@ re-encoded snapshot goes under a key of the same epoch and nonce with its own
 digest, the root pointer is rewritten to name it, and the old object is
 deleted, since a mount now refuses a snapshot that does not hash to its key.
 The sizes the recipe sets, and every test that uses it, are unchanged.
+**Revised:** 2026-12-18 — cross-reference only: `vfs.FS`'s doc comments now
+state, for every backend, the permission rules for changing a directory and for
+`Access`, where Assumption 13 says that they state none. An item of *What this
+does not decide* said the same, and is corrected. The other questions listed
+there stay open, what a `Create` that is not exclusive answers for a name that is
+not a regular file among them. The text of Assumption 13 stays as the record,
+and nothing else changes.
 **Issue:** #69
 
 ## Context
@@ -1863,8 +1870,12 @@ Each is mine unless it says otherwise.
 - What `vfs.FS`'s doc comments say (Assumption 13). Decided since: by the
   session's brief the owner decided on 2026-11-28 that they say the rule
   (*Context*, decision 5), and the doc comments of `SetAttr`, `Read` and
-  `Write` do. What `vfs.FS`'s doc comments say of permission rules is as
-  ADR 0026 left it (its Assumption 16): they state none.
+  `Write` do. Assumption 13 and ADR 0026's Assumption 16 say that `vfs.FS`'s
+  doc comments state no permission rule. Later ADRs changed that. ADR 0031,
+  of 2026-11-29, has `SetAttr`'s comment say who may set a time. ADR 0032, of
+  2026-11-30, has `Write`'s say when the caller's permission is judged. Since
+  2026-12-18 the comments also state the rules for changing a directory and
+  for `Access`.
 - Root squash and the AUTH_SYS trust boundary (#6, #90, #95).
 - A test against a kernel client (Assumption 17).
 

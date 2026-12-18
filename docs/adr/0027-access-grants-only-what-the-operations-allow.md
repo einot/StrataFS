@@ -54,6 +54,12 @@ sentence saying so. §1's tables, `AccessBits`, the `OpExecute` row, every
 answer to an advisory request, §8's S1 to S5 and every mask a test pins are
 unchanged, X1 included, and the text of the replaced parts stays as the
 record.
+**Revised:** 2026-12-18 — cross-reference only: `vfs.FS.Access` now has a doc
+comment, which states its permission rule for every backend, and the comments of
+the methods that change a directory state theirs. Assumption 20 says that
+`Access` has no comment and gains none. The item on it in *What this does not
+decide* says so. The other questions listed there stay open. The text of
+Assumption 20 stays as the record, and nothing else changes.
 **Issue:** #97
 
 ## Context
@@ -1826,7 +1832,8 @@ Each is mine unless it says otherwise.
   or `OpWrite` is now the question such a check would ask.
 - What an NFSv4 `OPEN` or `ACCESS` asks.
 - Root squash and the AUTH_SYS trust boundary (#6, #90, #95).
-- What `vfs.FS`'s doc comments say of `Access` (Assumption 20).
+- What `vfs.FS`'s doc comments say of `Access` (Assumption 20). Since 2026-12-18
+  they state when it grants a bit.
 - A test against a kernel client (Assumption 18).
 
 ## Sources
