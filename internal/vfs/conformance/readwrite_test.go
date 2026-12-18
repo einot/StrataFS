@@ -2,6 +2,8 @@ package conformance
 
 import (
 	"bytes"
+	"fmt"
+	"slices"
 	"testing"
 
 	"strata/internal/vfs"
@@ -13,6 +15,104 @@ var readWriteTests = []conformanceTest{
 	{"OwnerWhateverTheMode", testOwnerReadsAndWritesWhateverTheMode},
 	{"ReadWithExecutePermission", testReadWithExecutePermission},
 	{"BytesAndHoles", testBytesAndHoles},
+	{"ShrinkThenGrow", testShrinkThenGrow},
+	{"LargeFile", testLargeFile},
+}
+
+// testShrinkThenGrow: bytes that a change of size cut off are gone. Once the
+// file grows over them again, by a SetAttr of the size or by a Write past the new
+// end, they read as zeros, before and after a Commit, whether the bytes, or the
+// cut, had been committed or not. The end that the cut leaves is at no block
+// boundary.
+//
+// Source: ADR 0012 section 1 (Rule D, and "an extension reads as zeros") and
+// section 9, items 2 and 3; docs/DESIGN.md section 4.
+func testShrinkThenGrow(t *testing.T, b backend) {
+	const cut = 5000
+	orig := patterned(1, 6000)
+	tail := []byte("tail")
+	grows := []struct {
+		name    string
+		writeAt int
+	}{
+		{"SetAttr", 0},
+		{"Write at the old end", 6000},
+		{"Write below the old end", 5500},
+	}
+	for _, grow := range grows {
+		for _, commitFirst := range []bool{false, true} {
+			for _, commitCut := range []bool{false, true} {
+				name := fmt.Sprintf("%s, bytes committed %v, cut committed %v", grow.name, commitFirst, commitCut)
+				t.Run(name, func(t *testing.T) {
+					e := newEnv(t, b)
+					h := e.createWith(callerOwner, e.root(), "file", 0o644, orig)
+					if commitFirst {
+						e.commit()
+					}
+					e.setAttr(callerOwner, h, vfs.SetAttr{Size: ptr(uint64(cut))})
+					if commitCut {
+						e.commit()
+					}
+					var want []byte
+					if grow.writeAt == 0 {
+						e.setAttr(callerOwner, h, vfs.SetAttr{Size: ptr(uint64(len(orig)))})
+						want = slices.Concat(orig[:cut], make([]byte, len(orig)-cut))
+					} else {
+						e.write(callerOwner, h, uint64(grow.writeAt), tail, vfs.Unstable)
+						want = slices.Concat(orig[:cut], make([]byte, grow.writeAt-cut), tail)
+					}
+					e.wantContents("before the last Commit", h, want)
+					e.commit()
+					e.crash()
+					e.openReadOnly()
+					h, _ = e.lookup(e.root(), "file")
+					e.wantContents("after a Commit, a crash and a reopen", h, want)
+				})
+			}
+		}
+	}
+}
+
+// testLargeFile: a file of a few MiB keeps its bytes and its holes where they
+// cross the block sizes that a backend is likely to use. A run crosses a
+// boundary of 1 MiB, which is one of 64 KiB too; a hole covers a whole aligned
+// MiB; and runs are written over the middle of an aligned MiB of data, across
+// boundaries of 64 KiB, once before that data is committed and once after.
+//
+// Source: docs/DESIGN.md section 4, "reads as zeros" and the block sizing table;
+// the Commit doc comment.
+func testLargeFile(t *testing.T, b backend) {
+	const mib, k64 = 1 << 20, 64 << 10
+	const size = 5*mib + 123
+	want := make([]byte, size)
+	e := newEnv(t, b)
+	h := e.create(callerOwner, e.root(), "file", 0o644)
+	put := func(off int, data []byte) {
+		t.Helper()
+		copy(want[off:], data)
+		e.write(callerOwner, h, uint64(off), data, vfs.Unstable)
+	}
+
+	// Nothing writes the MiB that begins at 2 MiB, or past 4 MiB and 5000 bytes.
+	put(3*mib, patterned(2, mib+5000))
+	put(mib-70000, patterned(3, 140001))
+	put(3*mib+8*k64-100, patterned(4, 200))
+	e.setAttr(callerOwner, h, vfs.SetAttr{Size: ptr(uint64(size))})
+	e.wantContents("before a Commit", h, want)
+
+	e.commit()
+	e.crash()
+	e.openWritable()
+	h, _ = e.lookup(e.root(), "file")
+	e.wantContents("after a Commit, a crash and a reopen", h, want)
+
+	put(3*mib+5*k64-70, patterned(5, 140))
+	e.wantContents("after a Write over committed bytes", h, want)
+	e.commit()
+	e.crash()
+	e.openReadOnly()
+	h, _ = e.lookup(e.root(), "file")
+	e.wantContents("after the second Commit, crash and reopen", h, want)
 }
 
 // testReadWriteAreForARegularFile: Read and a Write of at least one byte, "Given

@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +73,12 @@ type backend struct {
 	// crash ends the use of fs as the death of the process would: nothing that
 	// fs had not yet made durable becomes durable before the test ends.
 	crash func(t *testing.T, fs vfs.FS)
+
+	// unstoredWrite writes data at offset 0 of h, a file of callerOwner's, so
+	// that this backend's own configuration guarantees that the bytes are not
+	// stored when it returns. It is a control for crash and says nothing about
+	// the contract, which never promises that a change is lost.
+	unstoredWrite func(ctx context.Context, fs vfs.FS, h vfs.Handle, data []byte) error
 }
 
 // The callers. Uid 0 is root to an FS (vfs.Caller). The root directory of every
@@ -84,9 +91,9 @@ var (
 )
 
 // largeMax is a max for ReadDir that is ample for every directory here, and
-// smallMax one that is meant to need several calls. The contract does not say
-// whether max counts bytes or entries, so no test depends on how many entries
-// one call returns.
+// smallMax one from which pagingMax looks for a max that needs several calls.
+// The contract does not say whether max counts bytes or entries, so no test
+// depends on how many entries one call returns.
 const (
 	largeMax = 1 << 16
 	smallMax = 512
@@ -295,36 +302,84 @@ func (e *env) wantAbsent(dir vfs.Handle, name string) {
 	wantStatus(e.t, fmt.Sprintf("Lookup of %q, which must not exist", name), err, vfs.ErrNoEnt)
 }
 
-// write writes all of data at off, in as many calls as the FS needs.
-func (e *env) write(c vfs.Caller, h vfs.Handle, off uint64, data []byte, how vfs.Stability) {
-	e.t.Helper()
+// writeAll writes all of data at off, in as many calls as the FS needs. It may
+// be called from any goroutine.
+func writeAll(ctx context.Context, fs vfs.FS, c vfs.Caller, h vfs.Handle, off uint64, data []byte,
+	how vfs.Stability) error {
 	for len(data) > 0 {
-		n, _, err := e.fs.Write(e.ctx, c, h, off, data, how)
-		e.must("Write", err)
+		n, _, err := fs.Write(ctx, c, h, off, data, how)
+		if err != nil {
+			return fmt.Errorf("Write of %d bytes at %d: %w", len(data), off, err)
+		}
 		if n == 0 || int(n) > len(data) {
-			e.t.Fatalf("Write of %d bytes returned %d with no error", len(data), n)
+			return fmt.Errorf("Write of %d bytes at %d returned %d with no error", len(data), off, n)
 		}
 		off += uint64(n)
 		data = data[n:]
+	}
+	return nil
+}
+
+// readAll returns the bytes of h from off, n of them or fewer if the file ends.
+// It may be called from any goroutine.
+func readAll(ctx context.Context, fs vfs.FS, c vfs.Caller, h vfs.Handle, off uint64, n int) ([]byte, error) {
+	var got []byte
+	for len(got) < n {
+		at := off + uint64(len(got))
+		data, eof, err := fs.Read(ctx, c, h, at, uint32(n-len(got)))
+		if err != nil {
+			return got, fmt.Errorf("Read at %d: %w", at, err)
+		}
+		got = append(got, data...)
+		if eof {
+			break
+		}
+		if len(data) == 0 {
+			return got, fmt.Errorf("Read at %d returned no bytes and no eof", at)
+		}
+	}
+	return got, nil
+}
+
+// write writes all of data at off, which must succeed.
+func (e *env) write(c vfs.Caller, h vfs.Handle, off uint64, data []byte, how vfs.Stability) {
+	e.t.Helper()
+	if err := writeAll(e.ctx, e.fs, c, h, off, data, how); err != nil {
+		e.t.Fatal(err)
 	}
 }
 
 // read returns the bytes of h from off, n of them or fewer if the file ends.
 func (e *env) read(c vfs.Caller, h vfs.Handle, off uint64, n int) []byte {
 	e.t.Helper()
-	var got []byte
-	for len(got) < n {
-		data, eof, err := e.fs.Read(e.ctx, c, h, off+uint64(len(got)), uint32(n-len(got)))
-		e.must("Read", err)
-		got = append(got, data...)
-		if eof {
-			break
-		}
-		if len(data) == 0 {
-			e.t.Fatalf("Read at offset %d returned no bytes and no eof", off+uint64(len(got)))
-		}
+	got, err := readAll(e.ctx, e.fs, c, h, off, n)
+	if err != nil {
+		e.t.Fatal(err)
 	}
 	return got
+}
+
+// patterned returns n bytes that depend on seed alone, none of them zero, and
+// that repeat at no block boundary.
+func patterned(seed uint64, n int) []byte {
+	r := rand.New(rand.NewPCG(seed, 0))
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = byte(r.Uint32N(255) + 1)
+	}
+	return out
+}
+
+// firstDiff returns the first index at which a and b differ, which is the length
+// of the shorter if one begins with the other.
+func firstDiff(a, b []byte) int {
+	n := min(len(a), len(b))
+	for i := range n {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+	return n
 }
 
 // wantContents requires h to hold exactly want.
@@ -335,7 +390,8 @@ func (e *env) wantContents(what string, h vfs.Handle, want []byte) {
 	}
 	got := e.read(callerRoot, h, 0, len(want)+1)
 	if !bytes.Equal(got, want) {
-		e.t.Errorf("%s: read %d bytes that differ from the %d bytes wanted", what, len(got), len(want))
+		e.t.Errorf("%s: read %d bytes, want %d, and they first differ at byte %d", what, len(got), len(want),
+			firstDiff(got, want))
 	}
 }
 
@@ -345,28 +401,68 @@ func (e *env) commit() {
 	e.must("Commit", e.fs.Commit(e.ctx, e.root(), 0, 0))
 }
 
-// readDirFrom lists dir from cookie to its end, following the cookies, and
-// returns the entries in the order they came with the last verifier.
-func (e *env) readDirFrom(c vfs.Caller, dir vfs.Handle, cookie uint64, verf [8]byte, limit uint32,
-	plus bool) ([]vfs.DirEntry, [8]byte) {
-	e.t.Helper()
+// listing is what a walk of a directory returned: the entries in the order they
+// came, the last verifier, and how many calls it took.
+type listing struct {
+	entries []vfs.DirEntry
+	verf    [8]byte
+	calls   int
+}
+
+// tryReadDir lists dir from cookie to its end, following the cookies.
+func (e *env) tryReadDir(c vfs.Caller, dir vfs.Handle, cookie uint64, verf [8]byte, limit uint32,
+	plus bool) (listing, error) {
 	const maxCalls = 10000
-	var all []vfs.DirEntry
-	for range maxCalls {
-		entries, eof, outVerf, err := e.fs.ReadDir(e.ctx, c, dir, cookie, verf, limit, plus)
-		e.must(fmt.Sprintf("ReadDir from cookie %d", cookie), err)
-		all = append(all, entries...)
-		verf = outVerf
+	l := listing{verf: verf}
+	for l.calls < maxCalls {
+		entries, eof, outVerf, err := e.fs.ReadDir(e.ctx, c, dir, cookie, l.verf, limit, plus)
+		if err != nil {
+			return l, fmt.Errorf("ReadDir from cookie %d with max %d: %w", cookie, limit, err)
+		}
+		l.calls++
+		l.entries = append(l.entries, entries...)
+		l.verf = outVerf
 		if eof {
-			return all, verf
+			return l, nil
 		}
 		if len(entries) == 0 {
-			e.t.Fatalf("ReadDir from cookie %d with max %d returned no entries and no eof", cookie, limit)
+			return l, fmt.Errorf("ReadDir from cookie %d with max %d returned no entries and no eof", cookie, limit)
 		}
 		cookie = entries[len(entries)-1].Cookie
 	}
-	e.t.Fatalf("ReadDir did not reach eof in %d calls", maxCalls)
-	return nil, verf
+	return l, fmt.Errorf("ReadDir with max %d did not reach eof in %d calls", limit, maxCalls)
+}
+
+// readDirFrom lists dir from cookie to its end, which must succeed, and returns
+// the entries in the order they came with the last verifier.
+func (e *env) readDirFrom(c vfs.Caller, dir vfs.Handle, cookie uint64, verf [8]byte, limit uint32,
+	plus bool) ([]vfs.DirEntry, [8]byte) {
+	e.t.Helper()
+	l, err := e.tryReadDir(c, dir, cookie, verf, limit, plus)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return l.entries, l.verf
+}
+
+// pagingMax returns a max with which a listing of dir takes two calls or more,
+// whether max counts bytes or entries. It halves smallMax until one does. A max
+// that cannot hold one entry may be refused, so it stops at an error, and the
+// test ends if no larger max took two calls.
+func (e *env) pagingMax(c vfs.Caller, dir vfs.Handle, plus bool) uint32 {
+	e.t.Helper()
+	for limit := uint32(smallMax); limit > 0; limit /= 2 {
+		l, err := e.tryReadDir(c, dir, 0, zeroVerf, limit, plus)
+		if err != nil {
+			e.t.Fatalf("no max from %d down to %d made a listing with plus %v take two calls, and then: %v", smallMax,
+				limit, plus, err)
+		}
+		if l.calls >= 2 {
+			return limit
+		}
+	}
+	e.t.Fatalf("no max from %d down to 1 made a listing with plus %v take two calls", smallMax, plus)
+	return 0
 }
 
 // realEntries drops "." and "..", which a backend may synthesise.
@@ -440,18 +536,23 @@ type dirState struct {
 	entries map[string]uint64
 }
 
-// dirState records dir's entries, and then its attributes, so that a listing
-// that moves the access time does not show as a change.
+// dirState records dir's entries and its attributes.
 func (e *env) dirState(dir vfs.Handle) dirState {
 	e.t.Helper()
 	entries := e.entries(dir)
 	return dirState{attr: e.getAttr(dir), entries: entries}
 }
 
-// wantDir requires dir to be as it was when want was recorded.
+// wantDir requires dir to be as it was when want was recorded, but for its
+// access time, which the listings that dirState and wantDir make themselves may
+// move.
 func (e *env) wantDir(what string, dir vfs.Handle, want dirState) {
 	e.t.Helper()
-	e.wantAttr(what+": the directory", dir, want.attr)
+	attr := e.getAttr(dir)
+	attr.ATime = want.attr.ATime
+	if d := attrDiff(attr, want.attr); d != "" {
+		e.t.Errorf("%s: the directory: %s", what, d)
+	}
 	got := e.entries(dir)
 	for name, id := range want.entries {
 		gotID, ok := got[name]

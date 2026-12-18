@@ -27,7 +27,15 @@ func blobfsBackend() backend {
 	b.openReadOnly = openBlobfsReadOnly
 	b.closeFS = closeBlobfs
 	b.crash = crashBlobfs
+	b.unstoredWrite = unstoredBlobfsWrite
 	return b
+}
+
+// unstoredBlobfsWrite makes an Unstable Write. Its bytes stay in memory: Run is
+// never called, so nothing commits by itself, and a few bytes are far below the
+// 256 MiB of unwritten data that the default MaxDirtyBytes allows.
+func unstoredBlobfsWrite(ctx context.Context, fs vfs.FS, h vfs.Handle, data []byte) error {
+	return writeAll(ctx, fs, callerOwner, h, 0, data, vfs.Unstable)
 }
 
 // discardLog is a logger that writes nothing.

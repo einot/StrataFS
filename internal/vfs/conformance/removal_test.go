@@ -1,7 +1,9 @@
 package conformance
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"strata/internal/vfs"
@@ -11,6 +13,7 @@ import (
 var removalTests = []conformanceTest{
 	{"HandleOfARemovedObject", testHandleOfARemovedObject},
 	{"HandleOfARemovedDirectory", testHandleOfARemovedDirectory},
+	{"OldHandleNeverReachesANewObject", testHandleAfterReuse},
 	{"RenameOntoAnExistingName", testRenameOntoAnExistingName},
 	{"RmdirOfADirectoryThatIsNotEmpty", testRmdirNotEmpty},
 	{"LinkCounts", testLinkCounts},
@@ -33,35 +36,149 @@ func testHandleOfARemovedObject(t *testing.T, b backend) {
 	e.wantAbsent(root, "file")
 	e.wantAbsent(root, "link")
 
-	for _, obj := range []struct {
-		name string
-		h    vfs.Handle
-	}{{"file", file}, {"link", link}} {
-		calls := []namedCall{
-			{"GetAttr", func() error {
-				_, err := e.fs.GetAttr(e.ctx, obj.h)
+	e.wantGone("the removed file", file, vfs.TypeReg, vfs.ErrStale)
+	e.wantGone("the removed link", link, vfs.TypeLnk, vfs.ErrStale)
+}
+
+// wantGone requires every call given h, the handle that an object of type typ
+// had before it lost its name, to fail with one of the statuses allowed.
+func (e *env) wantGone(what string, h vfs.Handle, typ vfs.FileType, allowed ...vfs.Status) {
+	e.t.Helper()
+	calls := []namedCall{
+		{"GetAttr", func() error {
+			_, err := e.fs.GetAttr(e.ctx, h)
+			return err
+		}},
+		{"SetAttr", func() error {
+			_, err := e.fs.SetAttr(e.ctx, callerOwner, h, vfs.SetAttr{Mode: ptr(uint32(0o600))})
+			return err
+		}},
+		{"Access", func() error {
+			_, err := e.fs.Access(e.ctx, callerOwner, h, vfs.AccessRead)
+			return err
+		}},
+		{"Commit", func() error { return e.fs.Commit(e.ctx, h, 0, 0) }},
+	}
+	switch typ {
+	case vfs.TypeReg:
+		calls = append(calls,
+			namedCall{"Read", func() error {
+				_, _, err := e.fs.Read(e.ctx, callerOwner, h, 0, 4)
 				return err
 			}},
-			{"SetAttr", func() error {
-				_, err := e.fs.SetAttr(e.ctx, callerOwner, obj.h, vfs.SetAttr{Mode: ptr(uint32(0o600))})
+			namedCall{"Write", func() error {
+				_, _, err := e.fs.Write(e.ctx, callerOwner, h, 0, []byte("x"), vfs.Unstable)
+				return err
+			}})
+	case vfs.TypeLnk:
+		calls = append(calls, namedCall{"ReadLink", func() error {
+			_, err := e.fs.ReadLink(e.ctx, h)
+			return err
+		}})
+	case vfs.TypeDir:
+		calls = append(calls,
+			namedCall{"Lookup", func() error {
+				_, _, err := e.fs.Lookup(e.ctx, callerOwner, h, "name")
 				return err
 			}},
-			{"Access", func() error {
-				_, err := e.fs.Access(e.ctx, callerOwner, obj.h, vfs.AccessRead)
+			namedCall{"ReadDir", func() error {
+				_, _, _, err := e.fs.ReadDir(e.ctx, callerOwner, h, 0, zeroVerf, largeMax, false)
 				return err
 			}},
-			{"Commit", func() error { return e.fs.Commit(e.ctx, obj.h, 0, 0) }},
-		}
-		for _, nc := range calls {
-			wantStatus(t, fmt.Sprintf("%s of the removed %s", nc.name, obj.name), nc.call(), vfs.ErrStale)
+			namedCall{"Create", func() error {
+				_, _, err := e.fs.Create(e.ctx, callerOwner, h, "name", vfs.SetAttr{}, true)
+				return err
+			}})
+	}
+	for _, nc := range calls {
+		err := nc.call()
+		if !slices.ContainsFunc(allowed, func(st vfs.Status) bool { return errors.Is(err, st) }) {
+			e.t.Errorf("%s: %s with its old handle: error is %v, want one of %v", what, nc.name, err, allowed)
 		}
 	}
-	_, _, err := e.fs.Read(e.ctx, callerOwner, file, 0, 4)
-	wantStatus(t, "Read of the removed file", err, vfs.ErrStale)
-	_, _, err = e.fs.Write(e.ctx, callerOwner, file, 0, []byte("x"), vfs.Unstable)
-	wantStatus(t, "Write to the removed file", err, vfs.ErrStale)
-	_, err = e.fs.ReadLink(e.ctx, link)
-	wantStatus(t, "ReadLink of the removed link", err, vfs.ErrStale)
+}
+
+// testHandleAfterReuse: an object's old handle never reaches another object,
+// though many have been made since and may have taken its place in the backend's
+// tables. DESIGN section 4 has the inode record's generation "bumped on reuse;
+// makes a stale NFS handle detectable".
+//
+// With a restart, the removal is committed first. No contract says yet that a
+// handle survives a restart, so ErrBadHandle is as good as ErrStale there.
+//
+// Source: the Remove doc comment, "From then on every method given the object's
+// handle fails"; docs/DESIGN.md section 4, the inode record.
+func testHandleAfterReuse(t *testing.T, b backend) {
+	const newObjects = 64
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart %v", restart), func(t *testing.T) {
+			e := newEnv(t, b)
+			root := e.root()
+			gone := []struct {
+				name string
+				h    vfs.Handle
+				typ  vfs.FileType
+			}{
+				{"a removed file", e.createWith(callerOwner, root, "file", 0o644, []byte("old")), vfs.TypeReg},
+				{"a replaced file", e.createWith(callerOwner, root, "replaced", 0o644, []byte("old")), vfs.TypeReg},
+				{"a removed link", e.symlink(callerOwner, root, "link", "old"), vfs.TypeLnk},
+				{"a removed directory", e.mkdir(callerOwner, root, "dir", 0o755), vfs.TypeDir},
+			}
+			e.create(callerOwner, root, "moving", 0o644)
+			if restart {
+				e.commit()
+			}
+			e.must("Remove of a file", e.fs.Remove(e.ctx, callerOwner, root, "file"))
+			e.must("Remove of a link", e.fs.Remove(e.ctx, callerOwner, root, "link"))
+			e.must("Rmdir", e.fs.Rmdir(e.ctx, callerOwner, root, "dir"))
+			e.must("Rename", e.fs.Rename(e.ctx, callerOwner, root, "moving", root, "replaced"))
+			allowed := []vfs.Status{vfs.ErrStale}
+			if restart {
+				e.commit()
+				e.crash()
+				e.openWritable()
+				root = e.root()
+				allowed = append(allowed, vfs.ErrBadHandle)
+			}
+
+			handles := make([]vfs.Handle, newObjects)
+			attrs := make([]vfs.Attr, newObjects)
+			for i := range newObjects {
+				name := fmt.Sprintf("new-%d", i)
+				switch i % 4 {
+				case 0, 1:
+					handles[i] = e.createWith(callerOwner, root, name, 0o644, []byte(name))
+				case 2:
+					handles[i] = e.symlink(callerOwner, root, name, name)
+				case 3:
+					handles[i] = e.mkdir(callerOwner, root, name, 0o755)
+				}
+				attrs[i] = e.getAttr(handles[i])
+			}
+			for _, obj := range gone {
+				e.wantGone(obj.name+", after new objects were made", obj.h, obj.typ, allowed...)
+			}
+			for i, h := range handles {
+				name := fmt.Sprintf("new-%d", i)
+				what := "after calls with old handles, " + name
+				e.wantAttr(what, h, attrs[i])
+				switch i % 4 {
+				case 0, 1:
+					e.wantContents(what, h, []byte(name))
+				case 2:
+					target, err := e.fs.ReadLink(e.ctx, h)
+					e.must("ReadLink", err)
+					if target != name {
+						t.Errorf("%s has the target %q, want %q", what, target, name)
+					}
+				case 3:
+					if got := e.entries(h); len(got) != 0 {
+						t.Errorf("%s, an empty directory, lists %v", what, got)
+					}
+				}
+			}
+		})
+	}
 }
 
 // testHandleOfARemovedDirectory: "a directory always is [gone] once its name
@@ -74,20 +191,7 @@ func testHandleOfARemovedDirectory(t *testing.T, b backend) {
 	dir := e.mkdir(callerOwner, root, "dir", 0o755)
 	e.must("Rmdir", e.fs.Rmdir(e.ctx, callerOwner, root, "dir"))
 	e.wantAbsent(root, "dir")
-	e.wantDirGone("after Rmdir", dir)
-}
-
-// wantDirGone requires the directory dir to be gone.
-func (e *env) wantDirGone(what string, dir vfs.Handle) {
-	e.t.Helper()
-	_, err := e.fs.GetAttr(e.ctx, dir)
-	wantStatus(e.t, what+": GetAttr of the directory", err, vfs.ErrStale)
-	_, _, err = e.fs.Lookup(e.ctx, callerOwner, dir, "name")
-	wantStatus(e.t, what+": Lookup in the directory", err, vfs.ErrStale)
-	_, _, _, err = e.fs.ReadDir(e.ctx, callerOwner, dir, 0, zeroVerf, largeMax, false)
-	wantStatus(e.t, what+": ReadDir of the directory", err, vfs.ErrStale)
-	_, _, err = e.fs.Create(e.ctx, callerOwner, dir, "name", vfs.SetAttr{}, true)
-	wantStatus(e.t, what+": Create in the directory", err, vfs.ErrStale)
+	e.wantGone("the removed directory", dir, vfs.TypeDir, vfs.ErrStale)
 }
 
 // testRenameOntoAnExistingName: Rename takes away "the target name it replaces,
@@ -102,10 +206,7 @@ func testRenameOntoAnExistingName(t *testing.T, b backend) {
 	replaced := e.createWith(callerOwner, root, "replaced", 0o644, []byte("replaced"))
 	id := e.getAttr(moving).FileID
 	e.must("Rename onto a file", e.fs.Rename(e.ctx, callerOwner, root, "moving", root, "replaced"))
-	_, err := e.fs.GetAttr(e.ctx, replaced)
-	wantStatus(t, "GetAttr of the replaced file", err, vfs.ErrStale)
-	_, _, err = e.fs.Read(e.ctx, callerOwner, replaced, 0, 8)
-	wantStatus(t, "Read of the replaced file", err, vfs.ErrStale)
+	e.wantGone("the replaced file", replaced, vfs.TypeReg, vfs.ErrStale)
 	e.wantMoved(root, "moving", "replaced", moving, id)
 	e.wantContents("the moved file, by its old handle", moving, []byte("moving"))
 
@@ -115,7 +216,7 @@ func testRenameOntoAnExistingName(t *testing.T, b backend) {
 	id = e.getAttr(movingDir).FileID
 	e.must("Rename onto an empty directory",
 		e.fs.Rename(e.ctx, callerOwner, root, "moving-dir", root, "empty-dir"))
-	e.wantDirGone("after a Rename onto it", emptyDir)
+	e.wantGone("the replaced directory", emptyDir, vfs.TypeDir, vfs.ErrStale)
 	e.wantMoved(root, "moving-dir", "empty-dir", movingDir, id)
 	e.lookup(movingDir, "child")
 }

@@ -13,6 +13,50 @@ var creationTests = []conformanceTest{
 	{"AppliesNoTime", testCreationAppliesNoTime},
 	{"NeedsWriteAndSearch", testCreationNeedsWriteAndSearch},
 	{"GuardedCreateOfAnExistingName", testGuardedCreateOfAnExistingName},
+	{"UncheckedCreateOfAnExistingFile", testUncheckedCreateOfAnExistingFile},
+}
+
+// testUncheckedCreateOfAnExistingFile: Create serves "UNCHECKED creation, with
+// excl false", which succeeds with the file that the name already names. The
+// call makes no object, so the file keeps its contents, mode and owner, whoever
+// asks, and the verifier that CreateExclusive gave it, since "No other call
+// clears it". What a size that Create accepts does to the file is not tested.
+//
+// Source: the Create and CreateExclusive doc comments; ADR 0041 section 3, "an
+// UNCHECKED or GUARDED Create of the name, which returns the file unchanged or
+// refuses"; ADR 0028 section 2, "A call that makes nothing".
+func testUncheckedCreateOfAnExistingFile(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	root := e.root()
+	e.chmod(root, 0o777)
+	data := []byte("0123456789")
+	file := e.createWith(callerOwner, root, "file", 0o640, data)
+	exclusive, _ := e.createExclusive(callerOwner, root, "exclusive", verfA)
+	objects := []struct {
+		name string
+		h    vfs.Handle
+	}{{"file", file}, {"exclusive", exclusive}}
+
+	before := e.dirState(root)
+	for _, obj := range objects {
+		attr := e.getAttr(obj.h)
+		for _, c := range []vfs.Caller{callerOwner, callerOther} {
+			what := fmt.Sprintf("Create of %q, which exists, without excl, by uid %d", obj.name, c.UID)
+			h, a, err := e.fs.Create(e.ctx, c, root, obj.name, vfs.SetAttr{}, false)
+			if err != nil {
+				t.Errorf("%s: %v, want no error", what, err)
+				continue
+			}
+			wantSame(t, what, h, obj.h)
+			if d := attrDiff(a, attr); d != "" {
+				t.Errorf("%s returned other attributes than the file's: %s", what, d)
+			}
+			e.wantAttr("after "+what, obj.h, attr)
+			e.wantDir("after "+what, root, before)
+		}
+	}
+	e.wantContents("after the Creates", file, data)
+	e.wantMatch("after the Creates", root, "exclusive", verfA, exclusive)
 }
 
 // testCreationOwnerAndGroup: "The object a call makes has the owner sa sets if c

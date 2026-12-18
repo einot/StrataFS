@@ -55,7 +55,8 @@ func sortedNames(entries []vfs.DirEntry) []string {
 // testReadDirListsEveryEntryOnce: "a listing that follows the cookies from 0
 // returns every entry exactly once", and an entry's cookie "identifies this
 // entry's position for a follow-up ReadDir", so a listing that resumes at it
-// returns exactly the entries that came after it.
+// returns exactly the entries that came after it. One listing of each kind takes
+// several calls.
 //
 // Source: ADR 0061 section 10, what every backend must show; the DirEntry.Cookie
 // doc comment.
@@ -71,11 +72,8 @@ func testReadDirListsEveryEntryOnce(t *testing.T, b backend) {
 	slices.Sort(names)
 	var all []vfs.DirEntry
 	var verf [8]byte
-	for _, limit := range []uint32{smallMax, largeMax} {
-		for _, plus := range []bool{false, true} {
-			if plus && limit == smallMax {
-				continue
-			}
+	for _, plus := range []bool{false, true} {
+		for _, limit := range []uint32{e.pagingMax(callerOwner, dir, plus), largeMax} {
 			all, verf = e.readDirFrom(callerOwner, dir, 0, zeroVerf, limit, plus)
 			if got := sortedNames(realEntries(all)); !slices.Equal(got, names) {
 				t.Errorf("with max %d and plus %v, ReadDir listed %q, want each of %q once", limit, plus, got, names)
@@ -100,8 +98,9 @@ func testReadDirListsEveryEntryOnce(t *testing.T, b backend) {
 func testReadDirCookies(t *testing.T, b backend) {
 	e := newEnv(t, b)
 	dir, _ := fillDir(e)
-	for _, h := range []vfs.Handle{e.root(), dir} {
-		all, _ := e.readDirFrom(callerOwner, h, 0, zeroVerf, smallMax, false)
+	inRoot, _ := e.readDirFrom(callerOwner, e.root(), 0, zeroVerf, largeMax, false)
+	inDir, _ := e.readDirFrom(callerOwner, dir, 0, zeroVerf, e.pagingMax(callerOwner, dir, false), false)
+	for _, all := range [][]vfs.DirEntry{inRoot, inDir} {
 		for i, ent := range all {
 			switch ent.Name {
 			case ".":
@@ -162,7 +161,7 @@ func testReadDirByName(t *testing.T, b backend) {
 	}
 	e := newEnv(t, b)
 	dir, _ := fillDir(e)
-	for _, limit := range []uint32{smallMax, largeMax} {
+	for _, limit := range []uint32{e.pagingMax(callerOwner, dir, false), largeMax} {
 		all, _ := e.readDirFrom(callerOwner, dir, 0, zeroVerf, limit, false)
 		ents := realEntries(all)
 		for i := 1; i < len(ents); i++ {
@@ -219,57 +218,146 @@ func testReadDirVerifierAlwaysZero(t *testing.T, b backend) {
 	if b.caps.readDirVerifier != verifierAlwaysZero {
 		t.Skipf("%s declares a verifier that changes when the directory changes", b.name)
 	}
-	e := newEnv(t, b)
-	dir, _ := fillDir(e)
-	all, verf := e.readDirFrom(callerOwner, dir, 0, zeroVerf, largeMax, false)
-	if verf != zeroVerf {
-		t.Errorf("the verifier is %x, want zero", verf)
-	}
+	cases := []struct {
+		name string
 
-	// The listing stops at a middle entry. Then files on both sides of it go,
-	// though not the entry itself, and others arrive.
-	ents := realEntries(all)
-	middle := len(ents) / 2
-	before := make(map[string]bool)
-	after := make(map[string]bool)
-	for i, ent := range ents {
-		if i <= middle {
-			before[ent.Name] = true
-		} else {
-			after[ent.Name] = true
-		}
-	}
-	for i, ent := range ents {
-		h, a := e.lookup(dir, ent.Name)
-		if i == middle || i%3 != 0 || a.Type == vfs.TypeDir {
-			continue
-		}
-		e.must("Remove", e.fs.Remove(e.ctx, callerOwner, dir, ent.Name))
-		_, err := e.fs.GetAttr(e.ctx, h)
-		wantStatus(t, "GetAttr of a removed entry", err, vfs.ErrStale)
-		delete(after, ent.Name)
-	}
-	for i := range 30 {
-		e.create(callerOwner, dir, fmt.Sprintf("inserted-%d", i), 0o644)
-	}
+		// change changes the directory between two calls, given the real entries
+		// that the first returned.
+		change func(w *dirWalk, page []vfs.DirEntry)
 
-	rest, verf := e.readDirFrom(callerOwner, dir, ents[middle].Cookie, verf, smallMax, false)
-	if verf != zeroVerf {
-		t.Errorf("after the changes the verifier is %x, want zero", verf)
+		// empties is set if change removes everything that the walk lists.
+		empties bool
+	}{
+		{"OtherEntriesComeAndGo", changeOthers, false},
+		{"EntryOfTheCookieIsRemoved", func(w *dirWalk, page []vfs.DirEntry) {
+			if len(page) > 0 {
+				w.remove(page[len(page)-1].Name)
+			}
+		}, false},
+		{"EveryEntryListedIsRemoved", func(w *dirWalk, page []vfs.DirEntry) {
+			for _, ent := range page {
+				w.remove(ent.Name)
+			}
+		}, true},
 	}
-	seen := make(map[string]int)
-	for _, ent := range rest {
-		seen[ent.Name]++
-		if before[ent.Name] {
-			t.Errorf("the resumed listing returned %q again", ent.Name)
-		}
-		if seen[ent.Name] == 2 {
-			t.Errorf("the resumed listing returned %q twice", ent.Name)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, b)
+			dir, names := fillDir(e)
+			w := &dirWalk{e: e, dir: dir, original: names}
+			w.removed = make(map[string]bool)
+			w.inserted = make(map[string]bool)
+			w.listed = make(map[string]int)
+			w.run(tc.change)
+			if !tc.empties {
+				return
+			}
+			if left := e.entries(dir); len(left) != 0 {
+				t.Errorf("a walk that removed every entry it listed left %v", left)
+			}
+			e.must("Rmdir of the emptied directory", e.fs.Rmdir(e.ctx, callerOwner, e.root(), "dir"))
+		})
+	}
+}
+
+// dirWalk is a walk of a directory that changes between the calls.
+type dirWalk struct {
+	e        *env
+	dir      vfs.Handle
+	original []string
+	removed  map[string]bool
+	inserted map[string]bool
+	listed   map[string]int
+	pages    int
+}
+
+// remove removes name, a file, a link or an empty directory.
+func (w *dirWalk) remove(name string) {
+	w.e.t.Helper()
+	remove := w.e.fs.Remove
+	if _, a := w.e.lookup(w.dir, name); a.Type == vfs.TypeDir {
+		remove = w.e.fs.Rmdir
+	}
+	w.e.must(fmt.Sprintf("removal of %q", name), remove(w.e.ctx, callerOwner, w.dir, name))
+	w.removed[name] = true
+}
+
+// insert makes a file that was not there when the walk began.
+func (w *dirWalk) insert(name string) {
+	w.e.t.Helper()
+	w.e.create(callerOwner, w.dir, name, 0o644)
+	w.inserted[name] = true
+}
+
+// changeOthers removes one entry that the walk has listed and one that it has
+// not, but never the last one listed, and for the first few calls it inserts
+// three.
+func changeOthers(w *dirWalk, page []vfs.DirEntry) {
+	if len(page) >= 2 {
+		w.remove(page[0].Name)
+	}
+	for _, name := range w.original {
+		if w.listed[name] == 0 && !w.removed[name] {
+			w.remove(name)
+			break
 		}
 	}
-	for name := range after {
-		if seen[name] == 0 {
-			t.Errorf("the resumed listing left out %q, which was there throughout", name)
+	if w.pages <= 5 {
+		for i := range 3 {
+			w.insert(fmt.Sprintf("inserted-%d-%d", w.pages, i))
+		}
+	}
+}
+
+// run lists the directory with several calls, and calls change after each. No
+// name is listed twice, or after its removal, or without having been there; and
+// every name that was there throughout is listed.
+func (w *dirWalk) run(change func(w *dirWalk, page []vfs.DirEntry)) {
+	w.e.t.Helper()
+	const maxPages = 1000
+	limit := w.e.pagingMax(callerOwner, w.dir, false)
+	var cookie uint64
+	var verf [8]byte
+	for eof := false; !eof; {
+		if w.pages == maxPages {
+			w.e.t.Fatalf("the walk did not reach eof in %d calls", maxPages)
+		}
+		entries, last, outVerf, err := w.e.fs.ReadDir(w.e.ctx, callerOwner, w.dir, cookie, verf, limit, false)
+		if err != nil {
+			w.e.t.Fatalf("ReadDir from cookie %d, which an earlier call issued: %v, want no error", cookie, err)
+		}
+		if outVerf != zeroVerf {
+			w.e.t.Errorf("the verifier is %x, want zero", outVerf)
+		}
+		if len(entries) == 0 && !last {
+			w.e.t.Fatalf("ReadDir from cookie %d returned no entries and no eof", cookie)
+		}
+		w.pages++
+		page := realEntries(entries)
+		for _, ent := range page {
+			w.listed[ent.Name]++
+			if w.listed[ent.Name] == 2 {
+				w.e.t.Errorf("the walk listed %q twice", ent.Name)
+			}
+			if w.removed[ent.Name] {
+				w.e.t.Errorf("the walk listed %q after its removal", ent.Name)
+			}
+			if !w.inserted[ent.Name] && !slices.Contains(w.original, ent.Name) {
+				w.e.t.Errorf("the walk listed %q, which was never there", ent.Name)
+			}
+		}
+		change(w, page)
+		if len(entries) > 0 {
+			cookie = entries[len(entries)-1].Cookie
+		}
+		verf, eof = outVerf, last
+	}
+	if w.pages < 2 {
+		w.e.t.Errorf("the walk took %d calls, so nothing changed between two", w.pages)
+	}
+	for _, name := range w.original {
+		if w.listed[name] == 0 && !w.removed[name] {
+			w.e.t.Errorf("the walk left out %q, which was there throughout", name)
 		}
 	}
 }
@@ -320,7 +408,7 @@ func testReadDirAfterConcurrentCreates(t *testing.T, b backend) {
 		}
 		ids[id] = name
 	}
-	all, _ := e.readDirFrom(callerOwner, dir, 0, zeroVerf, smallMax, false)
+	all, _ := e.readDirFrom(callerOwner, dir, 0, zeroVerf, e.pagingMax(callerOwner, dir, false), false)
 	seen := make(map[string]int)
 	for _, ent := range realEntries(all) {
 		seen[ent.Name]++
