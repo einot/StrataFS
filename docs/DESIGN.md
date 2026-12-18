@@ -903,6 +903,13 @@ call. So an untar of 100,000 files can leave about 20 to 40 GB of superseded
 metadata at the envelope. Data that is deleted, truncated or written over is
 kept too.
 
+### Does a read update atime?
+
+No. `vfs.FS` states the rule for every backend: a call that only reads an object
+leaves its atime as it was. If a read moved atime, it would no longer rewrite the
+whole namespace, but reads would still cause consistency points. The inode record
+has the field already, so nothing in the format depends on the rule.
+
 ### Still open
 
 - **Which chunker?** *Narrowed.* The layout question is settled: references
@@ -921,10 +928,6 @@ kept too.
   larger design.
 - **Where does the snapshot schedule live?** Policy in the daemon, but the names
   and rotation have to survive restarts, so something must persist in `fsinfo`.
-- **Should a read update atime?** *Recommended: no, as today.* It would no
-  longer rewrite the whole namespace, but reads would still cause consistency
-  points. The inode record has the field already, so nothing in the format waits
-  on this.
 
 ---
 

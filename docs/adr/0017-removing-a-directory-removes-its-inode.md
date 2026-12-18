@@ -14,6 +14,11 @@ redesign's inode record a link count, `nlink`, which holds and changes as §1 to
 §3 say, and §14 says that hard links come after phase 4, with an ADR of their
 own (#14). Assumption 7, which said that the record has no count field, and two
 bullets of *What this does not decide* each say so. The decision is unchanged.
+**Revised:** 2026-12-18 — cross-reference only: ADR 0026, as revised that day,
+decides one of the error codes that *What this does not decide* left open with
+Assumption 9. A `Rename` of a directory onto a directory that has entries
+answers `vfs.ErrNotEmpty`, as Assumption 9 says it did. The other codes stay
+open. The item says so, and nothing else changes.
 **Issue:** #50
 
 ## Context
@@ -302,7 +307,9 @@ Each is mine unless it says otherwise.
 - FSSTAT's other fields (§4).
 - The redesign's link counts (Assumption 7). Since 2026-12-12
   `docs/DESIGN.md` §4 decides them.
-- Which error codes RENAME's refusals should use (Assumption 9).
+- Which error codes RENAME's refusals should use (Assumption 9). Since
+  2026-12-18 ADR 0026 decides one of them: `vfs.ErrNotEmpty`, for a directory
+  renamed onto a directory that has entries. The others stay open.
 
 ## Sources
 

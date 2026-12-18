@@ -55,6 +55,15 @@ revised: ADR 0014 and ADR 0024 need no cross-reference (Assumption 13).
 There is no `CHANGES` line, a doc comment and a row of that table being
 nothing a client or an operator can observe, and nothing under `docs/tla/`
 changes, since `trace.tsv` names no symbol of `internal/vfs`.
+**Revised:** 2026-12-18 — cross-reference only: `vfs.FS`'s doc comments now
+state, for every backend, the permission rules for changing a directory and for
+`Access`, and that a creation refused for want of the directory's permission
+fails with `vfs.ErrAcces`. Assumption 13 says that they state no permission rule
+and name no status. An item of *What this does not decide* said the first, and
+is corrected. The other questions listed there stay open, whether a `CREATE` of
+a name that exists should be judged as an open among them, and the contract
+still does not say which permission such a call needs. The text of Assumption 13
+stays as the record, and nothing else changes.
 **Issue:** #98
 
 ## Context
@@ -1679,8 +1688,9 @@ Each is mine unless it says otherwise.
   give** (Assumption 13). Decided since: by the session's brief the owner
   decided on 2026-11-25 that `vfs.FS` says it (*Context*, decision 5), and
   the doc comment above `Create` does, for `Create`, `Mkdir` and
-  `Symlink`. What `vfs.FS`'s doc comments say of permission rules is as
-  ADR 0026 left it (its Assumption 16): they state none.
+  `Symlink`. Until 2026-12-18 `vfs.FS`'s doc comments stated no permission
+  rule, as ADR 0026 left it (its Assumption 16). Since then they state the
+  rules for changing a directory and for `Access`.
 - **Root squash and the AUTH_SYS trust boundary** (#6, #90, #95), and
   whether a member's group at creation should narrow under them.
 - **Whether a `CREATE` of a name that exists should be judged as the open
