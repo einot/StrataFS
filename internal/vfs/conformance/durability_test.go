@@ -1,0 +1,385 @@
+package conformance
+
+import (
+	"bytes"
+	"fmt"
+	"sync"
+	"testing"
+
+	"strata/internal/vfs"
+)
+
+// Group E: Commit, and what survives a crash.
+//
+// Nothing here tests that an uncommitted change is absent after a crash where
+// namespaceDurableOnReturn is false. The contract says that a call "may" return
+// before its change is durable, so it promises nothing either way.
+var durabilityTests = []conformanceTest{
+	{"CrashLosesWhatWasNotStored", testCrashControl},
+	{"CommitMakesEveryChangeDurable", testCommitMakesEveryChangeDurable},
+	{"CommitOfAnotherFileMakesEachChangeDurable", testCommitOfAnotherFile},
+	{"CommitsDuringChanges", testCommitsDuringChanges},
+	{"StableWriteMakesEveryChangeDurable", testStableWriteMakesEveryChangeDurable},
+	{"NamespaceChangeIsDurableOnReturn", testNamespaceChangeIsDurableOnReturn},
+	{"CommitOfARemovedFile", testCommitOfARemovedFile},
+}
+
+// change is one change to the root directory or to an object in it. Each works
+// on names of its own, so that all of them can be made in one filesystem.
+type change struct {
+	name string
+
+	// namespace is set for the six calls of ADR 0061 section 10's first row.
+	namespace bool
+
+	// setup makes what the change needs, and may be nil. It is committed.
+	setup func(e *env)
+
+	// apply makes the change, which must succeed.
+	apply func(e *env)
+
+	// check requires the change to be there.
+	check func(e *env)
+}
+
+// changes returns one of each change that the Commit doc comment names.
+func changes() []change {
+	contents := []byte("contents")
+	return []change{
+		{
+			"Create", true, nil,
+			func(e *env) { e.create(callerOwner, e.root(), "created", 0o640) },
+			func(e *env) { e.wantObject("created", vfs.TypeReg, 0o640) },
+		},
+		{
+			"Mkdir", true, nil,
+			func(e *env) { e.mkdir(callerOwner, e.root(), "made", 0o750) },
+			func(e *env) { e.wantObject("made", vfs.TypeDir, 0o750) },
+		},
+		{
+			"Symlink", true, nil,
+			func(e *env) { e.symlink(callerOwner, e.root(), "linked", "the/target") },
+			func(e *env) {
+				h, _ := e.lookup(e.root(), "linked")
+				target, err := e.fs.ReadLink(e.ctx, h)
+				e.must("ReadLink", err)
+				if target != "the/target" {
+					e.t.Errorf("the link's target is %q, want %q", target, "the/target")
+				}
+			},
+		},
+		{
+			"Rename", true,
+			func(e *env) { e.createWith(callerOwner, e.root(), "old-name", 0o644, contents) },
+			func(e *env) {
+				e.must("Rename", e.fs.Rename(e.ctx, callerOwner, e.root(), "old-name", e.root(), "new-name"))
+			},
+			func(e *env) {
+				e.wantAbsent(e.root(), "old-name")
+				h, _ := e.lookup(e.root(), "new-name")
+				e.wantContents("the renamed file", h, contents)
+			},
+		},
+		{
+			"Remove", true,
+			func(e *env) { e.createWith(callerOwner, e.root(), "removed", 0o644, contents) },
+			func(e *env) { e.must("Remove", e.fs.Remove(e.ctx, callerOwner, e.root(), "removed")) },
+			func(e *env) { e.wantAbsent(e.root(), "removed") },
+		},
+		{
+			"Rmdir", true,
+			func(e *env) { e.mkdir(callerOwner, e.root(), "removed-dir", 0o755) },
+			func(e *env) { e.must("Rmdir", e.fs.Rmdir(e.ctx, callerOwner, e.root(), "removed-dir")) },
+			func(e *env) { e.wantAbsent(e.root(), "removed-dir") },
+		},
+		{
+			"SetAttr", false,
+			func(e *env) { e.create(callerOwner, e.root(), "chmodded", 0o644) },
+			func(e *env) {
+				h, _ := e.lookup(e.root(), "chmodded")
+				e.chmod(h, 0o600)
+			},
+			func(e *env) { e.wantObject("chmodded", vfs.TypeReg, 0o600) },
+		},
+		{
+			"CreateExclusive", false, nil,
+			func(e *env) { e.createExclusive(callerOwner, e.root(), "exclusive", [8]byte{1, 2, 3}) },
+			func(e *env) {
+				if _, a := e.lookup(e.root(), "exclusive"); a.Type != vfs.TypeReg {
+					e.t.Errorf("the file that CreateExclusive made has type %d, want %d", a.Type, vfs.TypeReg)
+				}
+			},
+		},
+		{
+			"Unstable Write", false,
+			func(e *env) { e.create(callerOwner, e.root(), "written", 0o644) },
+			func(e *env) {
+				h, _ := e.lookup(e.root(), "written")
+				e.write(callerOwner, h, 0, contents, vfs.Unstable)
+			},
+			func(e *env) {
+				h, _ := e.lookup(e.root(), "written")
+				e.wantContents("the written file", h, contents)
+			},
+		},
+	}
+}
+
+// wantObject requires the root directory to hold name, of type typ and mode
+// mode.
+func (e *env) wantObject(name string, typ vfs.FileType, mode uint32) {
+	e.t.Helper()
+	_, a := e.lookup(e.root(), name)
+	if a.Type != typ || a.Mode != mode {
+		e.t.Errorf("%q has type %d and mode %#o, want type %d and mode %#o", name, a.Type, a.Mode, typ, mode)
+	}
+}
+
+// durableAfter makes every change, then calls makeDurable, crashes, and requires
+// a fresh read-only FS to show every change.
+func durableAfter(e *env, makeDurable func()) {
+	e.t.Helper()
+	all := changes()
+	for _, ch := range all {
+		if ch.setup != nil {
+			ch.setup(e)
+		}
+	}
+	e.commit()
+	for _, ch := range all {
+		ch.apply(e)
+	}
+	makeDurable()
+	e.crash()
+	e.openReadOnly()
+	for _, ch := range all {
+		ch.check(e)
+	}
+}
+
+// testCommitMakesEveryChangeDurable: "A Commit that returns nil has made durable
+// every change, to any object, whose call returned nil before the Commit began,
+// whatever h, off and count name."
+//
+// Source: the Commit doc comment; ADR 0042 sections 1 and 6.
+func testCommitMakesEveryChangeDurable(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	durableAfter(e, e.commit)
+}
+
+// testCrashControl checks the harness and not the contract, which never promises
+// that a change is lost. A crash hook that stored what was pending would make
+// every other test here pass and prove nothing. So the backend's own entry makes
+// a change that its configuration guarantees is not stored, and the crash must
+// lose it.
+//
+// Source: none in the contract; the backend's unstoredWrite.
+func testCrashControl(t *testing.T, b backend) {
+	if b.unstoredWrite == nil {
+		t.Fatalf("the harness is at fault: the entry for %s has no unstoredWrite", b.name)
+	}
+	e := newEnv(t, b)
+	stored, pending := []byte("stored"), []byte("unsafe")
+	h := e.createWith(callerOwner, e.root(), "file", 0o644, stored)
+	e.commit()
+	e.must("the harness's unstoredWrite", b.unstoredWrite(e.ctx, e.fs, h, pending))
+	e.wantContents("before the crash", h, pending)
+	e.crash()
+	e.openReadOnly()
+	h, _ = e.lookup(e.root(), "file")
+	if got := e.read(callerRoot, h, 0, len(stored)+1); !bytes.Equal(got, stored) {
+		t.Errorf("the harness is at fault, and the durability tests of %s prove nothing: after its crash hook the file "+
+			"holds %q, want %q, since the bytes written last cannot have been stored by anything but the hook", b.name,
+			got, stored)
+	}
+}
+
+// testCommitOfAnotherFile: each change alone is durable after a Commit of a file
+// that has no pending change, with an offset and a count that name a part of it:
+// "every change, to any object, whose call returned nil before the Commit began,
+// whatever h, off and count name."
+//
+// Source: the Commit doc comment; ADR 0042 section 7, N2.
+func testCommitOfAnotherFile(t *testing.T, b backend) {
+	for _, ch := range changes() {
+		t.Run(ch.name, func(t *testing.T) {
+			e := newEnv(t, b)
+			unrelated := e.createWith(callerOwner, e.root(), "unrelated", 0o644, []byte("0123456789"))
+			if ch.setup != nil {
+				ch.setup(e)
+			}
+			e.commit()
+			ch.apply(e)
+			e.must("Commit of 5 bytes at 3 of an unrelated file", e.fs.Commit(e.ctx, unrelated, 3, 5))
+			e.crash()
+			e.openReadOnly()
+			ch.check(e)
+		})
+	}
+}
+
+// testCommitsDuringChanges: workers write, read back and rename files of their
+// own while another goroutine commits. Every call succeeds, every byte reads
+// back, and after a last Commit and a crash every file has its name and its
+// bytes. The race detector judges the rest.
+//
+// Source: the vfs.FS doc comment, "Implementations must be safe for concurrent
+// use"; the Commit doc comment; ADR 0042 section 3, that a commit is never a
+// mixture.
+func testCommitsDuringChanges(t *testing.T, b backend) {
+	const workers, perWorker, commits = 6, 10, 40
+	e := newEnv(t, b)
+	dir := e.mkdir(callerOwner, e.root(), "dir", 0o755)
+	root := e.root()
+	contents := func(w, i int) []byte { return patterned(uint64(100*w+i), 3000+700*i) }
+	finalName := func(w, i int) string { return fmt.Sprintf("final-%d-%d", w, i) }
+
+	// makeFile runs on a worker's goroutine, so it returns its error. The file
+	// gets its last third only after it has been renamed.
+	makeFile := func(w, i int) error {
+		want := contents(w, i)
+		cut := len(want) * 2 / 3
+		name := fmt.Sprintf("temporary-%d-%d", w, i)
+		h, _, err := e.fs.Create(e.ctx, callerOwner, dir, name, vfs.SetAttr{}, true)
+		if err != nil {
+			return fmt.Errorf("Create of %q: %w", name, err)
+		}
+		if err := writeAll(e.ctx, e.fs, callerOwner, h, 0, want[:cut], vfs.Unstable); err != nil {
+			return fmt.Errorf("%q: %w", name, err)
+		}
+		if err := e.fs.Rename(e.ctx, callerOwner, dir, name, dir, finalName(w, i)); err != nil {
+			return fmt.Errorf("Rename of %q: %w", name, err)
+		}
+		if err := writeAll(e.ctx, e.fs, callerOwner, h, uint64(cut), want[cut:], vfs.Unstable); err != nil {
+			return fmt.Errorf("%q: %w", finalName(w, i), err)
+		}
+		got, err := readAll(e.ctx, e.fs, callerOwner, h, 0, len(want)+1)
+		if err != nil {
+			return fmt.Errorf("%q: %w", finalName(w, i), err)
+		}
+		if !bytes.Equal(got, want) {
+			return fmt.Errorf("%q read back %d bytes, want %d, and they first differ at byte %d", finalName(w, i),
+				len(got), len(want), firstDiff(got, want))
+		}
+		return nil
+	}
+
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for w := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for i := range perWorker {
+				if err := makeFile(w, i); err != nil {
+					t.Errorf("worker %d: %v", w, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		for range commits {
+			if err := e.fs.Commit(e.ctx, root, 0, 0); err != nil {
+				t.Errorf("Commit while files change: %v", err)
+				return
+			}
+		}
+	}()
+	close(start)
+	wg.Wait()
+	if t.Failed() {
+		return
+	}
+
+	e.commit()
+	e.crash()
+	e.openReadOnly()
+	dir, _ = e.lookup(e.root(), "dir")
+	listed := e.entries(dir)
+	if len(listed) != workers*perWorker {
+		t.Errorf("after a crash the directory lists %d names, want %d", len(listed), workers*perWorker)
+	}
+	for w := range workers {
+		for i := range perWorker {
+			name := finalName(w, i)
+			if _, ok := listed[name]; !ok {
+				t.Errorf("after a crash the directory does not list %q", name)
+				continue
+			}
+			h, _ := e.lookup(dir, name)
+			e.wantContents("after a crash, "+name, h, contents(w, i))
+		}
+	}
+}
+
+// testStableWriteMakesEveryChangeDurable: "So has a Write of at least one byte
+// asked for with DataSync or FileSync that returns nil, its own bytes included."
+//
+// Source: the Commit doc comment; ADR 0042 sections 2 and 6.
+func testStableWriteMakesEveryChangeDurable(t *testing.T, b backend) {
+	cases := []struct {
+		name string
+		how  vfs.Stability
+	}{
+		{"FileSync", vfs.FileSync},
+		{"DataSync", vfs.DataSync},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, b)
+			unrelated := e.create(callerOwner, e.root(), "unrelated", 0o644)
+			durableAfter(e, func() { e.write(callerOwner, unrelated, 0, []byte("x"), tc.how) })
+			h, _ := e.lookup(e.root(), "unrelated")
+			e.wantContents("the stable Write's own file", h, []byte("x"))
+		})
+	}
+}
+
+// testNamespaceChangeIsDurableOnReturn: where a backend declares it, each of
+// Create, Mkdir, Symlink, Remove, Rmdir and Rename is durable when the call
+// returns nil, with no Commit.
+//
+// Source: ADR 0061 section 10, first row.
+func testNamespaceChangeIsDurableOnReturn(t *testing.T, b backend) {
+	if !b.caps.namespaceDurableOnReturn {
+		t.Skipf("%s declares that a namespace change is durable only after a Commit or a stable Write", b.name)
+	}
+	for _, ch := range changes() {
+		if !ch.namespace {
+			continue
+		}
+		t.Run(ch.name, func(t *testing.T) {
+			e := newEnv(t, b)
+			if ch.setup != nil {
+				ch.setup(e)
+			}
+			e.commit()
+			ch.apply(e)
+			e.crash()
+			e.openReadOnly()
+			ch.check(e)
+		})
+	}
+}
+
+// testCommitOfARemovedFile: "From then on every method given the object's handle
+// fails, with ErrStale unless it refuses the call for another reason first", and
+// Commit has no other reason.
+//
+// Source: the Remove doc comment; ADR 0017 section 6, L1.
+func testCommitOfARemovedFile(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	root := e.root()
+	h := e.createWith(callerOwner, root, "file", 0o644, []byte("data"))
+	e.must("Commit of a live file", e.fs.Commit(e.ctx, h, 0, 0))
+	e.must("Remove", e.fs.Remove(e.ctx, callerOwner, root, "file"))
+	for _, count := range []uint32{0, 4} {
+		err := e.fs.Commit(e.ctx, h, 0, count)
+		wantStatus(t, fmt.Sprintf("Commit of %d bytes of a removed file", count), err, vfs.ErrStale)
+	}
+}

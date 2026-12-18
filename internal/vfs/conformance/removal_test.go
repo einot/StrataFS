@@ -1,0 +1,364 @@
+package conformance
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+
+	"strata/internal/vfs"
+)
+
+// Group H: Remove, Rmdir and Rename.
+var removalTests = []conformanceTest{
+	{"HandleOfARemovedObject", testHandleOfARemovedObject},
+	{"HandleOfARemovedDirectory", testHandleOfARemovedDirectory},
+	{"OldHandleNeverReachesANewObject", testHandleAfterReuse},
+	{"RenameOntoAnExistingName", testRenameOntoAnExistingName},
+	{"RmdirOfADirectoryThatIsNotEmpty", testRmdirNotEmpty},
+	{"LinkCounts", testLinkCounts},
+	{"StickyDirectory", testStickyDirectory},
+}
+
+// testHandleOfARemovedObject: "An object left with no name is gone [...] From
+// then on every method given the object's handle fails, with ErrStale unless it
+// refuses the call for another reason first". Each call here has no other
+// reason. A Write of no bytes may succeed, so none is made.
+//
+// Source: the Remove doc comment; ADR 0017, the vfs sentence.
+func testHandleOfARemovedObject(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	root := e.root()
+	file := e.createWith(callerOwner, root, "file", 0o644, []byte("data"))
+	link := e.symlink(callerOwner, root, "link", "target")
+	e.must("Remove of the file", e.fs.Remove(e.ctx, callerOwner, root, "file"))
+	e.must("Remove of the link", e.fs.Remove(e.ctx, callerOwner, root, "link"))
+	e.wantAbsent(root, "file")
+	e.wantAbsent(root, "link")
+
+	e.wantGone("the removed file", file, vfs.TypeReg, vfs.ErrStale)
+	e.wantGone("the removed link", link, vfs.TypeLnk, vfs.ErrStale)
+}
+
+// wantGone requires every call given h, the handle that an object of type typ
+// had before it lost its name, to fail with one of the statuses allowed.
+func (e *env) wantGone(what string, h vfs.Handle, typ vfs.FileType, allowed ...vfs.Status) {
+	e.t.Helper()
+	calls := []namedCall{
+		{"GetAttr", func() error {
+			_, err := e.fs.GetAttr(e.ctx, h)
+			return err
+		}},
+		{"SetAttr", func() error {
+			_, err := e.fs.SetAttr(e.ctx, callerOwner, h, vfs.SetAttr{Mode: ptr(uint32(0o600))})
+			return err
+		}},
+		{"Access", func() error {
+			_, err := e.fs.Access(e.ctx, callerOwner, h, vfs.AccessRead)
+			return err
+		}},
+		{"Commit", func() error { return e.fs.Commit(e.ctx, h, 0, 0) }},
+	}
+	switch typ {
+	case vfs.TypeReg:
+		calls = append(calls,
+			namedCall{"Read", func() error {
+				_, _, err := e.fs.Read(e.ctx, callerOwner, h, 0, 4)
+				return err
+			}},
+			namedCall{"Write", func() error {
+				_, _, err := e.fs.Write(e.ctx, callerOwner, h, 0, []byte("x"), vfs.Unstable)
+				return err
+			}})
+	case vfs.TypeLnk:
+		calls = append(calls, namedCall{"ReadLink", func() error {
+			_, err := e.fs.ReadLink(e.ctx, h)
+			return err
+		}})
+	case vfs.TypeDir:
+		calls = append(calls,
+			namedCall{"Lookup", func() error {
+				_, _, err := e.fs.Lookup(e.ctx, callerOwner, h, "name")
+				return err
+			}},
+			namedCall{"ReadDir", func() error {
+				_, _, _, err := e.fs.ReadDir(e.ctx, callerOwner, h, 0, zeroVerf, largeMax, false)
+				return err
+			}},
+			namedCall{"Create", func() error {
+				_, _, err := e.fs.Create(e.ctx, callerOwner, h, "name", vfs.SetAttr{}, true)
+				return err
+			}})
+	}
+	for _, nc := range calls {
+		err := nc.call()
+		if !slices.ContainsFunc(allowed, func(st vfs.Status) bool { return errors.Is(err, st) }) {
+			e.t.Errorf("%s: %s with its old handle: error is %v, want one of %v", what, nc.name, err, allowed)
+		}
+	}
+}
+
+// testHandleAfterReuse: an object's old handle never reaches another object,
+// though many have been made since and may have taken its place in the backend's
+// tables. DESIGN section 4 has the inode record's generation "bumped on reuse;
+// makes a stale NFS handle detectable".
+//
+// With a restart, the removal is committed first. No contract says yet that a
+// handle survives a restart, so ErrBadHandle is as good as ErrStale there.
+//
+// Source: the Remove doc comment, "From then on every method given the object's
+// handle fails"; docs/DESIGN.md section 4, the inode record.
+func testHandleAfterReuse(t *testing.T, b backend) {
+	const newObjects = 64
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart %v", restart), func(t *testing.T) {
+			e := newEnv(t, b)
+			root := e.root()
+			gone := []struct {
+				name string
+				h    vfs.Handle
+				typ  vfs.FileType
+			}{
+				{"a removed file", e.createWith(callerOwner, root, "file", 0o644, []byte("old")), vfs.TypeReg},
+				{"a replaced file", e.createWith(callerOwner, root, "replaced", 0o644, []byte("old")), vfs.TypeReg},
+				{"a removed link", e.symlink(callerOwner, root, "link", "old"), vfs.TypeLnk},
+				{"a removed directory", e.mkdir(callerOwner, root, "dir", 0o755), vfs.TypeDir},
+			}
+			e.create(callerOwner, root, "moving", 0o644)
+			if restart {
+				e.commit()
+			}
+			e.must("Remove of a file", e.fs.Remove(e.ctx, callerOwner, root, "file"))
+			e.must("Remove of a link", e.fs.Remove(e.ctx, callerOwner, root, "link"))
+			e.must("Rmdir", e.fs.Rmdir(e.ctx, callerOwner, root, "dir"))
+			e.must("Rename", e.fs.Rename(e.ctx, callerOwner, root, "moving", root, "replaced"))
+			allowed := []vfs.Status{vfs.ErrStale}
+			if restart {
+				e.commit()
+				e.crash()
+				e.openWritable()
+				root = e.root()
+				allowed = append(allowed, vfs.ErrBadHandle)
+			}
+
+			handles := make([]vfs.Handle, newObjects)
+			attrs := make([]vfs.Attr, newObjects)
+			for i := range newObjects {
+				name := fmt.Sprintf("new-%d", i)
+				switch i % 4 {
+				case 0, 1:
+					handles[i] = e.createWith(callerOwner, root, name, 0o644, []byte(name))
+				case 2:
+					handles[i] = e.symlink(callerOwner, root, name, name)
+				case 3:
+					handles[i] = e.mkdir(callerOwner, root, name, 0o755)
+				}
+				attrs[i] = e.getAttr(handles[i])
+			}
+			for _, obj := range gone {
+				e.wantGone(obj.name+", after new objects were made", obj.h, obj.typ, allowed...)
+			}
+			for i, h := range handles {
+				name := fmt.Sprintf("new-%d", i)
+				what := "after calls with old handles, " + name
+				e.wantAttr(what, h, attrs[i])
+				switch i % 4 {
+				case 0, 1:
+					e.wantContents(what, h, []byte(name))
+				case 2:
+					target, err := e.fs.ReadLink(e.ctx, h)
+					e.must("ReadLink", err)
+					if target != name {
+						t.Errorf("%s has the target %q, want %q", what, target, name)
+					}
+				case 3:
+					if got := e.entries(h); len(got) != 0 {
+						t.Errorf("%s, an empty directory, lists %v", what, got)
+					}
+				}
+			}
+		})
+	}
+}
+
+// testHandleOfARemovedDirectory: "a directory always is [gone] once its name
+// goes, since it has no other", so nothing can be found or made in it.
+//
+// Source: the Remove doc comment; ADR 0017 section 1.
+func testHandleOfARemovedDirectory(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	root := e.root()
+	dir := e.mkdir(callerOwner, root, "dir", 0o755)
+	e.must("Rmdir", e.fs.Rmdir(e.ctx, callerOwner, root, "dir"))
+	e.wantAbsent(root, "dir")
+	e.wantGone("the removed directory", dir, vfs.TypeDir, vfs.ErrStale)
+}
+
+// testRenameOntoAnExistingName: Rename takes away "the target name it replaces,
+// if one exists", so the replaced object is gone, and "The object Rename moves
+// keeps its handle."
+//
+// Source: the Rename doc comment; ADR 0017 sections 1 and 3.
+func testRenameOntoAnExistingName(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	root := e.root()
+	moving := e.createWith(callerOwner, root, "moving", 0o644, []byte("moving"))
+	replaced := e.createWith(callerOwner, root, "replaced", 0o644, []byte("replaced"))
+	id := e.getAttr(moving).FileID
+	e.must("Rename onto a file", e.fs.Rename(e.ctx, callerOwner, root, "moving", root, "replaced"))
+	e.wantGone("the replaced file", replaced, vfs.TypeReg, vfs.ErrStale)
+	e.wantMoved(root, "moving", "replaced", moving, id)
+	e.wantContents("the moved file, by its old handle", moving, []byte("moving"))
+
+	movingDir := e.mkdir(callerOwner, root, "moving-dir", 0o755)
+	e.create(callerOwner, movingDir, "child", 0o644)
+	emptyDir := e.mkdir(callerOwner, root, "empty-dir", 0o755)
+	id = e.getAttr(movingDir).FileID
+	e.must("Rename onto an empty directory",
+		e.fs.Rename(e.ctx, callerOwner, root, "moving-dir", root, "empty-dir"))
+	e.wantGone("the replaced directory", emptyDir, vfs.TypeDir, vfs.ErrStale)
+	e.wantMoved(root, "moving-dir", "empty-dir", movingDir, id)
+	e.lookup(movingDir, "child")
+}
+
+// wantMoved requires the object h, whose file id is id, to have moved from
+// oldName to newName in dir and to have kept its handle and its file id.
+func (e *env) wantMoved(dir vfs.Handle, oldName, newName string, h vfs.Handle, id uint64) {
+	e.t.Helper()
+	e.wantAbsent(dir, oldName)
+	if got := e.getAttr(h).FileID; got != id {
+		e.t.Errorf("after a Rename the moved object's handle has file id %d, want %d", got, id)
+	}
+	if _, a := e.lookup(dir, newName); a.FileID != id {
+		e.t.Errorf("Lookup of %q finds file id %d, want the moved object's, %d", newName, a.FileID, id)
+	}
+}
+
+// testRmdirNotEmpty: "Rmdir refuses a directory that has entries".
+//
+// Source: ADR 0017 section 1, and the status in its Assumption 9.
+func testRmdirNotEmpty(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	root := e.root()
+	dir := e.mkdir(callerOwner, root, "dir", 0o755)
+	child := e.createWith(callerOwner, dir, "child", 0o644, []byte("data"))
+	before := e.dirState(root)
+	dirBefore := e.dirState(dir)
+	err := e.fs.Rmdir(e.ctx, callerOwner, root, "dir")
+	wantStatus(t, "Rmdir of a directory that is not empty", err, vfs.ErrNotEmpty)
+	e.wantDir("after the refused Rmdir, the parent", root, before)
+	e.wantDir("after the refused Rmdir", dir, dirBefore)
+	e.wantContents("after the refused Rmdir, the child", child, []byte("data"))
+}
+
+// testLinkCounts: a regular file or a symbolic link has a link count of 1, and a
+// directory, the root included, has 2 plus 1 for each subdirectory, through
+// Mkdir, Rmdir and a Rename between parents.
+//
+// Source: docs/DESIGN.md section 4, the nlink table and the list below it; ADR
+// 0017 section 3, R1 to R3.
+func testLinkCounts(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	root := e.root()
+	want := func(when, name string, h vfs.Handle, n uint32) {
+		t.Helper()
+		if got := e.getAttr(h).NLink; got != n {
+			t.Errorf("%s: the link count of %s is %d, want %d", when, name, got, n)
+		}
+	}
+	want("in an empty filesystem", "the root directory", root, 2)
+
+	p := e.mkdir(callerOwner, root, "p", 0o755)
+	q := e.mkdir(callerOwner, root, "q", 0o755)
+	want("after two Mkdirs", "the root directory", root, 4)
+	want("after Mkdir", "a new directory", p, 2)
+
+	file := e.create(callerOwner, p, "file", 0o644)
+	link := e.symlink(callerOwner, p, "link", "target")
+	want("after Create", "a file", file, 1)
+	want("after Symlink", "a symbolic link", link, 1)
+	want("after a Create and a Symlink in it", "p", p, 2)
+
+	sub := e.mkdir(callerOwner, p, "sub", 0o755)
+	want("after a Mkdir in it", "p", p, 3)
+	want("after a Mkdir elsewhere", "q", q, 2)
+	want("after a Mkdir two levels down", "the root directory", root, 4)
+
+	e.must("Rename within a parent", e.fs.Rename(e.ctx, callerOwner, p, "sub", p, "sub2"))
+	want("after a Rename within it", "p", p, 3)
+	e.must("Rename between parents", e.fs.Rename(e.ctx, callerOwner, p, "sub2", q, "sub"))
+	want("after a Rename out of it", "p", p, 2)
+	want("after a Rename into it", "q", q, 3)
+	want("after its own Rename", "the moved directory", sub, 2)
+	e.must("Rename of a file", e.fs.Rename(e.ctx, callerOwner, p, "file", q, "file"))
+	want("after a file moved out of it", "p", p, 2)
+	want("after a file moved into it", "q", q, 3)
+	want("after its own Rename", "the moved file", file, 1)
+
+	e.must("Rmdir", e.fs.Rmdir(e.ctx, callerOwner, q, "sub"))
+	want("after a Rmdir in it", "q", q, 2)
+	e.must("Remove", e.fs.Remove(e.ctx, callerOwner, p, "link"))
+	want("after a Remove in it", "p", p, 2)
+	e.must("Rmdir", e.fs.Rmdir(e.ctx, callerOwner, root, "p"))
+	want("after a Rmdir in it", "the root directory", root, 3)
+}
+
+// testStickyDirectory: in a directory whose mode has 01000 set, "a call takes an
+// entry's name out of the directory only if its caller is root, owns the
+// directory, or owns the object the entry names", and any other caller with
+// write and search permission is refused with ErrPerm and changes nothing.
+//
+// Source: ADR 0026 sections 1, 3 and 4.
+func testStickyDirectory(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	dir := e.mkdir(callerOwner, e.root(), "shared", 0o1777)
+	entry := e.create(callerOther, dir, "entry", 0o666)
+	e.mkdir(callerOther, dir, "entry-dir", 0o777)
+	e.create(callerMember, dir, "mine", 0o644)
+	before := e.dirState(dir)
+	entryBefore := e.getAttr(entry)
+	refused := []namedCall{
+		{"Remove", func() error { return e.fs.Remove(e.ctx, callerMember, dir, "entry") }},
+		{"Rmdir", func() error { return e.fs.Rmdir(e.ctx, callerMember, dir, "entry-dir") }},
+		{"Rename of it", func() error {
+			return e.fs.Rename(e.ctx, callerMember, dir, "entry", dir, "taken")
+		}},
+		{"Rename onto it", func() error {
+			return e.fs.Rename(e.ctx, callerMember, dir, "mine", dir, "entry")
+		}},
+	}
+	for _, nc := range refused {
+		what := "a third user's " + nc.name + ", another's entry in a sticky directory"
+		wantStatus(t, what, nc.call(), vfs.ErrPerm)
+		e.wantDir("after "+what, dir, before)
+		e.wantAttr("after "+what+": the entry", entry, entryBefore)
+	}
+
+	allowed := []struct {
+		name string
+		c    vfs.Caller
+	}{
+		{"the entry's owner", callerOther},
+		{"the directory's owner", callerOwner},
+		{"root", callerRoot},
+	}
+	for i, a := range allowed {
+		removed := fmt.Sprintf("removed-%d", i)
+		moved := fmt.Sprintf("moved-%d", i)
+		replaced := fmt.Sprintf("replaced-%d", i)
+		source := fmt.Sprintf("source-%d", i)
+		e.create(callerOther, dir, removed, 0o644)
+		e.create(callerOther, dir, moved, 0o644)
+		e.create(callerOther, dir, replaced, 0o644)
+		src := e.create(a.c, dir, source, 0o644)
+		id := e.getAttr(src).FileID
+
+		e.must(a.name+"'s Remove", e.fs.Remove(e.ctx, a.c, dir, removed))
+		e.wantAbsent(dir, removed)
+		e.must(a.name+"'s Rename of the entry", e.fs.Rename(e.ctx, a.c, dir, moved, dir, moved+"-new"))
+		e.wantAbsent(dir, moved)
+		e.lookup(dir, moved+"-new")
+		e.must(a.name+"'s Rename onto the entry", e.fs.Rename(e.ctx, a.c, dir, source, dir, replaced))
+		e.wantMoved(dir, source, replaced, src, id)
+	}
+}

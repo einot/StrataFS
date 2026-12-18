@@ -1,0 +1,119 @@
+package conformance
+
+import (
+	"fmt"
+	"testing"
+
+	"strata/internal/vfs"
+)
+
+// Group J: Access.
+var accessTests = []conformanceTest{
+	{"FileFollowsItsMode", testAccessOfAFile},
+	{"DirectoryNeedsSearch", testAccessOfADirectory},
+	{"ReadOnlyMountGrantsNoChange", testAccessOnAReadOnlyMount},
+}
+
+const (
+	// accessAll is every bit that ACCESS3 has.
+	accessAll = vfs.AccessRead | vfs.AccessLookup | vfs.AccessModify | vfs.AccessExtend | vfs.AccessDelete |
+		vfs.AccessExecute
+
+	// accessChange is the bits that name a change.
+	accessChange = vfs.AccessModify | vfs.AccessExtend | vfs.AccessDelete
+)
+
+// accessCase is one object's mode, one caller, and the bits to grant.
+type accessCase struct {
+	mode uint32
+	c    vfs.Caller
+	want uint32
+}
+
+// wantAccess requires Access to grant c exactly want of h, asked for every bit
+// at once and for each bit alone.
+func (e *env) wantAccess(what string, c vfs.Caller, h vfs.Handle, want uint32) {
+	e.t.Helper()
+	got, err := e.fs.Access(e.ctx, c, h, accessAll)
+	e.must(what+": Access", err)
+	if got != want {
+		e.t.Errorf("%s: Access grants %#x, want %#x", what, got, want)
+	}
+	for bit := vfs.AccessRead; bit <= vfs.AccessExecute; bit <<= 1 {
+		got, err := e.fs.Access(e.ctx, c, h, bit)
+		e.must(what+": Access", err)
+		if got != want&bit {
+			e.t.Errorf("%s: asked for %#x alone, Access grants %#x, want %#x", what, bit, got, want&bit)
+		}
+	}
+}
+
+// testAccessOfAFile: Access reports what the mode gives the caller, and neither
+// the owner's right to write whatever the mode nor the read that execute
+// permission gives.
+//
+// Source: ADR 0027 sections 1 and 3; ADR 0025 section 3.
+func testAccessOfAFile(t *testing.T, b backend) {
+	const write = vfs.AccessModify | vfs.AccessExtend
+	cases := []accessCase{
+		{0o400, callerOwner, vfs.AccessRead},
+		{0o200, callerOwner, write},
+		{0o100, callerOwner, vfs.AccessExecute},
+		{0o000, callerOwner, 0},
+		{0o600, callerOwner, vfs.AccessRead | write},
+		{0o077, callerOwner, 0},
+		{0o040, callerMember, vfs.AccessRead},
+		{0o004, callerOther, vfs.AccessRead},
+		{0o711, callerOther, vfs.AccessExecute},
+		{0o770, callerOther, 0},
+	}
+	e := newEnv(t, b)
+	h := e.create(callerOwner, e.root(), "file", 0o644)
+	for _, tc := range cases {
+		e.chmod(h, tc.mode)
+		e.wantAccess(fmt.Sprintf("uid %d, a file of mode %#o", tc.c.UID, tc.mode), tc.c, h, tc.want)
+	}
+}
+
+// testAccessOfADirectory: lookup needs search permission, and modify, extend and
+// delete need both write and search permission.
+//
+// Source: ADR 0027 sections 1 and 5.
+func testAccessOfADirectory(t *testing.T, b backend) {
+	cases := []accessCase{
+		{0o500, callerOwner, vfs.AccessRead | vfs.AccessLookup},
+		{0o300, callerOwner, vfs.AccessLookup | accessChange},
+		{0o700, callerOwner, vfs.AccessRead | vfs.AccessLookup | accessChange},
+		{0o400, callerOwner, vfs.AccessRead},
+		{0o200, callerOwner, 0},
+		{0o600, callerOwner, vfs.AccessRead},
+		{0o100, callerOwner, vfs.AccessLookup},
+		{0o703, callerOther, vfs.AccessLookup | accessChange},
+		{0o706, callerOther, vfs.AccessRead},
+	}
+	e := newEnv(t, b)
+	h := e.mkdir(callerOwner, e.root(), "dir", 0o755)
+	for _, tc := range cases {
+		e.chmod(h, tc.mode)
+		e.wantAccess(fmt.Sprintf("uid %d, a directory of mode %#o", tc.c.UID, tc.mode), tc.c, h, tc.want)
+	}
+}
+
+// testAccessOnAReadOnlyMount: a read-only mount grants none of AccessModify,
+// AccessExtend and AccessDelete, and goes on granting what changes nothing.
+//
+// Source: ADR 0011 section 4; ADR 0027 section 4.
+func testAccessOnAReadOnlyMount(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	e.create(callerOwner, e.root(), "file", 0o777)
+	e.mkdir(callerOwner, e.root(), "dir", 0o777)
+	e.close()
+	e.openReadOnly()
+	file, _ := e.lookup(e.root(), "file")
+	dir, _ := e.lookup(e.root(), "dir")
+	for _, c := range []vfs.Caller{callerOwner, callerOther, callerRoot} {
+		who := fmt.Sprintf("uid %d on a read-only mount", c.UID)
+		e.wantAccess(who+", a file of mode 0777", c, file, vfs.AccessRead|vfs.AccessExecute)
+		e.wantAccess(who+", a directory of mode 0777", c, dir, vfs.AccessRead|vfs.AccessLookup)
+	}
+}
