@@ -1,6 +1,7 @@
 package conformance
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -14,17 +15,23 @@ var creationTests = []conformanceTest{
 	{"NeedsWriteAndSearch", testCreationNeedsWriteAndSearch},
 	{"GuardedCreateOfAnExistingName", testGuardedCreateOfAnExistingName},
 	{"UncheckedCreateOfAnExistingFile", testUncheckedCreateOfAnExistingFile},
+	{"NameThatExists", testCreationOfANameThatExists},
+	{"Mode", testCreationMode},
 }
 
-// testUncheckedCreateOfAnExistingFile: Create serves "UNCHECKED creation, with
-// excl false", which succeeds with the file that the name already names. The
-// call makes no object, so the file keeps its contents, mode and owner, whoever
-// asks, and the verifier that CreateExclusive gave it, since "No other call
-// clears it". What a size that Create accepts does to the file is not tested.
+// testUncheckedCreateOfAnExistingFile: "If name names a regular file, Create with
+// excl false either refuses the call or returns the file's handle and its
+// attributes as GetAttr would report them. Either way it applies nothing of sa
+// and changes nothing", and "A call that it refuses does not fail with
+// ErrExist". So the file also keeps the verifier that CreateExclusive gave it,
+// since "No other call clears it".
 //
-// Source: the Create and CreateExclusive doc comments; ADR 0041 section 3, "an
-// UNCHECKED or GUARDED Create of the name, which returns the file unchanged or
-// refuses"; ADR 0028 section 2, "A call that makes nothing".
+// Which permission the call needs is open, so each caller may be refused or
+// answered, and the test takes either.
+//
+// Source: the Create doc comment, the paragraph that begins "If name names a
+// regular file"; the CreateExclusive doc comment; ADR 0041 section 3; RFC 1813
+// section 3.3.8.
 func testUncheckedCreateOfAnExistingFile(t *testing.T, b backend) {
 	e := newEnv(t, b)
 	root := e.root()
@@ -35,28 +42,127 @@ func testUncheckedCreateOfAnExistingFile(t *testing.T, b backend) {
 	objects := []struct {
 		name string
 		h    vfs.Handle
-	}{{"file", file}, {"exclusive", exclusive}}
+		data []byte
+	}{{"file", file, data}, {"exclusive", exclusive, nil}}
+	asked := []struct {
+		name string
+		sa   vfs.SetAttr
+	}{{"nothing", vfs.SetAttr{}}}
+	for _, size := range []uint64{0, 2, 100} {
+		sa := vfs.SetAttr{Mode: ptr(uint32(0o600)), UID: ptr(uint32(2000)), GID: ptr(uint32(2000)), Size: &size}
+		sa.ATime = clientTime(chosenATime)
+		sa.MTime = clientTime(chosenMTime)
+		asked = append(asked, struct {
+			name string
+			sa   vfs.SetAttr
+		}{fmt.Sprintf("every attribute and size %d", size), sa})
+	}
 
 	before := e.dirState(root)
 	for _, obj := range objects {
 		attr := e.getAttr(obj.h)
-		for _, c := range []vfs.Caller{callerOwner, callerOther} {
-			what := fmt.Sprintf("Create of %q, which exists, without excl, by uid %d", obj.name, c.UID)
-			h, a, err := e.fs.Create(e.ctx, c, root, obj.name, vfs.SetAttr{}, false)
-			if err != nil {
-				t.Errorf("%s: %v, want no error", what, err)
-				continue
+		for _, c := range []vfs.Caller{callerOwner, callerOther, callerRoot} {
+			for _, ask := range asked {
+				what := fmt.Sprintf("Create of %q, which exists, without excl, by uid %d, asking for %s", obj.name, c.UID,
+					ask.name)
+				h, a, err := e.fs.Create(e.ctx, c, root, obj.name, ask.sa, false)
+				if errors.Is(err, vfs.ErrExist) {
+					t.Errorf("%s: %v, and an unchecked Create must not fail with ErrExist", what, err)
+				}
+				if err == nil {
+					wantSame(t, what, h, obj.h)
+					if d := attrDiff(a, attr); d != "" {
+						t.Errorf("%s returned other attributes than the file's: %s", what, d)
+					}
+				}
+				e.wantAttr("after "+what, obj.h, attr)
+				e.wantContents("after "+what, obj.h, obj.data)
+				e.wantDir("after "+what, root, before)
 			}
-			wantSame(t, what, h, obj.h)
-			if d := attrDiff(a, attr); d != "" {
-				t.Errorf("%s returned other attributes than the file's: %s", what, d)
-			}
+		}
+	}
+	e.wantMatch("after the Creates", root, "exclusive", verfA, exclusive)
+}
+
+// testCreationOfANameThatExists: "If name names an object, whatever its type,
+// Create with excl true, Mkdir and Symlink fail with ErrExist, unless they refuse
+// the call for another reason first", and change nothing.
+//
+// Source: the Create doc comment; RFC 1813 section 3.3.8, of GUARDED.
+func testCreationOfANameThatExists(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	root := e.root()
+	data := []byte("data")
+	file := e.createWith(callerOwner, root, "file", 0o644, data)
+	dir := e.mkdir(callerOwner, root, "dir", 0o755)
+	link := e.symlink(callerOwner, root, "link", "old")
+	objects := []struct {
+		name string
+		h    vfs.Handle
+	}{{"file", file}, {"dir", dir}, {"link", link}}
+
+	before := e.dirState(root)
+	dirBefore := e.dirState(dir)
+	for _, obj := range objects {
+		attr := e.getAttr(obj.h)
+		for _, m := range makers {
+			what := fmt.Sprintf("%s of %q, which exists", m.name, obj.name)
+			_, _, err := m.call(e, callerOwner, root, obj.name, vfs.SetAttr{})
+			wantStatus(t, what, err, vfs.ErrExist)
 			e.wantAttr("after "+what, obj.h, attr)
 			e.wantDir("after "+what, root, before)
 		}
 	}
-	e.wantContents("after the Creates", file, data)
-	e.wantMatch("after the Creates", root, "exclusive", verfA, exclusive)
+	e.wantContents("after the refused calls", file, data)
+	e.wantDir("after the refused calls, \"dir\"", dir, dirBefore)
+	target, err := e.fs.ReadLink(e.ctx, link)
+	e.must("ReadLink", err)
+	if target != "old" {
+		t.Errorf("after the refused calls the link's target is %q, want %q", target, "old")
+	}
+}
+
+// testCreationMode: "A regular file or a directory that a call makes has the mode
+// sa.Mode sets, of which only the bits in 0o7777 are kept. If sa sets no mode, a
+// regular file gets 0o644, a directory 0o755 and a symbolic link 0o777". And
+// CreateExclusive makes the file that Create would make given an empty SetAttr.
+// The parent has no set-group-ID bit, whose effect is open, as is whether a
+// symbolic link takes a mode asked for.
+//
+// Source: the Create and CreateExclusive doc comments; ADR 0041 section 2.
+func testCreationMode(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	dir := e.mkdir(callerOwner, e.root(), "parent", 0o755)
+	want := func(what string, h vfs.Handle, a vfs.Attr, err error, mode uint32) {
+		t.Helper()
+		e.must(what, err)
+		if a.Mode != mode {
+			t.Errorf("%s made an object of mode %#o, want %#o", what, a.Mode, mode)
+		}
+		if got := e.getAttr(h).Mode; got != mode {
+			t.Errorf("after %s, GetAttr reports mode %#o, want %#o", what, got, mode)
+		}
+	}
+	for _, m := range makers {
+		if m.typ != vfs.TypeLnk {
+			for _, mode := range []uint32{0, 0o640, 0o4755, 0o7777, 0o100644} {
+				sa := vfs.SetAttr{Mode: ptr(mode)}
+				h, a, err := m.call(e, callerOwner, dir, fmt.Sprintf("%s-%o", m.name, mode), sa)
+				want(fmt.Sprintf("%s with mode %#o", m.name, mode), h, a, err, mode&0o7777)
+			}
+		}
+		none := uint32(0o644)
+		switch m.typ {
+		case vfs.TypeDir:
+			none = 0o755
+		case vfs.TypeLnk:
+			none = 0o777
+		}
+		h, a, err := m.call(e, callerOwner, dir, m.name+"-none", vfs.SetAttr{})
+		want(m.name+" with no mode", h, a, err, none)
+	}
+	h, a, err := e.fs.CreateExclusive(e.ctx, callerOwner, dir, "exclusive", verfA)
+	want("CreateExclusive", h, a, err, 0o644)
 }
 
 // testCreationOwnerAndGroup: "The object a call makes has the owner sa sets if c

@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -22,6 +23,48 @@ var durabilityTests = []conformanceTest{
 	{"StableWriteMakesEveryChangeDurable", testStableWriteMakesEveryChangeDurable},
 	{"NamespaceChangeIsDurableOnReturn", testNamespaceChangeIsDurableOnReturn},
 	{"CommitOfARemovedFile", testCommitOfARemovedFile},
+	{"HandleOfAnObjectThatACrashUndid", testHandleOfAnUndoneObject},
+}
+
+// testHandleOfAnUndoneObject: "no call given it ever reaches another object [...]
+// That holds [...] after a crash that undid the call that made the object,
+// whatever is made afterwards. A call given the handle of an object that a crash
+// undid fails as one given the handle of an object that is gone".
+//
+// Nothing promises that the crash undoes a creation, so the test looks: where the
+// name is still there, its old handle names that object or fails.
+//
+// Source: the Handle doc comment; the Remove doc comment for ErrStale.
+func testHandleOfAnUndoneObject(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	e.create(callerOwner, e.root(), "committed", 0o644)
+	e.commit()
+	undone := []struct {
+		name string
+		h    vfs.Handle
+		typ  vfs.FileType
+	}{
+		{"old-file", e.create(callerOwner, e.root(), "old-file", 0o644), vfs.TypeReg},
+		{"old-link", e.symlink(callerOwner, e.root(), "old-link", "target"), vfs.TypeLnk},
+		{"old-dir", e.mkdir(callerOwner, e.root(), "old-dir", 0o755), vfs.TypeDir},
+	}
+	e.crash()
+	e.openWritable()
+	made := e.makeNewObjects()
+
+	for _, obj := range undone {
+		_, found, err := e.fs.Lookup(e.ctx, callerOwner, e.root(), obj.name)
+		if errors.Is(err, vfs.ErrNoEnt) {
+			e.wantGone("after a crash undid its creation, "+obj.name, obj.h, obj.typ, vfs.ErrStale)
+			continue
+		}
+		e.must(fmt.Sprintf("Lookup of %q after a crash", obj.name), err)
+		if a, err := e.fs.GetAttr(e.ctx, obj.h); err == nil && a.FileID != found.FileID {
+			t.Errorf("after a crash the old handle of %q reaches file id %d, and the name has %d", obj.name, a.FileID,
+				found.FileID)
+		}
+	}
+	e.wantNewObjects(made)
 }
 
 // change is one change to the root directory or to an object in it. Each works

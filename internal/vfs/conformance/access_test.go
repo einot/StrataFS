@@ -12,6 +12,7 @@ var accessTests = []conformanceTest{
 	{"FileFollowsItsMode", testAccessOfAFile},
 	{"DirectoryNeedsSearch", testAccessOfADirectory},
 	{"ReadOnlyMountGrantsNoChange", testAccessOnAReadOnlyMount},
+	{"Root", testAccessForRoot},
 }
 
 const (
@@ -96,6 +97,33 @@ func testAccessOfADirectory(t *testing.T, b backend) {
 	for _, tc := range cases {
 		e.chmod(h, tc.mode)
 		e.wantAccess(fmt.Sprintf("uid %d, a directory of mode %#o", tc.c.UID, tc.mode), tc.c, h, tc.want)
+	}
+}
+
+// testAccessForRoot: "Root has every permission on a directory, whatever its
+// mode. On any other object root has read and write permission, whatever the
+// mode, and execute permission only if at least one of the mode's three execute
+// bits is set."
+//
+// Source: the Access doc comment; ADR 0027 section 1.
+func testAccessForRoot(t *testing.T, b backend) {
+	const readWrite = vfs.AccessRead | vfs.AccessModify | vfs.AccessExtend
+	e := newEnv(t, b)
+	dir := e.mkdir(callerOwner, e.root(), "dir", 0o755)
+	e.chmod(dir, 0)
+	e.wantAccess("root, a directory of mode 0", callerRoot, dir, vfs.AccessRead|vfs.AccessLookup|accessChange)
+
+	file := e.create(callerOwner, e.root(), "file", 0o644)
+	cases := []accessCase{
+		{0o000, callerRoot, readWrite},
+		{0o666, callerRoot, readWrite},
+		{0o100, callerRoot, readWrite | vfs.AccessExecute},
+		{0o010, callerRoot, readWrite | vfs.AccessExecute},
+		{0o001, callerRoot, readWrite | vfs.AccessExecute},
+	}
+	for _, tc := range cases {
+		e.chmod(file, tc.mode)
+		e.wantAccess(fmt.Sprintf("root, a file of mode %#o", tc.mode), tc.c, file, tc.want)
 	}
 }
 

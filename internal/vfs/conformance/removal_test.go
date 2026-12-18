@@ -15,6 +15,9 @@ var removalTests = []conformanceTest{
 	{"HandleOfARemovedDirectory", testHandleOfARemovedDirectory},
 	{"OldHandleNeverReachesANewObject", testHandleAfterReuse},
 	{"RenameOntoAnExistingName", testRenameOntoAnExistingName},
+	{"RenameOntoADirectoryThatIsNotEmpty", testRenameOntoNotEmpty},
+	{"RenameOntoAnotherKind", testRenameOntoAnotherKind},
+	{"RenameOntoItself", testRenameOntoItself},
 	{"RmdirOfADirectoryThatIsNotEmpty", testRmdirNotEmpty},
 	{"LinkCounts", testLinkCounts},
 	{"StickyDirectory", testStickyDirectory},
@@ -109,7 +112,6 @@ func (e *env) wantGone(what string, h vfs.Handle, typ vfs.FileType, allowed ...v
 // Source: the Remove doc comment, "From then on every method given the object's
 // handle fails"; docs/DESIGN.md section 4, the inode record.
 func testHandleAfterReuse(t *testing.T, b backend) {
-	const newObjects = 64
 	for _, restart := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restart %v", restart), func(t *testing.T) {
 			e := newEnv(t, b)
@@ -137,47 +139,68 @@ func testHandleAfterReuse(t *testing.T, b backend) {
 				e.commit()
 				e.crash()
 				e.openWritable()
-				root = e.root()
 				allowed = append(allowed, vfs.ErrBadHandle)
 			}
 
-			handles := make([]vfs.Handle, newObjects)
-			attrs := make([]vfs.Attr, newObjects)
-			for i := range newObjects {
-				name := fmt.Sprintf("new-%d", i)
-				switch i % 4 {
-				case 0, 1:
-					handles[i] = e.createWith(callerOwner, root, name, 0o644, []byte(name))
-				case 2:
-					handles[i] = e.symlink(callerOwner, root, name, name)
-				case 3:
-					handles[i] = e.mkdir(callerOwner, root, name, 0o755)
-				}
-				attrs[i] = e.getAttr(handles[i])
-			}
+			made := e.makeNewObjects()
 			for _, obj := range gone {
 				e.wantGone(obj.name+", after new objects were made", obj.h, obj.typ, allowed...)
 			}
-			for i, h := range handles {
-				name := fmt.Sprintf("new-%d", i)
-				what := "after calls with old handles, " + name
-				e.wantAttr(what, h, attrs[i])
-				switch i % 4 {
-				case 0, 1:
-					e.wantContents(what, h, []byte(name))
-				case 2:
-					target, err := e.fs.ReadLink(e.ctx, h)
-					e.must("ReadLink", err)
-					if target != name {
-						t.Errorf("%s has the target %q, want %q", what, target, name)
-					}
-				case 3:
-					if got := e.entries(h); len(got) != 0 {
-						t.Errorf("%s, an empty directory, lists %v", what, got)
-					}
-				}
-			}
+			e.wantNewObjects(made)
 		})
+	}
+}
+
+// newObject is one of the objects that makeNewObjects makes.
+type newObject struct {
+	name string
+	h    vfs.Handle
+	attr vfs.Attr
+}
+
+// makeNewObjects makes 64 objects in the root directory, so many that some may
+// take the place of objects that are gone: files that hold their own names, links
+// to their own names, and empty directories.
+func (e *env) makeNewObjects() []newObject {
+	e.t.Helper()
+	var made []newObject
+	for i := range 64 {
+		o := newObject{name: fmt.Sprintf("new-%d", i)}
+		switch i % 4 {
+		case 0, 1:
+			o.h = e.createWith(callerOwner, e.root(), o.name, 0o644, []byte(o.name))
+		case 2:
+			o.h = e.symlink(callerOwner, e.root(), o.name, o.name)
+		case 3:
+			o.h = e.mkdir(callerOwner, e.root(), o.name, 0o755)
+		}
+		o.attr = e.getAttr(o.h)
+		made = append(made, o)
+	}
+	return made
+}
+
+// wantNewObjects requires calls with old handles to have left every object of
+// made as it was.
+func (e *env) wantNewObjects(made []newObject) {
+	e.t.Helper()
+	for _, o := range made {
+		what := "after calls with old handles, " + o.name
+		e.wantAttr(what, o.h, o.attr)
+		switch o.attr.Type {
+		case vfs.TypeReg:
+			e.wantContents(what, o.h, []byte(o.name))
+		case vfs.TypeLnk:
+			target, err := e.fs.ReadLink(e.ctx, o.h)
+			e.must("ReadLink", err)
+			if target != o.name {
+				e.t.Errorf("%s has the target %q, want %q", what, target, o.name)
+			}
+		case vfs.TypeDir:
+			if got := e.entries(o.h); len(got) != 0 {
+				e.t.Errorf("%s, an empty directory, lists %v", what, got)
+			}
+		}
 	}
 }
 
@@ -231,6 +254,104 @@ func (e *env) wantMoved(dir vfs.Handle, oldName, newName string, h vfs.Handle, i
 	}
 	if _, a := e.lookup(dir, newName); a.FileID != id {
 		e.t.Errorf("Lookup of %q finds file id %d, want the moved object's, %d", newName, a.FileID, id)
+	}
+}
+
+// testRenameOntoNotEmpty: "a Rename of a directory onto one [that has entries],
+// fail[s] with ErrNotEmpty and change[s] nothing", within one parent and between
+// two.
+//
+// Source: the Remove doc comment; ADR 0026 section 2.
+func testRenameOntoNotEmpty(t *testing.T, b backend) {
+	for _, between := range []bool{false, true} {
+		t.Run(fmt.Sprintf("between parents %v", between), func(t *testing.T) {
+			e := newEnv(t, b)
+			from := e.mkdir(callerOwner, e.root(), "from", 0o755)
+			to := from
+			if between {
+				to = e.mkdir(callerOwner, e.root(), "to", 0o755)
+			}
+			moving := e.mkdir(callerOwner, from, "moving", 0o755)
+			target := e.mkdir(callerOwner, to, "target", 0o755)
+			data := []byte("data")
+			child := e.createWith(callerOwner, target, "child", 0o644, data)
+			childBefore := e.getAttr(child)
+			dirs := []struct {
+				name string
+				h    vfs.Handle
+			}{{"the source's parent", from}, {"the target's parent", to}, {"the source", moving}, {"the target", target}}
+			var before []dirState
+			for _, d := range dirs {
+				before = append(before, e.dirState(d.h))
+			}
+
+			err := e.fs.Rename(e.ctx, callerOwner, from, "moving", to, "target")
+			wantStatus(t, "Rename of a directory onto one that has entries", err, vfs.ErrNotEmpty)
+			for i, d := range dirs {
+				e.wantDir("after the refused Rename, "+d.name, d.h, before[i])
+			}
+			e.wantAttr("after the refused Rename, the child", child, childBefore)
+			e.wantContents("after the refused Rename, the child", child, data)
+		})
+	}
+}
+
+// testRenameOntoAnotherKind: "A Rename of a directory onto an object that is not
+// one, or of such an object onto a directory, empty or not, fails and changes
+// nothing. Its status is open", so the test takes any error.
+//
+// Source: the Remove doc comment.
+func testRenameOntoAnotherKind(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	root := e.root()
+	data := []byte("data")
+	file := e.createWith(callerOwner, root, "file", 0o644, data)
+	empty := e.mkdir(callerOwner, root, "empty", 0o755)
+	full := e.mkdir(callerOwner, root, "full", 0o755)
+	e.create(callerOwner, full, "child", 0o644)
+	before := e.dirState(root)
+	fileBefore := e.getAttr(file)
+	emptyBefore, fullBefore := e.dirState(empty), e.dirState(full)
+
+	for _, names := range [][2]string{{"file", "empty"}, {"file", "full"}, {"empty", "file"}, {"full", "file"}} {
+		what := fmt.Sprintf("Rename of %q onto %q", names[0], names[1])
+		if err := e.fs.Rename(e.ctx, callerOwner, root, names[0], root, names[1]); err == nil {
+			t.Errorf("%s returned nil, want an error", what)
+		}
+		e.wantDir("after "+what, root, before)
+		e.wantDir("after "+what+", \"empty\"", empty, emptyBefore)
+		e.wantDir("after "+what+", \"full\"", full, fullBefore)
+		e.wantAttr("after "+what+", \"file\"", file, fileBefore)
+		e.wantContents("after "+what+", \"file\"", file, data)
+	}
+}
+
+// testRenameOntoItself: "A Rename of a name onto itself that is not refused
+// returns nil and changes nothing". Whether it needs permission on the directory
+// is open, so the caller has it.
+//
+// Source: the Remove doc comment; RFC 1813 section 3.3.14; ADR 0026 section 2.
+func testRenameOntoItself(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	root := e.root()
+	objects := []struct {
+		name string
+		h    vfs.Handle
+	}{
+		{"file", e.create(callerOwner, root, "file", 0o644)},
+		{"dir", e.mkdir(callerOwner, root, "dir", 0o755)},
+	}
+	before := e.dirState(root)
+	for _, obj := range objects {
+		what := fmt.Sprintf("Rename of %q onto itself", obj.name)
+		attr := e.getAttr(obj.h)
+		if err := e.fs.Rename(e.ctx, callerOwner, root, obj.name, root, obj.name); err != nil {
+			t.Errorf("%s: %v, want no error", what, err)
+		}
+		e.wantAttr("after "+what, obj.h, attr)
+		e.wantDir("after "+what, root, before)
+		h, _ := e.lookup(root, obj.name)
+		wantSame(t, "after "+what+", Lookup", h, obj.h)
 	}
 }
 

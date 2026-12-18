@@ -32,6 +32,7 @@ func testGroups() []testGroup {
 		{"ReadDir", readDirTests},
 		{"Access", accessTests},
 		{"Permission", permissionTests},
+		{"Times", timesTests},
 		{"ReadOnly", readOnlyTests},
 	}
 }
