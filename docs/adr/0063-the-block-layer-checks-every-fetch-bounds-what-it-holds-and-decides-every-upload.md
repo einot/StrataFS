@@ -1,0 +1,1110 @@
+# 0063. The block layer checks every fetch, bounds what it holds, and decides every upload
+
+**Status:** Proposed. It rests on ADR 0062, and stays Proposed until that ADR has passed
+its security review and is Accepted. *Open questions for the owner* lists what else
+is open.
+**Date:** 2026-12-18
+**Issue:** #15; with #106, #111, #201 and #228
+
+## Context
+
+**What forced a decision now.** The block layer is phase 1 of `docs/DESIGN.md` §14.
+Everything else in v0.3 reads and writes blocks through it. ADR 0061 §9 gives this ADR
+its scope, and ADR 0062 §13 gives it the sealer, which names, seals and opens a block.
+
+**What the proof of concept does.** Read at `9faf93b`, in `internal/blobfs`:
+
+- `loadChunk` asks the cache, then the store. It verifies the bytes unless
+  `--verify-chunks=false`. Two reads of one chunk at the same time make two `GET`s.
+- `putChunk` skips a `Known` chunk, sends a `HEAD` for an `Unknown` one, and uploads a
+  `Suspect` one (ADRs 0040 and 0048).
+- The map of chunk hashes to states only grows (#106, #201).
+- The cache holds one kind of block and has one budget (ADR 0004).
+- A snapshot is one object that decodes into the whole namespace. Its limit counts JSON
+  bytes, so a small hostile one can need several GiB when it is decoded (#228).
+
+**What is different in v0.3:**
+
+- There are four kinds of block under two prefixes, and two modes.
+- Metadata is read in blocks, so the cache and the fetch path now serve it too.
+- Prefetch is on by default (ADR 0071), so some fetches matter less than others.
+- v0.3 deletes no block (ADR 0061 §3).
+
+**The owner's decisions that bind this ADR:**
+
+- `--verify-chunks` is removed at the cutover, so every fetch is verified (D13).
+- An unconditional `PUT` is the default, with a bounded known set (decision 7 of
+  2026-11-05, ADR 0061 §4).
+- The flash cache is never evidence that a block is in the bucket (D20 to D24).
+- Each kind of block has its own name key (2026-12-18, ADR 0062 §3).
+- strata uses only the Go standard library.
+
+**What this constrains.** `internal/seal` and `internal/block`, which are new.
+`internal/store`'s connection settings. ADRs 0064 to 0072. `docs/DESIGN.md` §3, §5, §7
+and §14. It changes nothing in `internal/vfs`.
+
+**The figures.** Every figure below is derived, or is a choice. None was measured.
+
+## Decision
+
+### 1. Two packages
+
+| Package | What it holds | Imports from strata |
+|---|---|---|
+| `internal/seal` | ADR 0062 §13: kinds, names, the configuration object, and both sealers | `policy` |
+| `internal/block` | This ADR: fetch, store, the cache, knowledge, the scheduler, and counters | `seal`, `store`, `fsm` |
+
+- **Who calls `internal/block`.** The trees (ADRs 0064 to 0066), the consistency point
+  (ADR 0068), prefetch (ADR 0071) and `verify` (ADR 0070). `cmd/strata` and the mount
+  make the one `Layer` and close it.
+- **Only `internal/block` reads or writes an object under `b/` or `m/`.** A command may
+  list those keys.
+- **It knows nothing of NFS or of a block's contents.** It returns its own errors, and
+  the backend turns them into `vfs` errors. It decodes nothing.
+- **`fsinfo` and `strata-config` do not pass through it.** They are not blocks. ADR 0067
+  uses the sealer for them.
+
+### 2. The interface
+
+```go
+package block
+
+// Objects is all that the layer may ask of a bucket. Every store.Store is one.
+// It has no Delete, so this layer cannot delete a block.
+type Objects interface {
+	Get(ctx context.Context, key string) ([]byte, error)
+	Head(ctx context.Context, key string) (store.ObjectInfo, error)
+	Put(ctx context.Context, key string, data []byte) error
+}
+
+// ReadOnly makes Objects of a reader. Its Put returns store.ErrUnsupported.
+func ReadOnly(r store.Reader) Objects
+
+// Ref names one block: what it holds, and its name.
+type Ref struct {
+	Kind seal.Kind
+	Name seal.Name
+}
+
+func (r Ref) Key() string // the kind's prefix, then the name as 64 lowercase hex characters
+
+// Options configures a Layer. Objects and Sealer are required. A zero value of any
+// other field but CacheBytes selects the default of §13.
+type Options struct {
+	Objects        Objects
+	Sealer         seal.Sealer
+	Log            *slog.Logger // nil logs nothing
+	CacheBytes     int64        // 0 caches nothing
+	Fetches        int          // GETs at once
+	Uploads        int          // stores at once
+	FetchBytes     int64        // memory reserved for fetches at once
+	UploadBytes    int64        // memory reserved for stores at once
+	KnownEntries   int
+	SuspectEntries int
+	HeadData       bool // ask with HEAD before the PUT of a data block
+	HeadMeta       bool // the same for the other kinds
+	Tier           Tier // nil for none
+}
+
+func New(o Options) (*Layer, error)
+
+func (l *Layer) Name(k seal.Kind, plaintext []byte) (Ref, error)
+func (l *Layer) Fetch(ctx context.Context, r Ref) ([]byte, error)
+func (l *Layer) Prefetch(ctx context.Context, r Ref) bool
+func (l *Layer) Store(ctx context.Context, want Ref, plaintext []byte) error
+func (l *Layer) Forget(r Ref)
+func (l *Layer) Stats() Stats
+func (l *Layer) StopPrefetch()
+func (l *Layer) Close()
+```
+
+Every method is safe for concurrent use.
+
+**`New`** returns an error and no `Layer` if `Objects` or `Sealer` is nil, or if a number
+is negative. It makes no request.
+
+**`Name`** returns the `Ref` that `plaintext` has as kind `k`. It makes no request,
+changes nothing, and does not look at block knowledge. An invalid kind or a plaintext
+above the kind's limit gives `ErrInvalid`.
+
+**`Fetch`** returns the plaintext of the block:
+
+1. The bytes have passed every check of §4. An error comes with a nil slice.
+2. The slice is shared with the cache and with other callers. Nobody may change it or
+   append to it. Its capacity equals its length, so an append copies.
+3. A caller may keep it as long as it likes. What it keeps is the caller's memory to
+   count, and not this layer's (§6).
+4. A hit returns even if `ctx` has ended. A miss whose `ctx` has ended returns
+   `ctx.Err()` and makes no request.
+5. A failure is not remembered. The next `Fetch` asks the store again.
+
+**`Prefetch`** asks for a block that nobody waits for (§9). It never blocks. It returns
+true if the block will be fetched, or is being fetched. It returns false if the block is
+cached, the `Ref` is invalid, the block is too large to prefetch (§9), the prefetch queue
+is full, or prefetch has stopped. A failure is seen only in the counters and the log. When
+`ctx` ends, the request is withdrawn.
+
+**`Store`** makes sure that the block is in the bucket:
+
+1. **nil means that the block may be referenced.** This mount's `PUT` of it succeeded, or
+   the block was `Known`, or `HEAD` is on and found it (§8). A consistency point swaps
+   `fsinfo` only after every `Store` has returned nil (ADR 0068).
+2. `want` comes from `Name`. `Store` seals the bytes it is given and compares the name
+   that the sealer returns with `want`. If they differ, it uploads nothing and returns
+   `ErrChanged`.
+3. If `Store` skips the upload because the block is `Known`, it does not read
+   `plaintext`.
+4. The caller may not change `plaintext` until `Store` returns. `Store` keeps no
+   reference to it afterwards.
+5. On any error the block may or may not be in the bucket. The caller calls `Store`
+   again at its next consistency point.
+
+`want` is only compared. It never reaches the sealer, so ADR 0062 §13's second invariant
+holds: nothing seals a plaintext under a name that it was given.
+
+**`Forget`** makes a `Known` block `Unknown`. It leaves a `Suspect` block `Suspect` and
+does not touch the cache. Nothing in v0.3 calls it outside tests. It is there for #111
+(§11).
+
+**`StopPrefetch` and `Close`** are in §12, and **`Stats`** is in §10.
+
+**The errors:**
+
+```go
+var (
+	ErrMissing = errors.New("no object")
+	ErrDamaged = errors.New("damaged")
+	ErrInvalid = errors.New("invalid reference or plaintext")
+	ErrChanged = errors.New("the plaintext does not have the name it was given")
+	ErrClosed  = errors.New("the block layer is closed")
+)
+
+// Error is what Fetch and Store return, except when the caller's context ended.
+type Error struct {
+	Op  string // "fetch" or "store"
+	Ref Ref
+	Err error
+}
+```
+
+| What happened | `errors.Is` or `errors.As` finds | Block knowledge |
+|---|---|---|
+| No object under the key | `ErrMissing` and `store.ErrNotFound` | `GetNotFound` |
+| The object is longer than the limit | `ErrDamaged` and `*store.TooLargeError` | `VerifyFailed` |
+| The body does not open, or does not have the name | `ErrDamaged` and `seal.ErrCorrupt` | `VerifyFailed` |
+| The store failed: no answer, a 5xx after its tries, a refused credential | the store's own error, and none of the five above | no event |
+| A `Store` on a read-only bucket | `store.ErrUnsupported` | no event |
+| A zero name, an invalid kind, or a plaintext above the limit | `ErrInvalid` | no event |
+| The sealed name differs from `want` | `ErrChanged` | no event |
+| The caller's own `ctx` ended | `ctx.Err()`, not inside an `Error` | no event |
+| The layer is closed | `ErrClosed` | no event |
+
+- A store error can match `context.DeadlineExceeded` while the caller's context is alive
+  (ADR 0050 §2). A caller that must know asks its own `ctx.Err()`.
+- `Error`'s text holds the key, the kind and the cause. A name is not secret (ADR 0062
+  §11). No error holds plaintext or key material.
+
+### 3. Kinds, keys and sizes
+
+| Kind | Prefix | Plaintext at most | Stored at most, plain | Stored at most, encrypted |
+|---|---|---|---|---|
+| `data` | `b/` | `max-chunk`, 1,048,576 by default | the same | 16 more |
+| `indirect`, `inode-file`, `dirent` | `m/` | 65,536 | 65,536 | 65,552 |
+
+The limits are ADR 0062 §12's, and `Sealer.MaxBody` gives the last two columns. The kind
+alone selects the prefix. No caller gives a key or a prefix.
+
+**What the kind does in each mode.** In an encrypted filesystem, a block that is asked for
+as another kind is damaged, because the kind is in its name key and its body key. In a
+plain filesystem the name is the hash of the bytes alone. There, an `indirect` block that
+is asked for as a `dirent` passes this layer. So every decoder still checks its own magic
+and version (§5).
+
+### 4. Every fetch is verified
+
+There is no option to turn this off. A fetch from the store makes these checks in order,
+and stops at the first that fails:
+
+| Check | Plain | Encrypted |
+|---|---|---|
+| Length | at most `MaxBody`, by `store.WithMaxBytes` before the body is read whole | the same, and at least 16 bytes |
+| Tag | none | AES-256-GCM, over the kind and the name |
+| Name | SHA-256 of the body | HMAC-SHA-256 of the plaintext, under the kind's name key |
+
+The sealer's `Open` makes every check but the upper limit of the length. Only plaintext
+that passed all of them is given to a caller, cached or counted as a success.
+
+**A block that is cut short** has no check of its own. Two cases differ:
+
+- **The object in the bucket is short.** It is damaged, since its name does not match.
+- **The transfer was cut.** The store tries again and then returns its own error (ADR
+  0050). That is a store failure, and says nothing about the object.
+
+**Damage is not retried here.** Damage does not repair itself, and each retry costs a
+whole `GET`. ADR 0070's `verify` can call `Fetch` twice, since no failure is remembered.
+
+**A cache hit is not verified again** (§6). A hit in a local cache tier is (§10).
+
+### 5. Bounds on what the bucket can make strata hold
+
+Anyone who can write the bucket, or who answers for the endpoint, chooses the bytes. This
+section succeeds ADR 0051 §2 and §3 for format 3 and answers #228 for blocks.
+
+**What this layer bounds:**
+
+| What | Bound |
+|---|---|
+| One body | `MaxBody` of its kind, refused before it is read whole |
+| One plaintext | never longer than its body. Nothing is compressed (ADR 0062 §12) |
+| All fetches at once | `Fetches` and `FetchBytes` (§9) |
+| What is remembered | the cache (§6) and block knowledge (§7) |
+
+**What the decoders must keep.** This layer gives a decoder at most 65,536 bytes. ADRs
+0064 to 0066 keep these rules for every metadata block, and each names the test that
+shows it:
+
+1. **No allocation from a number that was only read.** A count or a length is first
+   compared with the bytes that are left.
+2. **The decoded form is at most 8 times the plaintext, plus 4 KiB.** That is at most 528
+   KiB for one block. The count includes slices, strings and their headers.
+3. **The depth of a walk is bounded before it starts.** Each step goes to a level exactly
+   one lower. ADR 0064 sets the largest `depth`, and a larger one is damage.
+4. **A walk holds at most one decoded block for each level**, and the block that it is
+   handing out. It never holds a whole tree.
+5. **The same name can appear many times.** One `indirect` block can name one child 1,638
+   times. Three such levels make about 4.4 × 10^9 leaves from a few small objects. So a
+   walk of a whole tree is bounded in memory by rule 4, but not in time. `verify` and the
+   v0.4 mark visit each name once.
+6. **A cache of decoded blocks counts their decoded size** in a budget of its own.
+7. **Every decoder has a fuzz test**: no input makes it panic or pass rule 2.
+
+`fsinfo` is not a block. ADR 0067 sets its largest size and keeps rules 1 and 2 for it.
+
+**Why this closes #228.** Its cause is one object that decodes into the whole namespace.
+In format 3 the largest thing that is decoded at once is one metadata block. #228 itself
+stays open until the code of ADRs 0064 to 0067 keeps the rules, and for the proof of
+concept until ADR 0069 removes it.
+
+### 6. The memory cache
+
+The cache carries ADR 0004 over, with three revisions.
+
+**What stays:**
+
+- It holds plaintext that it alone owns, and it is the only writer of it. Capacity equals
+  length. Bytes that another party can still change are copied first.
+- A hit gives the shared slice, is not verified again, and is never invalidated. A name's
+  bytes cannot change.
+- It is an LRU with a budget in bytes, `--cache`, 256 MiB by default.
+- An entry that is larger than the whole budget is not stored.
+
+**The revisions:**
+
+1. **The key is the kind and the name.** In an encrypted filesystem a wrong kind must
+   fail. With the name alone as the key, the cache would serve a block as another kind
+   whenever the right kind was read first. Then an error in a reference would show only
+   on a cold cache. In a plain filesystem the same rule keeps `b/` and `m/` apart.
+2. **The charge is the length plus 256 bytes.** ADR 0004 counted the length alone, which
+   is exact enough for chunks. A `dirent` block of a small directory can be 60 bytes, and
+   its map entry and list element cost more than that.
+3. **Metadata and data have a share each.** A quarter of the budget is the metadata
+   share, and the rest is the data share. There is an LRU list for each:
+   - Either may use what the other leaves free.
+   - While the total is above the budget, evict from data if data is above its share.
+     Otherwise, evict from metadata.
+   - So a long read of data never takes metadata below its share, and a walk of all
+     metadata never takes data below its share.
+
+**Why a quarter.** At the default that is 64 MiB, about 1,000 full metadata blocks. At the
+envelope of `docs/DESIGN.md` §15, the inode file's 240 indirect blocks need about 15 MiB
+of it. The rest holds about 780 inode-file blocks, which describe about 200,000 inodes.
+All of this is derived.
+
+**What enters the cache.** Every fetch that succeeds, and every `Store` that uploaded. A
+`Store` that skipped adds nothing, because it did not read the bytes. `replace` of ADR
+0040 §3 is not carried over: bytes in this cache have always been verified or sealed here.
+
+**What the budget does not count.** A block that was evicted while a caller still holds it.
+So a caller copies what it needs out of a block and lets go of it before it waits on
+anything else that is slow. ADR 0064 keeps this for reads, and ADR 0068 counts the blocks
+that a consistency point holds.
+
+### 7. Block knowledge, with a bound
+
+**What it is.** What this mount believes about an object in the bucket, as ADRs 0040 and
+0048 define it. Only `Store` reads it.
+
+**The key is the object key**, so the prefix and the name, and not the kind. Knowledge is
+about an object. In a plain filesystem two kinds of metadata with equal bytes are one
+object, and damage seen through one kind must be known for the other.
+
+**The table**, on `internal/fsm`, named `blockKnowledge`:
+
+| Event | From `Unknown` | From `Known` | From `Suspect` |
+|---|---|---|---|
+| `Stored`: this mount's `PUT` succeeded | `Known` | `Known` | `Known` |
+| `Verified`: a fetch from the store passed every check | `Known` | `Known` | `Suspect` |
+| `VerifyFailed`: a fetch from the store found damage | `Suspect` | `Suspect` | `Suspect` |
+| `GetNotFound`: a fetch from the store found no object | `Suspect` | `Suspect` | `Suspect` |
+| `Forgotten`: the entry is removed | none | `Unknown` | none |
+| `Overflowed`: see below | `Suspect` | none | none |
+
+That is 14 edges. Two things change from ADR 0048:
+
+- **`HeadFound` is gone.** ADR 0061 §4 says that a hash enters the known set when this
+  mount uploaded the block, or fetched and verified it. A `HEAD` does neither. It can
+  still skip the one upload it was asked for (§8).
+- **`Forgotten` is new.** It is what makes a bound possible.
+
+**`Known` is bounded.** It holds at most `KnownEntries`, 2^18 by default. Over the bound,
+an entry that was not used recently is forgotten. `Stored`, `Verified` and a skip count
+as a use. The order may be approximate, with one promise: an entry among the last
+`KnownEntries`/2 different keys used is still held.
+
+- *What forgetting costs.* One extra `PUT`, or `HEAD`, if the same content is stored
+  again. Nothing is lost.
+- *Why 2^18.* At 1 MiB chunks it covers 256 GiB of the latest data. At about 128 bytes an
+  entry it needs about 32 MiB. Both are derived.
+- *At the envelope* there are 2^30 data blocks, so no useful set could hold them all. It
+  does not need to. It saves the uploads of content that repeats within a recent window.
+
+**`Suspect` is bounded, and never forgotten.** It holds at most `SuspectEntries`, 2^16 by
+default, about 8 MiB. An entry leaves only through `Stored`.
+
+**At the `Suspect` bound** a new failure has no room. The layer then counts it in
+`SuspectUnrecorded`, which only grows. While that count is above zero, **a key with no
+entry is `Suspect` and not `Unknown`**. That is the event `Overflowed`, applied to every
+key that has no entry. So until the mount ends:
+
+- every block without an entry is uploaded, and no `HEAD` is believed;
+- a verified fetch no longer makes a block `Known`. Only an upload does;
+- a key that is forgotten becomes `Suspect` at once.
+
+No repair of ADR 0040 §2 is lost, and memory stays bounded. The cost is uploads that were
+not needed. A mount that has found 65,536 damaged or missing blocks needs an operator, so
+the layer logs one `Error` at the first overflow.
+
+**Why not simply evict `Suspect`.** With the unconditional `PUT` it would be nearly
+harmless, since an `Unknown` block is uploaded too. With `HEAD` on, it would lose the
+repair: the next write would find the damaged object and skip. The rule above is right for
+both settings and costs one counter.
+
+**Who can grow it.** Any client that reads or writes can fill `Known`, up to its bound.
+`Suspect` grows only where the bucket is damaged. A client that reads much can push useful
+entries out of `Known`. That costs uploads, which the same client could cause by writing.
+
+**Order.** The events of one key are applied one at a time under one leaf lock. A fetch
+that began before an upload of the same block ended can report old damage after it. The
+block is then `Suspect` although it is sound, and is uploaded once more. ADR 0040 §6
+accepts that.
+
+### 8. The upload decision
+
+**One place.** `Store` is the only code that calls `Put`, and one function makes the
+decision. It is pure, and no other code in strata decides to upload or to skip:
+
+| Knowledge | `HEAD` is off for the kind | `HEAD` is on for the kind |
+|---|---|---|
+| `Known` | skip | skip |
+| `Unknown` | `PUT` | `HEAD`, then skip or `PUT` |
+| `Suspect` | `PUT` | `PUT` |
+
+**The `HEAD` option** is off by default, for both prefixes. When it is on:
+
+- The block is sealed first. The `HEAD` skips the upload only if the object has exactly
+  the length of the sealed body. A shorter object is uploaded again.
+- It fires no event. The block stays `Unknown`, and the next `Store` of it asks again.
+- Any other answer leads to the `PUT`: no object, an error, or a store without `HEAD`.
+  The `PUT` decides the result.
+- It proves less than `Known` does. An object of the right length with wrong bytes is
+  skipped, which is #30. That risk belongs to whoever turns the option on.
+
+**When `HEAD` pays.** Let *H* and *P* be the times of a `HEAD` and a `PUT`, and *d* the
+fraction of `Unknown` blocks that are already stored. `HEAD` first costs *H* + (1 − *d*)*P*,
+and `PUT` alone costs *P*. So `HEAD` pays only if *d* > *H*/*P*. Metadata blocks are small
+and almost always new, so `HEAD` is unlikely ever to pay for them. Data has an option of
+its own for that reason.
+
+**What one `Store` does:**
+
+1. Refuse an invalid `want`. Skip if the block is `Known`.
+2. If another `Store` of the same object key is running, wait for it. Its success is this
+   call's success, and its failure is this call's failure. If it ended only because its
+   own caller gave up, start again from step 1.
+3. Wait for an upload slot and its memory (§9).
+4. Copy `plaintext`, seal the copy, and compare the name with `want`.
+5. Ask with `HEAD` if the table says so.
+6. `PUT`. On success, fire `Stored`, and give the copy to the cache and the body to the
+   tier.
+
+It runs in the caller's goroutine, so nothing reads `plaintext` after it returns.
+
+**A `PUT` that fails, or whose outcome is unknown.** The store tries a `PUT` up to four
+times, and can return an error for one that took effect. Both are treated alike:
+
+- No event fires. The block stays `Unknown` or `Suspect`, so the next `Store` uploads it.
+- The second upload writes the same bytes, because `Seal` is a pure function. A late
+  `PUT` that lands after everything else also writes the same bytes.
+- `Store` returns the error, so the consistency point does not swap. Its other blocks
+  stay `Known`, and the next point does not upload them again.
+
+**`Store` does not try again itself.** The store's client has done that (ADR 0050 §1).
+
+**Versioned buckets.** An unconditional `PUT` of a block that is already stored leaves a
+whole noncurrent version behind. strata makes such a `PUT` in these cases:
+
+- content that repeats, when it is not `Known`: after a restart, or beyond the bound;
+- the repair of a `Suspect` block;
+- a `PUT` that is tried again after it took effect.
+
+*Open questions for the owner* has the facts and what each answer would change. Nothing
+in this layer depends on whether a bucket has versions.
+
+### 9. The fetch scheduler
+
+**A flight** is one fetch of one block, whoever wants it. Its key is the `Ref`, so kind
+and name. There is at most one flight that can be joined for each `Ref`.
+
+**Single-flight.** A client that reads 1 MiB in `READ`s of 32 KiB sends 32 of them for
+each chunk. The first miss starts a flight, and the others join it. A flight puts its
+result in the cache before it can no longer be joined. So one burst makes one `GET`, as
+long as the block fits in the cache.
+
+**Two classes.** `Fetch` asks for demand, and `Prefetch` for prefetch:
+
+1. A flight starts when it has a **slot** and its **memory**. It gets both in one step or
+   neither.
+2. Demand flights start in the order in which they asked.
+3. A prefetch flight starts only if no demand flight waits. Flights that started as
+   prefetch, and that no demand has joined, hold at most half of the slots, rounded down,
+   and at most half of `FetchBytes`. With one slot, nothing is prefetched. `Prefetch`
+   refuses a block that needs more than half of `FetchBytes`.
+4. At most 256 prefetch flights wait. A further one is refused.
+
+Demand never stops a prefetch that runs. At least half of the slots and of the memory are
+open to demand alone.
+
+**The memory that a flight reserves** is twice the `MaxBody` of its kind: once for the
+body, and once for the plaintext. It is reserved before the `GET` is sent, for the
+largest size, since the true size is the server's to say. The flight returns it when it
+ends. A block that needs more than all of `FetchBytes` starts alone, when no other flight
+holds memory. Otherwise a filesystem with very large chunks could never read.
+
+**Why this cannot deadlock.**
+
+- A flight that waits holds no slot and no memory.
+- A flight that runs waits only for the store or the tier. It never waits for another
+  flight, for a lock that is held across a request, or for its callers.
+- **A caller that holds blocks holds nothing of the scheduler's.** The reservation ends
+  with the flight, and not when the caller drops the block. So a walk can hold an
+  `indirect` block and fetch its child, at any depth, with any number of walks at once.
+- `Store` has slots and memory of its own. A consistency point that fetches metadata while
+  uploads fill their slots still moves on.
+
+So every flight that runs ends when the store answers or gives up, and every flight that
+waits starts in turn. One limit remains. The store gives up after 30 s without progress,
+and has no limit in all (ADR 0054). An endpoint that sends one byte at a time can hold
+every slot. Whoever controls the endpoint can also refuse to answer.
+
+**Joining and leaving:**
+
+| What happens | The result |
+|---|---|
+| Demand joins a prefetch that waits | It becomes demand and goes to the end of the demand queue |
+| Demand joins a prefetch that runs | It becomes demand, and its place in the prefetch half is free |
+| A prefetch joins any flight | Nothing is promoted |
+| One waiter's `ctx` ends | That waiter returns at once. The flight and the others go on |
+| Every waiter has left, and no prefetch still wants it | The flight is abandoned. If it waits, it leaves the queue. If it runs, its `GET` is cancelled |
+| A caller asks for a block whose flight was abandoned | A new flight starts. Nobody gets another caller's cancellation |
+| The `GET` fails | Every waiter gets the same error. Nothing is cached, and the next `Fetch` starts a new flight |
+| The code of a flight panics | It is logged, and every waiter gets an error. No waiter hangs |
+
+- An abandoned flight keeps its slot, its share and its memory until its `GET` has
+  returned. The limits then count what is really in flight.
+- A `GET` that succeeds in spite of being cancelled is checked, cached and counted.
+- A request that began as prefetch counts as wanted until its own `ctx` ends, also after
+  demand joined it and left.
+
+**The flight's table**, on `internal/fsm`, named `flightPhase`:
+
+| From | Event | To |
+|---|---|---|
+| `QueuedPrefetch` | `Promote` | `QueuedDemand` |
+| `QueuedPrefetch` | `Admit` | `RunningPrefetch` |
+| `QueuedPrefetch` | `Abandon` | `Done` |
+| `QueuedDemand` | `Admit` | `RunningDemand` |
+| `QueuedDemand` | `Abandon` | `Done` |
+| `RunningPrefetch` | `Promote` | `RunningDemand` |
+| `RunningPrefetch` | `Abandon` | `LeavingPrefetch` |
+| `RunningPrefetch` | `Settle` | `Done` |
+| `RunningDemand` | `Abandon` | `LeavingDemand` |
+| `RunningDemand` | `Settle` | `Done` |
+| `LeavingPrefetch` | `Settle` | `Done` |
+| `LeavingDemand` | `Settle` | `Done` |
+
+The slots in use are the flights in a `Running` or `Leaving` state. The prefetch share is
+those in `RunningPrefetch` or `LeavingPrefetch`. A `Store` that uploads uses the same
+table, always as demand, with the pools of `Uploads` and `UploadBytes`.
+
+**Locks.** One mutex guards the flights, the queues and the pools. The cache and the
+knowledge each have a leaf mutex. Only the cache's may be taken under the first. None is
+held across a call of the store, the sealer, the tier or the logger.
+
+**Connections.** Go's HTTP transport keeps two idle connections for each host by default,
+and strata does not change that. With 64 requests at once, most connections would be
+closed and opened again, with a new TLS handshake. So `internal/store`'s S3 client keeps
+up to 128 idle connections. That also matters for the measurements, which would otherwise
+measure handshakes.
+
+### 10. The cache tier, and the counters
+
+**The hook for ADR 0072:**
+
+```go
+// Tier is a local cache of stored bodies. The layer trusts nothing that it returns.
+type Tier interface {
+	// Get returns the body stored for r, at most max bytes of it, and whether it
+	// has one.
+	Get(ctx context.Context, r Ref, max int64) ([]byte, bool)
+
+	// Put offers a body. It returns soon, and may ignore the offer. It may keep
+	// body, and never changes it.
+	Put(r Ref, body []byte)
+
+	// Drop removes the entry of r.
+	Drop(r Ref)
+}
+```
+
+- A flight asks the tier after the memory cache and before the store.
+- A body from the tier passes every check of §4, its length included. If one fails, the
+  layer calls `Drop`, counts it, and fetches from the store. The caller does not notice.
+- The layer offers each body that a fetch from the store verified, and each that a `Store`
+  uploaded.
+- The bodies are the bucket's own bytes, so ciphertext in an encrypted filesystem. The
+  tier keeps two filesystems apart by `id` (ADR 0062 §11). Its policies, files, sizes and
+  write queue are ADR 0072's.
+
+**The safety rule: a local cache is never evidence that an object is in the bucket.** It
+holds for the tier and for the memory cache:
+
+- A hit fires no event of §7, and a failed check of a tier's body fires none either.
+- `Store` never asks the cache or the tier.
+- `verify` makes a `Layer` with no tier and no cache, so it reads the bucket alone.
+
+**The counters:**
+
+```go
+// Stats is a snapshot of counts since New. It holds numbers only.
+type Stats struct {
+	Data, Meta PrefixStats // b/ and m/
+
+	KnownEntries, SuspectEntries int
+	SuspectUnrecorded            int64
+	CacheDataBytes               int64
+	CacheMetaBytes               int64
+}
+
+type PrefixStats struct {
+	Gets, GetBytes               int64
+	Heads, HeadsFound            int64
+	Puts, PutBytes               int64
+	GetErrors, PutErrors         int64
+	CacheHits, CacheMisses       int64
+	FetchJoins, StoreJoins       int64
+	SkippedKnown, SkippedHead    int64
+	Damaged, Missing             int64
+	Prefetches, PrefetchRefused  int64
+	TierHits, TierMisses         int64
+	TierDamaged                  int64
+}
+```
+
+- `Gets`, `Heads` and `Puts` count calls of the store. The store's own second tries are
+  not visible here.
+- The byte counts are stored bytes of calls that succeeded.
+- `CacheHits` and `CacheMisses` count calls of `Fetch`. A call that joins a flight is a
+  miss and a join.
+- `GetErrors` and `PutErrors` count store failures. Missing and damaged blocks have
+  counts of their own.
+
+**How they are read.** There is no new flag and no listener. The mount calls `Stats` and
+logs one record, `block layer counters`:
+
+- at `Info`, when it shuts down cleanly;
+- at `Debug`, so under `--verbose`, every 5 minutes if a count changed.
+
+ADR 0069 wires it. The proof of concept logs only `cache_hits` and `cache_misses`, at a
+clean shutdown.
+
+**Nothing in them is secret.** They are sums of requests and bytes, which a reader of the
+bucket's access log sees anyway. They hold no name and no path. `SkippedKnown` and
+`SkippedHead` show how much content repeats, but not which.
+
+**The log records of this layer.** Each message is a constant text, so ADR 0055's limit
+applies to each:
+
+| Message | Level | When |
+|---|---|---|
+| `block failed verification` | `Error` | a fetch from the store found damage |
+| `block missing` | `Error` | a fetch from the store found no object |
+| `block repaired` | `Info` | an upload moved a block from `Suspect` to `Known` |
+| `too many damaged blocks to remember` | `Error` | the first overflow of §7, once for each mount |
+| `local cache entry failed verification` | `Warn` | a body from the tier failed a check |
+
+### 11. What the v0.4 sweeper needs
+
+ADR 0061 §3 lists four hooks for #111. v0.3 deletes nothing, so the race cannot happen
+yet.
+
+| Hook | Who gives it |
+|---|---|
+| Every upload decision is in one place | This ADR: `Store` (§8) |
+| An entry can be removed from the knowledge | This ADR: `Forget` (§2, §7) |
+| A consistency point knows every name before its fan-out, and only then decides to skip | ADR 0068. This ADR makes it possible: `Name` decides nothing, and only `Store` decides |
+| One fan-out runs at a time | ADR 0068. This layer does not enforce it |
+
+**What this ADR does not give:**
+
+- `Forget` does not stop a `Store` that already decided to skip, or a `Stored` event that
+  comes after it. v0.4 needs an exclusion between a delete batch and a fan-out.
+- A `DELETE` whose outcome is unknown can land after a later `PUT`. ADR 0061 §8 lists it
+  as a condition for the sweeper's ADR. Nothing here solves it.
+- `HeadFound` no longer makes a block `Known`. So with `HEAD` on, each skip rests on an
+  answer from that moment, and not on an old one.
+
+### 12. Shutdown
+
+**The layer's table**, on `internal/fsm`, named `layerPhase`:
+
+| Event | From `Serving` | From `Quiet` | From `Closed` |
+|---|---|---|---|
+| `StopPrefetch` | `Quiet` | `Quiet` | `Closed` |
+| `Close` | `Closed` | `Closed` | `Closed` |
+
+- **`StopPrefetch`** withdraws every prefetch that no demand has joined, and refuses new
+  ones. `Fetch` and `Store` go on.
+- **`Close`** makes every later `Fetch` and `Store` return `ErrClosed`, a `Fetch` of a
+  cached block included, and every later `Prefetch` return false. Calls that wait for a
+  flight end with `ErrClosed`. It cancels the requests in flight, waits until each has
+  returned, and then returns. After it, the layer has no goroutine and sends no request. A
+  second `Close` waits for the first. `Name`, `Forget` and `Stats` still work, so the
+  mount can log the counters last.
+
+**The order at a clean shutdown** is ADR 0068's. It keeps this rule: prefetch stops when
+the drain begins, and `Close` comes after the final consistency point. That point still
+fetches metadata and stores blocks.
+
+**What a cut upload leaves.** A `PUT` that `Close` cancels, or that a crash cuts, can still
+take effect. Then the bucket holds a block that nothing references. v0.3 keeps it, and it
+does no harm.
+
+### 13. The defaults, and the measurements that set them
+
+| Value | Default | Status | What confirms or changes it |
+|---|---|---|---|
+| Metadata block | 64 KiB | In the format. **Must be confirmed before phase 2 merges** | The latency of a `GET` at 4 KiB and 64 KiB. See below |
+| `max-chunk` | 1 MiB | Kept | The latency and throughput of `GET` at 1 MiB and 4 MiB |
+| `Fetches` | 32 | Provisional | The smallest number of parallel `GET`s that reaches 90% of the best throughput |
+| `Uploads` | 32 | Provisional | The same for `PUT` |
+| Prefetch's share | half of `Fetches` | The session's brief | ADR 0071 |
+| Waiting prefetches | 256 | Provisional | ADR 0071 |
+| `FetchBytes`, `UploadBytes` | 256 MiB each | Provisional | Follows from `Fetches` and `max-chunk` |
+| `HeadData` | off | Provisional, until before the release | M4, the duplicate fraction, against *H*/*P* (§8) |
+| `HeadMeta` | off | Kept | M4 for `m/` |
+| `--cache` | 256 MiB | Kept | None now |
+| Metadata's share of the cache | a quarter | Provisional | `CacheMisses` of `m/` under a real load |
+| `KnownEntries` | 2^18 | Provisional | `SkippedKnown` |
+| `SuspectEntries` | 2^16 | Provisional | None. It is a safety bound |
+
+All but `--cache` are constants that the mount gives to `New`. An operator cannot set
+them, because nothing shows yet that one needs to.
+
+**At the default chunk size**, the slots bind before the memory: 32 fetches reserve at
+most 64 MiB. `FetchBytes` matters only for larger chunks.
+
+**How the 64 KiB block is judged.** It stays if, on both stores, the median `GET` of 64 KiB
+takes at most twice the median `GET` of 4 KiB. A smaller block makes trees deeper: 2^30
+chunks need 3 levels at 64 KiB, 4 at 16 KiB and 5 at 4 KiB, which is derived. So a smaller
+block pays only where the time of a `GET` depends strongly on its size.
+
+**The probes.** A program, `cmd/strata-measure`, built from the repository and not part of
+a release. It uses `internal/store`, so it measures strata's own client and signer:
+
+| Probe | What it runs |
+|---|---|
+| Latency | 50 each of `PUT`, `PUT` over an existing key, `HEAD` of an existing key, `HEAD` of an absent key, and `GET`, one at a time, at 4 KiB, 64 KiB, 1 MiB and 4 MiB. It prints the median, the 90th and the 99th percentile |
+| Throughput | `GET` and `PUT` at 64 KiB and 1 MiB, with 1, 2, 4, 8, 16, 32, 64 and 128 at once. Each step ends after 10 s or 512 MiB. It prints bytes and requests each second, and errors |
+
+- **What it costs.** At most 16 GiB of throughput traffic in about 5 minutes, and about 800
+  MiB for latency, all derived. On AWS, requests and traffic out of the region are billed.
+- **It deletes nothing.** It writes under `strata-measure/`, and refuses a bucket that holds
+  anything else. The owner uses a bucket made for this and deletes it afterwards. So ADR
+  0061 §3's rule on `Delete` needs no exception.
+- **`--check` does not change in phase 1.** ADR 0061 §1 and §9 put throughput probes in
+  `--check`. This ADR moves them, as §9 there allows. Gigabytes of traffic do not belong in
+  a command that operators and CI run as a quick test. ADR 0069 decides whether `--check`
+  gets short latency rows at the cutover (*Open questions for the owner*).
+
+**The duplicate fraction, M4:**
+
+- With `HEAD` off, duplicates beyond `Known` cannot be seen. So M4 needs a run with
+  `HeadData` on, or another source.
+- **Another source exists today.** v0.2.3 sends a `HEAD` for each chunk that it does not
+  know. In the bucket's access log, the `HEAD`s of `chunks/` keys that found an object,
+  divided by all of them, approximate the fraction for data. That needs no new code. It is
+  not exact: v0.2.3 asks once for each chunk and then remembers it without a bound, and
+  this layer asks again.
+- Before the release, the owner can repeat it with a build in which the constant is
+  changed. `SkippedHead` / `Heads` is then the answer.
+
+### 14. State machines, policies and TLA+
+
+| State | On `internal/fsm`? |
+|---|---|
+| Block knowledge | Yes, `blockKnowledge`, keyed, one machine for each `Fire` (ADR 0040 §4) |
+| A flight, for fetches and uploads | Yes, `flightPhase` |
+| The layer's life | Yes, `layerPhase` |
+| The cache | No state. It may gain or lose any entry at any step (ADR 0018 §1) |
+| Slots, bytes, queue lengths, `SuspectUnrecorded` | Counts, not named states (ADR 0018 §1) |
+| The two `HEAD` settings | Values that never change after `New` |
+
+**No exemption is granted**, and `docs/adr/exemptions.md` gains no row. No transition here
+is security-relevant: none says what a caller may do.
+
+**Nothing here decides who may act.** The layer knows no caller. The upload decision is a
+step that the server takes on its own knowledge, as `prunable` is (`docs/vocabulary.md`,
+V7). The limits on slots and memory treat every request alike. Whether a filesystem may be
+opened is `policy.OpenFilesystem`'s (ADR 0062 §10), and it comes before any `Layer`
+exists, since a `Layer` needs a sealer. Whether a mount may write is the backend's gate.
+
+**No TLA+ model for phase 1.**
+
+- ADR 0013 §1 gives chunk verification and deduplication to Go tests with store fakes, and
+  the cache to tests under `-race`.
+- The write budget has a model, because there a waiting writer takes over the drain, and a
+  wake-up can be lost between writers. The scheduler has no such hand-over. One function,
+  under one mutex, admits flights after every change. A waiter waits on a channel that is
+  closed once.
+- That function and the queues are plain data. §15's property 25 runs every short sequence
+  of events against the rules. That gives what a small model would.
+- **What does need a model is ADR 0068's.** `ConsistencyPoint.tla` uses this layer's promise
+  that `Store` returns nil only for a block that may be referenced (§2).
+- #111 needs a model with the sweeper in v0.4.
+
+### 15. How it is verified
+
+Tests use a fake of `Objects` that records each call, can hold a call until the test lets
+it go, and can fail, cut, alter or lengthen a reply. It can also apply a `PUT` and return
+an error. Every concurrent test runs under `-race`. Unless a row says otherwise, each
+property is shown with both sealers.
+
+| # | Property | The defect it catches |
+|---|---|---|
+| **Keys and sizes** | | |
+| 1 | Each kind round-trips through `Store` and `Fetch`, at lengths 0, 1, 15, 16, 17 and the limit | a kind or an edge length that is not handled |
+| 2 | `data` is stored under `b/` only, and each other kind under `m/` only | data blocks among the metadata |
+| 3 | The stored key and body equal the golden vectors G4, G5 and G6 of ADR 0062 §14 | a layer that changes what the sealer made |
+| 4 | One byte over the limit, a zero name and an invalid kind give `ErrInvalid` with no request | a hole that is fetched, or a block that nothing can read back |
+| **Verification** | | |
+| 5 | A change of any one byte of a stored body gives `ErrDamaged`, never bytes, and is not cached | unverified data that is served |
+| 6 | A body that is cut or made longer gives `ErrDamaged`. One that is far too long is not read whole | a memory bound that is checked after the read |
+| 7 | Missing, damaged, too long and a store failure are told apart as §2's table says | a store that is down and is reported as lost data |
+| 8 | Encrypted: a block that is asked for as another kind is damaged, on a cold cache and after the right kind was read | a cache that is keyed by the name alone |
+| 9 | Plain: an `indirect` block that is asked for as a `dirent` is returned | a later change of §3's contract that nobody notices |
+| 10 | After a failed `Fetch`, the next one asks the store again and can succeed | a failure that is remembered |
+| **The cache** | | |
+| 11 | A later change of the caller's buffer or of the store's reply does not change a cached block | a cache that shares memory |
+| 12 | A returned slice has equal length and capacity | an append that writes into a neighbour |
+| 13 | The charge stays within the budget, and counts 256 bytes for each entry | many small blocks that use far more than `--cache` |
+| 14 | After any amount of data, metadata up to its share is still cached, and the reverse | one long read that evicts all metadata |
+| 15 | With `CacheBytes` 0, nothing is cached and everything else works | a hidden need for the cache |
+| **Knowledge** | | |
+| 16 | The table has exactly the 14 edges | an edge that clears `Suspect` |
+| 17 | After many more distinct blocks than the bound, stored or fetched, `KnownEntries` is at most the bound | #106 and #201 |
+| 18 | The latest half of `KnownEntries` is still skipped | a bound that forgets what is in use |
+| 19 | Damage, then a good fetch, then `Store`: one `PUT` and no `HEAD`, with `HEAD` on and off | a repair that is lost |
+| 20 | Past the `Suspect` bound, each damaged block is still uploaded at its next `Store`, also after a good fetch and with `HEAD` on | an overflow that loses the repair |
+| 21 | Plain: damage seen as `indirect` makes the next `Store` of the same bytes as `dirent` upload | knowledge that is keyed by the kind |
+| 22 | `Forget` makes a `Known` block upload again, and leaves a `Suspect` one `Suspect` | a hook that loses a repair |
+| **The scheduler** | | |
+| 23 | 32 `Fetch` calls of one block at once make one `GET`, and all get equal bytes | a read that costs 32 times as much |
+| 24 | Never more than `Fetches` `GET`s at once. Prefetch never holds more than half of the slots or of `FetchBytes`. The reserved bytes stay within `FetchBytes`, except for one block that is alone | a limit that does not hold |
+| 25 | Over every sequence of up to 6 events on 3 flights and 2 slots, the queues keep §9's rules, and some flight can always start or end | a rare order that strands a flight |
+| 26 | No prefetch starts while demand waits | a prefetch that delays a reader |
+| 27 | Demand that joins a waiting prefetch overtakes the other prefetches. One that joins a running prefetch makes no second `GET` and frees its share | a reader that waits behind a prefetch |
+| 28 | One waiter that cancels returns at once, and the others get the block | one client that cancels another's read |
+| 29 | When all cancel, the `GET`'s context ends. A new `Fetch` gets the block and no cancellation error | a newcomer that inherits a dead flight |
+| 30 | A `GET` that fails gives every waiter the same error, and the waiters make no more `GET`s | a burst that becomes 32 failing requests |
+| 31 | With one slot, and with `FetchBytes` at one block, many walks that each hold a parent and fetch a child all end | hold and wait |
+| 32 | A block larger than `FetchBytes` is fetched, alone | a filesystem that cannot be read |
+| 33 | A `Fetch` succeeds while every upload slot is taken by a `PUT` that does not return | a consistency point that blocks its own fetches |
+| 34 | A sealer that panics gives every waiter an error, and the slot is free again | a panic that hangs a mount |
+| **Uploads** | | |
+| 35 | Each cell of §8's table, by the requests that are made | a decision that is made somewhere else |
+| 36 | Two `Store`s of one block at once make one `PUT`. If the first caller cancels, the second still stores the block | a block that is reported as stored and is not |
+| 37 | A `PUT` that fails, or that takes effect and returns an error, is followed by a second `PUT` at the next `Store`, with equal bytes | an unknown outcome that is taken for success |
+| 38 | With `HEAD` on: an object of another length is uploaded again, a `HEAD` error leads to a `PUT`, and a block that was found is asked for again at the next `Store` | a `HEAD` that is believed too much |
+| 39 | Bytes that do not have the name `want` give `ErrChanged`, with no request and no change of knowledge | a parent that names one thing and a bucket that holds another |
+| 40 | `Store` through `ReadOnly` gives `store.ErrUnsupported`, and the reader sees no write | a read-only mount that writes |
+| **The tier, the counters and the end** | | |
+| 41 | A tier hit makes no `GET`, and the next `Store` of that block still makes a `PUT` | a local cache that is taken as evidence |
+| 42 | A damaged, cut or too long body from the tier is dropped and fetched from the store, and fires no event | a bad disk that damages a read or marks a good block `Suspect` |
+| 43 | In an encrypted filesystem, the tier is offered ciphertext only | plaintext on a local disk |
+| 44 | Each counter equals what the fake recorded, over a scripted run | a measurement that misleads |
+| 45 | `StopPrefetch` ends only prefetches, and `Store` and `Fetch` still work | a final commit that cannot read |
+| 46 | After `Close`, `Fetch` and `Store` give `ErrClosed`, `Stats` still answers, no goroutine is left, and the fake sees no more calls | a request that outlives the mount |
+
+**What only review can show:** that no other code reads or writes a block's key; that
+`Store` seals its own copy; and that no lock is held across a call of the store.
+
+### 16. The pull requests of phase 1
+
+| PR | What it holds | Waits for |
+|---|---|---|
+| P1 | `internal/store`'s idle connections, and `cmd/strata-measure` | nothing in ADR 0062 |
+| P2 | `internal/seal`: kinds, names, the interface, the configuration object, `policy.OpenFilesystem`, and the plain sealer | ADR 0062 |
+| P3 | `internal/seal`: the keys and the encrypted sealer, with G1 to G9 | ADR 0062, P2 |
+| P4 | `internal/block`: the cache and the knowledge | P2, for `Kind` and `Name` |
+| P5 | `internal/block`: the flights and the scheduler | P4 |
+| P6 | `internal/block`: `Layer` with `Name`, `Fetch`, `Prefetch`, the tier, and the end of the layer | P3, P5 |
+| P7 | `internal/block`: `Store`, the upload decision, `Forget`, and every counter | P6 |
+
+No PR changes what a user sees, and `CHANGES` gains no line (ADR 0061 §12).
+
+**What could be built before ADR 0062 is Accepted.** ADR 0061 §9 says that each ADR is
+accepted before the code it governs is written, and this ADR waits for ADR 0062. So today
+the answer is: nothing, unless the owner allows it. By content, the parts differ:
+
+- **P1** depends on no encryption decision.
+- **P4 and P5** use only `Kind` and `Name`, and could be written over them.
+- **P2, P3, P6 and P7** must wait. They hold the sealer or are tested against it.
+
+**What the review could still change here:**
+
+| If the review changes | Then |
+|---|---|
+| a label, the key derivation or the cipher | P3 and the vectors. Nothing in this ADR |
+| the length that sealing adds | `MaxBody`, and the last column of §3 |
+| `Seal` as a pure function, for example with a random nonce | §8. A second upload would write other bytes, which breaks the owner's rule that a block is never overwritten with different bytes. This ADR would have to be decided again |
+| the kinds' own name keys | §3, §6 and §7's reasons. The keys of the cache and the knowledge are right in either case |
+| the form of `Open` or `Name` | P6 and P7, and not the callers of `Layer` |
+
+## Open questions for the owner
+
+Nothing here is decided. Each has a recommendation.
+
+### O1. Buckets with S3 versioning on
+
+**The facts:**
+
+- On a versioned bucket, each `PUT` over an existing key keeps the earlier object, and AWS
+  bills every version whole (*Sources*). A bucket with versioning can suspend it, and can
+  never become unversioned again.
+- Blocks make few extra versions, in the cases of §8.
+- **`fsinfo` makes most of them.** Each consistency point writes it again. With 16 retained
+  roots of 256 bytes, each version is at least 4 KiB. An untar of 100,000 files by one
+  client can make 100,000 consistency points (ADR 0061 §3), so 100,000 versions of one key.
+- AWS recommends "storing less than one hundred thousand versions for each object", and
+  throttles requests to a bucket when one object has millions (*Sources*). At one
+  consistency point each second, a million takes about 12 days, which is derived.
+- A lifecycle rule with `NoncurrentVersionExpiration` deletes noncurrent versions after a
+  number of days, at least one. It never deletes a current version, so it never deletes a
+  block that strata can read.
+- **ECS.** A search result quotes Dell articles that describe the same rule for ECS. I
+  could not open the article. What ECS does on an overwrite, and whether its buckets have
+  versions by default, is not established.
+- Versions also help: they can bring back a block or an `fsinfo` that someone deleted or
+  wrote over.
+
+| Answer | What changes |
+|---|---|
+| **Allow, with advice (recommended, and the session's recommendation)** | Nothing in this layer. The README tells the operator to add a lifecycle rule that expires noncurrent versions after a few days. It warns against a rule that expires current ones, which would delete live blocks |
+| Allow, and warn at the mount | `internal/store` needs a call that reads the bucket's versioning state, and the credential a permission for it. Whether ECS supports the call is not established |
+| Refuse at `strata create`, or at each mount | The same call. Users of a bucket that can never become unversioned would need another bucket |
+| Allow, with `HEAD` on by default for such buckets | The same call, and §8's weaker evidence. It saves only the block versions, which are the smaller part |
+
+### O2. Where the throughput probes live
+
+**Recommended:** the program `cmd/strata-measure`, outside the releases (§13). It changes
+nothing that a user sees, and deletes nothing.
+**The main alternative:** rows in `--check`, as ADR 0061 §1 says. They would need a flag to
+turn them on, since they move gigabytes, and a line in `CHANGES` before the cutover.
+
+### O3. Whether an operator can turn `HEAD` on
+
+**Recommended:** no flag in v0.3. M4 sets one default for everybody (§13).
+**The main alternative:** a flag. An operator with much repeated content, or a versioned
+bucket, could then choose. It is one more setting whose wrong value is hard to notice.
+
+### O4. The rule that confirms the 64 KiB metadata block
+
+**Recommended:** it stays if a `GET` of 64 KiB takes at most twice as long as one of 4 KiB,
+on both stores (§13).
+**The main alternative:** judge by a whole cold walk of three levels. It is closer to what a
+user feels. But it needs phase 2, which the decision has to come before.
+
+### O5. Starting P1 before the review
+
+**Recommended:** allow P1 now, as an exception to ADR 0061 §9, because the owner's
+measurements depend on it and encryption does not touch it. P4 and P5 wait, since a week
+is not worth an interface that could still move.
+**The main alternative:** start nothing until both ADRs are Accepted.
+
+## Assumptions
+
+Each is my judgement. The owner's decisions are in *Context*.
+
+1. **The two packages and their names** (§1), and that `internal/block` returns its own
+   errors.
+2. **`Objects` has no `Delete`** (§2). It turns ADR 0061 §3 into something that the compiler
+   checks, for this package.
+3. **`Store` takes the name that the caller expects**, and compares. ADR 0062 §13's fifth
+   invariant asks for the comparison. I put it in one place.
+4. **An addition to ADR 0062 §13.** In plain mode, the result of `Open` may share memory
+   with `body`. So this layer never changes a body after it called `Open`, and copies the
+   result unless it alone owns it and its capacity equals its length. ADR 0062 §13 says
+   nothing about either.
+5. **Plain mode does not detect a wrong kind of metadata** (§3). It follows from a name that
+   is the bare SHA-256. The decoders' magic covers it.
+6. **The decoded form is at most 8 times the plaintext, plus 4 KiB** (§5). The factor is
+   mine. An inode record and a reference need about their packed size in Go. A short
+   directory entry needs more, for its string header and alignment.
+7. **256 bytes for each cache entry, and a quarter for metadata** (§6).
+8. **2^18 and 2^16 entries, at about 128 bytes each** (§7). The size of an entry is an
+   estimate.
+9. **The behaviour at the `Suspect` bound** (§7), and that it lasts until the mount ends.
+10. **`HEAD` compares the length** (§8). Nothing asked for it. It is free, and finds an
+    object that is cut.
+11. **32 and 32 slots, 256 MiB and 256 MiB, 256 waiting prefetches** (§9, §13). Fetches and
+    uploads together can reach 64 requests. "Half of the store's concurrency" is read as
+    half of the fetch slots.
+12. **A reservation counts the body and the plaintext** (§9). Go can use more for a short
+    time. `io.ReadAll` grows its buffer by copying it, so at one moment it holds an old
+    buffer and a new one. The real peak can therefore pass the reservation.
+13. **A demand queue in order of arrival, for all kinds** (§9). A large block at its head
+    makes small ones wait. With one `max-chunk`, sizes differ by a factor of 16 at most by
+    default.
+14. **One call of `Store` runs in its caller's goroutine** (§8), so that no copy of the
+    caller's buffer outlives the call.
+15. **128 idle connections** (§9). Twice the 64 requests.
+16. **The messages, the 5 minutes and the form of the counters** (§10).
+17. **The sizes and limits of the probes** (§13), and that an owner can make a bucket for
+    them.
+18. **v0.2.3's access log gives the duplicate fraction of data** (§13). It follows from
+    `putChunk`, which I read. Whether the owner's stores write such a log is not known to
+    me.
+19. **The numbers of M1 to M12.** Only M4's meaning is in the repository, in ADR 0061 §4.
+    So I name the other measurements by what they measure.
+
+## Alternatives considered
+
+- **Put the sealer inside the block layer.** One package fewer. But `fsinfo` and the
+  configuration object need the sealer and not the layer, and a security review of
+  `internal/seal` is easier when it holds nothing else.
+- **Return a `Ref` from `Store`, with no `Name`.** One hash less. But a consistency point
+  must know every name before its fan-out, for #111 (ADR 0061 §3).
+- **`PUT` with `If-None-Match: *`.** One round trip, no extra version, and AWS answers 412 if
+  the key exists. But the client still sends the body, and a 412 proves no more than a
+  `HEAD` does: damage under the key would stay. The store also sends a conditional write
+  only once (ADR 0050 §1), so a lost reply would fail the consistency point. It is worth
+  another look if versions of blocks prove costly.
+- **A Bloom filter for the known set.** It holds far more entries in the same memory. But a
+  false positive skips an upload of a block that is not there, and loses data.
+- **A known set on disk, or from a listing at the start.** It outlives a restart. It is also
+  evidence from the past, or a listing of hours at the envelope.
+- **Evict `Suspect` like `Known`.** §7.
+- **Refuse writes at the `Suspect` bound.** It turns damage that a write could repair into an
+  outage.
+- **One cache list with one LRU.** Simpler. One backup that reads all data would evict every
+  metadata block, and each `GETATTR` would then need the store.
+- **A cache of decoded blocks in this layer.** It saves decoding. But this layer would have
+  to know every format, and its budget would count sizes that it cannot see.
+- **One pool for fetches and uploads.** A large consistency point would then fill it, and
+  readers would wait for the whole fan-out.
+- **Reserve memory until the caller drops the block.** It would bound what callers hold. But
+  a walk that holds a parent and waits for a child is then hold and wait, which can
+  deadlock.
+- **Stop a running prefetch for demand.** Its bytes would be thrown away, and half of the
+  slots are free of prefetch anyway.
+- **`golang.org/x/sync/singleflight`.** A module outside the standard library is the owner's
+  decision. Its documented methods also take no context, so one waiter could not leave.
+- **Retry a damaged fetch once.** ADR 0046's `verify` does. On a mount it doubles the cost of
+  each read of a damaged block, which any client can repeat.
+- **An HTTP endpoint for the counters.** It is a listener that needs its own access control.
+
+## Consequences
+
+- No unverified byte reaches a caller, in either mode, and no flag changes that.
+- A burst of small reads of one chunk costs one `GET`.
+- The memory of this layer has a bound, whatever a client asks and whatever the bucket
+  holds. At the defaults it is about 256 MiB of cache, 64 MiB of fetches, 64 MiB of uploads
+  and 40 MiB of knowledge. This is derived, and leaves out what Assumption 12 says.
+- **What a client can still do.** A small random read on a cold cache costs several metadata
+  blocks and one whole chunk (`docs/DESIGN.md` §7). So a client can make the mount fetch,
+  and pay for, far more bytes than it asked for, up to 32 requests at a time. There is no
+  limit for each client. A read of a missing block costs one `GET` each time. Writes of new content
+  cost what they store, and v0.3 never frees it.
+- **What callers hold is not bounded here.** The server answers up to 4,096 calls at once
+  (ADR 0056). If each held a chunk of 1 MiB, that would be 4 GiB. So ADR 0064 must keep §6's
+  rule that a read lets go of a block as soon as it has copied what it needs.
+- A restart forgets what is in the bucket. Content that is written again is uploaded again.
+- `docs/vocabulary.md` needs the names of the three tables when the code lands.
+- ADRs 0004, 0040, 0048 and 0051 govern `internal/blobfs` until ADR 0069 removes it.
+- Hard to change later: the 64 KiB block, which is in the format. Everything else here is
+  code.
+
+## What this does not decide
+
+- **Versioned buckets.** O1.
+- **What is prefetched, and when.** ADR 0071.
+- **The flash cache's policies, files and sizes.** ADR 0072.
+- **The order of a consistency point, its fan-out and the order of a shutdown.** ADR 0068.
+- **The largest `depth`, and each format's decoder.** ADRs 0064 to 0067.
+- **How a block's error becomes a `vfs` error.** The backend, in ADRs 0064 and 0069.
+- **How `verify` reads, and whether it fetches damage twice.** ADR 0070.
+- **Limits for each client** on requests, bytes or money.
+- **A total time limit for one request.** ADR 0054 leaves it open, and §9 says what follows.
+- **The exclusion and the fence that #111 needs.** v0.4.
+
+## Sources
+
+Fetched on 2026-12-18 through a tool that summarises what it fetches.
+
+- AWS, *Retaining multiple versions of objects with S3 Versioning*:
+  <https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html>. "If you overwrite
+  an object, it results in a new object version in the bucket." "Each version of an object
+  is the entire object". "After you version-enable a bucket, it can never return to an
+  unversioned state. But you can *suspend* versioning on that bucket." (§8, O1)
+- AWS, *Troubleshooting versioning*:
+  <https://docs.aws.amazon.com/AmazonS3/latest/userguide/troubleshooting-versioning.html>,
+  the part on performance. "When you have objects with millions of versions, Amazon S3
+  automatically throttles requests to the bucket." "We recommend storing less than one
+  hundred thousand versions for each object." (O1)
+- AWS, *API Reference*, `NoncurrentVersionExpiration`:
+  <https://docs.aws.amazon.com/AmazonS3/latest/API/API_NoncurrentVersionExpiration.html>.
+  `NoncurrentDays` "must be a non-zero positive integer". (O1)
+- AWS, *How to prevent object overwrites with conditional writes*:
+  <https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html>, the part
+  on `If-None-Match`. An existing object gives `412 Precondition Failed`. The page does not
+  say whether the body is transferred or billed. (*Alternatives considered*)
+- AWS, *Performance design patterns for Amazon S3*:
+  <https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance-design-patterns.html>,
+  the parts on parallel requests and timeouts. "Measuring performance is important when you
+  tune the number of requests to issue concurrently." "we recommend using a pool of HTTP
+  connections and re-using each connection for a series of requests." (§9, §13)
+- Go 1.27.4, `net/http/transport.go`, read on the development machine:
+  `DefaultMaxIdleConnsPerHost = 2`, and `DefaultTransport` sets `MaxIdleConns: 100`. (§9)
+- `golang.org/x/sync/singleflight`: <https://pkg.go.dev/golang.org/x/sync/singleflight>, the
+  documentation of `Group`. (*Alternatives considered*)
+- **Secondhand.** Dell, knowledge base article 000056935, *ECS: Object Lifecycle policy is
+  not expiring versions*:
+  <https://www.dell.com/support/kbdoc/en-ae/000056935/ecs-object-lifecycle>. The fetch was
+  refused with HTTP 403. A search summary says that it shows a rule with
+  `NoncurrentVersionExpiration` for buckets with versions. (O1)
+
+In this repository: ADRs 0001, 0004, 0014, 0018, 0040, 0046, 0048, 0050, 0051, 0054, 0055,
+0056, 0057, 0061 and 0062; ADR 0013 §1; `docs/adr/exemptions.md`; `docs/vocabulary.md`, V7
+and V8; `docs/DESIGN.md`; and, at `9faf93b`, `internal/store`, `internal/fsm`,
+`internal/loglimit`, `cmd/strata/check.go`, and `cache.go`, `chunkknowledge.go`, `loadChunk`
+and `putChunk` in `internal/blobfs`.

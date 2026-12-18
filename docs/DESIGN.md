@@ -150,8 +150,10 @@ not two storage pools.
 The `b/` and `m/` prefixes are retained because they cost nothing and keep the
 option open: a policy granting read on `b/*` alone still exposes only
 content-addressed bytes, with no filenames or directory structure. Nothing in
-the format depends on that, and no code distinguishes the two beyond choosing a
-prefix.
+the format depends on that. The block layer chooses the prefix from the kind. It
+also gives the two prefixes separate shares of its memory cache and separate
+counters
+([ADR 0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md)).
 
 Worth noting for its own sake: in a plain filesystem, because block names are
 unguessable hashes, granting `s3:GetObject` *without* `s3:ListBucket` turns a
@@ -172,16 +174,21 @@ it.
 Four rules govern every block, and they are the whole of the block layer's
 contract:
 
-- **Storing is idempotent.** A block whose key already exists is not uploaded
-  again. This is deduplication and crash-recovery reuse in one step (section 5,
-  step 3). It is safe because an object under that key was written with those
-  contents, not because it still has them: an existence check cannot see bit
-  rot. So a block whose fetch has failed verification, or has found no
-  object, on this mount is uploaded again by the next store of its contents,
-  whatever an existence check says, and only that upload, or one already in
-  flight when the fetch failed, restores the trust
+- **Storing is idempotent.** A second upload of a block writes the same bytes
+  under the same key. So the bucket holds equal content once, and an upload that
+  failed or was cut can be repeated. A mount skips the upload of a block that it
+  knows: one that it uploaded itself, or fetched and verified. It remembers a
+  bounded number of those, and uploads every other block without asking. It can be
+  set to ask first with an existence check, which cannot see bit rot. A block whose
+  fetch has failed verification, or has found no object, on this mount is uploaded
+  again by the next store of its contents, whatever an existence check says, and
+  only that upload, or one already in flight when the fetch failed, restores the
+  trust
   ([ADR 0040](adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md),
-  [ADR 0048](adr/0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md)).
+  [ADR 0048](adr/0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md),
+  [ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md)
+  §4, [ADR 0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md)
+  §7, §8). A local cache is never evidence that a block is in the bucket.
 - **Fetching verifies.** The block is hashed and compared against the name it was
   asked for. In an encrypted filesystem the body is first decrypted, which
   checks its tag. A mismatch is corruption, not staleness: the object will not
@@ -198,15 +205,23 @@ contract:
 - **The block layer never deletes.** Objects are removed only by the sweeper of
   section 8, which works from a listing rather than through this path.
 
-The cache is keyed by the full object key, so it preserves the prefix split
-rather than dissolving it: a block stored under `b/` cannot be served to a
-reader that asked for it under `m/`. Cached entries are never invalidated —
-section 7 explains why they cannot go stale — and callers must treat what they
-get back as read-only, because it is shared. The cache stores its own copy of
-each block, sized to the block's length, and never a buffer a caller still
-holds, so no later change by a caller can reach a cached block, and its size
-limit counts the memory it actually holds
-([ADR 0004](adr/0004-chunk-cache-owns-its-bytes.md)).
+The cache is keyed by the block's kind and name, so a block that was read as one
+kind is never served to a reader that asked for another. Cached entries are never
+invalidated — section 7 explains why they cannot go stale — and callers must treat
+what they get back as read-only, because it is shared. The cache stores its own
+copy of each block, sized to the block's length, and never a buffer a caller still
+holds, so no later change by a caller can reach a cached block
+([ADR 0004](adr/0004-chunk-cache-owns-its-bytes.md)). Its size limit counts each
+block's length and a fixed cost for the entry. Metadata has a quarter of it and
+data the rest, and each may use what the other leaves free
+([ADR 0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md)
+§6).
+
+The bucket's bytes are the choice of whoever can write it. So a fetch refuses a
+body above its kind's largest size before it reads it whole, and a decoder never
+allocates from a count that it has not checked against the bytes it holds. No
+metadata block decodes into more than 8 times its plaintext plus 4 KiB (ADR 0063
+§5).
 
 `fsinfo` is not a block. It is mutable and lives at a fixed key, so none of
 this applies to it. Nor is the configuration object.
@@ -627,10 +642,10 @@ A consistency point is:
 2. **Hash bottom-up.** Compute hashes leaves first, so each parent is hashed
    only once its children's names are final. This pass is pure computation and
    touches no network.
-3. **Upload.** PUT every new block. Order is irrelevant — they are immutable and
-   nothing references them yet — so this is one wide parallel fan-out. Blocks
-   whose hash already exists are skipped, which is dedup and crash-recovery
-   reuse in the same step.
+3. **Upload.** Store every new block. Order is irrelevant — they are immutable and
+   nothing references them yet — so this is one wide parallel fan-out. The block
+   layer alone decides which of them to upload and which to skip, by section 3's
+   first rule. It decides only once step 2 has named every block.
 4. **Swap.** Once *every* block is durable, compare-and-swap `fsinfo` with
    `If-Match` on the ETag of the `fsinfo` this mount's tree descends from:
    the one its last successful swap returned, or, before any, the one it
@@ -710,6 +725,12 @@ Every fetched block is cacheable forever without invalidation, because its key
 is its hash. That is worth stating plainly: **a content-addressed cache has no
 coherence protocol**, because a given key's contents can never change. The PoC
 already relies on this; the redesign extends it to all metadata.
+
+Reads that need one block at the same time share one fetch. A fetch that a reader
+waits for always starts before a prefetch, and prefetch holds at most half of the
+fetch slots
+([ADR 0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md)
+§9).
 
 A read sees the file at one instant. Holding what orders it against writes to
 the file and against a consistency point's swap, it decides which blocks of its
@@ -915,11 +936,16 @@ conformance suite tests both backends against the `vfs.FS` contract
 ([ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md)
 §10).
 
-1. **Block layer.** Typed blocks, hashing, prefix routing, cache — section 3's
-   four rules, over opaque bodies. The indirect-block format belongs to phase 2,
-   which is what keeps this phase independent of issue #18.
+1. **Block layer.** Typed blocks, hashing, encryption, prefix routing, cache,
+   bounded block knowledge, the upload decision and the fetch scheduler — section
+   3's four rules, over opaque bodies
+   ([ADR 0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md)).
+   The indirect-block format belongs to phase 2, which is what keeps this phase
+   independent of issue #18. The 64 KiB metadata block is confirmed by measurement
+   before phase 2 merges.
    Test: round-trip every block type; verify data blocks never land in metadata;
    verify a body that does not hash to its key is rejected rather than served.
+   ADR 0063 §15 has the whole list.
 2. **File trees.** Indirect walking over the span-carrying format of section 4,
    read/write/truncate at arbitrary offsets, sparse holes, growing and shrinking
    `depth`.
@@ -1155,3 +1181,4 @@ those ADRs do. A long flag now takes two, so read `-bucket` there as `--bucket`.
 | [0051](adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md) | What a bucket says is checked before it is used: a listed key outside the prefix or start asked for is refused, and a prune pass deletes only snapshots; a read carries a size limit in its context; a snapshot may decompress to at most 64 MiB or 100 times its size, whichever is more; a chunk size, a chunk reference and an entry's name that no build could write are refused; an error at exit is one ASCII line; the commands find accidental damage, not a deliberate change | none — `internal/store` and `cmd/strata`, which section 14 carries over unchanged, and `internal/blobfs`, which it replaces; the replacement has to bound and check what it reads too |
 | [0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md) | v0.3 is phases 1 to 4 with client-side encryption, on bucket format 3; it deletes no block; it refuses a format-2 bucket by name, and users copy their files through two mounts; format 3 holds 16 retained roots, a window W of 24 hours, an empty snapshot table and the name `.snapshot` refused in the root directory, for v0.4; the owner's decisions of 2026-11-05 are recorded; the reclaim draft is harvested, and its open findings are the v0.4 sweeper's entry criteria | 11, 14, 15 — and, through the ADRs its §9 names, 3, 4, 5, 7, 9 and 13; 8 through the v0.4 sweeper ADR |
 | [0062](adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md) | A filesystem is plain or encrypted from its creation; every key comes from a 32-byte key file and the filesystem's random id through HKDF; each kind of block has its own name key, a block's name is the HMAC of its plaintext, and its body is AES-256-GCM with a zero nonce under a key derived from its kind and name; `fsinfo` is sealed with a random nonce and bound to the configuration object; the create-only object `strata-config` holds the format, the mode, the largest chunk, the id and a check of the key; the operator's key decides the mode, never the bucket, through `policy.OpenFilesystem`; nothing is compressed or padded | 3, 13 — and 4, whose hashes are the names of section 3; ADRs 0063, 0064, 0066, 0067, 0070 and 0072 build on it |
+| [0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md) | `internal/block` is the one way to a block: it verifies every fetch, with no option to turn that off; it refuses a body above its kind's largest size, and a metadata block decodes into at most 8 times its plaintext plus 4 KiB; the cache is keyed by kind and name, and metadata has a share of it; block knowledge is bounded, and a damaged block is never forgotten; `Store` alone decides to upload or to skip, with an unconditional `PUT` by default; concurrent fetches of a block share one `GET`, demand goes before prefetch, and memory is reserved before a `GET`; a local cache is never evidence that a block is in the bucket | 3, 5, 7, 14 — ADRs 0064 to 0072 build on it |
