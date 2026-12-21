@@ -178,12 +178,12 @@ contract:
   under the same key. So the bucket holds equal content once, and an upload that
   failed or was cut can be repeated. A mount skips the upload of a block that it
   knows: one that it uploaded itself, or fetched and verified. It remembers a
-  bounded number of those, and uploads every other block without asking. It can be
-  set to ask first with an existence check, which cannot see bit rot. A block whose
-  fetch has failed verification, or has found no object, on this mount is uploaded
-  again by the next store of its contents, whatever an existence check says, and
-  only that upload, or one already in flight when the fetch failed, restores the
-  trust
+  bounded number of those, and uploads every other block without asking. The block
+  layer has an option, off by default, to ask first with an existence check, which
+  cannot see bit rot. A block whose fetch has failed verification, or has found no
+  object, on this mount is uploaded again by the next store of its contents,
+  whatever an existence check says, and only that upload, or one already in flight
+  when the fetch failed, restores the trust
   ([ADR 0040](adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md),
   [ADR 0048](adr/0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md),
   [ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md)
@@ -208,9 +208,10 @@ contract:
 The cache is keyed by the block's kind and name, so a block that was read as one
 kind is never served to a reader that asked for another. Cached entries are never
 invalidated — section 7 explains why they cannot go stale — and callers must treat
-what they get back as read-only, because it is shared. The cache stores its own
-copy of each block, sized to the block's length, and never a buffer a caller still
-holds, so no later change by a caller can reach a cached block
+what they get back as read-only, because it is shared. A cached block is sized to
+the block's length, and nobody outside the block layer can write to it. The cache
+copies any buffer that someone else could still change, so no later change by a
+caller can reach a cached block
 ([ADR 0004](adr/0004-chunk-cache-owns-its-bytes.md)). Its size limit counts each
 block's length and a fixed cost for the entry. Metadata has a quarter of it and
 data the rest, and each may use what the other leaves free

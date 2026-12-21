@@ -1,8 +1,8 @@
 # 0063. The block layer checks every fetch, bounds what it holds, and decides every upload
 
 **Status:** Proposed. It rests on ADR 0062, and stays Proposed until that ADR has passed
-its security review and is Accepted. *Open questions for the owner* lists what else
-is open.
+its security review and is Accepted. The owner decided its five questions, O1 to O5, on
+2026-12-21 (§17).
 **Date:** 2026-12-18
 **Issue:** #15; with #106, #111, #201 and #228
 
@@ -38,6 +38,10 @@ its scope, and ADR 0062 §13 gives it the sealer, which names, seals and opens a
 - The flash cache is never evidence that a block is in the bucket (D20 to D24).
 - Each kind of block has its own name key (2026-12-18, ADR 0062 §3).
 - strata uses only the Go standard library.
+- **O1 to O5**, as the session gave them. The session asked: "Do you accept all five
+  recommendations for ADR 0063?" The owner answered on 2026-12-21: "Accept all five". So
+  each question is decided as this ADR recommended it. §17 records each one, with its facts
+  and the alternative that was not chosen.
 
 **What this constrains.** `internal/seal` and `internal/block`, which are new.
 `internal/store`'s connection settings. ADRs 0064 to 0072. `docs/DESIGN.md` §3, §5, §7
@@ -287,12 +291,11 @@ concept until ADR 0069 removes it.
 
 ### 6. The memory cache
 
-The cache carries ADR 0004 over, with three revisions.
+The cache carries ADR 0004 over, with five revisions.
 
 **What stays:**
 
-- It holds plaintext that it alone owns, and it is the only writer of it. Capacity equals
-  length. Bytes that another party can still change are copied first.
+- An entry cannot change while it is cached, and its capacity equals its length.
 - A hit gives the shared slice, is not verified again, and is never invalidated. A name's
   bytes cannot change.
 - It is an LRU with a budget in bytes, `--cache`, 256 MiB by default.
@@ -314,6 +317,12 @@ The cache carries ADR 0004 over, with three revisions.
      Otherwise, evict from metadata.
    - So a long read of data never takes metadata below its share, and a walk of all
      metadata never takes data below its share.
+4. **An entry is not always a copy.** ADR 0004 §1 always stores a copy. This cache may keep
+   the slice that it is given, if nobody outside this layer can write to it and its capacity
+   equals its length. In every other case it copies. ADR 0004 wanted an entry that nobody
+   can change, and that holds either way. This saves one copy of a fetched block.
+5. **A budget of 0 caches nothing.** ADR 0004 §2 reads 0 or less as 256 MiB, and so does
+   `--cache` today. ADR 0069 decides what the mount gives to `New` for `--cache 0`.
 
 **Why a quarter.** At the default that is 64 MiB, about 1,000 full metadata blocks. At the
 envelope of `docs/DESIGN.md` §15, the inode file's 240 indirect blocks need about 15 MiB
@@ -349,12 +358,15 @@ object, and damage seen through one kind must be known for the other.
 | `Forgotten`: the entry is removed | none | `Unknown` | none |
 | `Overflowed`: see below | `Suspect` | none | none |
 
-That is 14 edges. Two things change from ADR 0048:
+That is 14 edges. Three things change from ADR 0048's table:
 
 - **`HeadFound` is gone.** ADR 0061 §4 says that a hash enters the known set when this
   mount uploaded the block, or fetched and verified it. A `HEAD` does neither. It can
   still skip the one upload it was asked for (§8).
-- **`Forgotten` is new.** It is what makes a bound possible.
+- **`Forgotten` is new.** It is what makes a bound possible. It is the first edge that
+  enters `Unknown`, which ADR 0040 §1 did not have.
+- **`Overflowed` is new.** It makes a block `Suspect` although no fetch of it has failed.
+  It keeps the bound on `Suspect` from losing a repair.
 
 **`Known` is bounded.** It holds at most `KnownEntries`, 2^18 by default. Over the bound,
 an entry that was not used recently is forgotten. `Stored`, `Verified` and a skip count
@@ -409,7 +421,9 @@ decision. It is pure, and no other code in strata decides to upload or to skip:
 | `Unknown` | `PUT` | `HEAD`, then skip or `PUT` |
 | `Suspect` | `PUT` | `PUT` |
 
-**The `HEAD` option** is off by default, for both prefixes. When it is on:
+**The `HEAD` option** is off by default, for both prefixes. It is a field of `Options`, so
+the mount's code sets it. No operator can set it in v0.3, by the owner's decision O3 (§17).
+When it is on:
 
 - The block is sealed first. The `HEAD` skips the upload only if the object has exactly
   the length of the sealed body. A shorter object is uploaded again.
@@ -448,7 +462,7 @@ times, and can return an error for one that took effect. Both are treated alike:
 - `Store` returns the error, so the consistency point does not swap. Its other blocks
   stay `Known`, and the next point does not upload them again.
 
-**`Store` does not try again itself.** The store's client has done that (ADR 0050 §1).
+**`Store` does not try again itself.** The store's client has done that (ADR 0054 §5).
 
 **Versioned buckets.** An unconditional `PUT` of a block that is already stored leaves a
 whole noncurrent version behind. strata makes such a `PUT` in these cases:
@@ -457,8 +471,9 @@ whole noncurrent version behind. strata makes such a `PUT` in these cases:
 - the repair of a `Suspect` block;
 - a `PUT` that is tried again after it took effect.
 
-*Open questions for the owner* has the facts and what each answer would change. Nothing
-in this layer depends on whether a bucket has versions.
+strata allows such a bucket, by the owner's decision O1 (§17). Nothing in this layer
+depends on whether a bucket has versions. The README advises a lifecycle rule for such a
+bucket. ADR 0069 writes that text at the cutover.
 
 ### 9. The fetch scheduler
 
@@ -489,6 +504,24 @@ body, and once for the plaintext. It is reserved before the `GET` is sent, for t
 largest size, since the true size is the server's to say. The flight returns it when it
 ends. A block that needs more than all of `FetchBytes` starts alone, when no other flight
 holds memory. Otherwise a filesystem with very large chunks could never read.
+
+**A reservation is a limit, not an allocation.** The store's reader still takes memory only
+as the bytes arrive: `readWithin` in `internal/store/limit.go` reads with `io.ReadAll`,
+which starts at 512 bytes and grows. So a block that is smaller than the limit uses less
+than it reserved, and a server that sends nothing makes strata hold almost nothing.
+
+**This is not ADR 0057's rule.** ADR 0057 is about requests from NFS clients. Its §2 grows a
+record's buffer as the bytes arrive, and it adds no byte budget. A fetch keeps that growth
+and adds a budget. The budget is right here for three reasons:
+
+- **The wait is harmless.** ADR 0057 rejects a budget because the reader would wait in the
+  middle of a record, which ADR 0056 §4 then cuts off. A flight waits before its `GET` is
+  sent, so nothing is half done.
+- **strata chooses to ask.** It knows the largest answer before it sends the request. A
+  client's record comes unasked.
+- **A count alone is not enough.** A record is at most about 1 MiB, so a count of records
+  bounds their memory well. A chunk can be almost 4 GiB (ADR 0062 §6), so 32 slots alone
+  would bound nothing useful.
 
 **Why this cannot deadlock.**
 
@@ -703,7 +736,7 @@ does no harm.
 
 | Value | Default | Status | What confirms or changes it |
 |---|---|---|---|
-| Metadata block | 64 KiB | In the format. **Must be confirmed before phase 2 merges** | The latency of a `GET` at 4 KiB and 64 KiB. See below |
+| Metadata block | 64 KiB | In the format. **Must be confirmed before phase 2 merges** | The latency of a `GET` at 4 KiB and 64 KiB, by the owner's rule O4 (§17) |
 | `max-chunk` | 1 MiB | Kept | The latency and throughput of `GET` at 1 MiB and 4 MiB |
 | `Fetches` | 32 | Provisional | The smallest number of parallel `GET`s that reaches 90% of the best throughput |
 | `Uploads` | 32 | Provisional | The same for `PUT` |
@@ -717,19 +750,22 @@ does no harm.
 | `KnownEntries` | 2^18 | Provisional | `SkippedKnown` |
 | `SuspectEntries` | 2^16 | Provisional | None. It is a safety bound |
 
-All but `--cache` are constants that the mount gives to `New`. An operator cannot set
-them, because nothing shows yet that one needs to.
+All but `--cache` are constants that the mount gives to `New`, because nothing shows yet
+that an operator needs to set one. For `HeadData` and `HeadMeta` this is the owner's
+decision O3 (§17).
 
 **At the default chunk size**, the slots bind before the memory: 32 fetches reserve at
 most 64 MiB. `FetchBytes` matters only for larger chunks.
 
-**How the 64 KiB block is judged.** It stays if, on both stores, the median `GET` of 64 KiB
-takes at most twice the median `GET` of 4 KiB. A smaller block makes trees deeper: 2^30
-chunks need 3 levels at 64 KiB, 4 at 16 KiB and 5 at 4 KiB, which is derived. So a smaller
-block pays only where the time of a `GET` depends strongly on its size.
+**How the 64 KiB block is judged.** By the owner's decision O4 (§17), the block stays if,
+on both stores, the median `GET` of 64 KiB takes at most twice the median
+`GET` of 4 KiB. A smaller block makes trees deeper: 2^30 chunks need 3 levels at 64 KiB, 4
+at 16 KiB and 5 at 4 KiB, which is derived. So a smaller block pays only where the time of a
+`GET` depends strongly on its size.
 
-**The probes.** A program, `cmd/strata-measure`, built from the repository and not part of
-a release. It uses `internal/store`, so it measures strata's own client and signer:
+**The probes.** By the owner's decision O2 (§17), they live in a program,
+`cmd/strata-measure`, built from the repository and not part of a release. It uses
+`internal/store`, so it measures strata's own client and signer:
 
 | Probe | What it runs |
 |---|---|
@@ -738,13 +774,16 @@ a release. It uses `internal/store`, so it measures strata's own client and sign
 
 - **What it costs.** At most 16 GiB of throughput traffic in about 5 minutes, and about 800
   MiB for latency, all derived. On AWS, requests and traffic out of the region are billed.
-- **It deletes nothing.** It writes under `strata-measure/`, and refuses a bucket that holds
-  anything else. The owner uses a bucket made for this and deletes it afterwards. So ADR
-  0061 §3's rule on `Delete` needs no exception.
-- **`--check` does not change in phase 1.** ADR 0061 §1 and §9 put throughput probes in
-  `--check`. This ADR moves them, as §9 there allows. Gigabytes of traffic do not belong in
-  a command that operators and CI run as a quick test. ADR 0069 decides whether `--check`
-  gets short latency rows at the cutover (*Open questions for the owner*).
+- **The program deletes nothing.** It writes under `strata-measure/`, and refuses a bucket
+  that holds anything else. The owner uses a bucket made for this and deletes it
+  afterwards. So ADR 0061 §3's rule on `Delete` needs no exception.
+- **ADR 0061 is revised for it.** ADR 0061 §1 and §9 put the throughput probes in
+  `--check`. §9 there lets a later ADR move an item to another ADR of its table. It does not
+  cover a move out of `--check` into a new program. So ADR 0061 has a *Revised* line of
+  2026-12-21, and its §1 and §9 now name `cmd/strata-measure`.
+- **Why the probes left `--check`.** Gigabytes of traffic do not belong in a command that
+  operators and CI run as a quick test. ADR 0069 decides whether `--check` gets short
+  latency rows at the cutover.
 
 **The duplicate fraction, M4:**
 
@@ -755,8 +794,8 @@ a release. It uses `internal/store`, so it measures strata's own client and sign
   divided by all of them, approximate the fraction for data. That needs no new code. It is
   not exact: v0.2.3 asks once for each chunk and then remembers it without a bound, and
   this layer asks again.
-- Before the release, the owner can repeat it with a build in which the constant is
-  changed. `SkippedHead` / `Heads` is then the answer.
+- Before the release, the owner can repeat it with a build in which `HeadData` is on. No
+  flag sets it (O3). `SkippedHead` / `Heads` is then the answer.
 
 ### 14. State machines, policies and TLA+
 
@@ -765,8 +804,8 @@ a release. It uses `internal/store`, so it measures strata's own client and sign
 | Block knowledge | Yes, `blockKnowledge`, keyed, one machine for each `Fire` (ADR 0040 §4) |
 | A flight, for fetches and uploads | Yes, `flightPhase` |
 | The layer's life | Yes, `layerPhase` |
-| The cache | No state. It may gain or lose any entry at any step (ADR 0018 §1) |
-| Slots, bytes, queue lengths, `SuspectUnrecorded` | Counts, not named states (ADR 0018 §1) |
+| The cache | No state. It may gain or lose any entry at any step (ADR 0018 §2) |
+| Slots, bytes, queue lengths, `SuspectUnrecorded` | Counts, not named states (ADR 0018 §2) |
 | The two `HEAD` settings | Values that never change after `New` |
 
 **No exemption is granted**, and `docs/adr/exemptions.md` gains no row. No transition here
@@ -782,10 +821,10 @@ exists, since a `Layer` needs a sealer. Whether a mount may write is the backend
 
 - ADR 0013 §1 gives chunk verification and deduplication to Go tests with store fakes, and
   the cache to tests under `-race`.
-- The write budget has a model, because there a waiting writer takes over the drain, and a
-  wake-up can be lost between writers. The scheduler has no such hand-over. One function,
-  under one mutex, admits flights after every change. A waiter waits on a channel that is
-  closed once.
+- ADR 0013 §1 plans a model for the write budget, which is not written yet. There a waiting
+  writer performs the drain itself, and a lost wake-up would stop every writer over the
+  limit. The scheduler has no such hand-over. One function, under one mutex, admits flights
+  after every change. A waiter waits on a channel that is closed once.
 - That function and the queues are plain data. §15's property 25 runs every short sequence
   of events against the rules. That gives what a small model would.
 - **What does need a model is ADR 0068's.** `ConsistencyPoint.tla` uses this layer's promise
@@ -862,7 +901,7 @@ property is shown with both sealers.
 
 | PR | What it holds | Waits for |
 |---|---|---|
-| P1 | `internal/store`'s idle connections, and `cmd/strata-measure` | nothing in ADR 0062 |
+| P1 | `internal/store`'s idle connections, and `cmd/strata-measure` | nothing. O5 lets it start before ADRs 0062 and 0063 are Accepted |
 | P2 | `internal/seal`: kinds, names, the interface, the configuration object, `policy.OpenFilesystem`, and the plain sealer | ADR 0062 |
 | P3 | `internal/seal`: the keys and the encrypted sealer, with G1 to G9 | ADR 0062, P2 |
 | P4 | `internal/block`: the cache and the knowledge | P2, for `Kind` and `Name` |
@@ -870,15 +909,17 @@ property is shown with both sealers.
 | P6 | `internal/block`: `Layer` with `Name`, `Fetch`, `Prefetch`, the tier, and the end of the layer | P3, P5 |
 | P7 | `internal/block`: `Store`, the upload decision, `Forget`, and every counter | P6 |
 
-No PR changes what a user sees, and `CHANGES` gains no line (ADR 0061 §12).
+No PR changes what a user sees, and `CHANGES` gains no line (ADR 0061 §12). The probes are
+outside the releases, and `HEAD` has no flag (O2, O3).
 
-**What could be built before ADR 0062 is Accepted.** ADR 0061 §9 says that each ADR is
-accepted before the code it governs is written, and this ADR waits for ADR 0062. So today
-the answer is: nothing, unless the owner allows it. By content, the parts differ:
+**What may be built before ADR 0062 is Accepted.** ADR 0061 §9 says that each ADR is
+accepted before the code it governs is written, and this ADR waits for ADR 0062. The
+owner's decision O5 makes one exception:
 
-- **P1** depends on no encryption decision.
-- **P4 and P5** use only `Kind` and `Name`, and could be written over them.
-- **P2, P3, P6 and P7** must wait. They hold the sealer or are tested against it.
+- **P1 may start now.** It depends on no encryption decision.
+- **Nothing else may.** P4 and P5 use only `Kind` and `Name`, and could be written over
+  them. They still wait, because a week is not worth an interface that could still move.
+- **P2, P3, P6 and P7** hold the sealer or are tested against it.
 
 **What the review could still change here:**
 
@@ -890,11 +931,19 @@ the answer is: nothing, unless the owner allows it. By content, the parts differ
 | the kinds' own name keys | §3, §6 and §7's reasons. The keys of the cache and the knowledge are right in either case |
 | the form of `Open` or `Name` | P6 and P7, and not the callers of `Layer` |
 
-## Open questions for the owner
+### 17. The owner's decisions of 2026-12-21
 
-Nothing here is decided. Each has a recommendation.
+The draft of this ADR left five questions to the owner, O1 to O5, each with a
+recommendation. The session asked: "Do you accept all five recommendations for ADR 0063?"
+The owner answered on 2026-12-21: "Accept all five". Each question below keeps its facts
+and the alternatives that were not chosen.
 
-### O1. Buckets with S3 versioning on
+#### O1. Buckets with S3 versioning on
+
+**Decided by the owner on 2026-12-21:** strata allows a bucket with versioning on. The
+README advises a lifecycle rule that expires noncurrent versions, and warns against a rule
+that expires current versions. ADR 0069, the ADR of the cutover, writes that text
+(Assumption 20).
 
 **The facts:**
 
@@ -919,37 +968,48 @@ Nothing here is decided. Each has a recommendation.
 
 | Answer | What changes |
 |---|---|
-| **Allow, with advice (recommended, and the session's recommendation)** | Nothing in this layer. The README tells the operator to add a lifecycle rule that expires noncurrent versions after a few days. It warns against a rule that expires current ones, which would delete live blocks |
+| **Allow, with advice (the owner's decision)** | Nothing in this layer. The README tells the operator to add a lifecycle rule that expires noncurrent versions after a few days. It warns against a rule that expires current ones, which would delete live blocks |
 | Allow, and warn at the mount | `internal/store` needs a call that reads the bucket's versioning state, and the credential a permission for it. Whether ECS supports the call is not established |
 | Refuse at `strata create`, or at each mount | The same call. Users of a bucket that can never become unversioned would need another bucket |
 | Allow, with `HEAD` on by default for such buckets | The same call, and §8's weaker evidence. It saves only the block versions, which are the smaller part |
 
-### O2. Where the throughput probes live
+#### O2. Where the throughput probes live
 
-**Recommended:** the program `cmd/strata-measure`, outside the releases (§13). It changes
-nothing that a user sees, and deletes nothing.
-**The main alternative:** rows in `--check`, as ADR 0061 §1 says. They would need a flag to
-turn them on, since they move gigabytes, and a line in `CHANGES` before the cutover.
+**Decided by the owner on 2026-12-21:** the throughput probes live in the program
+`cmd/strata-measure`, outside the releases (§13). It changes nothing that a user sees, and
+deletes nothing.
 
-### O3. Whether an operator can turn `HEAD` on
+**What it changed.** ADR 0061 §1, which is Accepted, put the throughput probes in
+`--check`. Its §9 lets a later ADR move an item to another ADR of its table, and this is not
+such a move. So ADR 0061 has a *Revised* line of 2026-12-21, and its §1 and its row for
+this ADR in §9 are corrected in place.
 
-**Recommended:** no flag in v0.3. M4 sets one default for everybody (§13).
-**The main alternative:** a flag. An operator with much repeated content, or a versioned
-bucket, could then choose. It is one more setting whose wrong value is hard to notice.
+**The alternative not chosen:** rows in `--check`, as ADR 0061 §1 said. They would need a
+flag to turn them on, since they move gigabytes, and a line in `CHANGES` before the
+cutover.
 
-### O4. The rule that confirms the 64 KiB metadata block
+#### O3. Whether an operator can turn `HEAD` on
 
-**Recommended:** it stays if a `GET` of 64 KiB takes at most twice as long as one of 4 KiB,
-on both stores (§13).
-**The main alternative:** judge by a whole cold walk of three levels. It is closer to what a
-user feels. But it needs phase 2, which the decision has to come before.
+**Decided by the owner on 2026-12-21:** no operator setting for `HEAD` in v0.3. M4 sets one
+default for everybody (§13).
+**The alternative not chosen:** a flag. An operator with much repeated content, or a
+versioned bucket, could then choose. It is one more setting whose wrong value is hard to
+notice.
 
-### O5. Starting P1 before the review
+#### O4. The rule that confirms the 64 KiB metadata block
 
-**Recommended:** allow P1 now, as an exception to ADR 0061 §9, because the owner's
-measurements depend on it and encryption does not touch it. P4 and P5 wait, since a week
-is not worth an interface that could still move.
-**The main alternative:** start nothing until both ADRs are Accepted.
+**Decided by the owner on 2026-12-21:** the 64 KiB block stays if the median `GET` of 64
+KiB takes at most twice the median `GET` of 4 KiB, on both stores (§13).
+**The alternative not chosen:** judge by a whole cold walk of three levels. It is closer to
+what a user feels. But it needs phase 2, which the decision has to come before.
+
+#### O5. Starting P1 before the review
+
+**Decided by the owner on 2026-12-21:** P1 may start before ADRs 0062 and 0063 are
+Accepted, as an exception to ADR 0061 §9. Nothing else may. The owner's measurements
+depend on P1, and encryption does not touch it. P4 and P5 wait, since a week is not worth
+an interface that could still move.
+**The alternative not chosen:** start nothing until both ADRs are Accepted.
 
 ## Assumptions
 
@@ -980,8 +1040,10 @@ Each is my judgement. The owner's decisions are in *Context*.
     uploads together can reach 64 requests. "Half of the store's concurrency" is read as
     half of the fetch slots.
 12. **A reservation counts the body and the plaintext** (§9). Go can use more for a short
-    time. `io.ReadAll` grows its buffer by copying it, so at one moment it holds an old
-    buffer and a new one. The real peak can therefore pass the reservation.
+    time. In Go 1.27.4, `io.ReadAll` collects pieces and then copies them into one slice. So
+    at the end of a read it holds the body about twice, before the plaintext exists. Memory
+    that is already garbage is not counted either. The real peak can therefore pass the
+    reservation.
 13. **A demand queue in order of arrival, for all kinds** (§9). A large block at its head
     makes small ones wait. With one `max-chunk`, sizes differ by a factor of 16 at most by
     default.
@@ -989,13 +1051,16 @@ Each is my judgement. The owner's decisions are in *Context*.
     caller's buffer outlives the call.
 15. **128 idle connections** (§9). Twice the 64 requests.
 16. **The messages, the 5 minutes and the form of the counters** (§10).
-17. **The sizes and limits of the probes** (§13), and that an owner can make a bucket for
+17. **The sizes and limits of the probes** (§13), and that the owner can make a bucket for
     them.
 18. **v0.2.3's access log gives the duplicate fraction of data** (§13). It follows from
     `putChunk`, which I read. Whether the owner's stores write such a log is not known to
     me.
 19. **The numbers of M1 to M12.** Only M4's meaning is in the repository, in ADR 0061 §4.
     So I name the other measurements by what they measure.
+20. **ADR 0069 writes the README's text on versioned buckets** (§8, §17). ADR 0061 §1 puts
+    the README's v0.3 text at the cutover and the release, but names no ADR for it. ADR
+    0069 is the ADR of the cutover, so I give the text to it.
 
 ## Alternatives considered
 
@@ -1045,9 +1110,10 @@ Each is my judgement. The owner's decisions are in *Context*.
   and pay for, far more bytes than it asked for, up to 32 requests at a time. There is no
   limit for each client. A read of a missing block costs one `GET` each time. Writes of new content
   cost what they store, and v0.3 never frees it.
-- **What callers hold is not bounded here.** The server answers up to 4,096 calls at once
-  (ADR 0056). If each held a chunk of 1 MiB, that would be 4 GiB. So ADR 0064 must keep §6's
-  rule that a read lets go of a block as soon as it has copied what it needs.
+- **What callers hold is not bounded here.** The server answers up to 4,096 calls at once: 64
+  connections with 64 calls each (ADR 0056, *Context* and §1; ADR 0057 §4). If each held a
+  chunk of 1 MiB, that would be 4 GiB. So ADR 0064 must keep §6's rule that a read lets go
+  of a block as soon as it has copied what it needs.
 - A restart forgets what is in the bucket. Content that is written again is uploaded again.
 - `docs/vocabulary.md` needs the names of the three tables when the code lands.
 - ADRs 0004, 0040, 0048 and 0051 govern `internal/blobfs` until ADR 0069 removes it.
@@ -1056,7 +1122,7 @@ Each is my judgement. The owner's decisions are in *Context*.
 
 ## What this does not decide
 
-- **Versioned buckets.** O1.
+- **The README's text on versioned buckets.** ADR 0069, at the cutover (§17, O1).
 - **What is prefetched, and when.** ADR 0071.
 - **The flash cache's policies, files and sizes.** ADR 0072.
 - **The order of a consistency point, its fan-out and the order of a shutdown.** ADR 0068.
@@ -1093,8 +1159,10 @@ Fetched on 2026-12-18 through a tool that summarises what it fetches.
   the parts on parallel requests and timeouts. "Measuring performance is important when you
   tune the number of requests to issue concurrently." "we recommend using a pool of HTTP
   connections and re-using each connection for a series of requests." (§9, §13)
-- Go 1.27.4, `net/http/transport.go`, read on the development machine:
-  `DefaultMaxIdleConnsPerHost = 2`, and `DefaultTransport` sets `MaxIdleConns: 100`. (§9)
+- Go 1.27.4's source, as installed on the development machine; `go.mod` names 1.24. In
+  `net/http/transport.go`, the lines that a search gave: `DefaultMaxIdleConnsPerHost = 2`,
+  and `DefaultTransport` sets `MaxIdleConns: 100`. In `io/io.go`, the whole of `ReadAll`.
+  (§9, Assumption 12)
 - `golang.org/x/sync/singleflight`: <https://pkg.go.dev/golang.org/x/sync/singleflight>, the
   documentation of `Group`. (*Alternatives considered*)
 - **Secondhand.** Dell, knowledge base article 000056935, *ECS: Object Lifecycle policy is
@@ -1103,8 +1171,22 @@ Fetched on 2026-12-18 through a tool that summarises what it fetches.
   refused with HTTP 403. A search summary says that it shows a rule with
   `NoncurrentVersionExpiration` for buckets with versions. (O1)
 
-In this repository: ADRs 0001, 0004, 0014, 0018, 0040, 0046, 0048, 0050, 0051, 0054, 0055,
-0056, 0057, 0061 and 0062; ADR 0013 §1; `docs/adr/exemptions.md`; `docs/vocabulary.md`, V7
-and V8; `docs/DESIGN.md`; and, at `9faf93b`, `internal/store`, `internal/fsm`,
-`internal/loglimit`, `cmd/strata/check.go`, and `cache.go`, `chunkknowledge.go`, `loadChunk`
-and `putChunk` in `internal/blobfs`.
+In this repository, at `9faf93b`:
+
+| Source | What I read of it |
+|---|---|
+| ADRs 0004, 0018, 0048, 0050, 0054, 0057, 0061 and 0062 | all |
+| ADR 0013 | §1 |
+| ADR 0014 | §1 to §4, and the first lines of §5 |
+| ADR 0040 | §1 to §6, and the start of §7 |
+| ADR 0046 | §4, and Assumptions 1 to 11 |
+| ADR 0051 | §1 to §5 |
+| ADR 0055 | §1 to §7 |
+| ADR 0056 | *Context*, §1 to §3, and the start of §4 |
+| `docs/DESIGN.md`, `docs/adr/exemptions.md` | all |
+| `docs/vocabulary.md` | V7 and V8 |
+| `internal/store` | `limit.go` and `local.go`; `store.go`'s interface and `ReadOnly`; `NewS3` and `do` in `s3.go` |
+| `internal/fsm`, `internal/loglimit` | `fsm.go` and `loglimit.go` |
+| `internal/blobfs` | `cache.go` and `chunkknowledge.go`; `loadChunk` and `putChunk` in `fs.go`; the drain's comments in `budget.go`, by a search |
+| `internal/sunrpc` | `maxInFlight` and `maxConns` in `rpc.go`, by a search |
+| `cmd/strata` | `check.go`; the `clean shutdown` record and `--verbose` in `main.go`, by a search |
