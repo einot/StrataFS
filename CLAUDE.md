@@ -52,6 +52,7 @@ of the checkout it is to work in. From a subdirectory the globs do not fit:
 the allowlists of `architect` and `test-author` then refuse everything, but
 `coder`'s denylist would let guarded files through. `isolation: worktree`
 is what keeps `coder` at its worktree's root, so never remove it.
+`junior-coder` runs under the same policy entry and the same isolation.
 
 No write-capable agent may touch agent configuration: `.claude/`,
 `CLAUDE.md`, `CLAUDE.local.md` and `.mcp.json`, at any depth. Nor may it
@@ -92,6 +93,26 @@ directly. The top-level session's own tools stay limited to reconciling
 already-delegated work (applying a worker's own diff/commit, resolving a
 merge conflict) and to editing `CLAUDE.md`, agent definitions, and
 non-code governance docs it owns directly.
+
+**Which coder.** By the repo owner's order of 2026-12-21 there are two
+implementers with the same scope, guards and working rules. They differ
+only in model and in what they are given. Everything this file says about
+`coder` holds for both.
+
+- **`junior-coder`** (Sonnet) gets simple tasks: the brief settles every
+  choice, the change is small and local, and the existing tests or the
+  compiler would catch a mistake. Examples: a mechanical rename, wiring a
+  flag, boilerplate, a gofmt or vet fix, a small fix in one package.
+- **`coder`** (Opus) gets everything critical: concurrency and locking;
+  commits, durability and what is written to or deleted from the bucket;
+  encryption, keys and the SigV4 signer; parsing or bounding bytes from a
+  client or from the bucket; `internal/fsm` tables and `internal/policy`
+  policies; and anything security-relevant.
+
+When in doubt, use `coder`. If `junior-coder` reports that a task belongs
+to `coder`, or fails the merge bar twice on the same task, give the task to
+a fresh `coder` rather than resuming it. The review and pairing rules are
+the same for both.
 
 **Agent configuration.** The top-level session may alter agent
 configuration — `.claude/agents/*.md`, including which model backs an
@@ -301,7 +322,7 @@ reviews each pull request, security included.
 
 ## Supervisor agent
 
-Every dispatch to `coder`, `test-author`, `architect`, or
+Every dispatch to `coder`, `junior-coder`, `test-author`, `architect`, or
 `security-auditor` (the subagents that can write or execute) must be
 paired with a `supervisor` review before acting on its output (merging,
 pushing, or handing off to another agent). Give `supervisor` four things:
@@ -326,7 +347,8 @@ disjoint and may run together, and read-only agents with no Bash can run
 beside anything. Run dispatches in series when two
 could touch the same paths:
 
-- two dispatches to the same write-capable agent;
+- two dispatches to the same write-capable agent, where `coder` and
+  `junior-coder` count as one, since they may write the same paths;
 - an agent and your own edits to paths that agent may write;
 - `security-auditor` and any agent that writes in the checkout it audits.
   Its Bash is fenced, but a fence is not the same guarantee as not having
