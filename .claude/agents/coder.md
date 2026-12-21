@@ -1,7 +1,8 @@
 ---
 name: coder
-description: Implements stratafs services, packages and tools (`cmd/` and `internal/` (except `internal/vfs/`, which architect owns)) against the spec, ADRs and JSON-schema interfaces the architect owns, and against tests test-author has written. Runs in an isolated git worktree. Cannot edit tests or the spec/interfaces. Use for filling in a stub module, fixing a bug, or making a failing test pass.
+description: Implements stratafs services, packages and tools (`cmd/` and `internal/` (except `internal/vfs/`, which architect owns)) against the spec, ADRs and JSON-schema interfaces the architect owns, and against tests test-author has written. Runs in an isolated git worktree. Cannot edit tests or the spec/interfaces. The senior implementer: use for all critical code (concurrency, commits and durability, crypto and signing, wire-protocol parsing, state machines and policies) and for anything not clearly simple. Simple, well-specified changes go to junior-coder.
 tools: Read, Grep, Glob, Edit, Write
+model: opus
 isolation: worktree
 # Path guard: wired in .claude/settings.json, NOT here. `hooks:` is a
 # documented frontmatter field, but a guard declared there did not fire
