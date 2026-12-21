@@ -1,8 +1,7 @@
 # 0062. Client-side encryption derives every key from one key file, and a configuration object says how to open the bucket
 
-**Status:** Proposed. The direction is the owner's, of 2026-12-13 and 2026-12-17.
-The details wait for `security-auditor`'s early read (D14) and for the owner's
-answer on the choices under *Assumptions*.
+**Status:** Accepted on 2026-12-21. The owner accepted it that day, after the security
+review that D14 asks for, together with eight decisions on the review (*Context*).
 **Date:** 2026-12-18
 **Issue:** #17 and #54; with #15
 
@@ -13,8 +12,8 @@ answer on the choices under *Assumptions*.
 later change would be another format, and every user would copy again. So the block
 layer (ADR 0063) needs these rules before its code is written.
 
-**The owner's decisions**, as the session gave them. This ADR changes one of them, D5,
-and says so there. It does not reopen the others.
+**The owner's decisions**, as the session gave them. D5 was changed twice, by the owner,
+and its entry says so. The others are not reopened.
 
 - **The threat** is anyone who can read the bucket: storage administrators, backups
   and leaked credentials. ECS encryption at rest is not enough.
@@ -49,13 +48,49 @@ and says so there. It does not reopen the others.
     enters the key of the body. §3 makes the change, §4's case 2 gives the reason, and
     Assumption 1 gives the cost. The session asked: "Do you accept the change to D5, a
     separate name key for each kind of block?" The owner answered on 2026-12-18:
-    "Accept the change". The security review still judges the reasoning.
+    "Accept the change". The security review then read the reasoning and found no
+    break in it.
+  - **Changed by the owner on 2026-12-21** (R1 below). `fsinfo` is no longer sealed
+    under a random nonce. Each sealing draws 32 random bytes, and a key derived from
+    them seals it with a zero nonce (§5). Each sealing still draws new randomness, so
+    the reason against a nonce made from the epoch still holds.
 - **D6.** No data key is wrapped. A new key means a new filesystem and a copy.
 - **D7.** The key file holds 32 random bytes. It is not a passphrase.
 - **D8.** `strata create` needs `--key-file F` or `--no-encryption`.
 - **D14.** `security-auditor` reads this ADR before code is written.
 
-**What this constrains.** ADRs 0063, 0064, 0066, 0067, 0070 and 0072, and
+**The security review.** `security-auditor`, on the Fable model, read this ADR at
+`9faf93b`. It found no break and seven low findings. Its verdict, as the session gave
+it: "Code may be written against sections 2 to 4, 6, 7 and 9 as they stand; the fsinfo
+envelope of section 5 should wait for the owner's ruling on finding 1, and sections 8
+and 13 need the text changes of findings 2 to 5 first." Findings 2 to 5 are fixed in
+§8, §10, §13 and §14 without a decision of the owner. The reviewer's further
+suggestions are taken into §3, §4, §6 to §11 and §14.
+
+**The owner's decisions of 2026-12-21.** The session put eight recommendations to the
+owner, who answered "Accept all eight". They are decided, and this ADR records them:
+
+- **R1.** `fsinfo` is sealed under a key derived for each sealing, from 32 random bytes,
+  with a zero nonce. No count of sealings is needed (§5).
+- **R2.** `strata create` refuses a `strata-config` that is already in the bucket,
+  unless the operator gives `--resume`. The refusal says that a configuration object
+  made with this key is there. It also says that the object was copied from another
+  filesystem, if no creation was interrupted here (§9).
+- **R3.** The `max-chunk` that a plain configuration object can declare has a cap. ADR
+  0064 proposes its value (§6).
+- **R4.** A running mount, read-only or writable, refuses an `fsinfo` whose epoch is
+  below the one it holds. A new mount still does not detect a rollback, as the owner
+  ruled before. ADR 0067 builds the check (§11).
+- **R5.** The operator keeps `strata-config` as well as the key file. The README says
+  so, in text that ADR 0069 writes (§6).
+- **R6.** A plain filesystem mounts without any flag. `--no-encryption` is for
+  `strata create` only (§7).
+- **R7.** The flash cache holds the bucket's bytes, so ciphertext when the filesystem is
+  encrypted. ADR 0072 builds the cache (§11).
+- **R8.** Nothing is padded. A reader of the bucket sees the size of every object
+  (§11).
+
+**What this constrains.** ADRs 0063, 0064, 0066, 0067, 0069, 0070 and 0072, and
 `docs/DESIGN.md` §3 and §13, which hold the normative formats. It changes no code
 and nothing in `internal/vfs`.
 
@@ -71,7 +106,7 @@ big-endian.
 | Attacker | What encrypted mode claims |
 |---|---|
 | **R** reads the whole bucket at any time, earlier versions included | R learns no file content, no file name, no attribute and no digest of plaintext. R learns what §11 lists |
-| **W** also writes, replaces and deletes objects | W cannot make strata accept a block or an `fsinfo` that this filesystem's key did not seal. While the operator gives the key, W cannot make strata write plaintext. W can destroy, withhold and roll back (§11) |
+| **W** also writes, replaces and deletes objects | W cannot make strata accept a block or an `fsinfo` that this filesystem's key did not seal. While the operator gives the key, W cannot make strata write plaintext. W can destroy and withhold objects, roll back a new mount, put in a fork, and probe which blocks are live (§11) |
 | **H** controls the host that runs strata | Nothing is claimed |
 
 Plain mode claims nothing against R or W. Its digests find accidental damage only.
@@ -100,7 +135,7 @@ key = HKDF-Expand(PRK, info = label, L = 32)
 | Key | Label | Its one use |
 |---|---|---|
 | `checkKey` | `strata/3/check` | HMAC over the configuration object (§6) |
-| `fsinfoKey` | `strata/3/fsinfo` | AES-256-GCM of `fsinfo` (§5) |
+| `fsinfoKey` | `strata/3/fsinfo` | HKDF-Expand of the key of each sealing of `fsinfo` (§5) |
 | `nameKey[data]` | `strata/3/name/data` | HMAC that names `data` blocks (§3) |
 | `nameKey[indirect]` | `strata/3/name/indirect` | the same, for `indirect` blocks |
 | `nameKey[inode-file]` | `strata/3/name/inode-file` | the same, for `inode-file` blocks |
@@ -109,7 +144,8 @@ key = HKDF-Expand(PRK, info = label, L = 32)
 
 - **The `3` is the bucket format.** A later format uses other labels, so it never
   derives a key of format 3.
-- **No key has two uses.** `PRK` and `bodyKey` are inputs of HKDF-Expand only.
+- **No key has two uses.** `PRK`, `bodyKey` and `fsinfoKey` are inputs of HKDF-Expand
+  only.
 - **A later ADR that needs a key** adds a label to this table. ADR 0066 may do so for
   the order of a directory. No code derives a key by another route.
 - **Go.** `hkdf.Extract(sha256.New, K, id)`, then
@@ -128,8 +164,10 @@ strata stops. No value that was derived from the altered `id` leaves the process
 **One key file for each filesystem is still the advice.** With one key file for two
 filesystems, W can replace the whole of one bucket with the whole of the other, and
 the key opens it. W can also put the `strata-config` of the first into an empty bucket
-before `strata create` runs there. The second filesystem then shares the first one's
-`id` and names. §4's invariant still holds (its case 7), but R can compare the two.
+before `strata create` runs there. `strata create` then refuses, and says that the
+object may have been copied from another filesystem (§9). An operator who gives
+`--resume` all the same makes a second filesystem with the first one's `id` and names.
+§4's invariant still holds (its case 7), but R can compare the two.
 
 ### 3. Names and bodies of blocks
 
@@ -159,7 +197,8 @@ same `A`.
 **A fetch** of a block knows the kind and the name, because the reference that led to
 it says both. It does this, in this order:
 
-1. Refuse a body that is longer than the limit of §12, or shorter than 16 bytes.
+1. Refuse the name of 32 zero bytes, which is a hole. Refuse a body that is longer than
+   the limit of §12, or shorter than 16 bytes.
 2. Open the body with `blockKey`, the zero nonce and `A`. A bad tag is damage.
 3. Compute the name of the plaintext and compare it with the name asked for. A
    difference is damage.
@@ -199,7 +238,7 @@ the same inputs, and gives the same bytes. That is what makes an upload idempote
 | | What could break it | What prevents it |
 |---|---|---|
 | 1 | Two plaintexts of one kind with one name | HMAC-SHA-256's 256-bit output. The bound is below |
-| 2 | One plaintext stored as two kinds, such as a file that holds the bytes of an `indirect` block | Each kind has its own name key, and the kind is in `A`. With one name for both, one key would make two tags over different associated data, which reveals GCM's authentication key |
+| 2 | One plaintext stored as two kinds, such as a file that holds the bytes of an `indirect` block | Each kind has its own name key, and the kind is in `A`. With one name for both, one key would make two tags over different associated data, which reveals GCM's authentication key. The name key of each kind also keeps the three kinds under `m/` apart. With one name key, and the kind only in the body's key, one plaintext stored as `indirect` and as `dirent` would give two bodies under one object key. Each upload would overwrite the other, and the other kind's fetch would fail its tag |
 | 3 | A change of format that changes the body or `A` | The format number is in every label (§2) |
 | 4 | Compression whose output differs between releases | Nothing is compressed (§12). The bytes that are named are the bytes that are encrypted |
 | 5 | A buffer that changes between the HMAC and the encryption | Sealing first copies the plaintext into the buffer that it will return. It names that copy, and encrypts it in place |
@@ -217,7 +256,7 @@ v0.3 keeps every block.
 | Two blocks share a name | *N*² / 2^257 | 2^-177 |
 | Two blocks share a `blockKey` | *N*² / 2^257 | 2^-177 |
 | *T* guesses of AES-256 keys find the key of any block, since all share one nonce | *N* × *T* / 2^256 | 2^-88 at *T* = 2^128 |
-| One forged 1 MiB body passes the tag | about 2^16 / 2^128 | 2^-112, and it must then match the name |
+| One forged 1 MiB body passes the tag, for each attempt | about 2^16 / 2^128 | 2^-112, and it must then match the name |
 
 The third row is why the cipher is AES-256 and not AES-128. With a fixed nonce and
 many keys, one guess is tested against every block at once.
@@ -245,49 +284,48 @@ offset size field
 40     32   config      SHA-256 of the whole configuration object
 
 encrypted:
-72     12   nonce       from crypto/rand, new for every sealing
-84     n    payload     ciphertext
-84+n   16   tag
+72     32   r           from crypto/rand, new for every sealing
+104    n    payload     ciphertext
+104+n  16   tag
 
 plain:
 72     n    payload
 72+n   32   digest      SHA-256 of bytes 0 to 72+n-1
 ```
 
-- **Encrypted.** The payload is sealed with AES-256-GCM under `fsinfoKey`. The
-  associated data is bytes 0 to 71, the header. Bytes 72 to the end are what
-  `cipher.NewGCMWithRandomNonce` returns from `Seal`.
+**Encrypted**, by the owner's decision R1:
+
+```
+msgKey = HKDF-Expand(fsinfoKey, info = "strata/3/fsinfo/" ‖ r, L = 32)
+nonce  = 12 zero bytes
+AD     = bytes 0 to 103, the header and r
+```
+
+The payload is sealed with AES-256-GCM under `msgKey`, with that nonce and associated
+data. The ciphertext and the tag follow `r`.
+
 - **The header is readable without the key**, so that a release can name a format that
   it does not know (ADR 0045), and so that `config` can be compared before any key is
-  used. `id` and `config` are public.
-- **Every sealing draws a new nonce**, a retry of a failed consistency point included.
-  A nonce made from the epoch would repeat there with another payload. A resend of
-  the same bytes by the S3 client is not a new sealing.
-
-**The bound on random nonces.** After *q* sealings under one `fsinfoKey`, the chance
-that a nonce repeated is at most *q*² / 2^97.
-
-| Sealings | Chance | Reached after |
-|---|---|---|
-| 2^20 | 2^-57 | 12 days at one point each second |
-| 2^32 | 2^-33 | 136 years at one each second, or 2.7 years at 50 each second |
-| 2^34 | 2^-29 | 11 years at 50 each second |
-
-NIST SP 800-38D and Go's documentation limit random nonces to 2^32 messages for each
-key. strata does not count sealings and does not enforce the limit. A repeat would
-show R the XOR of two payloads, and would let W forge an `fsinfo`. Only a filesystem
-that commits many times each second for years passes the limit, and the chance is
-still small there. ADR 0068 measures the real rate. *Alternatives considered* gives
-the construction that removes the limit.
+  used. `id`, `config` and `r` are public.
+- **Every sealing draws a new `r`**, a retry of a failed consistency point included.
+  An `r` made from the epoch would repeat there with another payload. A resend of the
+  same bytes by the S3 client is not a new sealing.
+- **A zero nonce is safe here** for the reason of §4: each `msgKey` seals one payload.
+  Two sealings share a `msgKey` only if they draw the same `r`. After *q* sealings, the
+  chance of that is at most *q*² / 2^257. So strata does not count sealings, and no
+  rate of consistency points reaches a limit.
+- **One guess against many keys.** With one nonce for every `msgKey`, *T* guesses of
+  AES-256 keys find any of *q* keys with a chance of at most *q* × *T* / 2^256, as §4's
+  third bound says for blocks.
 
 **A reader** checks the parts in this order, and refuses at the first that fails:
 
 1. the length, against the limit that ADR 0067 sets and the least length, which is
-   100 bytes encrypted and 104 plain;
+   120 bytes encrypted and 104 plain;
 2. `magic`, then `format`, then that `reserved` is zero;
 3. that `encryption` and `id` are the configuration object's, and that `config` is its
    SHA-256;
-4. the tag, or in plain mode the digest.
+4. the tag, under the `msgKey` that `r` gives, or in plain mode the digest.
 
 ### 6. The configuration object
 
@@ -310,22 +348,30 @@ check <64 lowercase hex characters>
 |---|---|
 | `format` | The bucket format, the same number as in `fsinfo`. There is no separate version of this object |
 | `encryption` | `aes-256-gcm`, which names all of §2 to §5, or `none` |
-| `max-chunk` | The largest plaintext of a `data` block, in bytes. v0.3's fixed chunker cuts at it. A multiple of 1,024 from 4,096 to 4,294,966,272, which are the values that `--chunk-size` takes today |
+| `max-chunk` | The largest plaintext of a `data` block, in bytes. v0.3's fixed chunker cuts at it. A multiple of 1,024 from 4,096 to 4,294,966,272, which are the values that `--chunk-size` takes today. In a plain object it is also at most a cap, by the owner's decision R3. ADR 0064 proposes the cap's value |
 | `id` | The 32 bytes of §2 as 64 lowercase hex characters. A plain filesystem has one too, so that `fsinfo` is bound to its configuration object in both modes |
 | `check` | Encrypted: `HMAC-SHA-256(checkKey, C)`. Plain: `SHA-256(C)`. `C` is every byte before the `check` line, the line feed of the `id` line included |
 
 With `max-chunk 1048576` the object has 221 bytes encrypted and 214 bytes plain.
 
+**Why a plain object has a cap.** No key protects a plain object, so W can raise its
+`max-chunk`. Each fetch of a `data` block takes its read limit from `max-chunk` (§12),
+so the cap bounds what W can make one fetch read. In an encrypted object, W cannot
+change `max-chunk` without failing the check.
+
 **Reading it:**
 
 1. Read with `store.WithMaxBytes(ctx, 1024)`. A longer object is refused unread.
 2. The object must begin with the first line and then `format `, a decimal number of 1
-   to 10 digits with no leading zero, and a line feed. If not, it is damaged.
-3. If the number is not 3, refuse and name it. Look at nothing after it. Every later
-   format keeps these two lines, so that each release can name a newer format.
-4. Parse the other lines. Then encode the parsed values again and compare. If the
-   bytes differ, the object is damaged. So one configuration has one encoding, and no
-   spacing, order or repeated line is open to interpretation.
+   to 10 digits with no leading zero, and a line feed. `0` alone is a number, so
+   `format 0` goes on to step 3. If the object does not begin so, it is damaged.
+3. If the number is not 3, refuse and name it. Look at nothing after it. Nothing is
+   verified yet, so the error also says that the object may have been altered. Every
+   later format keeps these two lines, so that each release can name a newer format.
+4. Parse the other lines, and check that `max-chunk` is in its range, the cap
+   included. Then encode the parsed values again and compare. If the bytes differ, or
+   `max-chunk` is out of range, the object is damaged. So one configuration has one
+   encoding, and no spacing, order or repeated line is open to interpretation.
 5. Compare `check`, with `hmac.Equal`.
 
 **Writing it.** `strata create` writes it with `PutIfMatch` and an empty ETag, so only
@@ -343,9 +389,9 @@ every read of a `data` block. These stay elsewhere:
 
 **It must not be lost.** Without `id`, the key file opens nothing. The `fsinfo` header
 repeats `id` in the clear for that reason, so that a later tool could rebuild the
-object from `fsinfo` and the key file. v0.3 has no such tool. The README tells the
-operator to keep a copy of `strata-config` beside the copy of the key file. The copy
-holds nothing secret.
+object from `fsinfo` and the key file. v0.3 has no such tool. So the operator keeps a
+copy of `strata-config` as well as the key file, by the owner's decision R5. The
+README says so, in text that ADR 0069 writes. The copy holds nothing secret.
 
 **Object metadata is not used.** Anyone who can read or `HEAD` an object sees its
 metadata, and strata depends on no store feature for it. So this design uses neither
@@ -356,7 +402,8 @@ metadata nor ECS's metadata index.
 **The operator decides the mode, and the bucket never does.** With `--key-file`, strata
 opens only an encrypted filesystem whose check matches that key. Without it, strata
 opens only a plain one. So no change to the bucket makes a run with `--key-file`
-write plaintext.
+write plaintext. A plain filesystem mounts without any flag, and `--no-encryption` is
+for `strata create` only, by the owner's decision R6.
 
 | What W does | What stops it |
 |---|---|
@@ -365,11 +412,14 @@ write plaintext.
 | Changes `max-chunk`, `id` or another line | The check fails |
 | Puts in the `strata-config` of another filesystem made with the same key file | The check passes. `fsinfo` is then refused: its `id` and `config` differ, and its key is another |
 | Puts in an `fsinfo` of another filesystem | The same |
+| Puts in both the `strata-config` and the `fsinfo` of another filesystem | **Nothing**, for a mount with that filesystem's key. It mounts that filesystem, and a read of a block that is missing fails (§9). With this filesystem's key, the check fails, unless both were made with one key file |
+| Puts the `strata-config` of another filesystem into an empty bucket, before `strata create` | `strata create` refuses, and says that the object may have been copied (§9). An operator who gives `--resume` accepts it |
 | Moves a body to another name, or from one kind to another | The key and the associated data differ, so the tag fails |
-| Puts back an earlier `fsinfo` of this filesystem | **Nothing.** That is rollback (§11) |
+| Puts back an earlier `fsinfo` of this filesystem | A running mount refuses it, since its epoch is lower (§11). **Nothing** stops a new mount. That is rollback |
+| Puts in the `fsinfo` and blocks of a copy of this bucket that was mounted and written apart, a fork | **Nothing** stops a new mount. A running mount refuses it only if its epoch is lower. A writable one diverges at its next swap (§11) |
 
-`fsinfo` binds the configuration object in three ways: its key is derived from `id`,
-its header holds the object's digest, and the header is its associated data.
+`fsinfo` binds the configuration object in three ways: its keys are derived from `id`,
+its header holds the object's digest, and the header is part of its associated data.
 
 ### 8. The key file
 
@@ -382,8 +432,9 @@ read it.
 
 **Reading it:**
 
-1. Open the path for reading, without blocking on a FIFO (`O_NONBLOCK`). A symbolic
-   link is followed.
+1. Open the path for reading with `O_NONBLOCK`, so that a FIFO does not block, and
+   `O_NOCTTY`, so that a terminal does not become the controlling terminal. A
+   symbolic link is followed.
 2. Judge the open file, not the path, so that nothing can change between the check and
    the read.
 3. Refuse it unless it is a regular file.
@@ -403,24 +454,31 @@ read it.
   The checks apply to the file that is read, so a link gains nothing.
 - **Write permission of the group counts too.** Someone who can replace the file before
   `strata create` chooses the key.
-- **Not checked:** access control lists, and the directories above the file. The README
-  says so.
+- **Not checked:** access control lists, and the directories above the file. On
+  macOS, `mode & 0o077` says nothing about an access control list. The README says so.
 
 **`strata create` judges the key's content too**, because a bad key is found only then
-at no cost. It refuses a file whose 32 bytes are all equal, and one whose 32 bytes are
-all printable ASCII (0x20 to 0x7e). The first is a failed write. The second is a
-passphrase or text in hex, which D7 rules out. A random key looks like that with a
-chance of about 2^-46. A mount does not make this check.
+at no cost. It refuses a file whose 32 bytes are all equal. It also refuses one where
+each of the 32 bytes is printable ASCII (0x20 to 0x7e), a tab (0x09), a line feed
+(0x0a) or a carriage return (0x0d). The first is a failed write. The second is a
+passphrase or text in hex, which D7 rules out, a line that ends in a line feed
+included. A random key looks like that with a chance of about 2^-44. A mount does not
+make this check.
 
 **Who makes the key file.** Two ways, and both are explicit:
 
 - The operator makes it, for example with `head -c 32 /dev/urandom`.
-- `strata create --key-file F --generate-key` makes it:
-  1. It creates `F` with mode 0600, and refuses if `F` exists.
-  2. It writes 32 bytes from `crypto/rand`, and syncs the file and its directory.
-  3. Only then does it write `strata-config`. So no filesystem exists whose key is not
-     on disk.
-  4. It prints the path, and says that the data cannot be read without the file.
+- `strata create --key-file F --generate-key` makes it, in this order:
+  1. It judges the bucket (§9). If `strata create` would refuse the bucket, it stops,
+     and no key file is made.
+  2. It creates `F` with one `open` that has `O_CREAT`, `O_EXCL` and mode 0600. That
+     open fails if anything exists at `F`, a symbolic link included, whatever the link
+     points to. strata never checks for `F` first and creates it after.
+  3. It writes 32 bytes from `crypto/rand`, and syncs the file and its directory.
+  4. Only then does it write `strata-config` with `PutIfMatch` (§6). So no filesystem
+     exists whose key is not on disk. If that write fails, the key file stays, and a
+     second run uses it without `--generate-key`.
+  5. It prints the path, and says that the data cannot be read without the file.
 
 Without `--generate-key`, a missing `F` is refused, and the error names the flag. An
 operator whose secret store failed to mount would otherwise get a new key on a disk
@@ -430,15 +488,27 @@ might type a weak one. A mount never makes a key.
 **Losing the key file loses the data.** No part of the bucket helps, and no one can
 help. `strata create --help`, the output of `strata create` and the README say so.
 
-**Key material stays inside.** This covers `K`, `PRK` and every key of §2 and §3:
+**Key material stays inside.** This covers `K`, `PRK`, every key of §2, §3 and §5,
+and the AES and GCM objects inside a sealer, which hold round keys:
 
 - It is never in a log, an error, a flag's value, the environment or the bucket.
 - The types that hold it implement `fmt.Formatter` and `slog.LogValuer`, and print a
   fixed text. They are held only by pointer, because `fmt` cannot call a method on an
   unexported field.
+- `Key`'s `Format` and `LogValue` have value receivers. So a dereferenced `Key` prints
+  the fixed text too. `Key`'s one field is a pointer to its state, so a copy of the
+  value holds no byte of the key.
+- No function takes or returns key material by value. A panic's traceback prints the
+  words of a function's arguments, so a value there could show the key.
 - An error about a key names its path and the reason, and no byte of it.
-- strata clears its copy of `K` once the keys are derived. Go promises nothing about
-  other copies, so this is an effort and not a claim.
+
+**A `Key` is live, then spent.** `Key.Destroy` clears `K` and makes the `Key` spent.
+Nothing else clears it. A function that is given a spent `Key` returns `ErrKeySpent`,
+and computes nothing, so it never derives a key from cleared bytes. `cmd/strata` calls
+`Destroy` once it holds the sealer: a mount after `UnlockKeyed`, and `strata create`
+after its last use of the key (§13). Go promises nothing about other copies of `K`,
+such as those a garbage collector moved, so clearing is an effort and not a claim.
+§10 gives the state rule for the two states.
 
 Names, `id` and `check` are public, so a log may show them.
 
@@ -458,6 +528,14 @@ refusal:
    The first block that the listing shows settles it.
 
 So a mount that is refused at step 4 has read `strata-config` and nothing else.
+
+**Each listing of steps 3 and 6 is bounded** by prefix and by count. It asks for at
+most one key under `b/` and at most one under `m/`. Step 3 also asks for `fsinfo` by
+its key, since `fsinfo` has no prefix of its own. To find a foreign object, it then
+asks for at most two keys of the whole bucket, so that `strata-config` cannot hide the
+other key. So a large bucket costs a few small requests (`store.Store.List`, whose
+`max` bounds the count). An error that names a foreign object quotes its key with
+`strconv.QuoteToASCII`, as `internal/blobfs/commit.go` does.
 
 Every refusal writes nothing.
 
@@ -497,7 +575,7 @@ Steps 5 and 6, when step 4 lets the mount go on. Both modes are alike:
 | no `root`, and an `fsinfo` that fails §5 | refused: `fsinfo` is damaged, has another format, which is named, or belongs to another configuration object. The first step of §5 that fails gives the reason |
 | no `root` and no `fsinfo`, but a block | refused: `fsinfo` is missing, so creation did not finish or `fsinfo` was lost |
 | only foreign objects | refused: `fsinfo` is missing, and the bucket holds an object that is not strata's, which is named |
-| nothing | refused: creation did not finish, run `strata create` again |
+| nothing | refused: creation did not finish, run `strata create --resume` |
 
 **A wrong key and an altered object look the same**, because the check is one value.
 The error gives both reasons.
@@ -513,23 +591,32 @@ that filesystem, with its blocks withheld, and a read of a missing block fails (
 The key of the filesystem that was there before is refused at step 4, unless both
 were made with one key file (§2).
 
-**`strata create`:**
+**`strata create`**, by the owner's decision R2 for `--resume`:
 
-| The bucket holds | `--key-file F` | `--no-encryption` |
+| The bucket holds | Without `--resume` | With `--resume` |
 |---|---|---|
-| nothing | creates an encrypted filesystem | creates a plain filesystem |
-| `strata-config` alone, and it agrees with the option and the key | finishes the creation | finishes the creation |
+| nothing | creates a filesystem, encrypted with `--key-file F`, plain with `--no-encryption` | refused: there is no creation to resume |
+| `strata-config` alone, and it agrees with the option and the key | refused: a configuration object made with this key is there, or for `--no-encryption`, a plain one. If no creation was interrupted here, it was copied from another filesystem. Give `--resume` to finish a creation that was interrupted | finishes the creation |
 | `strata-config` alone, and it does not agree, or it is damaged | refused | refused |
 | anything else | refused | refused |
 
-Neither option, or both, is an error of the command line (status 2), before the bucket
-is opened.
+*Agrees* means that §6 accepts the object, and that its mode is the option's. With
+`--key-file`, the key's `check` must match too.
+
+These are errors of the command line (status 2), found before the bucket is opened:
+
+- neither `--key-file F` nor `--no-encryption`, or both;
+- `--generate-key` without `--key-file`, or together with `--resume`. A creation that
+  is resumed already has its key file.
+
+`strata create` judges the bucket before it makes a key file, and makes the key file
+before it writes `strata-config` (§8).
 
 **An interrupted creation does not lock the bucket.** There are two ways on:
 
-- Run `strata create` again with the same option and the same key file. It reads the
-  `id` and the `max-chunk` that are there. A `--chunk-size` that is given and differs
-  is refused.
+- Run `strata create --resume` with the same option and the same key file. It reads
+  the `id` and the `max-chunk` that are there. A `--chunk-size` that is given and
+  differs is refused.
 - Delete `strata-config` with a tool of the store, and start again. The refusal says
   this, and says that the listing showed no other object. strata does not delete it
   (ADR 0061 §3).
@@ -556,7 +643,7 @@ const (
 
 var (
 	ErrKeyMissing  = errors.New("the filesystem is encrypted, and no key was given")
-	ErrKeyNotUsed  = errors.New("a key was given, and the filesystem is not encrypted")
+	ErrKeyNotUsed  = errors.New("a key was given, and the filesystem is not encrypted; if it was created encrypted, its bucket was altered, so do not mount it without --key-file")
 	ErrKeyMismatch = errors.New("the key is not this filesystem's key, or its configuration object was altered")
 )
 
@@ -575,8 +662,10 @@ func OpenFilesystem(p Protection, given, verified bool) error
 | `ProtectionKeyed` | true | true | nil |
 | any other | any | any | `vfs.ErrServerFault` |
 
-`Unlock` (§13) is the only way to get a sealer, and it asks this policy first. So no
-code path reads or writes a block without it.
+`UnlockPlain` and `UnlockKeyed` (§13) are the only ways to get a sealer, and each asks
+this policy first. `UnlockPlain` asks with `given` false, and `UnlockKeyed` with `given`
+true. So no code path reads or writes a block without the policy, and the operator's
+choice of mode is in which function `cmd/strata` calls, never in a nil key.
 
 **What the policy rule does not reach:**
 
@@ -585,22 +674,63 @@ code path reads or writes a block without it.
 - **The checks of §5 and §6.** They judge what the bucket holds, as ADR 0039's check
   does.
 
-**No state is added.** The mode is fixed when the filesystem is created, so it is a
-value with no transition. A sealer does not change after it is made. Whether the
-resumable creation is a machine is ADR 0067's question. Nothing is exempted, and
-`exemptions.md` gains no row.
+**One state is added: the life of a `Key`** (§8). It moves between named states, so
+it comes under the state rule (ADR 0018 §1), with a table run by `internal/fsm`:
+
+```go
+type keyState uint8
+
+const (
+	keyLive  keyState = iota + 1 // K holds the key file's bytes
+	keySpent                     // Destroy cleared K; every use returns ErrKeySpent
+)
+
+type keyEvent uint8
+
+const (
+	keyDestroy keyEvent = iota + 1 // Destroy: Live to Spent
+)
+
+var keyStates = fsm.NewTable("key",
+	fsm.Edge[keyState, keyEvent]{From: keyLive, On: keyDestroy, To: keySpent})
+```
+
+- The `Key`'s state holds a `sync.RWMutex` beside an `fsm.Machine` and `K`. Every
+  function that reads `K` holds the lock for reading, from its check that the state is
+  live to its last read of `K`. `Destroy` holds it for writing while it fires
+  `keyDestroy` and clears `K`. So no function computes on bytes that are being
+  cleared.
+- A second `Destroy` finds no edge. It returns the `fsm.IllegalError`, and changes
+  nothing.
+- The transition is not security-relevant. No caller causes it, and it only narrows
+  what can be done, so it fails safe (ADR 0018 §5). No policy guards it.
+
+**The mode is a value.** It is fixed when the filesystem is created, so it has no
+transition. A sealer does not change after it is made. Whether the resumable creation
+is a machine is ADR 0067's question. Nothing is exempted, and `exemptions.md` gains no
+row.
 
 ### 11. What stays out of reach
 
 **What R still sees:**
 
-- **Sizes.** A body is its plaintext and 16 bytes. The last chunk of a file therefore
+- **Sizes.** Nothing is padded, by the owner's decision R8, so R sees the size of every
+  object. A body is its plaintext and 16 bytes. The last chunk of a file therefore
   shows the file's length modulo `max-chunk`. The length of an `m/` object shows how
-  many entries it holds, or the total length of a run of names. Nothing is padded.
+  many entries it holds, or the total length of a run of names. A body of 16 bytes is
+  an empty block.
+- **The shape of the tree.** The count and the sizes of `m/` objects show the number
+  of inodes, the size of each directory, the depth of each tree, and each file's size
+  in chunks.
 - **Counts and kinds.** The number of objects, and which are data and which are
   metadata.
 - **Times.** When each object was written, and so which objects one consistency point
-  wrote. A known set of files can be recognised by its pattern of sizes.
+  wrote. A known set of files can be recognised by its pattern of sizes. A point that
+  wrote new metadata and no new data may show that duplicate content was written.
+- **The rate of consistency points.** In a versioned bucket, the number of versions of
+  `fsinfo` shows it.
+- **Which buckets belong together.** `id` is public, so it links the copies and forks
+  of one filesystem across buckets and backups.
 - **Access patterns**, if R can see requests.
 - **A block that is written again.** The same object key is uploaded a second time, so
   the same plaintext was stored again.
@@ -609,22 +739,36 @@ resumable creation is a machine is ADR 0067's question. Nothing is exempted, and
 through the mount, and who can also list the bucket, sees whether a new object
 appears. If none does, some file already holds that content. The same test guesses
 the unknown part of a file whose other bytes are known. Deduplication inside one
-filesystem causes this, and encryption does not remove it. A user of the mount alone
-may learn a little from the time that a write takes. An operator who cannot accept
-this gives each group of users its own filesystem.
+filesystem causes this, and encryption does not remove it. Such a user can also map
+objects to directories, by creating names and watching which `m/` objects change.
+
+**A user of the mount alone** can test, through the time that a write takes, whether
+some content was written through this mount since it started. The mount's known set
+(ADR 0061 §4) skips the upload of a block that it holds. An operator who cannot accept
+these tests gives each group of users its own filesystem.
 
 **What W can still do:**
 
-- **Roll back.** W can put back an earlier `fsinfo` of this filesystem, and its blocks
-  still exist, because v0.3 deletes none. On a store with conditional writes, a running
-  writable mount notices at its next swap. The ETag differs, so the store refuses the
-  swap. One read then shows neither the mount's attempt nor the state that it descends
-  from, and the mount diverges (ADR 0022 §3). A new mount does not notice.
+- **Roll back a new mount.** W can put back an earlier `fsinfo` of this filesystem, and
+  its blocks still exist, because v0.3 deletes none. A running mount, read-only or
+  writable, refuses an `fsinfo` whose epoch is below the one it holds, by the owner's
+  decision R4. ADR 0067 builds the check. On a store with conditional writes, a running
+  writable mount also notices at its next swap. The ETag differs, so the store refuses
+  the swap. One read then shows neither the mount's attempt nor the state that it
+  descends from, and the mount diverges (ADR 0022 §3). A new mount does not notice a
+  rollback, as the owner ruled before.
+- **Put in a fork.** W can put in the `fsinfo` and the blocks of a copy of this bucket
+  that was mounted and written apart. That is not an earlier state, so it is not a
+  rollback, and its epoch can be higher. A new mount accepts it. A running writable
+  mount diverges at its next swap.
+- **Probe which blocks are live.** W can delete or damage a block, and watch for its
+  fetch, or for the upload that repairs it (ADR 0040). So W learns which blocks are in
+  use.
 - **Delete or withhold** any object. strata reports an error and not wrong data.
 - **Replace the whole bucket** with another filesystem made with the same key file.
 
-**A versioned bucket** keeps every earlier `fsinfo`. Each was sealed with its own
-nonce, so R learns only their sizes and times. W finds a rollback easier. Nothing here
+**A versioned bucket** keeps every earlier `fsinfo`. Each was sealed under its own
+`msgKey`, so R learns only their sizes and times. W finds a rollback easier. Nothing here
 depends on whether the bucket has versions.
 
 **A host that is compromised** gives up the key, the plaintext and the mount. The key
@@ -632,17 +776,14 @@ and the plaintext are also in memory, so a swap device or a core dump can hold t
 Go says that its GHASH is not constant-time on a processor without AES instructions.
 The README tells the operator to encrypt swap and to turn off core dumps.
 
-**The flash cache (ADR 0072)** is on a local disk, where the key file is too. This ADR
-requires:
+**The flash cache (ADR 0072)** is on a local disk, where the key file is too. By the
+owner's decision R7:
 
-1. In an encrypted filesystem, the cache holds **sealed bodies** and no plaintext. A
-   hit is opened and checked as a fetch is (§3). So the cache needs no protection of
-   its own, and a damaged entry is found.
-2. If ADR 0072 decides to hold plaintext instead, it says so as a revision of this
-   rule. It then uses a directory of mode 0700 and files of mode 0600, checks each hit
-   against its name, and the README says that plaintext is on the disk.
-3. The cache never holds key material.
-4. Entries of two filesystems are kept apart by `id`.
+1. The cache holds the bucket's bytes. In an encrypted filesystem these are **sealed
+   bodies**, and never plaintext. A hit is opened and checked as a fetch is (§3). So
+   the cache needs no protection of its own, and a damaged entry is found.
+2. The cache never holds key material.
+3. Entries of two filesystems are kept apart by `id`.
 
 **In encrypted mode, a name is not a capability.** `docs/DESIGN.md` §3 says that
 someone who is given a hash may fetch that block and the subtree below it. Without the
@@ -658,7 +799,7 @@ file bytes, as before.
 |---|---|---|---|
 | A `data` block | `max-chunk`, 1 MiB by default | 1,048,576 | 1,048,592 |
 | A metadata block | 65,536 | 65,536 | 65,552 |
-| `fsinfo`, payload of *n* bytes | ADR 0067 | *n* + 104 | *n* + 100 |
+| `fsinfo`, payload of *n* bytes | ADR 0067 | *n* + 104 | *n* + 120 |
 
 The stored size at most is the read limit that a fetch passes to `store.WithMaxBytes`.
 
@@ -667,8 +808,9 @@ inode file of 25.6 GB gains about 6 MB. No figure of `docs/DESIGN.md` §15 chang
 the precision it has.
 
 **Processor time.** Plain mode hashes each block with SHA-256. Encrypted mode hashes
-the same bytes and also runs AES-GCM over them. A block that is named first and sealed
-later is hashed twice (§13). Nothing of this was measured.
+the same bytes and also runs AES-GCM over them. Each block is named first, and `Seal`
+names its own copy again to compare, so each block that is uploaded is hashed twice
+(§13). Nothing of this was measured.
 
 **Nothing is compressed in format 3**, in either mode:
 
@@ -702,40 +844,65 @@ func (k Kind) Prefix() string // "b/" for KindData, "m/" for the others
 // Name identifies a block. A reference holds it.
 type Name [32]byte
 
-// Key is the content of a key file. It prints as a fixed text.
-type Key struct{ /* unexported */ }
+// Key is the content of a key file. It is live until Destroy, and spent after.
+// Its one field is a pointer to its state. Format and LogValue have value
+// receivers and print a fixed text.
+type Key struct{ /* unexported: one pointer */ }
 
-func NewKey(b []byte) (*Key, error) // exactly 32 bytes
+func NewKey(b []byte) (*Key, error) // exactly 32 bytes, copied
 
-// Config is what a configuration object says. It holds no secret.
+// Destroy clears the key's bytes and makes the Key spent (§10). A second
+// Destroy returns an error and changes nothing.
+func (k *Key) Destroy() error
+
+// ErrNoKey is the error of a function that needs a key and is given a nil *Key.
+var ErrNoKey error
+
+// ErrKeySpent is the error of every function that is given a spent Key.
+var ErrKeySpent error
+
+// Config is what a verified configuration object says. It holds no secret.
 type Config struct {
 	Encrypted bool
 	MaxChunk  uint32
 	ID        [32]byte
 }
 
-// NewConfig draws an id and returns the bytes of a new configuration object.
-// A nil key makes a plain filesystem.
-func NewConfig(maxChunk uint32, key *Key) ([]byte, error)
+// UnverifiedConfig is what a configuration object says before its check is
+// verified. Nothing that opens a block accepts it.
+type UnverifiedConfig struct {
+	Encrypted bool
+	MaxChunk  uint32
+	ID        [32]byte
+}
 
-// ReadConfig decodes a configuration object without a key. It does not verify
-// the check of an encrypted one.
-func ReadConfig(object []byte) (Config, error)
+// NewPlainConfig and NewKeyedConfig draw an id, and return the bytes of a new
+// configuration object. NewKeyedConfig returns ErrNoKey for a nil key.
+func NewPlainConfig(maxChunk uint32) ([]byte, error)
+func NewKeyedConfig(maxChunk uint32, key *Key) ([]byte, error)
 
-// Unlock decodes a configuration object, verifies its check, asks
-// policy.OpenFilesystem, and returns the sealer of that filesystem.
-func Unlock(object []byte, key *Key) (Sealer, error)
+// ReadUnverifiedConfig decodes a configuration object without a key, and does
+// not verify the check of an encrypted one.
+func ReadUnverifiedConfig(object []byte) (UnverifiedConfig, error)
+
+// UnlockPlain and UnlockKeyed decode a configuration object, verify its check,
+// ask policy.OpenFilesystem, and return the sealer of that filesystem.
+// UnlockKeyed returns ErrNoKey for a nil key.
+func UnlockPlain(object []byte) (Sealer, error)
+func UnlockKeyed(object []byte, key *Key) (Sealer, error)
 
 // Sealer turns plaintext into stored bytes and back, for one filesystem. It is
 // immutable and safe for concurrent use. There are two: plain and encrypted.
+// Its implementations hold key material, and print a fixed text.
 type Sealer interface {
 	Config() Config
 
-	// Name returns the name that Seal would give plaintext.
+	// Name returns the name of plaintext as kind k.
 	Name(k Kind, plaintext []byte) (Name, error)
 
-	// Seal returns a block's name and its stored body.
-	Seal(k Kind, plaintext []byte) (Name, []byte, error)
+	// Seal returns the stored body of plaintext as kind k. It names its own
+	// copy of plaintext, and refuses if that name is not want.
+	Seal(k Kind, plaintext []byte, want Name) ([]byte, error)
 
 	// Open returns the plaintext of body, which was fetched as name.
 	Open(k Kind, name Name, body []byte) ([]byte, error)
@@ -764,20 +931,25 @@ type UnknownFormatError struct{ Format uint64 }
 **The invariants:**
 
 1. `Seal` is a pure function of the filesystem, the kind and the plaintext. Two calls
-   with equal inputs give equal names and equal bodies, in every process and release
-   of format 3.
-2. No function accepts a name together with a plaintext to seal.
+   with equal inputs give equal bodies, in every process and release of format 3.
+2. No function seals under a name that it was given. `Seal` takes `want` only to
+   compare it with the name of its own copy.
 3. `Seal` reads `plaintext` once, to copy it. It names and encrypts the copy (§4, case
    5). The result shares no memory with `plaintext`.
-4. `Open` returns plaintext only after every check of §3 has passed. On an error it
-   returns nil. It does not change `body`.
-5. `Name` gives the name that `Seal` gives. A consistency point uses it to decide
-   what to upload. When it then calls `Seal`, it compares the two names, and a
-   difference is an internal error that uploads nothing.
+4. `Open` returns plaintext only after every check of §3 has passed, the refusal of
+   the name of 32 zero bytes included. On an error it returns nil. It does not change
+   `body`.
+5. A consistency point uses `Name` to decide what to upload, and passes that name to
+   `Seal` as `want`. A difference is an internal error that uploads nothing.
 6. `Seal` refuses an invalid kind, a plaintext above the limit of §12, and a name of
    32 zero bytes. An empty plaintext is valid here.
-7. `SealFsinfo` draws a new nonce at each call. `Seal` draws nothing.
+7. `SealFsinfo` draws a new `r` of 32 bytes at each call (§5). `Seal` draws nothing.
 8. No error, name or method shows key material.
+9. `NewKeyedConfig` and `UnlockKeyed` refuse a nil key with `ErrNoKey`. No function
+   reads a nil key as a choice of plain mode.
+10. Every function that takes a `Key` returns `ErrKeySpent` for a spent one, and holds
+    the `Key`'s lock for reading while it reads `K` (§10). None computes on cleared
+    bytes.
 
 When `Open` fails with an error that wraps `ErrCorrupt`, the block layer fires
 `VerifyFailed` for that block (ADR 0040 §2). An error of `OpenFsinfo` fires nothing
@@ -789,9 +961,10 @@ there, because `fsinfo` is not a block.
 4231, HKDF-SHA-256 against RFC 5869 Appendix A, and AES-256-GCM against NIST's GCM
 test vectors.
 
-**The combined construction** is tested against golden vectors, which the session
-computes with a script that shares no code with strata. A test compares exact bytes,
-so it also shows that a later release writes the same format.
+**The combined construction** is tested against golden vectors. The session computes
+them with two programs that share no code with each other or with strata, and fills
+in their values below. A test compares exact bytes, so it also shows that a later
+release writes the same format.
 
 **The inputs of the golden vectors.** `seq(a, n)` is the *n* bytes `a`, `a+1`, and so
 on. `pat(n)` is *n* bytes, where byte *i* is *i* mod 251.
@@ -804,21 +977,24 @@ on. `pat(n)` is *n* bytes, where byte *i* is *i* mod 251.
 | `max-chunk` | 1048576 |
 | `P0`, `P1`, `P2`, `P3` | empty; the 6 bytes `strata`; `pat(65536)`; `pat(1048576)` |
 | `F` | `pat(300)` |
-| nonce of `fsinfo` | `seq(0xc0, 12)` |
+| `r` of `fsinfo` | `seq(0xc0, 32)` |
 
-| Vector | What is computed |
-|---|---|
-| G1 | `PRK` and the seven keys of §2, for `K` and `id` |
-| G2 | The encrypted configuration object, all 221 bytes, its `check` and its SHA-256 |
-| G3 | The plain configuration object, all 214 bytes, its `check` and its SHA-256 |
-| G4 | For `P0` and `P1` as each of the four kinds: the name, `A`, `blockKey` and the body |
-| G5 | For `P2` as `indirect` and `P3` as `data`: the name, `blockKey`, the tag, and the SHA-256 of the body |
-| G6 | The plain names of `P0` to `P3` |
-| G7 | The encrypted `fsinfo` object for `F`, the nonce above and G2's object |
-| G8 | The plain `fsinfo` object for `F` and G3's object |
-| G9 | `PRK` and the name of `P1` as `data`, for `K` and `id2` |
+| Vector | What is computed | Values |
+|---|---|---|
+| G1 | `PRK` and the seven keys of §2, for `K` and `id` | the session fills these |
+| G2 | The encrypted configuration object, all 221 bytes, its `check` and its SHA-256 | the session fills these |
+| G3 | The plain configuration object, all 214 bytes, its `check` and its SHA-256 | the session fills these |
+| G4 | For `P0` and `P1` as each of the four kinds: the name, `A`, `blockKey` and the body | the session fills these |
+| G5 | For `P2` as `indirect` and `P3` as `data`: the name, `blockKey`, the tag, and the SHA-256 of the body | the session fills these |
+| G6 | The plain names of `P0` to `P3` | the session fills these |
+| G7 | The encrypted `fsinfo` object for `F`, the `r` above and G2's object: `msgKey`, the associated data and the whole object, 420 bytes | the session fills these |
+| G8 | The plain `fsinfo` object for `F` and G3's object, 404 bytes | the session fills these |
+| G9 | `PRK` and the name of `P1` as `data`, for `K` and `id2` | the session fills these |
+| G10 | A body that passes the tag and holds another plaintext: `P0` sealed with the `blockKey` and `A` of `P1`'s name as `data`. `Open` with `P1`'s name must refuse it at step 3 of the fetch (§3) | the session fills these |
 
-`SealFsinfo` draws its own nonce, so G7 is tested with `OpenFsinfo`.
+`SealFsinfo` draws its own `r`, so G7 is tested with `OpenFsinfo`. The golden vectors
+also pass in a build with the `purego` tag, which selects Go's generic AES and GCM
+code.
 
 **The properties that tests show:**
 
@@ -828,44 +1004,87 @@ on. `pat(n)` is *n* bytes, where byte *i* is *i* mod 251.
    give equal names and bodies. A second upload changes no byte.
 3. **Tampering.** A change of any one bit of a body, of `fsinfo` or of `strata-config`
    is refused. So is a body that is cut or made longer.
-4. **Swaps.** A body under another name is refused. So is a body opened as another
-   kind.
-5. **Kinds.** One plaintext sealed as four kinds gives four names and four keys in
+4. **The second check of a fetch.** G10 is refused at step 3 of §3, after its tag has
+   passed. This is the most important test of the fetch, since no other test reaches
+   that step with a good tag.
+5. **Swaps.** A body under another name is refused. So is a body opened as another
+   kind. `Open` refuses the name of 32 zero bytes.
+6. **Kinds.** One plaintext sealed as four kinds gives four names and four keys in
    encrypted mode.
-6. **Filesystems.** One key and two ids share no name and no body.
-7. **The key comes first.** A wrong key, a missing key, and a key for a plain filesystem
-   are refused at `Unlock`. The recorded calls show one read, of `strata-config`, and no
-   other request. That holds for a bucket with `root` in it too.
-8. **§9's steps and tables.** Every row of each table, and every column of step 4's and
+7. **Filesystems.** One key and two ids share no name and no body.
+8. **The key comes first.** A wrong key, a missing key, and a key for a plain filesystem
+   are refused at `UnlockKeyed` or `UnlockPlain`. The recorded calls show one read, of
+   `strata-config`, and no other request. That holds for a bucket with `root` in it
+   too.
+9. **§9's steps and tables.** Every row of each table, and every column of step 4's and
    of `strata create`'s, over a store that records its calls. A test shows the result,
    the error's identity, no request of a later step, and no `Put`, `PutIfMatch` or
    `Delete` in a refusal. The buckets include these, each with and without `root`: a
    `strata-config` with one byte altered; one swapped in from another filesystem; and
-   one swapped in together with its `fsinfo`.
-9. **Downgrade.** Every row of §7's table but the two that nothing stops.
-10. **No plaintext.** A filesystem is written with marked file contents, names and link
-    targets. No object key, body or request header holds a marked string, its SHA-256,
-    or its hex.
-11. **Key material.** `%v`, `%+v`, `%#v`, `%s`, `%x`, JSON and `slog` of every type that
-    holds a key, alone and inside a struct, show no byte of it. No error does either.
-12. **`fsinfo` nonces.** Many sealings of one payload give different nonces.
-13. **A changed buffer.** A buffer that is changed after `Seal` returns does not change
-    the body.
-14. **The key file.** Each row of §8's table, a symbolic link, a FIFO that must not
-    block, and each refusal of `strata create`.
-15. **`policy.OpenFilesystem`** over every input.
+   one swapped in together with its `fsinfo`. Each listing asks for no more keys than
+   §9 allows, and a foreign key is quoted in the error.
+10. **Downgrade and substitution.** Every row of §7's table. A row that nothing stops is
+    pinned as known behaviour: the test shows that the mount succeeds.
+11. **No plaintext.** A filesystem is written with marked file contents, names and link
+    targets. No object key, body, request URL or request header holds a marked string,
+    its SHA-256, or its hex. The SHA-256 of the plaintext of every block, metadata
+    included, is absent from the bucket.
+12. **Key material.** `%v`, `%+v`, `%#v`, `%s`, `%x`, JSON and `slog` of every type that
+    holds a key show no byte of it: alone, inside a struct, as a dereferenced value,
+    and inside a sealer. No error does either. A panic's traceback in a function that
+    holds a key shows none, and nor do logs at the debug level.
+13. **Nil and spent keys.** `NewKeyedConfig` and `UnlockKeyed` refuse an untyped `nil`
+    and a typed nil, `(*Key)(nil)`, with `ErrNoKey`. Every function given a `Key`
+    after `Destroy` returns `ErrKeySpent`. A second `Destroy` returns an error.
+14. **The invariant, checked as it runs.** A test sealer records each `blockKey` and
+    `msgKey` with its plaintext and associated data, through a whole filesystem's
+    workload. No key is used with two different pairs.
+15. **A changed buffer.** A buffer that is changed after `Seal` returns, or while `Seal`
+    runs, does not change the body.
+16. **`fsinfo`.** Many sealings of one payload give different values of `r` and
+    different objects, and each opens. Each field of the header is changed in turn,
+    and the error is the one that the reader's order of §5 gives. An object one byte
+    below each least length is refused. An `fsinfo` of the same key and `id`, under
+    another configuration object, is refused.
+17. **The configuration object.** Each form that is not canonical is refused as damaged:
+    a leading zero, upper-case hex, CRLF, a missing or an extra line feed, a repeated
+    or a reordered line, 1,025 bytes, a `max-chunk` out of range or above the cap of a
+    plain object, and a format of 11 digits. `format 0` and `format 4` followed by a
+    valid object are refused as another format, named, and the error says that the
+    object may have been altered.
+18. **The key file.** Each row of §8's table, and each bit of group and others. A
+    symbolic link, and a FIFO that must not block. Files of 0, 31 and 33 bytes. 31
+    printable characters and a line feed are refused by `strata create`. A mount does
+    not judge the content.
+19. **`--generate-key`.** `F` is created with one exclusive open. A file at `F`, and a
+    symbolic link at `F` whose target does not exist, are refused, and nothing is
+    written to the target. `F` has mode 0600 under a loose umask. The key file is
+    synced before the `PutIfMatch` of `strata-config`. A bucket that `strata create`
+    refuses leaves no key file.
+20. **`--resume`.** A `strata-config` already in the bucket is refused without
+    `--resume`, and the error says that it may have been copied. With `--resume`, a
+    creation finishes. A `strata-config` planted from another filesystem, made with the
+    same key file or with another, is refused without `--resume`. With `--resume` and
+    an empty bucket, `strata create` refuses.
+21. **A running mount.** An `fsinfo` whose epoch is below the one the mount holds is
+    refused, read-only and writable. The read-only refresh opens `fsinfo` through
+    `OpenFsinfo`.
+22. **Read limits.** Each fetch passes `MaxBody` of its kind to `store.WithMaxBytes`.
+23. **`policy.OpenFilesystem`** over every input.
 
 **What only review can show:** that no code derives a key by another route; that no
-code seals under a name it was given; that `Seal` names and encrypts its own copy; and
-that every path to a block goes through `Unlock`.
+code seals under a name it was given; that `Seal` names and encrypts its own copy; that
+every path to a block goes through `UnlockPlain` or `UnlockKeyed`; and that no function
+takes key material by value.
 
 ### 15. Documents
 
 - **`docs/DESIGN.md`** §3 holds the normative names, bodies, envelope and configuration
   object. §13 says what encryption does and does not hide. §16 gains this ADR's row.
   §15 does not change (§12).
-- **The README** is written at the release: `strata create`, the key file, its backup
-  and that of `strata-config`, and the limits of §11.
+- **The README** is written by ADR 0069, at the cutover: `strata create` and
+  `--resume`, the key file, the backup of the key file and of `strata-config` (R5),
+  and the limits of §11.
 - **`CHANGES`** gains no line now, since no user can see any of this before the
   cutover (ADR 0061 §12).
 - **`docs/tla/`** does not change. None of the four protocols of ADR 0013 §1 changes
@@ -874,56 +1093,77 @@ that every path to a block goes through `Unlock`.
 
 ## Assumptions
 
-Each is my judgement. The owner's decisions are in *Context*. The session puts those
-marked **owner** to the owner.
+Each is my judgement. The owner's decisions are in *Context*. Points marked **Owner**
+were for the owner. Where a decision of the owner settles one, the point says so.
 
 1. **Each kind has its own name key, and the kind is in the key of a body** (§3).
    This changes D5, which names one name key, and puts the kind in the associated data.
    The owner accepted the change on 2026-12-18 (*Context*, D5). §4's case 2 says why
-   D5's form alone is not safe, and the security review still judges that reasoning.
-   The cost is that one plaintext stored as two kinds is stored twice, which plain mode
-   does too when the prefixes differ.
-2. **`id` is the HKDF salt, and is 32 random bytes** (§2). **Owner:** the price is that
+   D5's form alone is not safe, and the security review found no break in that
+   reasoning. The cost is that one plaintext stored as two kinds is stored twice, which
+   plain mode does too when the prefixes differ.
+2. **`id` is the HKDF salt, and is 32 random bytes** (§2). The price is that
    `strata-config` becomes as necessary as the key file. The `fsinfo` header holds `id`
-   again to soften that.
+   again to soften that. The owner's decision R5 settles it: the operator keeps both.
 3. **The label texts, and `A` as both info and associated data** (§2, §3).
 4. **The configuration object's key, its text format and its limit of 1,024 bytes**
    (§6). Text lets an administrator read it. Encoding it again removes what is usually
    unsafe about parsing text.
 5. **The check covers the whole object, and not only the key** (§6).
 6. **`max-chunk` is in the configuration object** (§6), with the range that
-   `--chunk-size` has today. ADR 0064 may lower the upper end before the release.
+   `--chunk-size` has today. ADR 0064 may lower the upper end before the release. The
+   cap on a plain object is the owner's decision R3, and its value is ADR 0064's.
 7. **`fsinfo` carries a digest in plain mode** (§5). Nothing asked for it. Without it,
    damage to the one object that has no name would go unseen.
-8. **A 96-bit random nonce for `fsinfo`, with no count of its uses** (§5). **Owner:**
-   D5 asks for a random nonce. The bound of 2^32 can be passed by a filesystem that
-   commits tens of times each second for years.
+8. **`fsinfo` is sealed under a key derived for each sealing** (§5). This is the
+   owner's decision R1, which replaced my proposal of a random 96-bit nonce. What is
+   still mine: the place of `r` in the envelope, the least length of 120 bytes, and
+   G7's `r`.
 9. **`--generate-key` is a flag of its own** (§8). **Owner.** D8 does not say who makes
    the key file.
 10. **A key file owned by root is accepted**, beside one owned by strata's own user
     (§8). Root can read every file anyway.
-11. **`strata create` refuses a key of printable text** (§8).
+11. **`strata create` refuses a key of text** (§8): bytes that are each printable, a
+    tab, a line feed or a carriage return. The security review asked for the last
+    three.
 12. **strata does not delete an unfinished `strata-config`** (§9). **Owner:** the
     operator deletes it with another tool. ADR 0061 §3 allows no `Delete` on a key of
-    format 3.
-13. **A plain filesystem mounts with no flag** (§7). **Owner:** D8 makes the choice
-    explicit at creation only. A mount could ask for `--no-encryption` too.
-14. **The flash cache holds sealed bodies** (§11). **Owner**, when ADR 0072 is decided:
-    it costs one decryption for each hit.
-15. **Nothing is padded** (§11). **Owner:** sizes stay visible, as D5 says.
+    format 3. R2 adds `--resume`, and leaves this point as it was.
+13. **A plain filesystem mounts with no flag** (§7). The owner's decision R6 settles it.
+14. **The flash cache holds the bucket's bytes** (§11). The owner's decision R7 settles
+    it. It costs one decryption for each hit.
+15. **Nothing is padded** (§11). The owner's decision R8 settles it.
 16. **The key gate is a policy, and the key file's checks are not** (§10).
-17. ***N* = 2^40** in §4's bounds, and the rates in §5's table. They are derived and not
-    measured.
+17. ***N* = 2^40** in §4's bounds. It is derived and not measured.
 18. **`root` is looked for once the key is accepted, or when `strata-config` is missing**
     (§9). The owner's decision puts the configuration object and the key first. ADR 0061
     §5 refuses a bucket that holds `root` "whatever else it holds", and no such bucket
     mounts. But the refusal names format 2 only if the configuration object and the key
     were not refused first. The look costs one small request at each mount.
-19. **Status Proposed**, unlike ADR 0061, because the construction is mine and D14
-    asks for a reading before it is settled.
+19. **The status.** This ADR was Proposed, unlike ADR 0061, because the construction
+    is mine and D14 asks for a reading before it is settled. The owner accepted it on
+    2026-12-21, after that reading.
 20. **A mount that finds no `fsinfo` lists the bucket** (§9), only to make its refusal
     exact. Beside foreign objects it names one of them, and does not advise
     `strata create`, which refuses such a bucket too. ADR 0067 may refine the listing.
+21. **The bounds of a listing** (§9): one key under each of `b/` and `m/`, and two of
+    the whole bucket. The security review asked for bounds, and the numbers are mine.
+22. **The life of a `Key`** (§8, §10). An explicit `Destroy`, called by `cmd/strata`,
+    a lock held across each use, and a machine of two states. The review asked that a
+    cleared key be spent, and left the means open.
+23. **The names of the interface** (§13): `NewPlainConfig`, `NewKeyedConfig`,
+    `UnlockPlain`, `UnlockKeyed`, `ReadUnverifiedConfig`, `UnverifiedConfig`,
+    `ErrNoKey`, `ErrKeySpent`, and `Seal`'s parameter `want`. The review asked for the
+    split, the distinct type and the comparison.
+24. **`--resume` refuses an empty bucket, and `--generate-key` with `--resume` is an
+    error of the command line** (§9). R2 does not say what `--resume` does where there
+    is nothing to resume.
+25. **The key file stays if the write of `strata-config` fails** (§8). A second run
+    then uses it.
+26. **`format 0` is a number, refused as another format** (§6). The review asked only
+    that the ADR say which.
+27. **The text of `ErrKeyNotUsed`** (§10). The review asked what it must say, and the
+    words are mine.
 
 ## Alternatives considered
 
@@ -957,11 +1197,20 @@ marked **owner** to the owner.
   because the key is already unique to the plaintext.
 - **No `id`.** The configuration object could be rebuilt from the key file alone. Two
   filesystems with one key file would share names, and R could compare them.
-- **`fsinfo` under a key derived from 32 random bytes**, with a zero nonce, as §3 does
-  for a body. It removes the limit of 2^32, and costs 20 bytes and one HKDF-Expand. It
-  lost because D5 names a random nonce, and because `NewGCMWithRandomNonce` leaves
-  nothing to get wrong. It is the first thing to change if ADR 0068 measures a high
-  rate of consistency points.
+- **`fsinfo` under a random 96-bit nonce and `fsinfoKey`**, as D5 first said, with
+  `cipher.NewGCMWithRandomNonce`. It needs no derivation, and is 20 bytes shorter.
+  After *q* sealings, a nonce repeats with a chance of at most *q*² / 2^97: 2^-57 after
+  2^20 sealings, and 2^-33 after 2^32. NIST SP 800-38D and Go's documentation limit
+  random nonces to 2^32 messages for each key. strata would not count sealings, and a
+  filesystem at 50 consistency points each second passes 2^32 in 2.7 years. A repeat
+  would show R the XOR of two payloads, and would let W forge an `fsinfo`. The owner
+  chose the derived key instead (R1).
+- **A nil `*Key` for a plain filesystem**, in one `NewConfig` and one `Unlock`. The
+  operator's explicit choice (D8) would become one pointer, and a key lost on the way
+  would open the filesystem as plain. The security review found this.
+- **`strata create` finishes an unfinished `strata-config` without being asked.** A
+  `strata-config` that W copied from another filesystem would then be finished too. The
+  owner chose `--resume` (R2).
 - **JSON for the configuration object.** Go's decoder accepts repeated fields, unknown
   fields and other cases of a name. A check over it would need a canonical form.
 - **A binary configuration object.** An administrator could not read it.
@@ -975,8 +1224,10 @@ marked **owner** to the owner.
   attributes.
 - Deduplication, the idempotent upload, the cache without invalidation and the 40-byte
   reference work in both modes.
-- An operator of an encrypted filesystem must keep two things: the key file and
-  `strata-config`.
+- Every operator keeps a copy of `strata-config`. An operator of an encrypted
+  filesystem also keeps the key file (R5).
+- A running mount refuses an older `fsinfo`. A new mount cannot tell an older one from
+  the current one (R4).
 - Whoever loses the key file loses the data. Whoever leaks it must make a new
   filesystem and copy, and the old bucket stays readable to anyone who saved it.
 - Encryption cannot be added to an existing filesystem, or removed.
@@ -998,9 +1249,10 @@ marked **owner** to the owner.
 - **Versioned buckets**, refused or advised against. ADR 0063 and the owner.
 - **The package, and the block layer around the sealer.** ADR 0063.
 - **`info` and `verify` without the key.** ADR 0070.
-- **Detecting a rollback**, for example with the highest epoch seen, kept on the host.
+- **How a running mount compares epochs** (R4). ADR 0067.
+- **The value of the cap on a plain `max-chunk`** (R3). ADR 0064.
+- **The README's text.** ADR 0069.
 - **A tool that rebuilds `strata-config`** from `fsinfo` and the key file.
-- **Padding**, which would be a new format.
 
 ## Sources
 
@@ -1024,7 +1276,7 @@ says otherwise.
   **Secondhand.** The PDF could not be decoded. A web search gave its limits: at most
   2^32 uses of one key with random nonces, so that a repeat has a chance of at most
   2^-32. Go's documentation states the same limit. The reader should check §8 and §8.3
-  of the original. (§5)
+  of the original. (*Alternatives considered*)
 - Go 1.24, package `crypto/hkdf`: <https://pkg.go.dev/crypto/hkdf@go1.24.0>, and Go's
   `api/go1.24.txt`, read in the installed release 1.27.4. `Extract` and `Expand`, and
   that `Extract` is for several expands of one key. (§2)
@@ -1032,6 +1284,7 @@ says otherwise.
   `src/crypto/cipher/gcm.go`, read in the installed release 1.27.4.
   - `NewGCMWithRandomNonce`: a random 96-bit nonce "is prepended to the ciphertext by
     Seal", and "A given key MUST NOT be used to encrypt more than 2^32 messages".
+    (*Alternatives considered*)
   - `NewGCM` returns an error in FIPS 140-only mode.
   - "In general, the GHASH operation performed by this implementation of GCM is not
     constant-time."
@@ -1060,9 +1313,19 @@ says otherwise.
   <https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingMetadata.html>. "The
   `HeadObject` action retrieves metadata from an object without returning the object
   itself." (§6)
+- The Open Group, *POSIX.1-2024*, `open`:
+  <https://pubs.opengroup.org/onlinepubs/9799919799/functions/open.html>, fetched on
+  2026-12-21. "If O_EXCL and O_CREAT are set, and path names a symbolic link, open()
+  shall fail … regardless of the contents of the symbolic link." `O_NOCTTY` keeps a
+  terminal from becoming the controlling terminal. The mode is ANDed with the
+  complement of the umask, so a loose umask cannot widen 0600. (§8, §14)
 - From recall and not checked: that GCM does not commit to its key; the forgery bound
-  of §4; how two tags over one ciphertext reveal GCM's authentication key; and that
-  PBKDF2 is the only password hash in Go's standard library.
+  of §4; how two tags over one ciphertext reveal GCM's authentication key; that
+  PBKDF2 is the only password hash in Go's standard library; that Go's crypto packages
+  select their generic code under the `purego` build tag; and that a Go traceback
+  prints the words of a function's arguments.
+- The security review of 2026-12-21, as the session gave it: its verdict, findings 2
+  to 5 and its suggestions. (*Context*, §3, §4, §6 to §14)
 
 In this repository: ADRs 0001, 0018, 0039, 0045, 0051 and 0061; `docs/DESIGN.md`;
 `internal/store/store.go`, `internal/store/limit.go`, `internal/policy/policy.go` and
