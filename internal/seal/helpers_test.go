@@ -7,7 +7,7 @@
 // What this package's tests cover of the properties in ADR 0062 §14:
 //   - 1 to 7, 13, 15, 16 and 24, in both modes where both have them;
 //   - of 8, the refusals at UnlockPlain and UnlockKeyed;
-//   - 12, but for the logs and the traceback's clause about arguments;
+//   - 12, but for the logs;
 //   - 17, at UnlockPlain and UnlockKeyed.
 //
 // What stays open after PR P3 of ADR 0063 §16:

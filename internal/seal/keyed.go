@@ -237,8 +237,8 @@ func (s *keyedSealer) fsinfoCipher(r []byte) (cipher.AEAD, error) {
 }
 
 // The functions below take and return key material only as a slice, or behind the
-// pointer of a cipher. The traceback of a panic prints the words of a function's
-// arguments, and an array would put the key there (ADR 0062 §8).
+// pointer of a cipher. The traceback of a panic prints the first bytes of an array
+// argument, but only the address, length and capacity of a slice (ADR 0062 §8).
 
 // newSealerKeys derives the keys that a sealer keeps. It keeps no reference to
 // prk (ADR 0062 §2).

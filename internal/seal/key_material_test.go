@@ -2,11 +2,10 @@
 // encrypted sealer reach it only through a function, written from ADR 0062 §8, §13
 // and §14 without sight of the implementation.
 //
-// They cover property 12 of ADR 0062 §14, but for the logs and the traceback's
-// clause about arguments. That key material is not passed by value to the
-// package's other functions can only be shown by review (ADR 0062 §14, "What only
-// review can show"). checkMatch gives the text of every error that it sees to
-// checkShowsNoKey.
+// They cover property 12 of ADR 0062 §14, but for the logs. That key material is
+// not passed by value to the package's other functions can only be shown by review
+// (ADR 0062 §14, "What only review can show"). checkMatch gives the text of every
+// error that it sees to checkShowsNoKey.
 package seal_test
 
 import (
