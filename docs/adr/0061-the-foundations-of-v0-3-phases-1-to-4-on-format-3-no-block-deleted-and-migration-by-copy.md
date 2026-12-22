@@ -12,6 +12,13 @@ it holds. It is still always refused. But the refusal names format 2 only once t
 configuration object and the key are accepted, because the owner's rule of 2026-12-13
 for a mount puts them first. ADR 0062 works out the details. It is Proposed, and none
 of these corrections rests on it. No decision moved.
+**Revised:** 2026-12-21 — the throughput probes move out of `--check`, by the
+owner's decision O2 of 2026-12-21, which ADR 0063 records. They live in a program,
+`cmd/strata-measure`, which is built from the repository and is not part of a
+release. §1 put them in `--check`, and §9 named "`--check`'s probes" in ADR 0063's
+row. §9 lets a later ADR move an item only to another ADR of its table, so the move
+needs this revision. §1 and §9 are corrected in place. The `Delete` of §3, on
+`--check`'s own probe keys, is a different probe and does not change.
 **Issue:** #15; with #9, #14, #16, #17, #18, #54, #106, #111 and #153
 
 ## Context
@@ -97,7 +104,7 @@ and §16 now. §3, §4, §5, §7, §9 and §13 later, through the ADRs §9 names
 
 | Part | What it holds | ADR |
 |---|---|---|
-| Phase 1, the block layer | Typed blocks, prefix routing, verify on fetch, the memory cache, block knowledge (ADRs 0040 and 0048), a bounded known set (#106, #201), the upload policy (§4), read bounds, the fetch scheduler with single-flight, counters and `--check`'s throughput probes | 0063 |
+| Phase 1, the block layer | Typed blocks, prefix routing, verify on fetch, the memory cache, block knowledge (ADRs 0040 and 0048), a bounded known set (#106, #201), the upload policy (§4), read bounds, the fetch scheduler with single-flight, counters, and throughput probes in `cmd/strata-measure`, outside the releases | 0063 |
 | Encryption and the config object | #17 and #54, designed into phase 1 | 0062 |
 | Phase 2, file trees | The codec of `docs/DESIGN.md` §4, the chunker interface with fixed 1 MiB chunks, a new `MaxFileSize`, the leaf iterator | 0064 |
 | Phase 3a, the inode file and handles | Allocation, generation, handle encoding, link counts, the create verifier | 0065 |
@@ -483,7 +490,7 @@ an item to another ADR of this table by saying so.
 |---|---|---|
 | 0061 | This ADR: scope, the decisions of 2026-11-05, no deletion, format 3 and the refusal of format 2, migration, the reservations for v0.4, the reclaim draft, the conformance suite | §11, §14, §15, §16 |
 | 0062 | Encryption and the config object: keyed block names, the key file, the key check, the refusals, plain mode, the documented limits | §3, §13 |
-| 0063 | The block layer, phase 1: the seal and open interface, prefix routing, verify on fetch, the cache (ADR 0004 carried), block knowledge (ADRs 0040 and 0048 generalised), the bounded known set (#106, #201), the upload policy's mechanism, read bounds (the successor to ADR 0051 and #228), the fetch scheduler's demand and prefetch classes, single-flight, memory reservation, the interface of a cache tier, counters, `--check`'s probes | §3 |
+| 0063 | The block layer, phase 1: the seal and open interface, prefix routing, verify on fetch, the cache (ADR 0004 carried), block knowledge (ADRs 0040 and 0048 generalised), the bounded known set (#106, #201), the upload policy's mechanism, read bounds (the successor to ADR 0051 and #228), the fetch scheduler's demand and prefetch classes, single-flight, memory reservation, the interface of a cache tier, counters, the probes of `cmd/strata-measure` | §3 |
 | 0064 | File trees, phase 2: the codec, walk, splice, holes, changes of depth, the chunker interface, `MaxFileSize` (replacing ADR 0007's), bounds when decoding, the leaf iterator | §4 |
 | 0065 | The inode file and handles: allocation, generation (#107), handle encoding, `nlink` (ADR 0017), the create verifier (ADR 0041), locality of inode numbers | §4, §15 |
 | 0066 | Directories: the `dirent` format, keyed-hash order and its salt, the first-key index, the cookie, the zero verifier, the error for a full hash prefix, name rules (ADRs 0047 and 0052), `.snapshot` refused; `vfs.FS.ReadDir`'s doc comment | §4 |
