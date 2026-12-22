@@ -228,8 +228,17 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 12. Write `"\ndone in " + elapsed.Round(time.Second).String() + "\n"` to standard output,
     and exit 0. *elapsed* is the time since step 8.
 
-A failure in steps 4 to 11 writes `"strata-measure: " + measure.Escape(err.Error()) + "\n"`
-to standard error, and the program exits 1.
+A failure in steps 4 to 12 writes `"strata-measure: " + measure.Escape(err.Error()) + "\n"`
+to standard error, and the program exits 1. These are the failures:
+
+- the missing credentials of step 4, with the text given there;
+- an error that `open` returns, with that error's text;
+- an error that `CheckBucket` or `NewRunPrefix` returns;
+- an error that a write to standard output returns, in step 8 or step 12;
+- an error that `Run` returns, other than the end of `ctx` in step 10.
+
+A failed request is not a failure of `run`. If only requests failed, `Run` returns a nil
+error, and `run` exits 0 after the `done in` line.
 
 Ctrl-C or SIGTERM cancels `ctx`. The rows and steps that are finished have already been
 printed.
@@ -408,6 +417,29 @@ func Body(key [32]byte, n uint64, size int64) []byte
 `ProcessCPU` lives in two files. One carries `//go:build unix`, and the other carries
 `//go:build !unix`.
 
+**What `Validate` checks.** Every check applies whatever probes are selected, except the
+checks for an empty list:
+
+| Check | Applies |
+|---|---|
+| A size in `LatencySizes` or `ThroughputSizes` is below 1 | always |
+| `Samples < 1` | always |
+| A value in `Parallel` is below 1 | always |
+| `StepTime <= 0` | always |
+| `StepBytes` is below the largest value in `ThroughputSizes`, or below 0 when the list is empty | always |
+| `LatencySizes` is empty | only if `ProbeLatency` is selected |
+| `ThroughputSizes` or `Parallel` is empty | only if `ProbeThroughput` is selected |
+
+So a plan for the latency probe alone still needs `StepTime > 0`. A plan for the
+throughput probe alone still needs `Samples >= 1`.
+
+**When a write to `c.Out` fails.** `Run` starts no further request. It returns the
+report so far and the writer's error. That error is not a failure of a request.
+
+**When `Run` returns nil.** `Run` returns a nil error when every selected probe ran to
+the end. That is so also when requests failed: a failed request is counted in its row or
+step, and is not an error of `Run`.
+
 **What the package uses from `internal/store`.** These exist at `546bf8e` and do not
 change in P1:
 
@@ -569,55 +601,221 @@ These key forms are suggested, not required:
 - `latency/<size>/absent/<i>`
 - `throughput/<size>/<seq>`
 
+### 7.5 Failures and `FirstErr`
+
+A failure is a request that is not OK. Its text is the `Error()` of the error that the
+store returned. Some failures have no such error, and get these texts. In them, `%d` is a
+decimal number.
+
+| Failure | Text |
+|---|---|
+| A `Head` of a stored key returns another size | `fmt.Sprintf("head returned size %d, want %d", got, want)` |
+| A `head-absent` request returns a nil error | `head of an absent key succeeded` |
+| A `Get` returns another length | `fmt.Sprintf("get returned %d bytes, want %d", got, want)` |
+| A `get` request of a size for which no key was stored | `no object of this size was stored` |
+
+A `get` request of a size with no stored key makes no call to the store. It counts as one
+request and one error.
+
+**`Row.FirstErr`** is the text of the row's first failure in the order of its requests.
+It is `""` if the row has no failure.
+
+**`Step.FirstErr`** is the text of the failure that the step records first. With
+`Parallel` 1, that is the first failure in time. With more workers, it is one of the
+step's failures, and nothing says which. A test can check the exact text only with one
+worker, or when all failures of the step have the same text. It is `""` if the step has
+no failure.
+
 ## 8. The output
 
 ### 8.1 The header
 
-`run` writes the header to standard output, exactly:
+`run` writes the header to standard output, exactly as these three Go calls do:
 
-```text
-"strata-measure: run <prefix without RootPrefix and without the final \"/\">\n"
-"bucket=<Q(bucket name)> endpoint=<Q(endpoint as given, \"\" when none)> region=<Q(region)> path-style=<true|false>\n"
-"go=<runtime.Version()> os=<GOOS>/<GOARCH> cpus=<runtime.GOMAXPROCS(0)> commit=<C>\n"
+```go
+fmt.Fprintf(stdout, "strata-measure: run %s\n", id)
+fmt.Fprintf(stdout, "bucket=%s endpoint=%s region=%s path-style=%t\n", Q(bucket), Q(endpoint), Q(region), pathStyle)
+fmt.Fprintf(stdout, "go=%s os=%s/%s cpus=%d commit=%s\n", runtime.Version(), runtime.GOOS, runtime.GOARCH, runtime.GOMAXPROCS(0), C)
 ```
 
+- *id* is the prefix without `RootPrefix` and without the final `/`.
+- *bucket* is the name without `s3://`. *endpoint* is the value as given, or `""` when
+  none was given. *region* is the region used, `us-east-1` by default.
 - *Q* is `strconv.QuoteToASCII`.
 - *C* is the `vcs.revision` of `debug.ReadBuildInfo`, with `+modified` after it if
   `vcs.modified` is `true`. It is `unknown` if there is no revision.
 - If `CheckBucket` returned `earlier`, the next line is
   `note: the bucket holds objects of earlier runs; they stay` and a newline.
 
-### 8.2 The writers
-
-`Run` uses these writers. Each returns the writer's error.
+An example, for the prefix `strata-measure/20261222T131448Z-0a1b2c3d/`, the bucket `b`, the
+endpoint `http://127.0.0.1:9000`, the default region, `--path-style`, Go 1.24.0 on
+linux/amd64 with 8 processors, and no revision:
 
 ```text
-func WriteLatencyHeader(w io.Writer, samples int) error
-  writes "\nlatency: <samples> requests each, one at a time, in milliseconds\n"
-  then fmt "%-12s %6s %4s %6s %9s %9s %9s\n" of "op","size","ok","errors","p50","p90","p99"
+strata-measure: run 20261222T131448Z-0a1b2c3d
+bucket="b" endpoint="http://127.0.0.1:9000" region="us-east-1" path-style=true
+go=go1.24.0 os=linux/amd64 cpus=8 commit=unknown
+```
 
-func WriteLatencyRow(w io.Writer, r Row) error
-  fmt "%-12s %6s %4d %6d %9s %9s %9s\n": Op, SizeLabel(Size), OK, Errors, then p50, p90, p99
-  each as fmt "%.3f" of milliseconds (float64(d)/1e6), or "-" when OK == 0.
-  If Errors > 0, then "  error op=<Op> size=<SizeLabel> count=<Errors> first=<Q>\n", where
-  Q = strconv.QuoteToASCII(first 200 bytes of FirstErr).
+### 8.2 The writers
 
-func WriteO4(w io.Writer, o O4) error
-  Judged: "o4: median get 4KiB=<%.3f ms> 64KiB=<%.3f ms> ratio=<R> rule=<holds|fails>\n",
-  R = fmt "%.2f" of float64(Large)/float64(Small), or "-" when Small == 0.
-  Not judged: "o4: cannot judge: no successful get at <X>\n", X = "4KiB", "64KiB" or "4KiB and 64KiB".
+`Run` uses these writers. Each writer returns the first error of `w`, or nil.
 
-func WriteThroughputHeader(w io.Writer, p Plan) error
-  writes "\nthroughput: each step stops after <p.StepTime.String()> or <SizeLabel(p.StepBytes)>, per second\n"
-  then fmt "%-4s %6s %8s %8s %6s %8s %9s %9s %5s\n" of
-  "op","size","parallel","requests","errors","seconds","MiB/s","req/s","cpu%"
+Each writer writes exactly the bytes that the Go code below writes. The code defines the
+output. It is not the required implementation.
 
-func WriteStep(w io.Writer, s Step) error
-  fmt "%-4s %6s %8d %8d %6d %8.2f %9s %9s %5s\n": Op, SizeLabel(Size), Parallel, OK, Errors,
-  Elapsed.Seconds(), MiB/s = "%.1f" of OK*Size/1048576/seconds, req/s = "%.1f" of OK/seconds,
-  both "-" when Elapsed == 0; cpu% = "%.0f" of 100*CPU/(Elapsed*Procs), "-" when !CPUKnown,
-  Elapsed == 0 or Procs < 1.
-  If Errors > 0, then "  error op=<Op> size=<SizeLabel> parallel=<Parallel> count=<Errors> first=<Q>\n".
+- A width in a format, such as `%9s`, pads with spaces and never cuts a longer value.
+- No line ends with a space, because the last field of every line is aligned right or
+  is text.
+- In the examples, every line ends with one newline, and an empty first line is the
+  `\n` at the start of a header.
+
+These two helpers are used below. They are not part of the API:
+
+```go
+// cut returns the first 200 bytes of s, or s if it is shorter.
+func cut(s string) string {
+	if len(s) > 200 {
+		return s[:200]
+	}
+	return s
+}
+
+// ms returns the p-th percentile of r's samples in milliseconds, or "-".
+func ms(r Row, p int) string {
+	d, ok := Percentile(r.Samples, p)
+	if r.OK == 0 || !ok {
+		return "-"
+	}
+	return fmt.Sprintf("%.3f", float64(d)/1e6)
+}
+```
+
+#### WriteLatencyHeader
+
+```go
+fmt.Fprintf(w, "\nlatency: %d requests each, one at a time, in milliseconds\n", samples)
+fmt.Fprintf(w, "%-12s %6s %4s %6s %9s %9s %9s\n", "op", "size", "ok", "errors", "p50", "p90", "p99")
+```
+
+Example, for `samples` 50:
+
+```text
+
+latency: 50 requests each, one at a time, in milliseconds
+op             size   ok errors       p50       p90       p99
+```
+
+#### WriteLatencyRow
+
+```go
+fmt.Fprintf(w, "%-12s %6s %4d %6d %9s %9s %9s\n", r.Op, SizeLabel(r.Size), r.OK, r.Errors, ms(r, 50), ms(r, 90), ms(r, 99))
+if r.Errors > 0 {
+	fmt.Fprintf(w, "  error op=%s size=%s count=%d first=%s\n", r.Op, SizeLabel(r.Size), r.Errors, strconv.QuoteToASCII(cut(r.FirstErr)))
+}
+```
+
+Example 1. The input is `Row{Op: "get", Size: 65536, OK: 48, Errors: 2, FirstErr: "store: GET /b/k: HTTP 503"}`.
+Its `Samples` are `time.Duration((i+1)*1234567)` for `i` from 0 to 47, in that order.
+
+```text
+get           64KiB   48      2    29.630    54.321    59.259
+  error op=get size=64KiB count=2 first="store: GET /b/k: HTTP 503"
+```
+
+Example 2. The input is `Row{Op: "head-absent", Size: 4096, OK: 0, Errors: 50, FirstErr: "denied\x1b[31m"}`,
+with no samples. The value of `FirstErr` is a Go string literal.
+
+```text
+head-absent    4KiB    0     50         -         -         -
+  error op=head-absent size=4KiB count=50 first="denied\x1b[31m"
+```
+
+#### WriteO4
+
+```go
+if !o.Judged() {
+	x := "4KiB and 64KiB" // neither row is usable
+	if o.SmallOK {
+		x = "64KiB"
+	} else if o.LargeOK {
+		x = "4KiB"
+	}
+	fmt.Fprintf(w, "o4: cannot judge: no successful get at %s\n", x)
+	return // the writer writes nothing more
+}
+ratio := "-"
+if o.Small != 0 {
+	ratio = fmt.Sprintf("%.2f", float64(o.Large)/float64(o.Small))
+}
+rule := "fails"
+if o.Holds() {
+	rule = "holds"
+}
+fmt.Fprintf(w, "o4: median get 4KiB=%.3fms 64KiB=%.3fms ratio=%s rule=%s\n", float64(o.Small)/1e6, float64(o.Large)/1e6, ratio, rule)
+```
+
+The unit `ms` follows the number with no space. Examples, each for its input:
+
+| Input | Line |
+|---|---|
+| `O4{Small: 12345678, Large: 23456789, SmallOK: true, LargeOK: true}` | `o4: median get 4KiB=12.346ms 64KiB=23.457ms ratio=1.90 rule=holds` |
+| `O4{Small: 10000000, Large: 25000000, SmallOK: true, LargeOK: true}` | `o4: median get 4KiB=10.000ms 64KiB=25.000ms ratio=2.50 rule=fails` |
+| `O4{Small: 0, Large: 0, SmallOK: true, LargeOK: true}` | `o4: median get 4KiB=0.000ms 64KiB=0.000ms ratio=- rule=holds` |
+| `O4{SmallOK: true}` | `o4: cannot judge: no successful get at 64KiB` |
+| `O4{LargeOK: true}` | `o4: cannot judge: no successful get at 4KiB` |
+| `O4{}` | `o4: cannot judge: no successful get at 4KiB and 64KiB` |
+
+The durations in the table are in nanoseconds.
+
+#### WriteThroughputHeader
+
+```go
+fmt.Fprintf(w, "\nthroughput: each step stops after %s or %s, per second\n", p.StepTime.String(), SizeLabel(p.StepBytes))
+fmt.Fprintf(w, "%-4s %6s %8s %8s %6s %8s %9s %9s %5s\n", "op", "size", "parallel", "requests", "errors", "seconds", "MiB/s", "req/s", "cpu%")
+```
+
+Example, for `DefaultPlan()`:
+
+```text
+
+throughput: each step stops after 10s or 512MiB, per second
+op     size parallel requests errors  seconds     MiB/s     req/s  cpu%
+```
+
+#### WriteStep
+
+The column `requests` holds `OK`, the requests that succeeded. The column `errors` holds
+`Errors`.
+
+```go
+sec := s.Elapsed.Seconds()
+mibs, reqs := "-", "-"
+if s.Elapsed != 0 {
+	mibs = fmt.Sprintf("%.1f", float64(s.OK)*float64(s.Size)/1048576/sec)
+	reqs = fmt.Sprintf("%.1f", float64(s.OK)/sec)
+}
+cpu := "-"
+if s.CPUKnown && s.Elapsed != 0 && s.Procs >= 1 {
+	cpu = fmt.Sprintf("%.0f", 100*float64(s.CPU)/(float64(s.Elapsed)*float64(s.Procs)))
+}
+fmt.Fprintf(w, "%-4s %6s %8d %8d %6d %8.2f %9s %9s %5s\n", s.Op, SizeLabel(s.Size), s.Parallel, s.OK, s.Errors, sec, mibs, reqs, cpu)
+if s.Errors > 0 {
+	fmt.Fprintf(w, "  error op=%s size=%s parallel=%d count=%d first=%s\n", s.Op, SizeLabel(s.Size), s.Parallel, s.Errors, strconv.QuoteToASCII(cut(s.FirstErr)))
+}
+```
+
+Example 1. The input is `Step{Op: "put", Size: 65536, Parallel: 16, OK: 1000, Errors: 3, FirstErr: "store: PUT /b/k: HTTP 503", Elapsed: 4 * time.Second, CPU: 3 * time.Second, CPUKnown: true, Procs: 8}`.
+
+```text
+put   64KiB       16     1000      3     4.00      15.6     250.0     9
+  error op=put size=64KiB parallel=16 count=3 first="store: PUT /b/k: HTTP 503"
+```
+
+Example 2. The input is `Step{Op: "get", Size: 1048576, Parallel: 128, OK: 0, Errors: 0, Elapsed: 0, CPUKnown: false, Procs: 8}`.
+
+```text
+get    1MiB      128        0      0     0.00         -         -     -
 ```
 
 ### 8.3 Escaping
