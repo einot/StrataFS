@@ -6,6 +6,11 @@ The owner decided this ADR's five questions, O1 to O5, on 2026-12-21 (§17).
 **Date:** 2026-12-18
 **Revised:** 2026-12-22 — cross-reference only: §9's *Connections* now points to ADR 0054
 §5, which decides when the S3 client closes its idle connections. No decision moved.
+**Revised:** 2026-12-22 — §4 said that the sealer's `Open` does not check the upper limit
+of the length. That contradicted ADR 0062 §3 and §13, which this ADR may not weaken, so
+it is corrected in place. §16 gives the golden vectors of the plain mode to P2, says what
+P2 leaves out, and names what must exist before the release. Assumption 4 follows ADR
+0062 §13, and Assumption 25 is new.
 **Issue:** #15; with #106, #111, #201 and #228
 
 ## Context
@@ -269,8 +274,11 @@ and stops at the first that fails:
 | Tag | none | AES-256-GCM, over the kind and the name |
 | Name | SHA-256 of the body | HMAC-SHA-256 of the plaintext, under the kind's name key |
 
-The sealer's `Open` makes every check but the upper limit of the length. Only plaintext
-that passed all of them is given to a caller, cached or counted as a success.
+The sealer's `Open` makes every check itself, the upper limit of the length included (ADR
+0062 §3). `store.WithMaxBytes` applies the same limit earlier, so that a longer body is not
+read whole. A body from the tier has no such reader, so `Open`'s check is the one that
+counts there (§10). Only plaintext that passed all of them is given to a caller, cached or
+counted as a success.
 
 **A block that is cut short** has no check of its own. Two cases differ:
 
@@ -987,8 +995,8 @@ that no lock is held across a call of the store.
 | PR | What it holds | Waits for |
 |---|---|---|
 | P1 | `internal/store`'s idle connections, and `cmd/strata-measure` with its package `internal/measure`, as `docs/strata-measure.md` specifies them | nothing |
-| P2 | `internal/seal`: kinds, names, the interface with `ErrNameMismatch`, the configuration object, `policy.OpenFilesystem`, and the plain sealer | nothing |
-| P3 | `internal/seal`: the key and its machine, and the encrypted sealer, with G1 to G10 | P2 |
+| P2 | `internal/seal`: kinds, names, the interface with `ErrNameMismatch`, the configuration object, `policy.OpenFilesystem`, and the plain sealer, with the golden vectors G3, G6 and G8 | nothing |
+| P3 | `internal/seal`: the key and its machine, and the encrypted sealer, with the golden vectors G1, G2, G4, G5, G7, G9 and G10 | P2 |
 | P4 | `internal/block`: the cache and the knowledge | P2, for `Kind` and `Name` |
 | P5 | `internal/block`: the flights and the scheduler | P4 |
 | P6 | `internal/block`: `Layer` with `Name`, `Fetch`, `Prefetch`, the tier, and the end of the layer | P3, P5 |
@@ -996,6 +1004,16 @@ that no lock is held across a call of the store.
 
 No PR changes what a user sees, and `CHANGES` gains no line (ADR 0061 §12). The probes are
 outside the releases, and `HEAD` has no flag (O2, O3).
+
+**What P2 leaves to P3.** P2 declares nothing that names a `Key`: not `Key`, `NewKey`,
+`Destroy`, `ErrNoKey`, `ErrKeySpent`, `NewKeyedConfig` or `UnlockKeyed`. It does decode the
+configuration object of an encrypted filesystem, and its policy has every row. So
+`UnlockPlain` refuses such an object with `policy.ErrKeyMissing`, and a test shows it with
+the object of G2.
+
+**What must exist before the release.** P2 builds no cap on the `max-chunk` of a plain
+filesystem, since ADR 0064 proposes its value (ADR 0062 §6, R3). No release may write format 3
+without that cap.
 
 **When each may be built.** ADR 0061 §9 says that each ADR is accepted before the code it
 governs is written. ADRs 0062 and 0063 are both Accepted, so each PR may start once the
@@ -1097,8 +1115,8 @@ Each is my judgement. The owner's decisions are in *Context*.
    ADR 0062 §13's fifth invariant asks a consistency point to do so. I put it in one
    place.
 4. **What `Open` may return, in plain mode.** ADR 0062 §13's fourth invariant says that
-   `Open` does not change `body`. It does not say whether the result shares memory with
-   `body`, and in plain mode it may. So this layer changes neither the body nor the result,
+   `Open` does not change `body`, and that the result can share memory with `body`. So
+   this layer changes neither the body nor the result,
    and caches the result without a copy only if nobody outside the layer can write it and
    its capacity equals its length (§6). The tier may keep the body, and never changes it
    (§10).
@@ -1150,6 +1168,8 @@ Each is my judgement. The owner's decisions are in *Context*.
     condition is met. The changes of 2026-12-22 bring it in line with ADR 0062 as it was
     accepted. They also settle what Assumptions 21 to 23 record, which ADR 0062 leaves to
     this ADR.
+25. **The golden vectors are split between P2 and P3** (§16). The first text gave all ten to
+    P3, so P2 would have merged a permanent format with no test of its exact bytes.
 
 ## Alternatives considered
 

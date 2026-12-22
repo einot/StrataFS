@@ -3,6 +3,13 @@
 **Status:** Accepted on 2026-12-21. The owner accepted it that day, after the security
 review that D14 asks for, together with eight decisions on the review (*Context*).
 **Date:** 2026-12-18
+**Revised:** 2026-12-22 — the interface is made unambiguous before `internal/seal` is
+written. §3, §5, §6, §10, §13 and §14 are corrected in place, and Assumptions 28 to 33
+record what is my judgement. `Open` makes every check of §3 itself, both limits on the
+length included, where ADR 0063 §4 said otherwise. §5 and §13 say which error each
+refusal gives. §13 gains `Kind.Valid`, `ErrOtherConfig`, `ConfigObjectKey` and
+`MaxConfigObject`, and gives `UnknownFormatError` its form and its text. No byte of the
+format, no label, no golden vector and no decision of the owner changed.
 **Issue:** #17 and #54; with #15
 
 ## Context
@@ -198,13 +205,19 @@ same `A`.
 it says both. It does this, in this order:
 
 1. Refuse the name of 32 zero bytes, which is a hole. Refuse a body that is longer than
-   the limit of §12, or shorter than 16 bytes.
+   the limit of §12. In encrypted mode, also refuse one that is shorter than 16 bytes.
 2. Open the body with `blockKey`, the zero nonce and `A`. A bad tag is damage.
 3. Compute the name of the plaintext and compare it with the name asked for. A
    difference is damage.
 4. Only then give the plaintext to the caller.
 
-In plain mode the fetch does steps 1, 3 and 4.
+In plain mode the fetch does steps 1, 3 and 4. There, a body of 0 bytes is a valid empty
+block.
+
+**The sealer's `Open` makes all of these checks itself** (§13), and makes the checks of
+step 1 before it hashes or decrypts anything. A fetch also gives the limit of step 1 to
+`store.WithMaxBytes`, so that a longer body is not read whole. That is an earlier bound,
+and does not replace the check in `Open`.
 
 **Why both checks.** The tag alone shows that someone with the key made the body.
 GCM does not promise that one ciphertext opens under only one key. The HMAC ties the
@@ -320,12 +333,25 @@ data. The ciphertext and the tag follow `r`.
 
 **A reader** checks the parts in this order, and refuses at the first that fails:
 
-1. the length, against the limit that ADR 0067 sets and the least length, which is
-   120 bytes encrypted and 104 plain;
+1. the length, against the limit that ADR 0067 sets and the least length of the mode of
+   the configuration object, which is 120 bytes encrypted and 104 plain;
 2. `magic`, then `format`, then that `reserved` is zero;
 3. that `encryption` and `id` are the configuration object's, and that `config` is its
    SHA-256;
 4. the tag, under the `msgKey` that `r` gives, or in plain mode the digest.
+
+The first part that fails decides the error of `OpenFsinfo` (§13):
+
+| The part | The error matches |
+|---|---|
+| the length, `magic` or `reserved` | `ErrCorrupt` |
+| `format`, 0 included | `*UnknownFormatError`, and not `ErrCorrupt` |
+| `encryption`, `id` or `config` | `ErrCorrupt` and `ErrOtherConfig` |
+| the tag or the digest | `ErrCorrupt` |
+
+So an object below the least length is damaged, whatever format it names. Nothing is
+verified before step 4, so an `fsinfo` that names another format may have been altered
+too. Until ADR 0067 sets the upper limit, `OpenFsinfo` checks the least length only.
 
 ### 6. The configuration object
 
@@ -361,18 +387,33 @@ change `max-chunk` without failing the check.
 
 **Reading it:**
 
-1. Read with `store.WithMaxBytes(ctx, 1024)`. A longer object is refused unread.
+1. Read with `store.WithMaxBytes(ctx, 1024)`. A longer object is refused unread. The
+   functions of §13 that decode an object check its length again, before they look at
+   any byte. So an object of 1,025 bytes is damaged, even if it says `format 4`.
 2. The object must begin with the first line and then `format `, a decimal number of 1
    to 10 digits with no leading zero, and a line feed. `0` alone is a number, so
    `format 0` goes on to step 3. If the object does not begin so, it is damaged.
 3. If the number is not 3, refuse and name it. Look at nothing after it. Nothing is
    verified yet, so the error also says that the object may have been altered. Every
    later format keeps these two lines, so that each release can name a newer format.
+   A number of 10 digits is a number, also above 2^32, so `9999999999` is another
+   format and not damage.
 4. Parse the other lines, and check that `max-chunk` is in its range, the cap
    included. Then encode the parsed values again and compare. If the bytes differ, or
    `max-chunk` is out of range, the object is damaged. So one configuration has one
-   encoding, and no spacing, order or repeated line is open to interpretation.
-5. Compare `check`, with `hmac.Equal`.
+   encoding, and no spacing, order or repeated line is open to interpretation. An
+   `encryption` value that is not one of the two words is damage too.
+5. Compare `check`, with `hmac.Equal`. The `check` of a plain object needs no key, so
+   every function that decodes a plain object compares it.
+
+**One function judges `max-chunk`**, and it takes the mode. The decoder uses it, and so
+does the code that makes an object. So strata never writes an object that a mount would
+call damaged, and the cap of a plain object has one place.
+
+**The cap must exist before a release can write format 3.** It is the owner's decision
+R3, and ADR 0064 proposes its value. Until then the function applies the range alone. A
+test before that does not rely on a plain object whose `max-chunk` is above 1 MiB, the
+default.
 
 **Writing it.** `strata create` writes it with `PutIfMatch` and an empty ETag, so only
 if it does not exist. It is the first object of the bucket. No code writes it a second
@@ -663,8 +704,10 @@ func OpenFilesystem(p Protection, given, verified bool) error
 | any other | any | any | `vfs.ErrServerFault` |
 
 `UnlockPlain` and `UnlockKeyed` (§13) are the only ways to get a sealer, and each asks
-this policy first. `UnlockPlain` asks with `given` false, and `UnlockKeyed` with `given`
-true. So no code path reads or writes a block without the policy, and the operator's
+this policy before it returns one. The steps of §6 come before the policy, as §9's step 4
+orders them. So a damaged object is refused as damaged, whatever key was given.
+`UnlockPlain` asks with `given` and `verified` both false, since no key was tried, and
+`UnlockKeyed` with `given` true. So no code path reads or writes a block without the policy, and the operator's
 choice of mode is in which function `cmd/strata` calls, never in a nil key.
 
 **What the policy rule does not reach:**
@@ -838,8 +881,9 @@ const (
 	KindDirent
 )
 
-func (k Kind) String() string // "data", "indirect", "inode-file", "dirent"
-func (k Kind) Prefix() string // "b/" for KindData, "m/" for the others
+func (k Kind) Valid() bool    // true for the four kinds above
+func (k Kind) String() string // "data", "indirect", "inode-file", "dirent"; "kind(N)" if not valid
+func (k Kind) Prefix() string // "b/" for KindData, "m/" for the others; "" if not valid
 
 // Name identifies a block. A reference holds it.
 type Name [32]byte
@@ -868,8 +912,15 @@ type Config struct {
 	ID        [32]byte
 }
 
-// UnverifiedConfig is what a configuration object says before its check is
-// verified. Nothing that opens a block accepts it.
+// ConfigObjectKey is the key of the configuration object in the bucket, and
+// MaxConfigObject is its largest length in bytes (§6).
+const (
+	ConfigObjectKey = "strata-config"
+	MaxConfigObject = 1024
+)
+
+// UnverifiedConfig is what a configuration object says when nobody has verified
+// the check of an encrypted one. Nothing that opens a block accepts it.
 type UnverifiedConfig struct {
 	Encrypted bool
 	MaxChunk  uint32
@@ -877,23 +928,27 @@ type UnverifiedConfig struct {
 }
 
 // NewPlainConfig and NewKeyedConfig draw an id, and return the bytes of a new
-// configuration object. NewKeyedConfig returns ErrNoKey for a nil key.
+// configuration object. NewKeyedConfig returns ErrNoKey for a nil key. Both
+// refuse a maxChunk that a reader of the object would refuse (§6).
 func NewPlainConfig(maxChunk uint32) ([]byte, error)
 func NewKeyedConfig(maxChunk uint32, key *Key) ([]byte, error)
 
 // ReadUnverifiedConfig decodes a configuration object without a key, and does
-// not verify the check of an encrypted one.
+// not verify the check of an encrypted one. It verifies the check of a plain
+// one, and returns ErrConfigDamaged if it does not match.
 func ReadUnverifiedConfig(object []byte) (UnverifiedConfig, error)
 
 // UnlockPlain and UnlockKeyed decode a configuration object, verify its check,
 // ask policy.OpenFilesystem, and return the sealer of that filesystem.
-// UnlockKeyed returns ErrNoKey for a nil key.
+// UnlockPlain has no key to verify an encrypted object's check with, so there it
+// goes on to the policy, which refuses. UnlockKeyed returns ErrNoKey for a nil key.
 func UnlockPlain(object []byte) (Sealer, error)
 func UnlockKeyed(object []byte, key *Key) (Sealer, error)
 
 // Sealer turns plaintext into stored bytes and back, for one filesystem. It is
 // immutable and safe for concurrent use. There are two: plain and encrypted.
-// Its implementations hold key material, and print a fixed text.
+// The encrypted one holds key material. Both implement fmt.Formatter and
+// slog.LogValuer, and print a fixed text: "plain sealer" or "encrypted sealer".
 type Sealer interface {
 	Config() Config
 
@@ -907,7 +962,7 @@ type Sealer interface {
 	// Open returns the plaintext of body, which was fetched as name.
 	Open(k Kind, name Name, body []byte) ([]byte, error)
 
-	// MaxBody is the largest stored body of kind k.
+	// MaxBody is the largest stored body of kind k, and 0 if k is not valid.
 	MaxBody(k Kind) int64
 
 	// SealFsinfo and OpenFsinfo convert between a payload and the fsinfo object.
@@ -916,16 +971,31 @@ type Sealer interface {
 }
 
 // ErrCorrupt is wrapped by the error of Open and OpenFsinfo for bytes that this
-// filesystem did not seal, or did not seal under that kind and name.
-var ErrCorrupt error
+// filesystem did not seal, or did not seal under that kind and name. An fsinfo of
+// another format gives UnknownFormatError instead.
+var ErrCorrupt = errors.New("the stored bytes are damaged or altered")
+
+// ErrOtherConfig is wrapped, beside ErrCorrupt, by the error of OpenFsinfo when
+// the encryption, id or config of the header is not the configuration object's.
+var ErrOtherConfig = errors.New("fsinfo belongs to another configuration object, or its header is damaged")
 
 // ErrConfigDamaged is wrapped by the error for a configuration object that does
 // not decode, or whose plain check does not match.
-var ErrConfigDamaged error
+var ErrConfigDamaged = errors.New("strata-config is damaged")
 
 // UnknownFormatError is the error for a configuration object or an fsinfo of
-// another format.
+// another format. It is returned as a pointer, and matches neither ErrCorrupt
+// nor ErrConfigDamaged.
 type UnknownFormatError struct{ Format uint64 }
+
+func (e *UnknownFormatError) Error() string
+```
+
+`UnknownFormatError`'s text is this one line, with its `Format` in decimal in place of
+the 4:
+
+```text
+it says bucket format 4, and this build reads only format 3; nothing in it is verified yet, so it may also have been altered
 ```
 
 **The invariants:**
@@ -936,20 +1006,39 @@ type UnknownFormatError struct{ Format uint64 }
    compare it with the name of its own copy.
 3. `Seal` reads `plaintext` once, to copy it. It names and encrypts the copy (§4, case
    5). The result shares no memory with `plaintext`.
-4. `Open` returns plaintext only after every check of §3 has passed, the refusal of
-   the name of 32 zero bytes included. On an error it returns nil. It does not change
+4. `Open` returns plaintext only after every check of §3 has passed, both limits on the
+   length and the refusal of the name of 32 zero bytes included. On an error it returns
+   nil. It does not change `body`. In plain mode the result can share memory with
    `body`.
 5. A consistency point uses `Name` to decide what to upload, and passes that name to
    `Seal` as `want`. A difference is an internal error that uploads nothing.
-6. `Seal` refuses an invalid kind, a plaintext above the limit of §12, and a name of
-   32 zero bytes. An empty plaintext is valid here.
-7. `SealFsinfo` draws a new `r` of 32 bytes at each call (§5). `Seal` draws nothing.
+6. `Name` and `Seal` refuse an invalid kind and a plaintext above the limit of §12.
+   `Seal` also refuses a `want` of 32 zero bytes. They do so before they copy or hash
+   anything. Neither accepts a computed name of 32 zero bytes. An empty plaintext is
+   valid here.
+7. In encrypted mode, `SealFsinfo` draws a new `r` of 32 bytes at each call (§5). In plain
+   mode it draws nothing, and neither does `Seal` in any mode.
 8. No error, name or method shows key material.
 9. `NewKeyedConfig` and `UnlockKeyed` refuse a nil key with `ErrNoKey`. No function
    reads a nil key as a choice of plain mode.
 10. Every function that takes a `Key` returns `ErrKeySpent` for a spent one, and holds
     the `Key`'s lock for reading while it reads `K` (§10). None computes on cleared
     bytes.
+11. A wrong argument is a fault of the caller, and says nothing about the bucket. Its
+    error matches no error that this package exports. These are the cases: an invalid
+    kind, a plaintext above the limit, a name of 32 zero bytes given to `Open` or to
+    `Seal`, and a `maxChunk` that `NewPlainConfig` or `NewKeyedConfig` refuses. So
+    `Seal` gives `ErrNameMismatch` (ADR 0063 §2) only for arguments that it accepts.
+12. No error repeats a byte of a configuration object, an `fsinfo`, a body or a
+    plaintext. Its text is constant, except for numbers that strata parsed or counted.
+13. `SealFsinfo` and `OpenFsinfo` return bytes that share no memory with their argument.
+    A sealer keeps no reference to the object that it was made from.
+14. A function that returns an error returns the zero value beside it. So a refused
+    `Unlock` gives a nil `Sealer`. An empty result without an error can be nil or not.
+15. No method panics for an invalid kind.
+
+A length is compared as an `int64`. `max-chunk` can be larger than an `int` on a 32-bit
+platform.
 
 When `Open` fails with an error that wraps `ErrCorrupt`, the block layer fires
 `VerifyFailed` for that block (ADR 0040 §2). An error of `OpenFsinfo` fires nothing
@@ -1123,8 +1212,9 @@ generic AES and GCM code.
 14. **The invariant, checked as it runs.** A test sealer records each `blockKey` and
     `msgKey` with its plaintext and associated data, through a whole filesystem's
     workload. No key is used with two different pairs.
-15. **A changed buffer.** A buffer that is changed after `Seal` returns, or while `Seal`
-    runs, does not change the body.
+15. **A changed buffer.** A buffer that is changed after `Seal` returns does not change
+    the body. A test that changes it while `Seal` runs would be a data race, so only
+    review shows that `Seal` reads the buffer once.
 16. **`fsinfo`.** Many sealings of one payload give different values of `r` and
     different objects, and each opens. Each field of the header is changed in turn,
     and the error is the one that the reader's order of §5 gives. An object one byte
@@ -1157,8 +1247,8 @@ generic AES and GCM code.
 23. **`policy.OpenFilesystem`** over every input.
 
 **What only review can show:** that no code derives a key by another route; that no
-code seals under a name it was given; that `Seal` names and encrypts its own copy; that
-every path to a block goes through `UnlockPlain` or `UnlockKeyed`; and that no function
+code seals under a name it was given; that `Seal` reads `plaintext` once, and names and
+encrypts its own copy; that every path to a block goes through `UnlockPlain` or `UnlockKeyed`; and that no function
 takes key material by value.
 
 ### 15. Documents
@@ -1250,6 +1340,23 @@ the owner, and each of them says how and when the owner settled it. None is stil
     that the ADR say which.
 27. **The text of `ErrKeyNotUsed`** (§10). The review asked what it must say, and the
     words are mine.
+28. **A wrong argument is not damage** (§13, invariant 11). `Open` could give
+    `ErrCorrupt` for an invalid kind or the zero name. But the block layer marks a block
+    as damaged on that error, and here there is no block that could be damaged.
+29. **`ErrOtherConfig`** (§5, §13), its name and its text. §9 asks for the reason, and the
+    text of an error is not an interface. A damaged header gives the same error as an
+    `fsinfo` of another filesystem, since step 3 of §5 cannot tell them apart. The text
+    says so.
+30. **The form and the text of `UnknownFormatError`** (§13), and that one text serves both
+    objects. The same is true of both: the format is read before anything is verified.
+31. **`Kind.Valid`, `ConfigObjectKey` and `MaxConfigObject` are exported** (§13). The block
+    layer refuses an invalid kind itself, and the code of ADR 0067 reads the object. The
+    value for an invalid kind fails closed: no prefix, and no byte to read.
+32. **`OpenFsinfo` copies the payload in plain mode** (§13, invariant 13). A slice of the
+    object would have spare capacity over the digest. `fsinfo` is small and is opened
+    seldom, so the copy costs nothing that matters.
+33. **The texts of `ErrCorrupt` and `ErrConfigDamaged`, and the fixed texts of the two
+    sealers** (§13).
 
 ## Alternatives considered
 
@@ -1336,7 +1443,8 @@ the owner, and each of them says how and when the owner settled it. None is stil
 - **The package, and the block layer around the sealer.** ADR 0063.
 - **`info` and `verify` without the key.** ADR 0070.
 - **How a running mount compares epochs** (R4). ADR 0067.
-- **The value of the cap on a plain `max-chunk`** (R3). ADR 0064.
+- **The value of the cap on a plain `max-chunk`** (R3). ADR 0064, before a release can
+  write format 3 (§6).
 - **The README's text.** ADR 0069.
 - **A tool that rebuilds `strata-config`** from `fsinfo` and the key file.
 
