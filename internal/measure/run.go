@@ -30,7 +30,8 @@ var (
 // each row or step ends. It returns what it measured. If ctx ends, it starts no further
 // request and returns the report so far with an error for which errors.Is(err, ctx.Err())
 // holds. Before any request it refuses: a nil Store or Out; a Prefix that does not begin
-// with RootPrefix, end with "/", and hold more than RootPrefix; an invalid Plan; Probes == 0.
+// with RootPrefix, end with "/", and hold more than RootPrefix; an invalid Plan; Probes that
+// is 0 or holds a bit outside ProbeAll.
 // After those checks and before any request, it reads the 32-byte run key from Rand with
 // io.ReadFull. If that read fails, it returns the error and makes no request.
 func Run(ctx context.Context, c Config) (Report, error) {
@@ -76,6 +77,8 @@ func (c Config) validate() error {
 		return fmt.Errorf("measure: Prefix %q is not of the form %sRUN/", c.Prefix, RootPrefix)
 	case c.Probes == 0:
 		return errors.New("measure: Probes selects no probe")
+	case c.Probes&^ProbeAll != 0:
+		return fmt.Errorf("measure: Probes %#x holds a bit outside ProbeAll", uint8(c.Probes))
 	}
 	return c.Plan.Validate(c.Probes)
 }
@@ -189,7 +192,9 @@ func (r *runner) latencyRows(ctx context.Context, size int64) error {
 }
 
 // latencyRow runs and writes one row. A row that ctx cuts short is neither
-// written nor reported.
+// written nor reported: one that ctx ends before all its requests are made, or
+// one with a request that returns an error when ctx has ended. If ctx ends
+// during the last request and that request succeeds, the row is finished.
 func (r *runner) latencyRow(ctx context.Context, op string, size int64, prepare func(i int) func() error) error {
 	row := Row{Op: op, Size: size}
 	for i := range r.Plan.Samples {
@@ -201,6 +206,11 @@ func (r *runner) latencyRow(ctx context.Context, op string, size int64, prepare 
 		err := request()
 		took := r.Clock().Sub(start)
 		if err != nil {
+			// The end of ctx most likely broke the request off, so its error
+			// says nothing about the store.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			if row.Errors == 0 {
 				row.FirstErr = err.Error()
 			}
