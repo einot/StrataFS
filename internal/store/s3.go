@@ -47,6 +47,13 @@ type S3 struct {
 // none.
 const defaultNoProgress = 30 * time.Second
 
+// maxIdleConns is how many idle connections the S3 client keeps, to its one
+// endpoint and in all, so that the block layer's 64 requests at once, and the
+// probes' 128, do not open and close a connection for each request.
+//
+// Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §9
+const maxIdleConns = 128
+
 // errNoProgress is the cause a try's context is cancelled with when the try
 // made no progress for the limit.
 var errNoProgress = errors.New("store: no progress")
@@ -68,6 +75,7 @@ type S3Config struct {
 
 // Spec: docs/adr/0053-the-s3-client-follows-no-redirect-and-quotes-no-url.md §1
 // Spec: docs/adr/0054-an-s3-request-fails-after-30-s-without-progress.md §1
+// Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §9
 func NewS3(cfg S3Config) (*S3, error) {
 	if cfg.Bucket == "" {
 		return nil, fmt.Errorf("store: bucket is required")
@@ -86,9 +94,12 @@ func NewS3(cfg S3Config) (*S3, error) {
 		cfg.Timeout = defaultNoProgress
 	}
 	// A clone keeps the default's proxy, dial and TLS handshake limits,
-	// HTTP/2 and idle settings.
+	// HTTP/2 and idle timeout. Only the number of idle connections is raised.
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConns = maxIdleConns
+	t.MaxIdleConnsPerHost = maxIdleConns
 	return &S3{
-		transport:  http.DefaultTransport.(*http.Transport).Clone(),
+		transport:  t,
 		endpoint:   u,
 		bucket:     cfg.Bucket,
 		region:     cfg.Region,
