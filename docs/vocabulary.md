@@ -879,6 +879,27 @@ has them.
 | `VerifyFailed` | event | `chunkVerifyFailed` | none | a verified fetch did not match: every state to `Suspect` | exists, as of `f3d0791` |
 | `GetNotFound` | event | `chunkGetNotFound` | none | `loadChunk`'s `Get` answered `store.ErrNotFound`, with verification on or off: every state to `Suspect` | exists, as of the change for ADR 0048 (#216) |
 
+## V9. Key life
+
+Go types `keyState` and `keyEvent`, in `internal/seal/key.go`. Table
+`keyStates`, named `"key"`, which is the `machine` value in log lines and the
+`Machine` of an `fsm.IllegalError`. Field `key` of the state behind a
+`seal.Key`, an `*fsm.Machine[keyState, keyEvent]` under the `sync.RWMutex`
+beside it (ADR 0062 §10). `internal/seal` logs nothing, so `cmd/strata` logs a
+failed `Destroy` (ADR 0062 §10). No TLA+ spec models it (ADR 0062 §15). Every
+entry exists as of `b608ae7`, coder's commit for the key. Each was confirmed, by
+reading, in the code at that commit: `internal/seal/key.go` declares the two
+types, the three constants with the `String` values the table gives, `keyStates`
+with the name `"key"` and its one edge, and the field `key` of `heldKey` beside
+its `sync.RWMutex`, `mu`. `(*Key).Destroy` makes the one `Fire`. Nothing in
+`cmd/strata` calls it at that commit.
+
+| Name | Kind | Go | TLA+ | Meaning | Status |
+|---|---|---|---|---|---|
+| `Live` | state | `keyLive` | none | the `Key` holds the key file's bytes, and can be used | exists, as of `b608ae7` |
+| `Spent` | state | `keySpent` | none | `Destroy` cleared the bytes: `NewKeyedConfig` and `UnlockKeyed` return `ErrKeySpent`; terminal | exists, as of `b608ae7` |
+| `Destroy` | event | `keyDestroy` | none | `Live` to `Spent`, fired by `Key.Destroy`; no other edge | exists, as of `b608ae7` |
+
 ## V10. Block knowledge
 
 Go types `blockState` and `blockEvent`, in `internal/block/knowledge.go`. Table
