@@ -1,0 +1,149 @@
+package seal
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+)
+
+// plainText is all that a plain sealer prints.
+const plainText = "plain sealer"
+
+// plainFsinfoLeast is the length of a plain fsinfo with an empty payload: the
+// header and the digest (ADR 0062 §5).
+const plainFsinfoLeast = fsinfoHeaderLen + sha256.Size
+
+// plainSealer is the Sealer of a filesystem that is not encrypted. A body is its
+// plaintext, and a name is the SHA-256 of it. That finds accidental damage, and
+// claims nothing against anyone who can write the bucket (ADR 0062 §1, §3).
+//
+// It never changes after UnlockPlain makes it, which is what makes it safe for
+// concurrent use.
+type plainSealer struct {
+	config Config
+	digest [32]byte // SHA-256 of the whole configuration object
+}
+
+var (
+	_ Sealer         = (*plainSealer)(nil)
+	_ fmt.Formatter  = (*plainSealer)(nil)
+	_ slog.LogValuer = (*plainSealer)(nil)
+)
+
+// Format writes the fixed text for every verb and flag (ADR 0062 §13).
+func (s *plainSealer) Format(f fmt.State, _ rune) {
+	io.WriteString(f, plainText)
+}
+
+// LogValue is the fixed text (ADR 0062 §13).
+func (s *plainSealer) LogValue() slog.Value {
+	return slog.StringValue(plainText)
+}
+
+// Config returns what the configuration object says (ADR 0062 §13).
+func (s *plainSealer) Config() Config {
+	return s.config
+}
+
+// MaxBody is also the limit of a plaintext, since a plain body is its plaintext
+// (ADR 0062 §12).
+func (s *plainSealer) MaxBody(k Kind) int64 {
+	return maxPlaintext(k, s.config)
+}
+
+// Name hashes the plaintext alone: in plain mode the kind does not enter (ADR
+// 0062 §3).
+func (s *plainSealer) Name(k Kind, plaintext []byte) (Name, error) {
+	if err := checkPlaintext(k, int64(len(plaintext)), s.MaxBody(k)); err != nil {
+		return Name{}, err
+	}
+	return plainName(plaintext)
+}
+
+// Seal reads plaintext once, to copy it. It names the copy, so a caller that
+// changes its buffer meanwhile gets a refusal or a body that has its name, and
+// never a body stored under another name (ADR 0062 §13).
+func (s *plainSealer) Seal(k Kind, plaintext []byte, want Name) ([]byte, error) {
+	if err := checkPlaintext(k, int64(len(plaintext)), s.MaxBody(k)); err != nil {
+		return nil, err
+	}
+	if want == (Name{}) {
+		return nil, errors.New("seal: asked to seal a block under the name of a hole")
+	}
+	body := make([]byte, len(plaintext))
+	copy(body, plaintext)
+	name, err := plainName(body)
+	if err != nil {
+		return nil, err
+	}
+	if name != want {
+		return nil, fmt.Errorf("sealing a block of kind %s: %w", k, ErrNameMismatch)
+	}
+	return body, nil
+}
+
+// Open returns body itself once it has passed every check of ADR 0062 §3. Its
+// capacity is left as it is, because the block layer reads it to see what memory
+// the slice holds.
+//
+// The length is judged here even though a fetch bounds it with
+// store.WithMaxBytes: a body can also come from a cache tier, which has no such
+// reader (ADR 0063 §4).
+func (s *plainSealer) Open(k Kind, name Name, body []byte) ([]byte, error) {
+	if err := checkKind(k); err != nil {
+		return nil, err
+	}
+	if name == (Name{}) {
+		return nil, errors.New("seal: asked to open a block under the name of a hole")
+	}
+	if int64(len(body)) > s.MaxBody(k) {
+		return nil, fmt.Errorf("a block of kind %s is too long: %w", k, ErrCorrupt)
+	}
+	if Name(sha256.Sum256(body)) != name {
+		return nil, fmt.Errorf("a block of kind %s does not have its name: %w", k, ErrCorrupt)
+	}
+	return body, nil
+}
+
+// SealFsinfo puts the header before payload and a digest of both after it. The
+// digest is of the copy, so the object is whole even if payload changes
+// meanwhile. It draws nothing (ADR 0062 §5, §13).
+func (s *plainSealer) SealFsinfo(payload []byte) ([]byte, error) {
+	object := make([]byte, 0, plainFsinfoLeast+len(payload))
+	object = s.fsinfoHeader().appendTo(object)
+	object = append(object, payload...)
+	digest := sha256.Sum256(object)
+	return append(object, digest[:]...), nil
+}
+
+// OpenFsinfo returns a copy of the payload. A slice of object would have spare
+// capacity over the digest, and an append would write there (ADR 0062 §5, §13).
+func (s *plainSealer) OpenFsinfo(object []byte) ([]byte, error) {
+	if err := s.fsinfoHeader().check(object, plainFsinfoLeast); err != nil {
+		return nil, err
+	}
+	end := len(object) - sha256.Size
+	digest := sha256.Sum256(object[:end])
+	if !bytes.Equal(digest[:], object[end:]) {
+		return nil, fmt.Errorf("the digest of fsinfo does not match: %w", ErrCorrupt)
+	}
+	return bytes.Clone(object[fsinfoHeaderLen:end]), nil
+}
+
+// fsinfoHeader is the header of every fsinfo of this filesystem.
+func (s *plainSealer) fsinfoHeader() fsinfoHeader {
+	return fsinfoHeader{encryption: fsinfoEncryptionNone, id: s.config.ID, config: s.digest}
+}
+
+// plainName is the plain name of b. It refuses 32 zero bytes, which stand for a
+// hole, although no input that gives them is known (ADR 0062 §3).
+func plainName(b []byte) (Name, error) {
+	name := Name(sha256.Sum256(b))
+	if name == (Name{}) {
+		return Name{}, errors.New("seal: the plaintext has the name of a hole")
+	}
+	return name, nil
+}
