@@ -45,6 +45,15 @@ const (
 	// the test with a fixture error that says nothing about the client.
 	dcWarmLimit = 5 * time.Second
 
+	// dcReuseDelay is how long P13's server waits before the 503 on its new
+	// connection. net/http keeps a connection for reuse only if its write loop
+	// reports the finished request within 50 ms of the reply
+	// (maxWriteWaitBeforeConnReuse in net/http/transport.go). On a very busy
+	// machine a 503 sent at once can be read before that report. The transport
+	// then drops the connection, and the next try dials although the client is
+	// correct. The delay is well inside dcLimit.
+	dcReuseDelay = 100 * time.Millisecond
+
 	// dcWarm is how many idle connections the HTTP/1.1 tests start with. It
 	// is more than the four tries of a call, so that without the rule each
 	// try can take another old one.
@@ -535,6 +544,13 @@ func TestS3ReplyAfterDeadConnectionClosesNothing(t *testing.T) {
 			return
 		}
 		if onNew.Add(1) == 1 {
+			timer := time.NewTimer(dcReuseDelay)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-r.Context().Done():
+				return
+			}
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
