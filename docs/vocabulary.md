@@ -887,13 +887,18 @@ Go types `keyState` and `keyEvent`, in `internal/seal/key.go`. Table
 `seal.Key`, an `*fsm.Machine[keyState, keyEvent]` under the `sync.RWMutex`
 beside it (ADR 0062 §10). `internal/seal` logs nothing, so `cmd/strata` logs a
 failed `Destroy` (ADR 0062 §10). No TLA+ spec models it (ADR 0062 §15). Every
-entry is reserved, ADR 0062, until its Go name is confirmed at a commit.
+entry exists as of `b608ae7`, coder's commit for the key. Each was confirmed, by
+reading, in the code at that commit: `internal/seal/key.go` declares the two
+types, the three constants with the `String` values the table gives, `keyStates`
+with the name `"key"` and its one edge, and the field `key` of `heldKey` beside
+its `sync.RWMutex`, `mu`. `(*Key).Destroy` makes the one `Fire`. Nothing in
+`cmd/strata` calls it at that commit.
 
 | Name | Kind | Go | TLA+ | Meaning | Status |
 |---|---|---|---|---|---|
-| `Live` | state | `keyLive` | none | the `Key` holds the key file's bytes, and can be used | reserved, ADR 0062 |
-| `Spent` | state | `keySpent` | none | `Destroy` cleared the bytes: `NewKeyedConfig` and `UnlockKeyed` return `ErrKeySpent`; terminal | reserved, ADR 0062 |
-| `Destroy` | event | `keyDestroy` | none | `Live` to `Spent`, fired by `Key.Destroy`; no other edge | reserved, ADR 0062 |
+| `Live` | state | `keyLive` | none | the `Key` holds the key file's bytes, and can be used | exists, as of `b608ae7` |
+| `Spent` | state | `keySpent` | none | `Destroy` cleared the bytes: `NewKeyedConfig` and `UnlockKeyed` return `ErrKeySpent`; terminal | exists, as of `b608ae7` |
+| `Destroy` | event | `keyDestroy` | none | `Live` to `Spent`, fired by `Key.Destroy`; no other edge | exists, as of `b608ae7` |
 
 ## Operators of the standard modules
 
