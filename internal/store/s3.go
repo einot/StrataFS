@@ -147,6 +147,12 @@ func (s *S3) url(key string, query url.Values) *url.URL {
 // the reply body is closed, so the caller's close ends it. Nothing limits the
 // total time.
 //
+// After a try that ends without a whole reply, do closes the transport's idle
+// connections, just before the next try, or before it returns if none follows:
+// what broke that connection may have broken them all, and each could cost a
+// try. A 5xx or a 429 closes nothing, since its connection works, and neither
+// does an ended ctx.
+//
 // Spec: docs/adr/0050-a-get-whose-body-breaks-off-is-tried-again.md §1, §2, §3
 // Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §2
 // Spec: docs/adr/0053-the-s3-client-follows-no-redirect-and-quotes-no-url.md §1, §2, §3, §4
@@ -166,6 +172,8 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 	limit, limited := MaxBytes(ctx)
 
 	var lastErr error
+	// broken says that the last try ended without a whole reply.
+	broken := false
 	for attempt := 0; attempt < attempts; attempt++ {
 		if attempt > 0 {
 			// Exponential backoff, capped. Keeps a throttled bucket from being
@@ -179,7 +187,14 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 			case <-ctx.Done():
 				return nil, nil, ctx.Err()
 			}
+			if broken {
+				// After the wait and not before it: on HTTP/2 the transport may
+				// still count the failed request as active when RoundTrip
+				// returns, and would keep the connection.
+				s.transport.CloseIdleConnections()
+			}
 		}
+		broken = false
 
 		tryCtx, cancel := context.WithCancelCause(ctx)
 		p := newProgress(s.noProgress, cancel)
@@ -210,6 +225,7 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 			if ctx.Err() != nil {
 				return nil, nil, ctx.Err()
 			}
+			broken = true
 			switch {
 			case context.Cause(tryCtx) == errNoProgress:
 				lastErr = s.stalled(method, u)
@@ -253,6 +269,7 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 				if ctx.Err() != nil {
 					return nil, nil, ctx.Err()
 				}
+				broken = true
 				// The close above cancelled tryCtx too, but the cause of the
 				// first cancel stays, so a stall is still told apart.
 				if context.Cause(tryCtx) == errNoProgress {
@@ -268,6 +285,10 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 			return resp, data, nil
 		}
 		return resp, nil, nil
+	}
+	if broken {
+		// For the next call, which would find the same connections.
+		s.transport.CloseIdleConnections()
 	}
 	return nil, nil, lastErr
 }
