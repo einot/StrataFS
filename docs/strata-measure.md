@@ -185,8 +185,8 @@ opens nothing and writes nothing to standard output.
 
 | Status | When |
 |---|---|
-| 0 | Every selected probe ran to the end, or the help was printed |
-| 1 | The credentials are missing, the store could not be opened, the bucket was refused, a listing or the output failed, or the run was interrupted |
+| 0 | Every selected probe ran to the end and `ctx` did not end, or the help was printed |
+| 1 | The credentials are missing, the store could not be opened, the bucket was refused, a listing or the output failed, or the run was interrupted, also during its last request |
 | 2 | The command line is wrong |
 
 A failed request is a measurement, not a fault. It is counted and shown, and the run goes
@@ -241,7 +241,8 @@ A failed request is not a failure of `run`. If only requests failed, `Run` retur
 error, and `run` exits 0 after the `done in` line.
 
 Ctrl-C or SIGTERM cancels `ctx`. The rows and steps that are finished have already been
-printed.
+printed. §7.6 says which rows and steps are finished. If `ctx` ends during the last
+request of the run, `run` still reports the run as interrupted, by step 10.
 
 ## 5. What no output holds
 
@@ -360,7 +361,8 @@ type Report struct {
 // each row or step ends. It returns what it measured. If ctx ends, it starts no further
 // request and returns the report so far with an error for which errors.Is(err, ctx.Err())
 // holds. Before any request it refuses: a nil Store or Out; a Prefix that does not begin
-// with RootPrefix, end with "/", and hold more than RootPrefix; an invalid Plan; Probes == 0.
+// with RootPrefix, end with "/", and hold more than RootPrefix; an invalid Plan; Probes that
+// is 0 or holds a bit outside ProbeAll.
 // After those checks and before any request, it reads the 32-byte run key from Rand with
 // io.ReadFull. If that read fails, it returns the error and makes no request.
 func Run(ctx context.Context, c Config) (Report, error)
@@ -434,11 +436,17 @@ So a plan for the latency probe alone still needs `StepTime > 0`. A plan for the
 throughput probe alone still needs `Samples >= 1`.
 
 **When a write to `c.Out` fails.** `Run` starts no further request. It returns the
-report so far and the writer's error. That error is not a failure of a request.
+report so far and the writer's error. That error is not a failure of a request. The row,
+the step or the O4 result whose write failed is in the report, because it was measured.
 
 **When `Run` returns nil.** `Run` returns a nil error when every selected probe ran to
-the end. That is so also when requests failed: a failed request is counted in its row or
-step, and is not an error of `Run`.
+the end and `ctx` had not ended when the last probe ended. That is so also when requests
+failed: a failed request is counted in its row or step, and is not an error of `Run`. If
+`ctx` ended during the last request of the run, `Run` returns `ctx.Err()`, although every
+row and step may be finished (§7.6).
+
+**`Probes`.** `Run` refuses `Probes` that is 0 or holds a bit outside `ProbeAll`, before
+any request and before it reads `Rand`.
 
 **What the package uses from `internal/store`.** These exist at `546bf8e` and do not
 change in P1:
@@ -513,8 +521,8 @@ selected.
    | `get` | `Get(K[i])`, with `ctx` carrying `store.WithMaxBytes(ctx, size)` | `err == nil` and the length is the size |
 
    A failure in an earlier row does not stop a later row.
-4. `Run` calls `WriteLatencyRow` as each row ends.
-5. After the last row, `Run` calls `WriteO4(w, JudgeO4(rows))`.
+4. `Run` calls `WriteLatencyRow` as each row ends, if the row is finished (§7.6).
+5. After the last row, if every row is finished, `Run` calls `WriteO4(w, JudgeO4(rows))`.
 
 The body of each `Put` is made before the `Clock()` call that starts its timing. So the
 time to make a body is not in a latency sample.
@@ -530,7 +538,7 @@ order, it runs:
 1. the `put` steps, one for each `Parallel` value, in order;
 2. then the `get` steps, one for each `Parallel` value, in order.
 
-`Run` calls `WriteStep` as each step ends.
+`Run` calls `WriteStep` as each step ends, if the step is finished (§7.6).
 
 **A step.**
 
@@ -625,6 +633,40 @@ It is `""` if the row has no failure.
 step's failures, and nothing says which. A test can check the exact text only with one
 worker, or when all failures of the step have the same text. It is `""` if the step has
 no failure.
+
+### 7.6 When `ctx` ends
+
+A row or a step that `ctx` cuts short is neither written nor put in the report. Its rate
+or its percentiles would not be comparable with those of a whole one.
+
+**A latency row is cut short** in either of two cases:
+
+- `ctx` has ended at the check before one of its requests, so the row makes fewer than
+  `Samples` requests;
+- one of its requests returns an error, and `ctx` has ended when it returns. This holds
+  whichever request it is, the last one included. The error is not counted as a failure.
+
+**A latency row is finished** when it has made all `Samples` requests and is not cut
+short. It is written and reported even if `ctx` ended during its last request, provided
+that request did not return an error.
+
+**A throughput step is cut short** if any of its workers, at a check of its loop, finds
+that `ctx` has ended. That check comes before the checks of time and bytes. So a step is
+cut short also when `ctx` ends during the last request of a worker, whether that request
+succeeds or fails. **A step is finished** when every worker stopped for time or bytes.
+
+**After a row or step that is cut short,** `Run` starts no further request, and writes
+nothing more. If `ctx` has ended before a probe writes its header, the probe writes
+nothing. For the latency probe, that check comes after the warm-up `Head`. It returns the report of the finished rows and steps, with `ctx.Err()`.
+
+**The O4 line** is written, and `Report.O4` is set, only if every row of the latency
+probe is finished. This holds also when `ctx` ended during the last request of the last
+`get` row and that request succeeded. Then `Run` writes the O4 line, starts no further
+request, and returns `ctx.Err()`.
+
+**The end of the run.** After the last selected probe, `Run` checks `ctx` once more. If it
+has ended, `Run` returns `ctx.Err()`, although every row and step is finished. `run` then
+reports the run as interrupted and exits 1 (§4 step 10).
 
 ## 8. The output
 
