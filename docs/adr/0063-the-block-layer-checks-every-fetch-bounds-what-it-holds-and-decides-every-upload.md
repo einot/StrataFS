@@ -997,7 +997,8 @@ the object of G2.
 
 - the encrypted half of 1, 2, 3, 5, 15 and 16, and all of 4, 6, 7, 13 and 24;
 - of 8, the refusals at `UnlockKeyed`, but not the requests that are recorded;
-- of 12, all but the logs at the debug level, since `internal/seal` logs nothing;
+- of 12, the prints, the walk and the errors of `internal/seal`, but not the logs at the
+  debug level, since `internal/seal` logs nothing;
 - of 17, the same forms at `UnlockKeyed`.
 
 The rest needs a bucket, a key file, a command or a whole filesystem. Properties 9 to 11,

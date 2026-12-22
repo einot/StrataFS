@@ -18,8 +18,10 @@ it, so the material is now behind a function. §10 says that the key is judged b
 object, which error each case gives, where a build without this use of GCM refuses, and
 who logs a failed `Destroy`. §13 says what a `Key` that `NewKey` did not make does. §14
 says how the golden vectors are compared, and where the published vectors and the
-`purego` build run. No byte of the format, no label, no golden vector and no decision of
-the owner changed.
+`purego` build run. The review of that code found that the test of property 12 for a
+panic's traceback could not fail. So property 12 now asks for a walk by `reflect` in its
+place, and §8 says what a traceback prints, as measured. No byte of the format, no label,
+no golden vector and no decision of the owner changed.
 **Issue:** #17 and #54; with #15
 
 ## Context
@@ -556,8 +558,9 @@ and the AES and GCM objects inside a sealer, which hold round keys:
   the encrypted sealer, so a dereferenced value prints the fixed text too. They take no
   lock and read no state.
 - No function takes or returns key material by value, as an array or a struct that holds
-  it. A panic's traceback prints the words of a function's arguments, so a value there
-  could show the key. A slice or a pointer shows only an address and lengths.
+  it. A panic's traceback prints the first bytes of an array argument, so a value there
+  could show part of the key. Of a slice it prints only the address, the length and the
+  capacity, and of a pointer only the address.
 - An error about a key names its path and the reason, and no byte of it.
 
 **Why the fixed text is not enough.** `fmt` cannot call a method on a value in an
@@ -1326,8 +1329,16 @@ gives a wrong result.
     - **What is searched for:** the raw bytes, hex in both cases, and lists of the bytes in
       each form that the verb gives, decimal, octal, binary and hex included. A control
       shows that the search finds a key in a struct that holds it bare.
-    - No error shows one either. A panic's traceback in a function that holds a key shows
-      none, and nor do logs at the debug level.
+    - No error shows one either, and nor do logs at the debug level.
+    - **The walk** shows §8's rule directly. It starts from a `*Key`, a `Key`, an encrypted
+      sealer and a dereferenced one, and follows every field and pointer by `reflect`. No
+      array, slice or string of bytes that it reaches without calling a function holds the
+      first bytes of `K`, `PRK` or a key of G1. So no receiver of the two types can carry
+      key bytes into a panic's traceback. Controls show that the walk finds a bare key, and
+      that it stops at a function.
+    - **What stays with review:** that no other function takes key material by value, where
+      a traceback could print it. A test from outside the package cannot make strata's
+      functions that take key material panic.
 13. **Nil, zero and spent keys.** `NewKeyedConfig` and `UnlockKeyed` refuse an untyped
     `nil`, a typed nil, `(*Key)(nil)`, and `new(Key)` with `ErrNoKey`, and so does
     `Destroy`. After `Destroy`, both return `ErrKeySpent`. Each of these errors comes also
@@ -1381,8 +1392,10 @@ code seals under a name it was given; that `Seal` reads `plaintext` once, and na
 encrypts its own copy; that every path to a block goes through `UnlockPlain` or
 `UnlockKeyed`; and that no function takes key material by value.
 
-Review also checks that `Key` and the struct of the encrypted sealer reach key material
-only through their function field (§8).
+Property 12 shows that `Key` and the struct of the encrypted sealer reach key material
+only through their function field (§8), for the values that a test can make. The walk looks
+for the bytes of a key. So review still checks that neither struct holds key material in
+another form outside that field, such as the round keys of an AES object.
 
 ### 15. Documents
 
@@ -1664,6 +1677,10 @@ says otherwise.
 - The session's measurements of 2026-12-22 with Go 1.27.4 on darwin/arm64, as the session
   gave them: what each form of a `Key` and of a sealer prints, and that `cipher.NewGCM`
   alone fails under `fips140=only`. (§8, §10)
+- The session's measurement of a panic's traceback with Go 1.27.4, as the session gave it.
+  An array of bytes as an argument shows its first 10 bytes, one by one. A slice shows its
+  address, length and capacity. The frame of an inlined function shows no arguments, so a
+  test that made `Format` panic passed even with `K` as a direct field of `Key`. (§8, §14)
 - D. McGrew and J. Viega, *The Galois/Counter Mode of Operation (GCM)*, as submitted to
   NIST, Appendix B. **Secondhand.** I could not decode the PDF. The session gave the three
   test cases, and says that it checked them against OpenSSL. (§14)
@@ -1698,7 +1715,7 @@ says otherwise.
   of §4; how two tags over one ciphertext reveal GCM's authentication key; that
   PBKDF2 is the only password hash in Go's standard library; that Go's crypto packages
   select their generic code under the `purego` build tag; and that a Go traceback
-  prints the words of a function's arguments.
+  prints only the address of a pointer argument.
 - The security review of 2026-12-21, as the session gave it: its verdict, findings 2
   to 5 and its suggestions. (*Context*, §3, §4, §6 to §14)
 
