@@ -92,7 +92,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		Plan:   plan,
 		Probes: o.probes,
 	})
-	// Before err, which can be that of a request that the end of ctx broke off.
+	// Before err: an interrupted run gets this text, whether Run returned ctx's error,
+	// a writer's error or nil.
 	if ctx.Err() != nil {
 		return fail(errors.New("interrupted: the objects written so far stay in the bucket"))
 	}
