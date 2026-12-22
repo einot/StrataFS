@@ -16,8 +16,9 @@ P2 leaves out, and names what must exist before the release. Assumption 4 follow
 shares promise, and who may keep a slice (§6, §9); what each event does to an entry, and the
 memory of an entry, which is now measured (§7); `Forget` after an overflow (§2); when
 `block repaired` is logged (§10); and property 14 (§15). §16 says what P4 shows.
-Assumptions 4, 7, 8 and 9 follow, and Assumptions 26 to 30 are new. The table of §7, its
-bounds, the format and the owner's decisions O1 to O5 did not move.
+Assumptions 4, 7, 8 and 9 follow, and Assumptions 26 to 30 are new. After the code of P4
+was built and measured, §6 also says what memory the cache keeps above its budget. The
+table of §7, its bounds, the format and the owner's decisions O1 to O5 did not move.
 **Issue:** #15; with #106, #111, #201 and #228
 
 ## Context
@@ -64,8 +65,9 @@ its scope, and ADR 0062 §13 gives it the sealer, which names, seals and opens a
 `internal/store`'s connection settings. ADRs 0064 to 0072. `docs/DESIGN.md` §3, §5, §7
 and §14. It changes nothing in `internal/vfs`.
 
-**The figures.** Every figure below is derived, or is a choice, except the memory of an
-entry in §7. The session measured that on 2026-12-23 (Assumption 8).
+**The figures.** Every figure below is derived, or is a choice, except the memory of the
+cache in §6 and of an entry in §7. The session measured those on 2026-12-23 (Assumptions 7
+and 8).
 
 ## Decision
 
@@ -413,10 +415,17 @@ All of this is derived.
 `Store` that skipped adds nothing, because it did not read the bytes. `replace` of ADR
 0040 §3 is not carried over: bytes in this cache have always been verified or sealed here.
 
-**What the budget does not count.** A block that was evicted while a caller still holds it.
-So a caller copies what it needs out of a block and lets go of it before it waits on
-anything else that is slow. ADR 0064 keeps this for reads, and ADR 0068 counts the blocks
-that a consistency point holds.
+**What the budget does not count.** Two things:
+
+- **A block that was evicted while a caller still holds it.** So a caller copies what it
+  needs out of a block and lets go of it before it waits on anything else that is slow. ADR
+  0064 keeps this for reads, and ADR 0068 counts the blocks that a consistency point holds.
+- **The map's memory after many small blocks.** An eviction gives back the 256 bytes of the
+  entry, but a Go map does not shrink when entries are deleted. So the memory can stay
+  above the budget once large blocks replace small ones. In what was measured, the excess
+  was at most about a third of the budget (Assumption 7). It is bounded, since at most
+  budget/256 entries fit. It lasts until the mount ends. The cache does not rebuild the
+  map: that is more code, and a pause under the lock, for a rare case.
 
 ### 7. Block knowledge, with a bound
 
@@ -1281,9 +1290,22 @@ Each is my judgement. The owner's decisions are in *Context*.
 6. **The decoded form is at most 8 times the plaintext, plus 4 KiB** (§5). The factor is
    mine. An inode record and a reference need about their packed size in Go. A short
    directory entry needs more, for its string header and alignment.
-7. **256 bytes for each cache entry, and a quarter for metadata** (§6). Assumption 8's 208
-   bytes for a list element, its key and a map entry make 256 plausible. A cache entry adds
-   a slice header to those. The cache's own overhead was not measured.
+7. **256 bytes for each cache entry, and a quarter for metadata** (§6). The quarter is only
+   my choice. The session measured the live heap of the built cache, after two garbage
+   collections, on 2026-12-23, with Go 1.27.4 on darwin/arm64 and a budget of 256 MiB. It
+   put twice the budget of `dirent` blocks of one size, and then 600 data blocks of 1 MiB.
+   The charge was 256 MiB each time:
+
+   | `dirent` block | Entries at the peak | Heap when full of them | Heap after the data |
+   |---|---|---|---|
+   | 0 bytes | 1,048,576 | 224 MiB | 332 MiB |
+   | 60 bytes | 849,479 | 255 MiB | 339 MiB |
+   | 200 bytes | 588,674 | 236 MiB | 293 MiB |
+   | 1,024 bytes | 209,715 | 255 MiB | 277 MiB |
+   | 65,536 bytes | 4,080 | 256 MiB | 256 MiB |
+
+   So 256 bytes cover an entry while the cache is full of small blocks. The last column
+   shows the map's memory that stays (§6). I accept that excess and state it.
 8. **2^18 and 2^16 entries** (§7). The bounds are my choice. The first text estimated 128
    bytes an entry, which was too low. The session measured the live heap after two garbage
    collections, on 2026-12-23, with Go 1.27.4 on darwin/arm64 and a key of 33 bytes:
@@ -1296,7 +1318,7 @@ Each is my judgement. The owner's decisions are in *Context*.
 
    I keep both bounds, `container/list` for `Known` and a set for `Suspect`. A list of our
    own saves 8 MiB, which is not worth more code. How a set grows when entries come and go
-   was not measured.
+   was not measured. It does not shrink after repairs, so it can keep its few MiB.
 9. **The behaviour at the `Suspect` bound** (§7), and that it lasts until the mount ends.
    That a repeated failure counts again is also mine. To count blocks, the layer would have
    to remember them, and there is no room.
@@ -1395,8 +1417,9 @@ Each is my judgement. The owner's decisions are in *Context*.
 - A burst of small reads of one chunk costs one `GET`.
 - The memory of this layer has a bound, whatever a client asks and whatever the bucket
   holds. At the defaults it is about 256 MiB of cache, 64 MiB of fetches, 64 MiB of uploads
-  and 57 MiB of knowledge. The last is measured (Assumption 8). The others are derived, and
-  leave out what Assumption 12 says.
+  and 57 MiB of knowledge. After many small blocks, the cache can keep about a third more
+  than its budget (§6). The cache and the knowledge are measured (Assumptions 7 and 8). The
+  others are derived, and leave out what Assumption 12 says.
 - **What a client can still do.** A small random read on a cold cache costs several metadata
   blocks and one whole chunk (`docs/DESIGN.md` §7). So a client can make the mount fetch,
   and pay for, far more bytes than it asked for, up to 32 requests at a time. There is no
@@ -1467,8 +1490,10 @@ Fetched on 2026-12-18 through a tool that summarises what it fetches.
 For the revision of 2026-12-23, nothing was fetched. I read, at `8aad9f3`: `plain.go` and
 `seal.go` in `internal/seal`; `limit.go`, `store.go`, and the reads in `s3.go` and
 `local.go`, in `internal/store`; `fsm.go`; `cache.go` and `chunkknowledge.go` in
-`internal/blobfs`; ADR 0004 and ADR 0018; ADR 0062 §13; and the start of ADR 0040 §10. The
-memory of an entry is the session's measurement (Assumption 8), which I did not repeat.
+`internal/blobfs`; ADR 0004 and ADR 0018; ADR 0062 §13; and the start of ADR 0040 §10. Then,
+at `9482bcf`, `cache.go` and `knowledge.go` in `internal/block`. The memory of the cache and
+of an entry is the session's measurement (Assumptions 7 and 8), which I did not repeat. That
+a Go map does not shrink is the session's report too. I did not look it up.
 
 In this repository, ADR 0062 as it was accepted, at `d0f5869`: all of it, on 2026-12-22.
 This ADR's text on `Seal`, `Open`, the key and the golden vectors follows that reading.

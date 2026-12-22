@@ -889,19 +889,23 @@ each `Fire` is made on a machine built for that event (ADR 0063 §7, §14). No T
 models it (ADR 0063 §14). It is format 3's successor to V8, which stays until ADR 0069
 removes the code that it names.
 
-Every entry is reserved, ADR 0063, until PR P4 of that ADR's §16 is on the branch.
+Every entry exists as of `e0a20d5`, coder's commit for PR P4 of ADR 0063 §16, having been
+reserved, ADR 0063, until it was on the branch. Each was confirmed, by reading, in
+`internal/block/knowledge.go`. That file declares the two types, the nine constants with the
+`String` values that the table gives, `blockStates` with the 14 edges of ADR 0063 §7, and
+`knowledge`. Nothing calls the package yet, so nothing fires an event outside its tests.
 
 | Name | Kind | Go | TLA+ | Meaning | Status |
 |---|---|---|---|---|---|
-| `Unknown` | state | `blockUnknown` | none | the mount holds no belief about the object: the key has no entry, and no failure is unrecorded | reserved, ADR 0063 |
-| `Known` | state | `blockKnown` | none | the mount stored the block, or fetched and verified it, and no fetch has failed verification or found no object since | reserved, ADR 0063 |
-| `Suspect` | state | `blockSuspect` | none | a fetch failed verification or found no object, and no upload of it by this mount has succeeded since. Also every key that has no entry, once a failure had no room | reserved, ADR 0063 |
-| `Stored` | event | `blockStored` | none | this mount's `PUT` succeeded: every state to `Known` | reserved, ADR 0063 |
-| `Verified` | event | `blockVerified` | none | a fetch from the store passed every check: `Unknown` and `Known` to `Known`; `Suspect` stays | reserved, ADR 0063 |
-| `VerifyFailed` | event | `blockVerifyFailed` | none | a fetch from the store found damage: every state to `Suspect` | reserved, ADR 0063 |
-| `GetNotFound` | event | `blockGetNotFound` | none | a fetch from the store found no object: every state to `Suspect` | reserved, ADR 0063 |
-| `Forgotten` | event | `blockForgotten` | none | the bound or `Forget` removed the entry: `Known` to `Unknown`. Only the knowledge fires it | reserved, ADR 0063 |
-| `Overflowed` | event | `blockOverflowed` | none | a key without an entry is looked at while a failure is unrecorded: `Unknown` to `Suspect`. Only the knowledge fires it | reserved, ADR 0063 |
+| `Unknown` | state | `blockUnknown` | none | the mount holds no belief about the object: the key has no entry, and no failure is unrecorded | exists, as of `e0a20d5` |
+| `Known` | state | `blockKnown` | none | the mount stored the block, or fetched and verified it, and no fetch has failed verification or found no object since | exists, as of `e0a20d5` |
+| `Suspect` | state | `blockSuspect` | none | a fetch failed verification or found no object, and no upload of it by this mount has succeeded since. Also every key that has no entry, once a failure had no room | exists, as of `e0a20d5` |
+| `Stored` | event | `blockStored` | none | this mount's `PUT` succeeded: every state to `Known` | exists, as of `e0a20d5` |
+| `Verified` | event | `blockVerified` | none | a fetch from the store passed every check: `Unknown` and `Known` to `Known`; `Suspect` stays | exists, as of `e0a20d5` |
+| `VerifyFailed` | event | `blockVerifyFailed` | none | a fetch from the store found damage: every state to `Suspect` | exists, as of `e0a20d5` |
+| `GetNotFound` | event | `blockGetNotFound` | none | a fetch from the store found no object: every state to `Suspect` | exists, as of `e0a20d5` |
+| `Forgotten` | event | `blockForgotten` | none | the bound or `Forget` removed the entry: `Known` to `Unknown`. Only the knowledge fires it | exists, as of `e0a20d5` |
+| `Overflowed` | event | `blockOverflowed` | none | a key without an entry is looked at while a failure is unrecorded: `Unknown` to `Suspect`. Only the knowledge fires it | exists, as of `e0a20d5` |
 
 **Checked against rule 1.** The two new bare names, `Forgotten` and `Overflowed`, are
 UpperCamel ASCII letters. Neither equals an operator of the four modules, a Go keyword or
