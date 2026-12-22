@@ -2,6 +2,16 @@
 
 **Status:** Accepted, by the owner's decisions of 2026-11-05 and 2026-12-17
 **Date:** 2026-12-17
+**Revised:** 2026-12-18 — three statements about encrypted filesystems and the
+refusal of `root` were too strong, and are corrected in place. §2, decision 1, said
+that encrypted names keep every property listed there. They do not keep the
+capability property, by the owner's decision D5. §2, decision 8, gains a limit: a
+user of the mount who can also list the bucket can test whether some content is
+stored. §5 said that a bucket that holds `root` is refused as format 2, whatever else
+it holds. It is still always refused. But the refusal names format 2 only once the
+configuration object and the key are accepted, because the owner's rule of 2026-12-13
+for a mount puts them first. ADR 0062 works out the details. It is Proposed, and none
+of these corrections rests on it. No decision moved.
 **Issue:** #15; with #9, #14, #16, #17, #18, #54, #106, #111 and #153
 
 ## Context
@@ -140,8 +150,9 @@ section records them on `main`. Each reason is the draft's, checked again here.
      reachability walk for each sweep. Allocated ids with deadlists, ZFS's
      shape, give up deduplication and still need a traversal to audit leaks.
    - *Where.* `docs/DESIGN.md` §3 stands. In an encrypted filesystem the name is
-     a keyed hash of the content (decision 8, ADR 0062), which keeps every
-     property above within one filesystem.
+     a keyed hash of the content (decision 8, ADR 0062). That keeps every
+     property above within one filesystem, except the capability property. By
+     D5, holding a block's hash no longer grants read access there.
 2. **The design envelope is 10^8 files and 1 PiB in one bucket, for cloud-like
    storage patterns, with a weekly reclaim target.** In the owner's words: "It's
    not going to be a universal fit-for-all filesystem. The most use cases will
@@ -189,6 +200,10 @@ section records them on `main`. Each reason is the draft's, checked again here.
    filesystem, with equality visible only to holders of the key.**
    - *Why.* It defeats the confirmation-of-file attack of `docs/DESIGN.md` §13
      and keeps deduplication inside one filesystem.
+   - *Limit.* "Visible only to holders of the key" is too strong. A user of the
+     mount who can also list the bucket needs no key to test whether some content
+     is stored. The user writes it, and sees whether a new object appears.
+     Deduplication inside the filesystem causes this.
    - *Where.* ADR 0062.
 9. **ECS metadata and its index: nothing depends on them, and any use stays
    optional.**
@@ -311,7 +326,10 @@ it refuses.
 | `fsinfo` of another version | refused, naming the version (ADR 0045) | refused, naming the version | refused | refused | as format 3 | as format 3 |
 | other objects only | refused | refused | refused | refused | refused (ADR 0039) | refused |
 
-- A bucket that holds `root` is refused as format 2, whatever else it holds.
+- A bucket that holds `root` is always refused, whatever else it holds. If it also
+  holds a configuration object, a mount judges that object and the key first, by the
+  owner's rule of 2026-12-13. The refusal then names format 2 only once both are
+  accepted.
 - A bucket in which `strata create` was cut short is ADR 0067's to settle.
   v0.2.x refuses it, as it refuses any bucket that is not empty.
 - The refusal of format 2 names format 2, says that this release reads format
