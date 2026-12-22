@@ -4,6 +4,8 @@
 0062 had passed its security review and was Accepted. ADR 0062 was Accepted on 2026-12-21.
 The owner decided this ADR's five questions, O1 to O5, on 2026-12-21 (§17).
 **Date:** 2026-12-18
+**Revised:** 2026-12-22 — cross-reference only: §9's *Connections* now points to ADR 0054
+§5, which decides when the S3 client closes its idle connections. No decision moved.
 **Issue:** #15; with #106, #111, #201 and #228
 
 ## Context
@@ -629,10 +631,12 @@ knowledge each have a leaf mutex. Only the cache's may be taken under the first.
 held across a call of the store, the sealer, the tier or the logger.
 
 **Connections.** Go's HTTP transport keeps two idle connections for each host by default,
-and strata does not change that. With 64 requests at once, most connections would be
-closed and opened again, with a new TLS handshake. So `internal/store`'s S3 client keeps
-up to 128 idle connections. That also matters for the measurements, which would otherwise
-measure handshakes.
+and strata did not change that before this ADR. With 64 requests at once, most connections
+would be closed and opened again, with a new TLS handshake. So `internal/store`'s S3 client
+keeps up to 128 idle connections. That also matters for the measurements, which would
+otherwise measure handshakes. After a try that ends without a whole reply, the client
+closes its idle connections, so that dead ones do not use up every try. ADR 0054 §5 decides
+this, and states what it does not cover on HTTP/2.
 
 ### 10. The cache tier, and the counters
 

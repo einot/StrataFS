@@ -7,6 +7,11 @@ log line. Each line of the standard logger becomes one `Warn` record of strata's
 log that names the source file and line and shows none of the line's text. The
 bullet on Go's own log line under *What this does not decide* gains a sentence
 saying so. No decision moved.
+**Revised:** 2026-12-22 — for ADR 0063 §9 (#15), which raises the number of idle
+connections that the client keeps to 128. So `NewS3` now sets two fields of the clone,
+`MaxIdleConns` and `MaxIdleConnsPerHost`. §1's first and third bullets and review check 2
+are corrected. The idle timeout is still the default's. No decision on redirects or on
+errors moved.
 **Issue:** #191
 
 ## Context
@@ -36,12 +41,13 @@ that `BREAKING:`.
 ### 1. The client sends each request to the endpoint and follows no redirect
 
 - `S3` holds a `*http.Transport` and no `*http.Client`. `NewS3` sets it to
-  `http.DefaultTransport.(*http.Transport).Clone()` and changes no field of the clone.
+  `http.DefaultTransport.(*http.Transport).Clone()`. It changes two fields of the clone,
+  `MaxIdleConns` and `MaxIdleConnsPerHost`, which ADR 0063 §9 decides.
 - `(*S3).do` sends each try with the transport's `RoundTrip`. `RoundTrip` returns a `3xx`
   reply as it is, and sends nothing more.
-- The clone keeps the defaults of `http.DefaultTransport`. These are the proxy from the
-  environment, a dial timeout of 30 s, a TLS handshake timeout of 10 s, HTTP/2 over TLS,
-  and the idle connection settings.
+- The clone keeps the other defaults of `http.DefaultTransport`. These include the proxy
+  from the environment, a dial timeout of 30 s, a TLS handshake timeout of 10 s, HTTP/2
+  over TLS, and the idle timeout of 90 s.
 
 ### 2. A 3xx is an error
 
@@ -128,7 +134,8 @@ error names the status. A probe for redirects would add nothing to that.
 **What review checks:**
 
 1. `internal/store/s3.go` uses no `http.Client`, and nothing in it can follow a redirect.
-2. `NewS3` clones `http.DefaultTransport` and sets no field of the clone.
+2. `NewS3` clones `http.DefaultTransport`, and sets no field of the clone but
+   `MaxIdleConns` and `MaxIdleConnsPerHost` (ADR 0063 §9).
 3. Each method's accepted statuses are as at `8e115f3`, so a `3xx` reaches `errorFor`.
 4. `do` does not retry a `3xx`, and `PutIfMatch` still passes `retry` false.
 5. Every request with a body has a `GetBody` that gives the same bytes again.
