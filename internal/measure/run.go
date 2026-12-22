@@ -29,9 +29,10 @@ var (
 // Run validates c, then runs the selected probes and writes their sections to c.Out as
 // each row or step ends. It returns what it measured. If ctx ends, it starts no further
 // request and returns the report so far with an error for which errors.Is(err, ctx.Err())
-// holds. Before any request it refuses: a nil Store or Out; a Prefix that does not begin
-// with RootPrefix, end with "/", and hold more than RootPrefix; an invalid Plan; Probes that
-// is 0 or holds a bit outside ProbeAll.
+// holds. If a write to c.Out fails, it returns the writer's error instead, also when ctx
+// has ended. Before any request it refuses: a nil Store or Out; a Prefix that does not
+// begin with RootPrefix, end with "/", and hold more than RootPrefix; an invalid Plan;
+// Probes that is 0 or holds a bit outside ProbeAll.
 // After those checks and before any request, it reads the 32-byte run key from Rand with
 // io.ReadFull. If that read fails, it returns the error and makes no request.
 func Run(ctx context.Context, c Config) (Report, error) {
@@ -193,8 +194,8 @@ func (r *runner) latencyRows(ctx context.Context, size int64) error {
 
 // latencyRow runs and writes one row. A row that ctx cuts short is neither
 // written nor reported: one that ctx ends before all its requests are made, or
-// one with a request that returns an error when ctx has ended. If ctx ends
-// during the last request and that request succeeds, the row is finished.
+// one with a request that fails (§7.5) when ctx has ended. If ctx ends during
+// the last request and that request is OK, the row is finished.
 func (r *runner) latencyRow(ctx context.Context, op string, size int64, prepare func(i int) func() error) error {
 	row := Row{Op: op, Size: size}
 	for i := range r.Plan.Samples {
