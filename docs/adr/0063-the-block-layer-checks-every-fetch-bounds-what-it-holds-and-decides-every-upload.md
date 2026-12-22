@@ -1,8 +1,8 @@
 # 0063. The block layer checks every fetch, bounds what it holds, and decides every upload
 
-**Status:** Proposed. It rests on ADR 0062, and stays Proposed until that ADR has passed
-its security review and is Accepted. The owner decided its five questions, O1 to O5, on
-2026-12-21 (§17).
+**Status:** Accepted on 2026-12-22. This ADR said that it would stay Proposed until ADR
+0062 had passed its security review and was Accepted. ADR 0062 was Accepted on 2026-12-21.
+The owner decided this ADR's five questions, O1 to O5, on 2026-12-21 (§17).
 **Date:** 2026-12-18
 **Issue:** #15; with #106, #111, #201 and #228
 
@@ -37,6 +37,9 @@ its scope, and ADR 0062 §13 gives it the sealer, which names, seals and opens a
   2026-11-05, ADR 0061 §4).
 - The flash cache is never evidence that a block is in the bucket (D20 to D24).
 - Each kind of block has its own name key (2026-12-18, ADR 0062 §3).
+- Two of the owner's decisions on ADR 0062, of 2026-12-21, reach this layer. R3 caps the
+  `max-chunk` of a plain filesystem, at a value that ADR 0064 proposes. R7 puts the
+  bucket's bytes in the flash cache, so ciphertext in an encrypted filesystem (§10).
 - strata uses only the Go standard library.
 - **O1 to O5**, as the session gave them. The session asked: "Do you accept all five
   recommendations for ADR 0063?" The owner answered on 2026-12-21: "Accept all five". So
@@ -55,7 +58,7 @@ and §14. It changes nothing in `internal/vfs`.
 
 | Package | What it holds | Imports from strata |
 |---|---|---|
-| `internal/seal` | ADR 0062 §13: kinds, names, the configuration object, and both sealers | `policy` |
+| `internal/seal` | ADR 0062 §13: kinds, names, the key, the configuration object, and both sealers. This ADR adds one error to it (§2) | `policy`, `fsm` |
 | `internal/block` | This ADR: fetch, store, the cache, knowledge, the scheduler, and counters | `seal`, `store`, `fsm` |
 
 - **Who calls `internal/block`.** The trees (ADRs 0064 to 0066), the consistency point
@@ -153,8 +156,9 @@ is full, or prefetch has stopped. A failure is seen only in the counters and the
 1. **nil means that the block may be referenced.** This mount's `PUT` of it succeeded, or
    the block was `Known`, or `HEAD` is on and found it (§8). A consistency point swaps
    `fsinfo` only after every `Store` has returned nil (ADR 0068).
-2. `want` comes from `Name`. `Store` seals the bytes it is given and compares the name
-   that the sealer returns with `want`. If they differ, it uploads nothing and returns
+2. `want` comes from `Name`. `Store` reads `plaintext` once, into a copy of its own, and
+   gives that copy and `want.Name` to `Seal`. `Seal` names its own copy of those bytes,
+   and refuses if that name is not `want.Name`. Then `Store` uploads nothing and returns
    `ErrChanged`.
 3. If `Store` skips the upload because the block is `Known`, it does not read
    `plaintext`.
@@ -163,8 +167,16 @@ is full, or prefetch has stopped. A failure is seen only in the counters and the
 5. On any error the block may or may not be in the bucket. The caller calls `Store`
    again at its next consistency point.
 
-`want` is only compared. It never reaches the sealer, so ADR 0062 §13's second invariant
-holds: nothing seals a plaintext under a name that it was given.
+`want` reaches the sealer only to be compared. `Seal` names the bytes that it encrypts,
+and never seals under the name that it is given. So ADR 0062 §13's second invariant
+holds.
+
+**Why `Store` copies before `Seal` does.** The cache needs the plaintext, and an encrypted
+`Seal` returns only ciphertext. If `Store` copied `plaintext` after `Seal` had read it, a
+caller that broke rule 4 could make the cached bytes differ from the named ones. With one
+read into `Store`'s own copy, the cached plaintext is exactly the bytes that `Seal` named
+and sealed. A caller that changes its buffer during that read gets `ErrChanged`, or a
+block that is whole and consistent.
 
 **`Forget`** makes a `Known` block `Unknown`. It leaves a `Suspect` block `Suspect` and
 does not touch the cache. Nothing in v0.3 calls it outside tests. It is there for #111
@@ -191,6 +203,25 @@ type Error struct {
 }
 ```
 
+This ADR adds one error to `internal/seal`, as ADR 0062 §13 allows:
+
+```go
+package seal
+
+// ErrNameMismatch is wrapped by the error of Seal when the name of its copy of
+// the plaintext is not want. Seal then returns no body.
+var ErrNameMismatch = errors.New("the plaintext does not have the name it was given")
+```
+
+- **Why a sentinel.** ADR 0062 §13 names no error for this refusal. Without one, `Store`
+  could not tell it from another failure of `Seal`. The text of an error is not an
+  interface.
+- **It weakens no invariant.** `Seal` refuses in the same cases as before. Its error now
+  also says which case it was.
+
+**What each failure gives.** `Store` refuses an invalid `want` and an oversized plaintext
+itself, before it calls `Seal`. So any other failure of `Seal` is a fault in strata:
+
 | What happened | `errors.Is` or `errors.As` finds | Block knowledge |
 |---|---|---|
 | No object under the key | `ErrMissing` and `store.ErrNotFound` | `GetNotFound` |
@@ -199,7 +230,8 @@ type Error struct {
 | The store failed: no answer, a 5xx after its tries, a refused credential | the store's own error, and none of the five above | no event |
 | A `Store` on a read-only bucket | `store.ErrUnsupported` | no event |
 | A zero name, an invalid kind, or a plaintext above the limit | `ErrInvalid` | no event |
-| The sealed name differs from `want` | `ErrChanged` | no event |
+| The name that `Seal` computed differs from `want` | `ErrChanged` and `seal.ErrNameMismatch` | no event |
+| `Seal` failed for any other reason | the sealer's error, and none of the five above | no event |
 | The caller's own `ctx` ended | `ctx.Err()`, not inside an `Error` | no event |
 | The layer is closed | `ErrClosed` | no event |
 
@@ -441,17 +473,23 @@ its own for that reason.
 
 **What one `Store` does:**
 
-1. Refuse an invalid `want`. Skip if the block is `Known`.
+1. Refuse an invalid `want`, and a plaintext above the kind's limit. Skip if the block is
+   `Known`.
 2. If another `Store` of the same object key is running, wait for it. Its success is this
    call's success, and its failure is this call's failure. If it ended only because its
    own caller gave up, start again from step 1.
 3. Wait for an upload slot and its memory (§9).
-4. Copy `plaintext`, seal the copy, and compare the name with `want`.
+4. Read `plaintext` once, into a copy of its own. Call `Seal` with that copy and
+   `want.Name`. `Seal` copies it again, names that copy, and refuses a name that is not
+   `want.Name` (§2).
 5. Ask with `HEAD` if the table says so.
-6. `PUT`. On success, fire `Stored`, and give the copy to the cache and the body to the
-   tier.
+6. `PUT` the body. On success, fire `Stored`, give the layer's copy of the plaintext to
+   the cache, and give the body to the tier.
 
-It runs in the caller's goroutine, so nothing reads `plaintext` after it returns.
+It runs in the caller's goroutine, so nothing reads `plaintext` after it returns. The
+copy that the cache gets is the layer's alone, and its capacity equals its length. In
+either mode the body shares no memory with that copy, by ADR 0062 §13's third invariant.
+So the store and the tier can hold the body while the cache holds the copy.
 
 **A `PUT` that fails, or whose outcome is unknown.** The store tries a `PUT` up to four
 times, and can return an error for one that took effect. Both are treated alike:
@@ -505,6 +543,12 @@ largest size, since the true size is the server's to say. The flight returns it 
 ends. A block that needs more than all of `FetchBytes` starts alone, when no other flight
 holds memory. Otherwise a filesystem with very large chunks could never read.
 
+**The memory that an upload reserves** is also twice the `MaxBody` of its kind, from
+`UploadBytes`: once for `Store`'s copy of the plaintext, and once for the body that `Seal`
+returns (§8). `Seal`'s own copy is that body, since `Seal` encrypts in place (ADR 0062
+§4, case 5). An upload that needs more than all of `UploadBytes` starts alone, as a fetch
+does.
+
 **A reservation is a limit, not an allocation.** The store's reader still takes memory only
 as the bytes arrive: `readWithin` in `internal/store/limit.go` reads with `io.ReadAll`,
 which starts at 512 bytes and grows. So a block that is smaller than the limit uses less
@@ -520,8 +564,9 @@ and adds a budget. The budget is right here for three reasons:
 - **strata chooses to ask.** It knows the largest answer before it sends the request. A
   client's record comes unasked.
 - **A count alone is not enough.** A record is at most about 1 MiB, so a count of records
-  bounds their memory well. A chunk can be almost 4 GiB (ADR 0062 §6), so 32 slots alone
-  would bound nothing useful.
+  bounds their memory well. In an encrypted filesystem, a chunk can be almost 4 GiB if its
+  creator chose so (ADR 0062 §6). In a plain one, R3's cap bounds it, at a value that ADR
+  0064 has not yet set. So 32 slots alone would bound nothing useful.
 
 **Why this cannot deadlock.**
 
@@ -817,6 +862,15 @@ V7). The limits on slots and memory treat every request alike. Whether a filesys
 opened is `policy.OpenFilesystem`'s (ADR 0062 §10), and it comes before any `Layer`
 exists, since a `Layer` needs a sealer. Whether a mount may write is the backend's gate.
 
+**ADR 0062 §10 binds the code around this layer, and not the layer itself.**
+
+- `UnlockPlain` and `UnlockKeyed` are the only ways to get a sealer, and each asks the
+  policy first. `New` takes a `seal.Sealer`, which is an interface. So outside tests, the
+  mount gives `New` only a sealer that one of them returned. Review checks it (§15).
+- The life of a `Key` is ADR 0062's machine. This layer never holds a `Key`, and the
+  sealer that it holds stays usable after `cmd/strata` destroys the `Key`.
+- The layer never prints its sealer. A sealer prints a fixed text anyway (ADR 0062 §8).
+
 **No TLA+ model for phase 1.**
 
 - ADR 0013 §1 gives chunk verification and deduplication to Go tests with store fakes, and
@@ -884,7 +938,7 @@ property is shown with both sealers.
 | 36 | Two `Store`s of one block at once make one `PUT`. If the first caller cancels, the second still stores the block | a block that is reported as stored and is not |
 | 37 | A `PUT` that fails, or that takes effect and returns an error, is followed by a second `PUT` at the next `Store`, with equal bytes | an unknown outcome that is taken for success |
 | 38 | With `HEAD` on: an object of another length is uploaded again, a `HEAD` error leads to a `PUT`, and a block that was found is asked for again at the next `Store` | a `HEAD` that is believed too much |
-| 39 | Bytes that do not have the name `want` give `ErrChanged`, with no request and no change of knowledge | a parent that names one thing and a bucket that holds another |
+| 39 | Bytes that do not have the name `want` give `ErrChanged` and `seal.ErrNameMismatch`, with no request and no change of knowledge | a parent that names one thing and a bucket that holds another |
 | 40 | `Store` through `ReadOnly` gives `store.ErrUnsupported`, and the reader sees no write | a read-only mount that writes |
 | **The tier, the counters and the end** | | |
 | 41 | A tier hit makes no `GET`, and the next `Store` of that block still makes a `PUT` | a local cache that is taken as evidence |
@@ -893,17 +947,23 @@ property is shown with both sealers.
 | 44 | Each counter equals what the fake recorded, over a scripted run | a measurement that misleads |
 | 45 | `StopPrefetch` ends only prefetches, and `Store` and `Fetch` still work | a final commit that cannot read |
 | 46 | After `Close`, `Fetch` and `Store` give `ErrClosed`, `Stats` still answers, no goroutine is left, and the fake sees no more calls | a request that outlives the mount |
+| **ADR 0062's interface** | | |
+| 47 | Encrypted: G10 of ADR 0062 §14, stored under `P1`'s name as `data`, gives `ErrDamaged` and `seal.ErrCorrupt`, fires `VerifyFailed`, and is not cached | a fetch that trusts the tag alone |
+| 48 | A test sealer changes the caller's buffer while `Seal` runs. The `Store` succeeds, and the cached plaintext, the stored body and the name all belong to the bytes that `Store` read | cached bytes that differ from the bytes that were named |
+| 49 | A `Seal` error that does not wrap `seal.ErrNameMismatch` is returned as it is, not as `ErrChanged`, with no request | a fault that looks like a changed buffer |
 
 **What only review can show:** that no other code reads or writes a block's key; that
-`Store` seals its own copy; and that no lock is held across a call of the store.
+`Store` reads `plaintext` once, into its own copy, and gives `Seal` only that copy; that
+outside tests, `New` gets only a sealer that `UnlockPlain` or `UnlockKeyed` returned; and
+that no lock is held across a call of the store.
 
 ### 16. The pull requests of phase 1
 
 | PR | What it holds | Waits for |
 |---|---|---|
-| P1 | `internal/store`'s idle connections, and `cmd/strata-measure` | nothing. O5 lets it start before ADRs 0062 and 0063 are Accepted |
-| P2 | `internal/seal`: kinds, names, the interface, the configuration object, `policy.OpenFilesystem`, and the plain sealer | ADR 0062 |
-| P3 | `internal/seal`: the keys and the encrypted sealer, with G1 to G9 | ADR 0062, P2 |
+| P1 | `internal/store`'s idle connections, and `cmd/strata-measure` | nothing |
+| P2 | `internal/seal`: kinds, names, the interface with `ErrNameMismatch`, the configuration object, `policy.OpenFilesystem`, and the plain sealer | nothing |
+| P3 | `internal/seal`: the key and its machine, and the encrypted sealer, with G1 to G10 | P2 |
 | P4 | `internal/block`: the cache and the knowledge | P2, for `Kind` and `Name` |
 | P5 | `internal/block`: the flights and the scheduler | P4 |
 | P6 | `internal/block`: `Layer` with `Name`, `Fetch`, `Prefetch`, the tier, and the end of the layer | P3, P5 |
@@ -912,24 +972,13 @@ property is shown with both sealers.
 No PR changes what a user sees, and `CHANGES` gains no line (ADR 0061 §12). The probes are
 outside the releases, and `HEAD` has no flag (O2, O3).
 
-**What may be built before ADR 0062 is Accepted.** ADR 0061 §9 says that each ADR is
-accepted before the code it governs is written, and this ADR waits for ADR 0062. The
-owner's decision O5 makes one exception:
+**When each may be built.** ADR 0061 §9 says that each ADR is accepted before the code it
+governs is written. ADRs 0062 and 0063 are both Accepted, so each PR may start once the
+PRs that it waits for have merged. The owner's decision O5 let P1 start before that (§17).
 
-- **P1 may start now.** It depends on no encryption decision.
-- **Nothing else may.** P4 and P5 use only `Kind` and `Name`, and could be written over
-  them. They still wait, because a week is not worth an interface that could still move.
-- **P2, P3, P6 and P7** hold the sealer or are tested against it.
-
-**What the review could still change here:**
-
-| If the review changes | Then |
-|---|---|
-| a label, the key derivation or the cipher | P3 and the vectors. Nothing in this ADR |
-| the length that sealing adds | `MaxBody`, and the last column of §3 |
-| `Seal` as a pure function, for example with a random nonce | §8. A second upload would write other bytes, which breaks the owner's rule that a block is never overwritten with different bytes. This ADR would have to be decided again |
-| the kinds' own name keys | §3, §6 and §7's reasons. The keys of the cache and the knowledge are right in either case |
-| the form of `Open` or `Name` | P6 and P7, and not the callers of `Layer` |
+**What this ADR relies on in ADR 0062.** `Seal` is a pure function of the filesystem, the
+kind and the plaintext (ADR 0062 §13, invariant 1). If a later ADR changed that, a second
+upload would write other bytes, and §8 would have to be decided again.
 
 ### 17. The owner's decisions of 2026-12-21
 
@@ -1019,12 +1068,15 @@ Each is my judgement. The owner's decisions are in *Context*.
    errors.
 2. **`Objects` has no `Delete`** (§2). It turns ADR 0061 §3 into something that the compiler
    checks, for this package.
-3. **`Store` takes the name that the caller expects**, and compares. ADR 0062 §13's fifth
-   invariant asks for the comparison. I put it in one place.
-4. **An addition to ADR 0062 §13.** In plain mode, the result of `Open` may share memory
-   with `body`. So this layer never changes a body after it called `Open`, and copies the
-   result unless it alone owns it and its capacity equals its length. ADR 0062 §13 says
-   nothing about either.
+3. **`Store` takes the name that the caller expects**, and passes it to `Seal` as `want`.
+   ADR 0062 §13's fifth invariant asks a consistency point to do so. I put it in one
+   place.
+4. **What `Open` may return, in plain mode.** ADR 0062 §13's fourth invariant says that
+   `Open` does not change `body`. It does not say whether the result shares memory with
+   `body`, and in plain mode it may. So this layer changes neither the body nor the result,
+   and caches the result without a copy only if nobody outside the layer can write it and
+   its capacity equals its length (§6). The tier may keep the body, and never changes it
+   (§10).
 5. **Plain mode does not detect a wrong kind of metadata** (§3). It follows from a name that
    is the bare SHA-256. The decoders' magic covers it.
 6. **The decoded form is at most 8 times the plaintext, plus 4 KiB** (§5). The factor is
@@ -1047,8 +1099,8 @@ Each is my judgement. The owner's decisions are in *Context*.
 13. **A demand queue in order of arrival, for all kinds** (§9). A large block at its head
     makes small ones wait. With one `max-chunk`, sizes differ by a factor of 16 at most by
     default.
-14. **One call of `Store` runs in its caller's goroutine** (§8), so that no copy of the
-    caller's buffer outlives the call.
+14. **One call of `Store` runs in its caller's goroutine** (§8), so that nothing reads the
+    caller's buffer after the call returns.
 15. **128 idle connections** (§9). Twice the 64 requests.
 16. **The messages, the 5 minutes and the form of the counters** (§10).
 17. **The sizes and limits of the probes** (§13), and that the owner can make a bucket for
@@ -1061,6 +1113,17 @@ Each is my judgement. The owner's decisions are in *Context*.
 20. **ADR 0069 writes the README's text on versioned buckets** (§8, §17). ADR 0061 §1 puts
     the README's v0.3 text at the cutover and the release, but names no ADR for it. ADR
     0069 is the ADR of the cutover, so I give the text to it.
+21. **`seal.ErrNameMismatch`, its name and its text** (§2). ADR 0062 §13 lets this ADR add
+    to the interface, and names no error for the refusal.
+22. **`Store` copies `plaintext` before `Seal` copies it again** (§2, §8). In plain mode the
+    body holds the same bytes, so a cache of the body could save that copy. I keep one
+    rule for both modes, at the cost of one copy of each block that is uploaded.
+23. **An upload reserves twice `MaxBody`, and one larger than `UploadBytes` starts alone**
+    (§9). The first was implied by *Consequences*, and the second by the rule for fetches.
+    I state both.
+24. **The status** (*Status*). This ADR named its own condition for acceptance, and the
+    condition is met. The changes of 2026-12-22 bring it in line with ADR 0062 as it was
+    accepted, and decide nothing that ADR 0062 left open.
 
 ## Alternatives considered
 
@@ -1171,11 +1234,14 @@ Fetched on 2026-12-18 through a tool that summarises what it fetches.
   refused with HTTP 403. A search summary says that it shows a rule with
   `NoncurrentVersionExpiration` for buckets with versions. (O1)
 
-In this repository, at `9faf93b`:
+In this repository, ADR 0062 as it was accepted, at `d0f5869`: all of it, on 2026-12-22.
+This ADR's text on `Seal`, `Open`, the key and the golden vectors follows that reading.
+The rest at `9faf93b`, and in the later commits of this branch for ADR 0061:
 
 | Source | What I read of it |
 |---|---|
-| ADRs 0004, 0018, 0048, 0050, 0054, 0057, 0061 and 0062 | all |
+| ADRs 0004, 0018, 0048, 0050, 0054, 0057 and 0061 | all |
+| ADR 0062, at `9faf93b` | all. Replaced by the reading at `d0f5869` |
 | ADR 0013 | §1 |
 | ADR 0014 | §1 to §4, and the first lines of §5 |
 | ADR 0040 | §1 to §6, and the start of §7 |
