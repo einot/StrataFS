@@ -9,13 +9,17 @@ package store
 // whole reply, the client closes its idle connections, before the next try or,
 // if no try follows, before it returns the error. Without a whole reply means
 // no reply at all, a stall included, or a GET body that breaks off or stalls.
-// A 5xx, a 429 and a caller whose context ended close nothing.
+// A 5xx, a 429, an object above the read's limit and a caller whose context
+// ended close nothing.
 //
-// Every test drives an *S3 made by NewS3, with a progress limit of 1 s, over an
-// httptest.Server on 127.0.0.1 with keep-alives on. A warm-up first opens the
-// connections and leaves them idle. These are old, and any later one is new.
-// The evidence is how many requests came on each kind, and how many
-// connections were opened. No test asserts an elapsed time.
+// P7 to P9 and P12 to P14 show when the client closes them. P10, P11, P15 and
+// P16 show what closes nothing, and so does the 503 of P13.
+//
+// Every test drives an *S3 made by NewS3, with a progress limit of 1 s after
+// the warm-up, over an httptest.Server on 127.0.0.1 with keep-alives on. The
+// warm-up first opens the connections and leaves them idle. These are old, and
+// any later one is new. The evidence is how many requests came on each kind,
+// and how many connections were opened. No test asserts an elapsed time.
 
 import (
 	"bytes"
@@ -33,8 +37,13 @@ import (
 )
 
 const (
-	// dcLimit is the progress limit of every test.
+	// dcLimit is the progress limit of every test, after its warm-up.
 	dcLimit = time.Second
+
+	// dcWarmLimit is the progress limit of the warm-up. With dcLimit, a pause
+	// of 1 s on a loaded machine would fail a try of the warm-up, and so stop
+	// the test with a fixture error that says nothing about the client.
+	dcWarmLimit = 5 * time.Second
 
 	// dcWarm is how many idle connections the HTTP/1.1 tests start with. It
 	// is more than the four tries of a call, so that without the rule each
@@ -134,7 +143,7 @@ func dcStart(t *testing.T, h2 bool, warm int, handle dcHandler) *dcFixture {
 	// stalled handlers end, and then the server closes.
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(f.release) })
-	f.s = npNew(t, srv.URL, dcLimit)
+	f.s = npNew(t, srv.URL, dcWarmLimit)
 	if h2 {
 		tr, ok := srv.Client().Transport.(*http.Transport)
 		if !ok {
@@ -155,6 +164,8 @@ func dcStart(t *testing.T, h2 bool, warm int, handle dcHandler) *dcFixture {
 		}()
 	}
 	wg.Wait()
+	// Each try reads the limit when it starts, and none is running now.
+	f.s.noProgress = dcLimit
 	for _, err := range errs {
 		if err != nil {
 			t.Fatalf("fixture: a Get of the warm-up failed: %v", err)
@@ -203,13 +214,14 @@ func (f *dcFixture) wantRequests(t *testing.T, what string, onOld, onNew int, ru
 	}
 }
 
-// wantNoneOpened requires that no connection was opened since the warm-up.
-func (f *dcFixture) wantNoneOpened(t *testing.T, what, rule string) {
+// wantOpened requires that exactly want connections were opened since the
+// warm-up.
+func (f *dcFixture) wantOpened(t *testing.T, what string, want int64, rule string) {
 	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if n := f.opened.Load() - f.boundary; n != 0 {
-		t.Errorf("%s: %d connection(s) opened after the warm-up, want none: %s", what, n, rule)
+	if n := f.opened.Load() - f.boundary; n != want {
+		t.Errorf("%s: %d connection(s) opened after the warm-up, want exactly %d: %s", what, n, want, rule)
 	}
 }
 
@@ -404,7 +416,7 @@ func TestS3ThrottlingClosesNoConnection(t *testing.T) {
 				t.Errorf("%s = %v, want a nil error: %s", what, err, tries)
 			}
 			f.wantRequests(t, what, 2, 0, tries+", and "+rule)
-			f.wantNoneOpened(t, what, rule)
+			f.wantOpened(t, what, 0, rule)
 		})
 	}
 
@@ -426,7 +438,7 @@ func TestS3ThrottlingClosesNoConnection(t *testing.T) {
 		const next = "the call after a Put answered 503 four times"
 		f.wantObject(t, next, rule)
 		f.wantRequests(t, next, 5, 0, rule)
-		f.wantNoneOpened(t, next, rule)
+		f.wantOpened(t, next, 0, rule)
 	})
 }
 
@@ -471,7 +483,7 @@ func TestS3CancelledCallClosesNoConnection(t *testing.T) {
 	const next = "the call after a Put whose caller cancelled it"
 	f.wantObject(t, next, rule)
 	f.wantRequests(t, next, 2, 0, rule)
-	f.wantNoneOpened(t, next, rule)
+	f.wantOpened(t, next, 0, rule)
 }
 
 // TestS3DeadHTTP2ConnectionCostsOneTry is ADR 0054 §9, P12, and §5: over HTTP/2
@@ -499,4 +511,151 @@ func TestS3DeadHTTP2ConnectionCostsOneTry(t *testing.T) {
 		t.Errorf("%s = %v, want a nil error: %s", what, err, rule)
 	}
 	f.wantRequests(t, what, 1, 1, rule)
+}
+
+// TestS3ReplyAfterDeadConnectionClosesNothing is ADR 0054 §9, P13, and §5: a Put
+// loses its first try to a dead connection, and gets a 503 on a new one. Only
+// the first of these tries closes the idle connections, so the third try takes
+// the connection that carried the 503. A client that remembers the first
+// failure, and closes them again after the 503, opens a second connection.
+//
+// Without the fix it FAILS on an assertion: all four tries stall on old
+// connections, and the call returns an error after about 5.4 s.
+func TestS3ReplyAfterDeadConnectionClosesNothing(t *testing.T) {
+	t.Parallel()
+	const (
+		what = "Put that met a dead idle connection and then a 503"
+		rule = "a try that stalls closes the idle connections once, and a later 503 of the same call closes none (ADR " +
+			"0054 §5)"
+	)
+	var onNew atomic.Int64
+	f := dcStart(t, false, dcWarm, func(f *dcFixture, w http.ResponseWriter, r *http.Request, old bool, _ int) {
+		if old {
+			f.stall(r)
+			return
+		}
+		if onNew.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		dcAnswer(w, r)
+	})
+	if err := f.s.Put(erCtx(t), "k", []byte("dc-put")); err != nil {
+		t.Errorf("%s = %v, want a nil error: %s", what, err, rule)
+	}
+	f.wantRequests(t, what, 1, 2, rule)
+	f.wantOpened(t, what, 1, rule)
+}
+
+// TestS3LastTryClosesIdleConnections is ADR 0054 §9, P14, and §5: a Put gets
+// three 503s, and its fourth and last try stalls. The client closes the idle
+// connections before it returns that error, although no try follows, so the
+// next call dials at once.
+//
+// Without the fix it FAILS on an assertion: the GetWithETag stalls on four old
+// connections, and returns an error after about 5.4 s. The checks of the Put
+// itself pass.
+func TestS3LastTryClosesIdleConnections(t *testing.T) {
+	t.Parallel()
+	f := dcStart(t, false, dcWarm, func(f *dcFixture, w http.ResponseWriter, r *http.Request, old bool, n int) {
+		switch {
+		case n <= 3:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case n == 4:
+			f.stall(r)
+		default:
+			dcOldIsDead(f, w, r, old, n)
+		}
+	})
+
+	const put = "Put answered 503 three times, whose last try stalled"
+	err := f.s.Put(erCtx(t), "k", []byte("dc-put"))
+	if err == nil {
+		t.Fatalf("%s = a nil error, want an error: Put gets four tries (ADR 0054 §5)", put)
+	}
+	if got, want := err.Error(), npStallText("PUT", "/b/k", dcLimit); got != want {
+		t.Errorf("%s error text:\n got: %q\nwant: %q (ADR 0054 §4, rule 2)", put, got, want)
+	}
+	f.wantRequests(t, put, 4, 0, "Put gets four tries, and a 5xx closes no idle connection (ADR 0054 §5)")
+
+	const (
+		next = "the call after a Put whose last try stalled"
+		rule = "after the last of four tries stalls, the client closes its idle connections before it returns the error " +
+			"(ADR 0054 §5)"
+	)
+	f.wantObject(t, next, rule)
+	f.wantRequests(t, next, 4, 1, rule)
+}
+
+// TestS3CancelDuringTheWaitClosesNothing is ADR 0054 §9, P15, and §5: the third
+// try of a Put stalls, and the caller cancels its context during the wait of
+// 800 ms after it. The client returns the caller's error and closes nothing,
+// although that try failed, because it closes the idle connections only after
+// the wait. A client that closes them before the wait makes the next call dial.
+//
+// The cancel comes 100 ms after the server sees the third try end, well inside
+// the wait. A cancel at once could reach the client before it has checked the
+// caller's context after the failed try. The call would then return before the
+// wait begins, and a client that closes the connections before the wait would
+// pass.
+//
+// Without the fix it PASSES: nothing closed the idle connections before. It
+// guards §5's row on the caller's context.
+func TestS3CancelDuringTheWaitClosesNothing(t *testing.T) {
+	t.Parallel()
+	const rule = "a caller whose context ends during the wait after a failed try closes no idle connection (ADR 0054 §5)"
+	gone := make(chan struct{}, 1)
+	f := dcStart(t, false, dcWarm, func(f *dcFixture, w http.ResponseWriter, r *http.Request, _ bool, n int) {
+		switch {
+		case n <= 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case n == 3:
+			f.stall(r)
+			if r.Context().Err() != nil {
+				gone <- struct{}{}
+			}
+		default:
+			dcAnswer(w, r)
+		}
+	})
+
+	const what = "Put whose caller cancelled it during the wait after its third try"
+	err := f.s.Put(gbcCancelAfter(t, gone, 100*time.Millisecond), "k", []byte("dc-put"))
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("%s = %v, want an error that matches context.Canceled (ADR 0054 §4, rule 1)", what, err)
+	}
+	f.wantRequests(t, what, 3, 0, "no try follows once the caller's context has ended (ADR 0054 §5)")
+
+	const next = "the call after a Put whose caller cancelled it during a wait"
+	f.wantObject(t, next, rule)
+	f.wantRequests(t, next, 4, 0, rule)
+	f.wantOpened(t, next, 0, rule)
+}
+
+// TestS3TooLargeObjectClosesNoConnection is ADR 0054 §9, P16, and §5: a 200
+// whose Content-Length is above the read's limit is a reply, and the client
+// refuses the object without a second try. It keeps its idle connections, and
+// the next call takes one of them.
+//
+// Without the fix it PASSES: nothing closed the idle connections before. It
+// guards §5's row on an object above the read's limit.
+func TestS3TooLargeObjectClosesNoConnection(t *testing.T) {
+	t.Parallel()
+	const rule = "an object above the read's limit closes no idle connection (ADR 0054 §5)"
+	f := dcStart(t, false, dcWarm, func(_ *dcFixture, w http.ResponseWriter, r *http.Request, _ bool, _ int) {
+		dcAnswer(w, r)
+	})
+
+	const what = "GetWithETag of an object above the read's limit"
+	_, _, err := f.s.GetWithETag(WithMaxBytes(erCtx(t), 8), "k")
+	var tooLarge *TooLargeError
+	if !errors.As(err, &tooLarge) {
+		t.Errorf("%s = %v, want an error that wraps a *TooLargeError (ADR 0054 §5, ADR 0051 §2)", what, err)
+	}
+	f.wantRequests(t, what, 1, 0, "an object above the read's limit is not tried again (ADR 0054 §9)")
+
+	const next = "the call after a GetWithETag of an object above the read's limit"
+	f.wantObject(t, next, rule)
+	f.wantRequests(t, next, 2, 0, rule)
+	f.wantOpened(t, next, 0, rule)
 }
