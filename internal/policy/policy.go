@@ -3,10 +3,13 @@
 //
 // Every decision here is pure: it takes no lock, does no I/O, logs nothing,
 // modifies nothing it is given and allocates nothing when it allows, so a
-// filesystem may evaluate a policy inside whatever lock it holds. A refusal is
-// a bare vfs.Status, which the NFS layer passes to the client unchanged.
-// EffectiveCaller, which says who a caller acts as rather than what it may do,
-// is as pure, but copies a gid list that holds 0.
+// filesystem may evaluate a policy inside whatever lock it holds. A refusal of
+// a client is a bare vfs.Status, which the NFS layer passes to the client
+// unchanged. OpenFilesystem judges the operator who starts a run, and no
+// client. So its refusals are errors of this package that say what is wrong
+// with the key, and it returns vfs.ErrServerFault only for a Protection that it
+// does not know. EffectiveCaller, which says who a caller acts as rather than
+// what it may do, is as pure, but copies a gid list that holds 0.
 //
 // Spec: docs/adr/0014-state-machines-are-tables-and-permission-checks-are-policies.md §4, §5;
 // docs/adr/0025-a-files-owner-may-read-and-write-it-whatever-its-mode.md §1, §2, §3;
@@ -14,7 +17,8 @@
 // docs/adr/0027-access-grants-only-what-the-operations-allow.md §1, §2, §3;
 // docs/adr/0029-only-a-regular-file-is-read-written-or-given-a-size.md §1, §3;
 // docs/adr/0031-only-the-owner-or-root-sets-a-time-the-client-chooses.md §2;
-// docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md §1, §2
+// docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md §1, §2;
+// docs/adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md §10
 package policy
 
 import (
