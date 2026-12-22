@@ -986,7 +986,7 @@ that no lock is held across a call of the store.
 
 | PR | What it holds | Waits for |
 |---|---|---|
-| P1 | `internal/store`'s idle connections, and `cmd/strata-measure` | nothing |
+| P1 | `internal/store`'s idle connections, and `cmd/strata-measure` with its package `internal/measure`, as `docs/strata-measure.md` specifies them | nothing |
 | P2 | `internal/seal`: kinds, names, the interface with `ErrNameMismatch`, the configuration object, `policy.OpenFilesystem`, and the plain sealer | nothing |
 | P3 | `internal/seal`: the key and its machine, and the encrypted sealer, with G1 to G10 | P2 |
 | P4 | `internal/block`: the cache and the knowledge | P2, for `Kind` and `Name` |

@@ -487,6 +487,9 @@ selected.
 The body of each `Put` is made before the `Clock()` call that starts its timing. So the
 time to make a body is not in a latency sample.
 
+The latency probe calls `Clock` only twice for each request: just before it and just
+after it. It calls `Clock` at no other time, so the warm-up `Head` makes no call.
+
 ### 7.2 The throughput probe
 
 `Run` calls `WriteThroughputHeader`. Then, for each size in `Plan.ThroughputSizes`, in
@@ -503,9 +506,13 @@ order, it runs:
 - A worker loops. It stops if `ctx` has ended, or if `Clock().Sub(t0) >= StepTime`, or if
   fewer than `Size` bytes remain of the step's `StepBytes`. Otherwise it claims `Size`
   bytes and makes one request.
+- Each pass of the loop makes the three tests in that order, and stops at the first that
+  holds. So a pass calls `Clock` once, unless `ctx` has ended.
 - A request in flight is never cut short by `StepTime`.
 - The step ends when every worker has stopped. `Elapsed = Clock() - t0`.
 - So at most `Parallel` requests are in flight, and `OK + Errors <= StepBytes / Size`.
+- A step calls `Clock` once for `t0`, once at each check of the worker loop, and once at
+  the end. It calls `Clock` at no other time.
 
 **A `put` request** stores a new key under `Prefix`. It is OK if `err == nil`.
 
@@ -718,6 +725,20 @@ processor time were measured once, on one machine.
 **The store's own retries count in the latencies.** The S3 client tries a request up to
 four times. That is how strata behaves, and `S3Config` cannot switch it off.
 
+**A failed try can close the idle connections.** By ADR 0054 §5, the S3 client closes all
+its idle connections after a try that ends without a whole reply.
+
+- Such a try is a `RoundTrip` error, a stall, or the body of a `GET` that breaks off.
+- A `5xx` or a `429` closes nothing, so throttling keeps the connections.
+- Connections that are in use are not touched.
+- The requests after such a try can dial and make a TLS handshake again, and their times
+  include that.
+- A try that fails can be followed by a try that succeeds. So a request that is counted
+  as OK can also close the connections, and the output does not show it.
+
+The block layer pays the same cost after the same failure, so this is part of what the
+program measures. Keep it in mind when a row or a step follows one with errors.
+
 ## 11. Sources
 
 Fetched on 2026-12-22 through a tool that summarises what it fetches and quotes in short
@@ -741,5 +762,4 @@ pieces.
 - ADR 0049, *A long flag takes two dashes, and a one-letter flag takes one*, and
   `cmd/strata/flags.go`, which implements it, read at `546bf8e`.
 - `internal/store/s3.go` at `546bf8e`. The request's body is a reader over the caller's
-  slice, with no copy. `Put` returns when `do` and `errorFor` are done with the reply.
-  Nothing in `store` waits for `net/http` to close the request's body.
+  slice, with no copy. Nothing in `store` waits for `net/http` to close the request's body.
