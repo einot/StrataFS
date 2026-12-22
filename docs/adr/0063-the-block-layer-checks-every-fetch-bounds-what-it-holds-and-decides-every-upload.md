@@ -842,6 +842,27 @@ at 16 KiB and 5 at 4 KiB, which is derived. So a smaller block pays only where t
   operators and CI run as a quick test. ADR 0069 decides whether `--check` gets short
   latency rows at the cutover.
 
+**What P1 settles about the program.** `docs/strata-measure.md` specifies the program in
+full: its command line, its output and its package. These rules from it make two runs
+comparable:
+
+- Each run writes under a prefix of its own: `strata-measure/`, then the time and a random
+  tag. A second run in the same bucket is allowed, and the objects of earlier runs stay.
+- The start check lists at most two keys: the first key of the bucket, and the first key
+  after the range of `strata-measure/`. If either is outside that range, the program
+  refuses the bucket and writes nothing.
+- A percentile is the nearest rank of the successful samples. With 50 samples the median
+  is the 25th, the 90th percentile the 45th, and the 99th the 50th. O4's line compares the
+  two medians.
+- One `HEAD` before the latency probe opens a connection, and is not counted.
+- Every body is a new buffer, filled by ChaCha8 from a seed of its own. So a store can
+  compress the bodies, or find a duplicate in them, only if it can tell ChaCha8's output
+  from random bytes.
+- A `GET` step reads the objects that the `PUT` steps of the same size stored, each once
+  before any is read twice.
+- A failed request is counted and shown with its error, and the run goes on. Each
+  throughput step also shows the share of the client's processors that it used.
+
 **The duplicate fraction, M4:**
 
 - With `HEAD` off, duplicates beyond `Known` cannot be seen. So M4 needs a run with
@@ -973,7 +994,7 @@ that no lock is held across a call of the store.
 
 | PR | What it holds | Waits for |
 |---|---|---|
-| P1 | `internal/store`'s idle connections, and `cmd/strata-measure` | nothing |
+| P1 | `internal/store`'s idle connections, and `cmd/strata-measure` with its package `internal/measure`, as `docs/strata-measure.md` specifies them | nothing |
 | P2 | `internal/seal`: kinds, names, the interface with `ErrNameMismatch`, the configuration object, `policy.OpenFilesystem`, and the plain sealer, with the golden vectors G3, G6 and G8 | nothing |
 | P3 | `internal/seal`: the key and its machine, and the encrypted sealer, with the golden vectors G1, G2, G4, G5, G7, G9 and G10 | P2 |
 | P4 | `internal/block`: the cache and the knowledge | P2, for `Kind` and `Name` |
