@@ -1,20 +1,22 @@
-// Clean-room tests that no print, log or traceback shows key material, written
-// from ADR 0062 §8, §13 and §14 without sight of the implementation.
+// Clean-room tests that no print shows key material, and that a Key and an
+// encrypted sealer reach it only through a function, written from ADR 0062 §8, §13
+// and §14 without sight of the implementation.
 //
-// They cover property 12 of ADR 0062 §14, but for the logs. checkMatch gives the
-// text of every error that it sees to checkShowsNoKey.
+// They cover property 12 of ADR 0062 §14, but for the logs and the traceback's
+// clause about arguments. That key material is not passed by value to the
+// package's other functions can only be shown by review (ADR 0062 §14, "What only
+// review can show"). checkMatch gives the text of every error that it sees to
+// checkShowsNoKey.
 package seal_test
 
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"reflect"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -375,59 +377,174 @@ func TestNilKeyPrints(t *testing.T) {
 	}
 }
 
-// panicState is a fmt.State whose Write panics, so that Format is on the stack.
-type panicState struct{}
-
-func (panicState) Write([]byte) (int, error) { panic("this Write always panics") }
-
-func (panicState) Width() (int, bool) { return 0, false }
-
-func (panicState) Precision() (int, bool) { return 0, false }
-
-func (panicState) Flag(int) bool { return false }
-
-// stackOfFormat returns the traceback of a panic below v.Format.
-func stackOfFormat(v fmt.Formatter) (stack string) {
-	defer func() {
-		stack = string(debug.Stack())
-		if recover() == nil {
-			stack = ""
-		}
-	}()
-	v.Format(panicState{}, 'v')
-	return ""
+// visit is a pointer, slice or map that a walk has already followed.
+type visit struct {
+	t      reflect.Type
+	p      uintptr
+	length int
 }
 
-func TestTracebackShowsNoKey(t *testing.T) {
+// byteWalk is what a walk over a value reached. Each array, slice or string of
+// bytes is one run.
+type byteWalk struct {
+	runs  [][]byte
+	funcs int // the functions that are not nil
+	seen  map[visit]bool
+}
+
+// walkBytes follows everything that v holds, unexported fields included, through
+// any number of pointers. It stops at a function, a channel and an unsafe.Pointer.
+func walkBytes(v reflect.Value) *byteWalk {
+	w := &byteWalk{seen: map[visit]bool{}}
+	w.walk(v)
+	return w
+}
+
+// again says whether the walk was at v before, and records it. Without it, a cycle
+// would not end.
+func (w *byteWalk) again(v reflect.Value, length int) bool {
+	at := visit{v.Type(), v.Pointer(), length}
+	if w.seen[at] {
+		return true
+	}
+	w.seen[at] = true
+	return false
+}
+
+func (w *byteWalk) walk(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Struct:
+		for i := range v.NumField() {
+			w.walk(v.Field(i))
+		}
+	case reflect.Array:
+		w.elements(v)
+	case reflect.Slice:
+		if !v.IsNil() && !w.again(v, v.Len()) {
+			w.elements(v)
+		}
+	case reflect.String:
+		w.runs = append(w.runs, []byte(v.String()))
+	case reflect.Map:
+		if v.IsNil() || w.again(v, 0) {
+			return
+		}
+		for entry := v.MapRange(); entry.Next(); {
+			w.walk(entry.Key())
+			w.walk(entry.Value())
+		}
+	case reflect.Pointer:
+		if !v.IsNil() && !w.again(v, 0) {
+			w.walk(v.Elem())
+		}
+	case reflect.Interface:
+		if !v.IsNil() {
+			w.walk(v.Elem())
+		}
+	case reflect.Func:
+		if !v.IsNil() {
+			w.funcs++
+		}
+	}
+}
+
+// elements takes an array or a slice of bytes as one run, and walks any other.
+func (w *byteWalk) elements(v reflect.Value) {
+	if v.Type().Elem().Kind() != reflect.Uint8 {
+		for i := range v.Len() {
+			w.walk(v.Index(i))
+		}
+		return
+	}
+	run := make([]byte, v.Len())
+	for i := range run {
+		run[i] = byte(v.Index(i).Uint())
+	}
+	w.runs = append(w.runs, run)
+}
+
+func (w *byteWalk) reached(b []byte) bool {
+	return slices.ContainsFunc(w.runs, func(run []byte) bool { return bytes.Contains(run, b) })
+}
+
+// ring points to itself.
+type ring struct {
+	next *ring
+	k    [32]byte
+}
+
+// The control: a walk that does not reach a bare key would show nothing.
+func TestByteWalkFindsABareKey(t *testing.T) {
+	k := seqID(0)
+	one := &k
+	two := &one
+	three := &two
+	loop := &ring{k: k}
+	loop.next = loop
+	for _, h := range []holding{
+		{"an array", bare{k}},
+		{"a slice", closed[[]byte]{goldenKey()}},
+		{"a string", closed[string]{string(goldenKey())}},
+		{"one pointer", closed[*[32]byte]{one}},
+		{"two pointers", closed[**[32]byte]{two}},
+		{"three pointers", closed[***[32]byte]{three}},
+		{"an interface", closed[any]{k}},
+		{"an interface that holds a pointer", closed[any]{one}},
+		{"a map value", closed[map[string][32]byte]{map[string][32]byte{"k": k}}},
+		{"a nested unexported struct", closed[closed[bare]]{closed[bare]{bare{k}}}},
+		{"a pointer to a struct", &closed[*bare]{&bare{k}}},
+		{"a slice of structs", closed[[]bare]{[]bare{{k}}}},
+		{"a cycle", loop},
+	} {
+		if !walkBytes(reflect.ValueOf(h.value)).reached(k[:8]) {
+			t.Errorf("the walk does not find K in a struct that holds it in %s; the walk is broken (ADR 0062 §8)", h.what)
+		}
+	}
+	for _, h := range []holding{
+		{"a function that returns K", closed[func() [32]byte]{func() [32]byte { return k }}},
+		{"a function that returns a pointer to K", closed[func() *[32]byte]{func() *[32]byte { return one }}},
+	} {
+		w := walkBytes(reflect.ValueOf(h.value))
+		if w.reached(k[:8]) {
+			t.Errorf("the walk finds K behind %s, want it to stop there; the walk is broken (ADR 0062 §8)", h.what)
+		}
+		if w.funcs != 1 {
+			t.Errorf("the walk meets %d functions in a struct with %s, want 1; the walk is broken (ADR 0062 §8)", w.funcs, h.what)
+		}
+	}
+}
+
+// ADR 0062 §8: key material "is reached only through a function".
+//
+// The walk shows that no receiver carries key bytes, so a traceback of a method of
+// either type can show none. That key material is not passed by value to the
+// package's other functions can only be shown by review (ADR 0062 §14, "What only
+// review can show").
+func TestKeyMaterialIsBehindAFunction(t *testing.T) {
 	key := newKey(t, goldenKey())
 	s := mustUnlockKeyed(t, unhex(t, g2Object), key)
-	inner := dereferenced(t, s).Interface()
-	for _, h := range []holding{
-		{"a *Key", key},
-		{"a Key", *key},
-		{"an encrypted sealer", s},
-		{"a dereferenced encrypted sealer", inner},
+	id := goldenID()
+	for _, c := range []struct {
+		what   string
+		value  reflect.Value
+		sealer bool
+	}{
+		{"a *Key", reflect.ValueOf(key), false},
+		{"a Key", reflect.ValueOf(*key), false},
+		{"an encrypted sealer", reflect.ValueOf(s), true},
+		{"a dereferenced encrypted sealer", dereferenced(t, s), true},
 	} {
-		v, ok := h.value.(fmt.Formatter)
-		if !ok {
-			t.Errorf("%s is no fmt.Formatter, want one (ADR 0062 §8)", h.what)
-			continue
-		}
-		stack := stackOfFormat(v)
-		if !strings.Contains(stack, ".Format(") {
-			t.Errorf("%s: Format did not panic with its Write, so its traceback %q shows nothing (ADR 0062 §14, property 12)", h.what, stack)
-			continue
-		}
-		checkShowsNoKey(t, "the traceback of Format of "+h.what, stack)
+		w := walkBytes(c.value)
 		for _, secret := range secrets() {
-			for i := 0; i < len(secret.key); i += 8 {
-				word := secret.key[i : i+8]
-				for _, n := range []uint64{binary.BigEndian.Uint64(word), binary.LittleEndian.Uint64(word)} {
-					if text := strconv.FormatUint(n, 16); strings.Contains(stack, text) {
-						t.Errorf("the traceback of Format of %s holds bytes %d to %d of %s as %s, want no word of a key (ADR 0062 §8):\n%s", h.what, i, i+7, secret.name, text, stack)
-					}
-				}
+			if w.reached(secret.key[:8]) {
+				t.Errorf("%s holds %s where no function hides it, want it reached only through a function (ADR 0062 §8)", c.what, secret.name)
 			}
+		}
+		if c.sealer && !w.reached(id[:]) {
+			t.Errorf("the walk over %s does not reach its public id, so it shows nothing (ADR 0062 §8)", c.what)
+		}
+		if !c.sealer && w.funcs == 0 {
+			t.Errorf("the walk over %s meets no function that is not nil, want the one that hides K (ADR 0062 §8)", c.what)
 		}
 	}
 }
