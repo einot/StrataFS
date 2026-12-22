@@ -11,6 +11,13 @@ of the length. That contradicted ADR 0062 §3 and §13, which this ADR may not w
 it is corrected in place. §16 gives the golden vectors of the plain mode to P2, says what
 P2 leaves out, and names what must exist before the release. Assumption 4 follows ADR
 0062 §13, and Assumption 25 is new.
+**Revised:** 2026-12-23 — before the code of P4, which holds the cache and the knowledge.
+§18 is new and pins the names that P4's tests use. Corrected in place: what the cache's
+shares promise, and who may keep a slice (§6, §9); what each event does to an entry, and the
+memory of an entry, which is now measured (§7); `Forget` after an overflow (§2); when
+`block repaired` is logged (§10); and property 14 (§15). §16 says what P4 shows.
+Assumptions 4, 7, 8 and 9 follow, and Assumptions 26 to 30 are new. The table of §7, its
+bounds, the format and the owner's decisions O1 to O5 did not move.
 **Issue:** #15; with #106, #111, #201 and #228
 
 ## Context
@@ -57,7 +64,8 @@ its scope, and ADR 0062 §13 gives it the sealer, which names, seals and opens a
 `internal/store`'s connection settings. ADRs 0064 to 0072. `docs/DESIGN.md` §3, §5, §7
 and §14. It changes nothing in `internal/vfs`.
 
-**The figures.** Every figure below is derived, or is a choice. None was measured.
+**The figures.** Every figure below is derived, or is a choice, except the memory of an
+entry in §7. The session measured that on 2026-12-23 (Assumption 8).
 
 ## Decision
 
@@ -185,9 +193,10 @@ read into `Store`'s own copy, the cached plaintext is exactly the bytes that `Se
 and sealed. A caller that changes its buffer during that read gets `ErrChanged`, or a
 block that is whole and consistent.
 
-**`Forget`** makes a `Known` block `Unknown`. It leaves a `Suspect` block `Suspect` and
-does not touch the cache. Nothing in v0.3 calls it outside tests. It is there for #111
-(§11).
+**`Forget`** removes the `Known` entry of a block, if it has one. The block is then
+`Unknown`, or `Suspect` if the `Suspect` bound has overflowed (§7). It leaves a `Suspect`
+block `Suspect`, and does not touch the cache. It ignores an invalid `Ref`. Nothing in v0.3
+calls it outside tests. It is there for #111 (§11).
 
 **`StopPrefetch` and `Close`** are in §12, and **`Stats`** is in §10.
 
@@ -340,8 +349,13 @@ The cache carries ADR 0004 over, with five revisions.
 - An entry cannot change while it is cached, and its capacity equals its length.
 - A hit gives the shared slice, is not verified again, and is never invalidated. A name's
   bytes cannot change.
-- It is an LRU with a budget in bytes, `--cache`, 256 MiB by default.
-- An entry that is larger than the whole budget is not stored.
+- It is an LRU with a budget in bytes, `--cache`, 256 MiB by default. A hit, an insertion
+  and a `put` of a block that is present are each a use.
+- An entry whose charge is larger than the whole budget is not stored, and evicts nothing.
+  An entry whose charge equals the budget can be stored.
+- A `put` of a block that is present keeps the entry and charges nothing.
+- The mutex is a leaf. Every copy is made before it is taken, and nothing is logged under
+  it.
 
 **The revisions:**
 
@@ -351,20 +365,44 @@ The cache carries ADR 0004 over, with five revisions.
    on a cold cache. In a plain filesystem the same rule keeps `b/` and `m/` apart.
 2. **The charge is the length plus 256 bytes.** ADR 0004 counted the length alone, which
    is exact enough for chunks. A `dirent` block of a small directory can be 60 bytes, and
-   its map entry and list element cost more than that.
-3. **Metadata and data have a share each.** A quarter of the budget is the metadata
-   share, and the rest is the data share. There is an LRU list for each:
+   its map entry and list element cost more than that. An empty plaintext is an entry with
+   a charge of 256. So a budget of exactly `max-chunk` does not cache a full chunk.
+3. **Metadata and data have a share each.** The metadata share is a quarter of the budget,
+   in integer division, and the data share is the rest. There is an LRU list for each:
    - Either may use what the other leaves free.
-   - While the total is above the budget, evict from data if data is above its share.
-     Otherwise, evict from metadata.
-   - So a long read of data never takes metadata below its share, and a walk of all
-     metadata never takes data below its share.
-4. **An entry is not always a copy.** ADR 0004 §1 always stores a copy. This cache may keep
-   the slice that it is given, if nobody outside this layer can write to it and its capacity
-   equals its length. In every other case it copies. ADR 0004 wanted an entry that nobody
-   can change, and that holds either way. This saves one copy of a fetched block.
+   - While the total is above the budget, evict the least recently used entry of data if
+     data is above its share. Otherwise, evict the least recently used entry of metadata.
+   - So a class is evicted from only while it is above its share. The most recently used
+     entries of a class, as many as fit in its share together, are always held. No amount
+     of the other class evicts them.
+   - Eviction takes whole entries, so a class can end below its share. With a budget of
+     4,096, let metadata hold two entries of 600 and data four of 768. The total is 4,272
+     and data is not above its share. One metadata entry goes, and metadata holds 600 of
+     its 1,024.
+   - A new entry has no protection. If a block is larger than the share of its class, and
+     the other class fills its own share, the block is evicted by its own `put`.
+4. **An entry is not always a copy.** ADR 0004 §1 always stores a copy. Here `put` takes
+   ownership: the caller promises that nobody writes to the array afterwards. If the
+   capacity of the slice equals its length, the cache keeps it. Otherwise the cache makes an
+   exact copy. ADR 0004 wanted an entry that nobody can change, and that holds either way.
+   - **`put` always returns a slice whose capacity equals its length.** It is the entry that
+     was present, the new entry, or the exact slice of a block that was not stored. `Fetch`
+     returns that slice.
+   - **Who can promise.** `Store` can, for its own copy of the plaintext (§8). A fetch can in
+     an encrypted filesystem, where `Open` returns new memory.
+   - **A plain fetch makes its own copy first.** A plain `Open` returns the body itself, and
+     no contract says that nobody else holds the reply of a `Get`. So in a plain
+     filesystem the flight copies the body into an exact slice, and gives that copy to
+     `Open`. The bytes that were checked are then the bytes that are cached. The rule is
+     the same for a body from the tier (§10), which may keep its own.
+   - **What it saves.** An encrypted fetch and every `Store` save the copy that ADR 0004
+     makes. A plain fetch still makes one. The SHA-256 of the same bytes costs more.
 5. **A budget of 0 caches nothing.** ADR 0004 §2 reads 0 or less as 256 MiB, and so does
-   `--cache` today. ADR 0069 decides what the mount gives to `New` for `--cache 0`.
+   `--cache` today. ADR 0069 decides what the mount gives to `New` for `--cache 0`. The
+   cache needs no special case, since every charge is above 0.
+
+**The cache counts no hits and no misses.** The layer counts one for each `Fetch` (§10), and
+it can look twice in one `Fetch`.
 
 **Why a quarter.** At the default that is 64 MiB, about 1,000 full metadata blocks. At the
 envelope of `docs/DESIGN.md` §15, the inode file's 240 indirect blocks need about 15 MiB
@@ -410,33 +448,64 @@ That is 14 edges. Three things change from ADR 0048's table:
 - **`Overflowed` is new.** It makes a block `Suspect` although no fetch of it has failed.
   It keeps the bound on `Suspect` from losing a repair.
 
-**`Known` is bounded.** It holds at most `KnownEntries`, 2^18 by default. Over the bound,
-an entry that was not used recently is forgotten. `Stored`, `Verified` and a skip count
-as a use. The order may be approximate, with one promise: an entry among the last
-`KnownEntries`/2 different keys used is still held.
+**What each event does to the entries.** A key has a `Known` entry, a `Suspect` entry or
+none. Each event is applied whole in one hold of the lock:
 
+| Event | A `Suspect` entry | A `Known` entry | No entry |
+|---|---|---|---|
+| `Stored` | It is removed, and a `Known` entry is added. This is a **repair** | It is refreshed | A `Known` entry is added |
+| `Verified` | Nothing changes | It is refreshed | A `Known` entry is added. After an overflow, nothing changes |
+| `VerifyFailed`, `GetNotFound` | Nothing changes, and nothing is counted | It is removed. Then a `Suspect` entry is added if there is room, and if not, the failure is counted | A `Suspect` entry is added if there is room, and if not, the failure is counted |
+| `Forgotten` | Not fired | It is removed | Not fired |
+
+- **The `Known` entry goes even if there is no room.** If the layer only counted the
+  failure, the block would stay `Known`, and its repair would be lost.
+- **`Forgotten` and `Overflowed` are the knowledge's own events.** It refuses them from a
+  caller. `Forgotten` fires for each entry that the bound or `Forget` removes.
+
+**`Known` is bounded.** It holds at most `KnownEntries`, 2^18 by default. Over the bound,
+the entry that was used longest ago is forgotten, one for each entry that is added.
+`Stored`, a `Verified` that leaves the block `Known`, and a skip count as a use. One
+promise is made: an entry among the last `KnownEntries`/2 different keys used, in integer
+division, is still held. A failure or `Forget` can still remove it. Tests rely on the
+promise and not on the exact order.
+
+- *A skip is a use.* `Store` learns the state from one call, which also refreshes a `Known`
+  entry in the same hold. A second call for the use could bring back an entry that was
+  forgotten in between. The call adds and removes nothing.
 - *What forgetting costs.* One extra `PUT`, or `HEAD`, if the same content is stored
   again. Nothing is lost.
-- *Why 2^18.* At 1 MiB chunks it covers 256 GiB of the latest data. At about 128 bytes an
-  entry it needs about 32 MiB. Both are derived.
+- *Why 2^18.* At 1 MiB chunks it covers 256 GiB of the latest data, which is derived. An
+  entry takes 208 bytes, so a full set takes 52 MiB. That is measured (Assumption 8), and
+  it is a fifth of the default `--cache`. A lower bound would cover less data.
 - *At the envelope* there are 2^30 data blocks, so no useful set could hold them all. It
   does not need to. It saves the uploads of content that repeats within a recent window.
 
 **`Suspect` is bounded, and never forgotten.** It holds at most `SuspectEntries`, 2^16 by
-default, about 8 MiB. An entry leaves only through `Stored`.
+default. It needs no order, so an entry takes 80 bytes and a full set about 5 MiB
+(Assumption 8). An entry leaves only through `Stored`.
 
 **At the `Suspect` bound** a new failure has no room. The layer then counts it in
-`SuspectUnrecorded`, which only grows. While that count is above zero, **a key with no
-entry is `Suspect` and not `Unknown`**. That is the event `Overflowed`, applied to every
-key that has no entry. So until the mount ends:
+`SuspectUnrecorded`, which only grows. It counts failures and not blocks, so a block that
+fails twice without an entry counts twice. While that count is above zero, **a key with no
+entry is `Suspect` and not `Unknown`**. That is the event `Overflowed`. It fires when a key
+that has no entry is looked at or gets an event, before that event. The result is not
+stored. So until the mount ends:
 
 - every block without an entry is uploaded, and no `HEAD` is believed;
-- a verified fetch no longer makes a block `Known`. Only an upload does;
-- a key that is forgotten becomes `Suspect` at once.
+- a verified fetch no longer makes a block without an entry `Known`. Only an upload does;
+- a key that is forgotten is `Suspect` the next time that it is looked at;
+- only a failure adds a `Suspect` entry. If each result were stored, sound blocks would
+  fill the places;
+- a place that `Stored` frees is used again by the next failure;
+- the repair of a block without an entry is not known as one, since the layer cannot tell
+  it from a new block.
 
 No repair of ADR 0040 §2 is lost, and memory stays bounded. The cost is uploads that were
 not needed. A mount that has found 65,536 damaged or missing blocks needs an operator, so
-the layer logs one `Error` at the first overflow.
+the layer logs one `Error` at the first overflow. The knowledge itself logs nothing. It
+marks the one event that moved the count from 0 to 1, and the layer logs after the lock is
+released (§9).
 
 **Why not simply evict `Suspect`.** With the unconditional `PUT` it would be nearly
 harmless, since an `Unknown` block is uploaded too. With `HEAD` on, it would lose the
@@ -548,8 +617,9 @@ Demand never stops a prefetch that runs. At least half of the slots and of the m
 open to demand alone.
 
 **The memory that a flight reserves** is twice the `MaxBody` of its kind: once for the
-body, and once for the plaintext. It is reserved before the `GET` is sent, for the
-largest size, since the true size is the server's to say. The flight returns it when it
+body, and once for the plaintext. In a plain filesystem the plaintext is the flight's own
+copy of the body (§6). The memory is reserved before the `GET` is sent, for the largest
+size, since the true size is the server's to say. The flight returns it when it
 ends. A block that needs more than all of `FetchBytes` starts alone, when no other flight
 holds memory. Otherwise a filesystem with very large chunks could never read.
 
@@ -738,7 +808,7 @@ applies to each:
 |---|---|---|
 | `block failed verification` | `Error` | a fetch from the store found damage |
 | `block missing` | `Error` | a fetch from the store found no object |
-| `block repaired` | `Info` | an upload moved a block from `Suspect` to `Known` |
+| `block repaired` | `Info` | an upload removed a recorded `Suspect` entry (§7). After an overflow, an ordinary upload also goes from `Suspect` to `Known`, and is not logged |
 | `too many damaged blocks to remember` | `Error` | the first overflow of §7, once for each mount |
 | `local cache entry failed verification` | `Warn` | a body from the tier failed a check |
 
@@ -922,7 +992,7 @@ property is shown with both sealers.
 | 11 | A later change of the caller's buffer or of the store's reply does not change a cached block | a cache that shares memory |
 | 12 | A returned slice has equal length and capacity | an append that writes into a neighbour |
 | 13 | The charge stays within the budget, and counts 256 bytes for each entry | many small blocks that use far more than `--cache` |
-| 14 | After any amount of data, metadata up to its share is still cached, and the reverse | one long read that evicts all metadata |
+| 14 | After any amount of data, the most recently used metadata that fits in its share together is still cached, and the reverse | one long read that evicts all metadata |
 | 15 | With `CacheBytes` 0, nothing is cached and everything else works | a hidden need for the cache |
 | **Knowledge** | | |
 | 16 | The table has exactly the 14 edges | an edge that clears `Suspect` |
@@ -993,6 +1063,25 @@ the object of G2.
 **What must exist before the release.** P2 builds no cap on the `max-chunk` of a plain
 filesystem, since ADR 0064 proposes its value (ADR 0062 §6, R3). No release may write format 3
 without that cap.
+
+**What P4 shows, and what it leaves.** P4 adds `Ref` and its `Key`, the cache and the
+knowledge, and exports nothing else. It makes no request and has no sealer. Its tests use
+the names of §18. There, "skipped" reads as "is `Known`", and "uploaded with no `HEAD`" reads
+as "is `Suspect`".
+
+| Properties of §15 | What P4 shows |
+|---|---|
+| 13, 14, 16 | All of it |
+| 2 | The key that `Ref.Key` gives for each kind |
+| 8 | A block that is cached as one kind is a miss as every other kind |
+| 11 | A slice with spare capacity is copied, so the entry shares no memory with it |
+| 12 | Every slice that the cache returns has equal length and capacity |
+| 15 | With a budget of 0, the cache holds nothing and still returns a usable slice |
+| 17, 18, 19, 20, 21, 22 | The states and the counts, by events instead of requests |
+
+P6 and P7 show the properties of the last six rows again, through `Fetch` and `Store`, and
+with both sealers. P4 also has one concurrent test for the cache and one for the knowledge.
+Property 9 is all P6's, since it needs a fetch.
 
 **When each may be built.** ADR 0061 §9 says that each ADR is accepted before the code it
 governs is written. ADRs 0062 and 0063 are both Accepted, so each PR may start once the
@@ -1082,6 +1171,92 @@ depend on P1, and encryption does not touch it. P4 and P5 wait, since a week is 
 an interface that could still move.
 **The alternative not chosen:** start nothing until both ADRs are Accepted.
 
+### 18. The test surface of P4
+
+As in ADR 0004 §7 and ADR 0040 §10, these unexported names of package `block` are part of
+this ADR's interface, so that a clean-room test in the package can reach them. To rename
+one changes this ADR.
+
+```go
+// newCache returns an empty cache. budget is in bytes, and is 0 or more. 0 caches nothing.
+func newCache(budget int64) *cache
+
+// get returns the entry of r, and whether there is one. It is a use of the entry.
+func (c *cache) get(r Ref) ([]byte, bool)
+
+// put gives data to the cache as the plaintext of r. Nobody may write to data's array
+// afterwards. It returns a slice of the same bytes with cap == len (§6).
+func (c *cache) put(r Ref, data []byte) []byte
+
+// bytes returns the charge of each class, the 256 bytes of each entry included.
+func (c *cache) bytes() (data, meta int64)
+
+type blockState uint8
+
+const (
+	blockUnknown blockState = iota + 1 // String "Unknown"
+	blockKnown                         // String "Known"
+	blockSuspect                       // String "Suspect"
+)
+
+type blockEvent uint8
+
+const (
+	blockStored       blockEvent = iota + 1 // String "Stored"
+	blockVerified                           // String "Verified"
+	blockVerifyFailed                       // String "VerifyFailed"
+	blockGetNotFound                        // String "GetNotFound"
+	blockForgotten                          // String "Forgotten"
+	blockOverflowed                         // String "Overflowed"
+)
+
+// String returns the bare name, or "blockState(n)" / "blockEvent(n)" for a value with
+// no name.
+func (s blockState) String() string
+func (e blockEvent) String() string
+
+// blockStates is the table of §7. Name() is "blockKnowledge", and Edges() holds exactly
+// its 14 edges. Their order is not pinned.
+var blockStates *fsm.Table[blockState, blockEvent]
+
+// blockChange is what one event did to one key.
+type blockChange struct {
+	From, To      blockState
+	Repaired      bool // Stored removed a recorded Suspect entry
+	FirstOverflow bool // this event moved the unrecorded count from 0 to 1
+}
+
+// newKnowledge returns an empty knowledge. Both bounds are 1 or more.
+func newKnowledge(maxKnown, maxSuspect int) *knowledge
+
+// lookup returns the state of r. If r has a Known entry, that is a use of it.
+func (k *knowledge) lookup(r Ref) blockState
+
+// fire applies ev to r. It takes the first four events only. Any other gives a zero
+// blockChange and an error that wraps fsm.ErrIllegal, and changes nothing.
+func (k *knowledge) fire(r Ref, ev blockEvent) (blockChange, error)
+
+// forget removes the Known entry of r, if it has one.
+func (k *knowledge) forget(r Ref)
+
+// counts returns the number of entries of each kind, and SuspectUnrecorded.
+func (k *knowledge) counts() (known, suspect int, unrecorded int64)
+```
+
+- **`From`** is the state after `Overflowed` has fired, if it fires. So after an overflow,
+  `Stored` of a key that has no entry goes from `Suspect` to `Known`, with `Repaired` false.
+- **The constructors take resolved values.** They apply no default. `New` applies those of
+  §13 and refuses a negative number (§2). A negative budget and a bound below 1 are
+  undefined here.
+- **Every `Ref` given to them is valid.** The layer checks it first (§2). What they do with
+  an invalid one is undefined.
+- **All methods are safe for concurrent use.** Every slice that the cache returns is
+  shared, and nobody may change it.
+- **The key of the knowledge** is a comparable value of the prefix class and the 32-byte
+  name. It stands for the object key (§7), and needs less memory than the text of
+  `Ref.Key`.
+- **The fields, the lists and the key's type are not pinned.** A test does not use them.
+
 ## Assumptions
 
 Each is my judgement. The owner's decisions are in *Context*.
@@ -1095,19 +1270,36 @@ Each is my judgement. The owner's decisions are in *Context*.
    place.
 4. **What `Open` may return, in plain mode.** ADR 0062 §13's fourth invariant says that
    `Open` does not change `body`, and that the result can share memory with `body`. So
-   this layer changes neither the body nor the result,
-   and caches the result without a copy only if nobody outside the layer can write it and
-   its capacity equals its length (§6). The tier may keep the body, and never changes it
-   (§10).
+   this layer changes neither the body nor the result. In a plain filesystem it gives
+   `Open` an exact copy of the body, so the result is the layer's own memory (§6). The
+   tier may keep the body, and never changes it (§10). I chose the copy over a promise by
+   `Objects` and `Tier` that a reply is given away. No store makes that promise today, and
+   ADR 0004 records what a shared buffer did to the cache (#46). An encrypted `Open` is
+   read as one that returns new memory, since the invariant names only the plain mode.
 5. **Plain mode does not detect a wrong kind of metadata** (§3). It follows from a name that
    is the bare SHA-256. The decoders' magic covers it.
 6. **The decoded form is at most 8 times the plaintext, plus 4 KiB** (§5). The factor is
    mine. An inode record and a reference need about their packed size in Go. A short
    directory entry needs more, for its string header and alignment.
-7. **256 bytes for each cache entry, and a quarter for metadata** (§6).
-8. **2^18 and 2^16 entries, at about 128 bytes each** (§7). The size of an entry is an
-   estimate.
+7. **256 bytes for each cache entry, and a quarter for metadata** (§6). Assumption 8's 208
+   bytes for a list element, its key and a map entry make 256 plausible. A cache entry adds
+   a slice header to those. The cache's own overhead was not measured.
+8. **2^18 and 2^16 entries** (§7). The bounds are my choice. The first text estimated 128
+   bytes an entry, which was too low. The session measured the live heap after two garbage
+   collections, on 2026-12-23, with Go 1.27.4 on darwin/arm64 and a key of 33 bytes:
+
+   | Structure | Bytes an entry | At 2^18 | At 2^16 |
+   |---|---|---|---|
+   | `container/list` and a map, at its bound after twice as many insertions | 208 | 52 MiB | 13 MiB |
+   | A linked list of our own and a map, measured in the same way | 176 | 44 MiB | 11 MiB |
+   | A set, `map[key]struct{}`, after insertions only | 80 | not given | about 5 MiB |
+
+   I keep both bounds, `container/list` for `Known` and a set for `Suspect`. A list of our
+   own saves 8 MiB, which is not worth more code. How a set grows when entries come and go
+   was not measured.
 9. **The behaviour at the `Suspect` bound** (§7), and that it lasts until the mount ends.
+   That a repeated failure counts again is also mine. To count blocks, the layer would have
+   to remember them, and there is no room.
 10. **`HEAD` compares the length** (§8). Nothing asked for it. It is free, and finds an
     object that is cut.
 11. **32 and 32 slots, 256 MiB and 256 MiB, 256 waiting prefetches** (§9, §13). Fetches and
@@ -1149,6 +1341,17 @@ Each is my judgement. The owner's decisions are in *Context*.
     this ADR.
 25. **The golden vectors are split between P2 and P3** (§16). The first text gave all ten to
     P3, so P2 would have merged a permanent format with no test of its exact bytes.
+26. **The rule of the shares is taken literally** (§6). A new entry has no protection, and
+    a class can end below its share. The alternative was to protect the newest entry, which
+    would let one large block break the other class's promise or the budget.
+27. **`put` takes ownership** (§6), and copies only a slice with spare capacity. The cache
+    can see a capacity. It cannot see who else can write.
+28. **`Known` is an exact LRU** (§7), although only the weaker promise is made. Two
+    generations of entries would need less order. But a change of generation would then
+    forget up to 131,072 entries under a lock that every `Fetch` and `Store` takes.
+29. **The error for an event that a caller may not fire** wraps `fsm.ErrIllegal` (§18). A
+    text of its own is needed, since `Forgotten` from `Known` is an edge of the table.
+30. **The test surface of P4, and the split of the properties** (§16, §18).
 
 ## Alternatives considered
 
@@ -1192,7 +1395,8 @@ Each is my judgement. The owner's decisions are in *Context*.
 - A burst of small reads of one chunk costs one `GET`.
 - The memory of this layer has a bound, whatever a client asks and whatever the bucket
   holds. At the defaults it is about 256 MiB of cache, 64 MiB of fetches, 64 MiB of uploads
-  and 40 MiB of knowledge. This is derived, and leaves out what Assumption 12 says.
+  and 57 MiB of knowledge. The last is measured (Assumption 8). The others are derived, and
+  leave out what Assumption 12 says.
 - **What a client can still do.** A small random read on a cold cache costs several metadata
   blocks and one whole chunk (`docs/DESIGN.md` §7). So a client can make the mount fetch,
   and pay for, far more bytes than it asked for, up to 32 requests at a time. There is no
@@ -1203,7 +1407,8 @@ Each is my judgement. The owner's decisions are in *Context*.
   chunk of 1 MiB, that would be 4 GiB. So ADR 0064 must keep §6's rule that a read lets go
   of a block as soon as it has copied what it needs.
 - A restart forgets what is in the bucket. Content that is written again is uploaded again.
-- `docs/vocabulary.md` needs the names of the three tables when the code lands.
+- `docs/vocabulary.md` has the names of `blockKnowledge` in V10. It needs those of the other
+  two tables when their code lands.
 - ADRs 0004, 0040, 0048 and 0051 govern `internal/blobfs` until ADR 0069 removes it.
 - Hard to change later: the 64 KiB block, which is in the format. Everything else here is
   code.
@@ -1258,6 +1463,12 @@ Fetched on 2026-12-18 through a tool that summarises what it fetches.
   <https://www.dell.com/support/kbdoc/en-ae/000056935/ecs-object-lifecycle>. The fetch was
   refused with HTTP 403. A search summary says that it shows a rule with
   `NoncurrentVersionExpiration` for buckets with versions. (O1)
+
+For the revision of 2026-12-23, nothing was fetched. I read, at `8aad9f3`: `plain.go` and
+`seal.go` in `internal/seal`; `limit.go`, `store.go`, and the reads in `s3.go` and
+`local.go`, in `internal/store`; `fsm.go`; `cache.go` and `chunkknowledge.go` in
+`internal/blobfs`; ADR 0004 and ADR 0018; ADR 0062 §13; and the start of ADR 0040 §10. The
+memory of an entry is the session's measurement (Assumption 8), which I did not repeat.
 
 In this repository, ADR 0062 as it was accepted, at `d0f5869`: all of it, on 2026-12-22.
 This ADR's text on `Seal`, `Open`, the key and the golden vectors follows that reading.

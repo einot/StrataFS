@@ -879,6 +879,34 @@ has them.
 | `VerifyFailed` | event | `chunkVerifyFailed` | none | a verified fetch did not match: every state to `Suspect` | exists, as of `f3d0791` |
 | `GetNotFound` | event | `chunkGetNotFound` | none | `loadChunk`'s `Get` answered `store.ErrNotFound`, with verification on or off: every state to `Suspect` | exists, as of the change for ADR 0048 (#216) |
 
+## V10. Block knowledge
+
+Go types `blockState` and `blockEvent`, in `internal/block/knowledge.go`. Table
+`blockStates`, named `"blockKnowledge"`, which is the `machine` value in log lines and
+the `Machine` of an `fsm.IllegalError`. The type `knowledge` holds the states, under a
+mutex of its own. It is a keyed machine: the key stands for the object key of a block, and
+each `Fire` is made on a machine built for that event (ADR 0063 §7, §14). No TLA+ spec
+models it (ADR 0063 §14). It is format 3's successor to V8, which stays until ADR 0069
+removes the code that it names.
+
+Every entry is reserved, ADR 0063, until PR P4 of that ADR's §16 is on the branch.
+
+| Name | Kind | Go | TLA+ | Meaning | Status |
+|---|---|---|---|---|---|
+| `Unknown` | state | `blockUnknown` | none | the mount holds no belief about the object: the key has no entry, and no failure is unrecorded | reserved, ADR 0063 |
+| `Known` | state | `blockKnown` | none | the mount stored the block, or fetched and verified it, and no fetch has failed verification or found no object since | reserved, ADR 0063 |
+| `Suspect` | state | `blockSuspect` | none | a fetch failed verification or found no object, and no upload of it by this mount has succeeded since. Also every key that has no entry, once a failure had no room | reserved, ADR 0063 |
+| `Stored` | event | `blockStored` | none | this mount's `PUT` succeeded: every state to `Known` | reserved, ADR 0063 |
+| `Verified` | event | `blockVerified` | none | a fetch from the store passed every check: `Unknown` and `Known` to `Known`; `Suspect` stays | reserved, ADR 0063 |
+| `VerifyFailed` | event | `blockVerifyFailed` | none | a fetch from the store found damage: every state to `Suspect` | reserved, ADR 0063 |
+| `GetNotFound` | event | `blockGetNotFound` | none | a fetch from the store found no object: every state to `Suspect` | reserved, ADR 0063 |
+| `Forgotten` | event | `blockForgotten` | none | the bound or `Forget` removed the entry: `Known` to `Unknown`. Only the knowledge fires it | reserved, ADR 0063 |
+| `Overflowed` | event | `blockOverflowed` | none | a key without an entry is looked at while a failure is unrecorded: `Unknown` to `Suspect`. Only the knowledge fires it | reserved, ADR 0063 |
+
+**Checked against rule 1.** The two new bare names, `Forgotten` and `Overflowed`, are
+UpperCamel ASCII letters. Neither equals an operator of the four modules, a Go keyword or
+predeclared identifier, or a TLA+ reserved word. V8 has the others.
+
 ## Operators of the standard modules
 
 Rule 1 rules out a bare name equal to any of these, and ADR 0013 §3 a
