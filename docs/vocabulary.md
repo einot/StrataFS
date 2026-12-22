@@ -879,6 +879,22 @@ has them.
 | `VerifyFailed` | event | `chunkVerifyFailed` | none | a verified fetch did not match: every state to `Suspect` | exists, as of `f3d0791` |
 | `GetNotFound` | event | `chunkGetNotFound` | none | `loadChunk`'s `Get` answered `store.ErrNotFound`, with verification on or off: every state to `Suspect` | exists, as of the change for ADR 0048 (#216) |
 
+## V9. Key life
+
+Go types `keyState` and `keyEvent`, in `internal/seal/key.go`. Table
+`keyStates`, named `"key"`, which is the `machine` value in log lines and the
+`Machine` of an `fsm.IllegalError`. Field `key` of the state behind a
+`seal.Key`, an `*fsm.Machine[keyState, keyEvent]` under the `sync.RWMutex`
+beside it (ADR 0062 §10). `internal/seal` logs nothing, so `cmd/strata` logs a
+failed `Destroy` (ADR 0062 §10). No TLA+ spec models it (ADR 0062 §15). Every
+entry is reserved, ADR 0062, until its Go name is confirmed at a commit.
+
+| Name | Kind | Go | TLA+ | Meaning | Status |
+|---|---|---|---|---|---|
+| `Live` | state | `keyLive` | none | the `Key` holds the key file's bytes, and can be used | reserved, ADR 0062 |
+| `Spent` | state | `keySpent` | none | `Destroy` cleared the bytes: `NewKeyedConfig` and `UnlockKeyed` return `ErrKeySpent`; terminal | reserved, ADR 0062 |
+| `Destroy` | event | `keyDestroy` | none | `Live` to `Spent`, fired by `Key.Destroy`; no other edge | reserved, ADR 0062 |
+
 ## Operators of the standard modules
 
 Rule 1 rules out a bare name equal to any of these, and ADR 0013 §3 a

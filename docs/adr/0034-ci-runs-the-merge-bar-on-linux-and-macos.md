@@ -19,6 +19,10 @@ the job from being removed) and §10 (the job blocks a merge). Assumptions 13 to
 19 are new, and *Alternatives considered*, *Consequences*, *What this does not
 decide* and *Sources* follow. *Context*, §11 and §12 stay as the record of the
 first version. Nothing else moved.
+**Revised:** 2026-12-22 — cross-reference only, for ADR 0062 §14, which adds one
+step to the job `test`, on both targets: `go test -tags purego ./internal/seal`,
+directly after `go test -race ./...`. §3's table lists it, and §3 gains two
+sentences about it. No other job, check name, runner or timeout moved.
 **Issue:** #11
 
 ## Context
@@ -154,7 +158,7 @@ uses `pull_request_target`, `workflow_run` or any other trigger.
 | Check name | Runner | Steps | Timeout |
 |---|---|---|---|
 | `lint` | `ubuntu-24.04` | `gofmt -l .` must print nothing; `go list -m all` must print exactly `strata` (§8); the mount-smoke tripwire (§8) | 10 min |
-| `test (linux/amd64)` | `ubuntu-24.04` | assert `go env GOOS`/`GOARCH` is `linux/amd64`; `go build ./...`; `go vet ./...`; `go test -race ./...` | 30 min |
+| `test (linux/amd64)` | `ubuntu-24.04` | assert `go env GOOS`/`GOARCH` is `linux/amd64`; `go build ./...`; `go vet ./...`; `go test -race ./...`; `go test -tags purego ./internal/seal` (ADR 0062 §14) | 30 min |
 | `test (darwin/arm64)` | `macos-15` | the same, asserting `darwin/arm64` | 30 min |
 | `build (go.mod go version)` | `ubuntu-24.04` | `go version`; `go build ./...`; `go vet ./...` | 15 min |
 | `s3 (minio)` | `ubuntu-24.04` | §6 | 30 min |
@@ -165,6 +169,10 @@ uses `pull_request_target`, `workflow_run` or any other trigger.
 assertion step fails the job if a label ever comes to mean another platform.
 The matrix has `fail-fast: false`, so one platform's failure does not hide
 the other's result.
+
+Since ADR 0062 §14, `test` also runs `go test -tags purego ./internal/seal`,
+which is not a command of the merge bar. It runs the tests of `internal/seal`
+with Go's generic AES and GCM code.
 
 ### 4. What the workflows may touch
 
