@@ -22,7 +22,16 @@ const (
 	fsinfoMagic     = "SFSI"
 	fsinfoHeaderLen = 72
 
-	fsinfoEncryptionNone byte = 1
+	fsinfoEncryptionNone  byte = 1
+	fsinfoEncryptionKeyed byte = 2
+)
+
+// An encrypted fsinfo has 32 random bytes after the header, and then the
+// ciphertext and its tag. keyedFsinfoStart is where the ciphertext begins, and
+// keyedFsinfoLeast is the length with an empty payload, 120 (ADR 0062 §5).
+const (
+	keyedFsinfoStart = fsinfoHeaderLen + 32
+	keyedFsinfoLeast = keyedFsinfoStart + gcmTagLen
 )
 
 // fsinfoHeader is what a header says beyond its constants. A sealer has one, and

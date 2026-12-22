@@ -75,15 +75,48 @@ func NewPlainConfig(maxChunk uint32) ([]byte, error) {
 	return appendCheck(covered, sha256.Sum256(covered)), nil
 }
 
+// NewKeyedConfig draws an id, and returns the bytes of a new configuration object
+// for a filesystem that is encrypted under key. It returns ErrNoKey if there is
+// no key and ErrKeySpent for a spent one, and refuses a maxChunk that a reader of
+// the object would refuse (ADR 0062 §6, §13).
+func NewKeyedConfig(maxChunk uint32, key *Key) ([]byte, error) {
+	held, err := key.lockLive()
+	if err != nil {
+		return nil, err
+	}
+	defer held.mu.RUnlock()
+
+	if err := checkMaxChunk(true, uint64(maxChunk)); err != nil {
+		return nil, err
+	}
+	if err := checkGCM(); err != nil {
+		return nil, err
+	}
+	c := Config{Encrypted: true, MaxChunk: maxChunk}
+	if _, err := rand.Read(c.ID[:]); err != nil {
+		return nil, errors.New("seal: no random bytes for the id of the filesystem")
+	}
+	prk, err := extract(held.k[:], c.ID[:])
+	if err != nil {
+		return nil, err
+	}
+	covered := encodeCovered(c)
+	check, err := keyedCheck(prk, covered)
+	if err != nil {
+		return nil, err
+	}
+	return appendCheck(covered, check), nil
+}
+
 // ReadUnverifiedConfig decodes a configuration object without a key, and does
 // not verify the check of an encrypted one. It verifies the check of a plain
 // one, and returns ErrConfigDamaged if it does not match (ADR 0062 §6, §13).
 func ReadUnverifiedConfig(object []byte) (UnverifiedConfig, error) {
-	c, err := decodeConfig(object)
+	d, err := decodeConfig(object)
 	if err != nil {
 		return UnverifiedConfig{}, err
 	}
-	return UnverifiedConfig(c), nil
+	return UnverifiedConfig(d.config), nil
 }
 
 // UnlockPlain decodes a configuration object, verifies its check, asks
@@ -91,10 +124,11 @@ func ReadUnverifiedConfig(object []byte) (UnverifiedConfig, error) {
 // key to verify an encrypted object's check with, so there it goes on to the
 // policy, which refuses (ADR 0062 §10, §13).
 func UnlockPlain(object []byte) (Sealer, error) {
-	c, err := decodeConfig(object)
+	d, err := decodeConfig(object)
 	if err != nil {
 		return nil, err
 	}
+	c := d.config
 	p := policy.ProtectionNone
 	if c.Encrypted {
 		p = policy.ProtectionKeyed
@@ -109,6 +143,60 @@ func UnlockPlain(object []byte) (Sealer, error) {
 		return nil, errors.New("seal: an encrypted filesystem has no plain sealer")
 	}
 	return &plainSealer{config: c, digest: sha256.Sum256(object)}, nil
+}
+
+// UnlockKeyed decodes a configuration object, verifies its check under key, asks
+// policy.OpenFilesystem, and returns the sealer of that filesystem. The sealer
+// does not need key after that, so the caller can destroy it. It returns ErrNoKey
+// if there is no key and ErrKeySpent for a spent one, before it looks at the
+// object (ADR 0062 §6, §10, §13).
+func UnlockKeyed(object []byte, key *Key) (Sealer, error) {
+	held, err := key.lockLive()
+	if err != nil {
+		return nil, err
+	}
+	defer held.mu.RUnlock()
+
+	d, err := decodeConfig(object)
+	if err != nil {
+		return nil, err
+	}
+	// The key has nothing to verify in a plain object, so there it goes on to the
+	// policy, which refuses.
+	p := policy.ProtectionNone
+	var prk []byte
+	verified := false
+	if d.config.Encrypted {
+		p = policy.ProtectionKeyed
+		if prk, err = extract(held.k[:], d.config.ID[:]); err != nil {
+			return nil, err
+		}
+		check, err := keyedCheck(prk, d.covered)
+		if err != nil {
+			return nil, err
+		}
+		verified = hmac.Equal(check[:], d.check[:])
+	}
+	if err := policy.OpenFilesystem(p, true, verified); err != nil {
+		return nil, err
+	}
+	if !d.config.Encrypted {
+		// The policy never allows this. Were it ever to, the operator who gave a
+		// key would get a filesystem that the key does not protect.
+		return nil, errors.New("seal: a filesystem that is not encrypted has no encrypted sealer")
+	}
+	if err := checkGCM(); err != nil {
+		return nil, err
+	}
+	keys, err := newSealerKeys(prk)
+	if err != nil {
+		return nil, err
+	}
+	return &keyedSealer{
+		config: d.config,
+		digest: sha256.Sum256(object),
+		keys:   func() *sealerKeys { return keys },
+	}, nil
 }
 
 // checkMaxChunk judges a max-chunk: a multiple of 1024 from 4096 to 4294966272.
@@ -133,6 +221,14 @@ func damagedConfig(part string) error {
 	return fmt.Errorf("%w: %s", ErrConfigDamaged, part)
 }
 
+// decodedConfig is what decodeConfig finds in an object. covered is every byte
+// before the check line, in memory of its own.
+type decodedConfig struct {
+	config  Config
+	check   [32]byte
+	covered []byte
+}
+
 // decodeConfig decodes a configuration object in the order of ADR 0062 §6, and
 // verifies the check of a plain one. The check of an encrypted one is left to
 // the caller, since it needs the key.
@@ -141,75 +237,76 @@ func damagedConfig(part string) error {
 // format may have other lines there. The rest is parsed only as far as finding
 // the values needs: encoding them again and comparing is what refuses every
 // other spelling, so one configuration has one encoding.
-func decodeConfig(object []byte) (Config, error) {
+func decodeConfig(object []byte) (decodedConfig, error) {
 	if len(object) > MaxConfigObject {
-		return Config{}, damagedConfig("it is too long")
+		return decodedConfig{}, damagedConfig("it is too long")
 	}
 	rest, ok := bytes.CutPrefix(object, []byte(configFirstLine))
 	if !ok {
-		return Config{}, damagedConfig("the first line")
+		return decodedConfig{}, damagedConfig("the first line")
 	}
 	value, rest, ok := cutLine(rest, labelFormat)
 	if !ok {
-		return Config{}, damagedConfig("the format line")
+		return decodedConfig{}, damagedConfig("the format line")
 	}
 	format, ok := parseDecimal(value)
 	if !ok {
-		return Config{}, damagedConfig("the format line")
+		return decodedConfig{}, damagedConfig("the format line")
 	}
 	if format != formatVersion {
-		return Config{}, &UnknownFormatError{Format: format}
+		return decodedConfig{}, &UnknownFormatError{Format: format}
 	}
 
 	var c Config
 	value, rest, ok = cutLine(rest, labelEncryption)
 	if !ok {
-		return Config{}, damagedConfig("the encryption line")
+		return decodedConfig{}, damagedConfig("the encryption line")
 	}
 	switch string(value) {
 	case wordPlain:
 	case wordEncrypted:
 		c.Encrypted = true
 	default:
-		return Config{}, damagedConfig("the encryption line")
+		return decodedConfig{}, damagedConfig("the encryption line")
 	}
 
 	value, rest, ok = cutLine(rest, labelMaxChunk)
 	if !ok {
-		return Config{}, damagedConfig("the max-chunk line")
+		return decodedConfig{}, damagedConfig("the max-chunk line")
 	}
 	maxChunk, ok := parseDecimal(value)
 	if !ok || checkMaxChunk(c.Encrypted, maxChunk) != nil {
-		return Config{}, damagedConfig("the max-chunk line")
+		return decodedConfig{}, damagedConfig("the max-chunk line")
 	}
 	c.MaxChunk = uint32(maxChunk) // checkMaxChunk's range fits
 
 	value, rest, ok = cutLine(rest, labelID)
 	if !ok {
-		return Config{}, damagedConfig("the id line")
+		return decodedConfig{}, damagedConfig("the id line")
 	}
 	if c.ID, ok = parseHex32(value); !ok {
-		return Config{}, damagedConfig("the id line")
+		return decodedConfig{}, damagedConfig("the id line")
 	}
 
 	value, _, ok = cutLine(rest, labelCheck)
 	if !ok {
-		return Config{}, damagedConfig("the check line")
+		return decodedConfig{}, damagedConfig("the check line")
 	}
 	check, ok := parseHex32(value)
 	if !ok {
-		return Config{}, damagedConfig("the check line")
+		return decodedConfig{}, damagedConfig("the check line")
 	}
 
 	covered := encodeCovered(c)
 	sum := sha256.Sum256(covered)
 	if !bytes.Equal(appendCheck(covered, check), object) {
-		return Config{}, damagedConfig("it is not in its one valid form")
+		return decodedConfig{}, damagedConfig("it is not in its one valid form")
 	}
 	if !c.Encrypted && !hmac.Equal(sum[:], check[:]) {
-		return Config{}, damagedConfig("the check does not match")
+		return decodedConfig{}, damagedConfig("the check does not match")
 	}
-	return c, nil
+	// appendCheck wrote only past the end of covered, so covered is still whole.
+	return decodedConfig{config: c, check: check, covered: covered}, nil
 }
 
 // encodeCovered encodes the lines that the check covers: all but its own.
