@@ -858,10 +858,12 @@ func TestRunEscapesErrors(t *testing.T) {
 	}
 }
 
-// §6, "When a write to c.Out fails": no further request, the report so far, the error.
+// §6, "When a write to c.Out fails": no further request, the error, and a report that
+// holds what was measured, with the row, the step or the O4 result whose write failed.
 func TestRunOutputFailure(t *testing.T) {
-	plan := measure.Plan{LatencySizes: []int64{1024, 2048}, Samples: 2, ThroughputSizes: []int64{1024},
-		Parallel: []int{1, 1}, StepTime: time.Second, StepBytes: 4096}
+	const samples, stepRequests = 2, 4
+	plan := measure.Plan{LatencySizes: []int64{4096, 1024}, Samples: samples, ThroughputSizes: []int64{1024},
+		Parallel: []int{1, 1}, StepTime: time.Second, StepBytes: stepRequests * 1024}
 	run := func(st *fakeStore, out io.Writer) (measure.Report, error) {
 		return measure.Run(context.Background(),
 			config(st, out, &fakeClock{step: time.Millisecond}, measure.ProbeAll, plan))
@@ -873,10 +875,13 @@ func TestRunOutputFailure(t *testing.T) {
 	}
 	// An empty line, 2 header lines, 10 rows, the O4 line, an empty line, 2 header lines
 	// and 4 steps.
-	const firstRow, firstStep, lines = 3, 17, 21
+	const firstRow, o4Line, firstStep, lines = 3, 13, 17, 21
 	text := out.String()
 	if got := strings.Count(text, "\n"); got != lines {
 		t.Fatalf("the output has %d lines, want %d:\n%s", got, lines, text)
+	}
+	if len(full.Latency) != 10 || !full.O4.SmallOK || len(full.Throughput) != 4 {
+		t.Fatalf("the report of a whole run is %+v, want 10 rows, an O4 result and 4 steps", full)
 	}
 
 	errOut := errors.New("the output failed")
@@ -895,41 +900,58 @@ func TestRunOutputFailure(t *testing.T) {
 		if w.buf.String() != text[:offset] {
 			t.Errorf("line %d fails: the output before it is %q, want %q", line, w.buf.String(), text[:offset])
 		}
-		// The document does not say whether the row that could not be written is in the
-		// report. The rows and steps before it are.
-		rows := min(max(line-firstRow, 0), len(full.Latency))
-		if len(report.Latency) < rows {
-			t.Errorf("line %d fails: the report has rows %+v, want at least the first %d", line, report.Latency, rows)
-		} else if rows > 0 && !reflect.DeepEqual(report.Latency[:rows], full.Latency[:rows]) {
-			t.Errorf("line %d fails: the report has rows %+v, want them to begin with %+v", line, report.Latency, full.Latency[:rows])
+		// The report holds the row or step of this line too.
+		rows := min(max(line-firstRow+1, 0), len(full.Latency))
+		if len(report.Latency) != rows || (rows > 0 && !reflect.DeepEqual(report.Latency, full.Latency[:rows])) {
+			t.Errorf("line %d fails: the report has rows %+v, want %+v", line, report.Latency, full.Latency[:rows])
 		}
-		steps := max(line-firstStep, 0)
-		if len(report.Throughput) < steps || !slices.Equal(report.Throughput[:steps], full.Throughput[:steps]) {
-			t.Errorf("line %d fails: the report has steps %+v, want at least the first %d", line, report.Throughput, steps)
+		var o4 measure.O4
+		if line >= o4Line {
+			o4 = full.O4
+		}
+		if report.O4 != o4 {
+			t.Errorf("line %d fails: the report has O4 %+v, want %+v", line, report.O4, o4)
+		}
+		steps := max(line-firstStep+1, 0)
+		if !slices.Equal(report.Throughput, full.Throughput[:steps]) {
+			t.Errorf("line %d fails: the report has steps %+v, want %+v", line, report.Throughput, full.Throughput[:steps])
+		}
+		// The untimed Head, and the requests of those rows and steps.
+		if want := 1 + rows*samples + steps*stepRequests; len(st.snapshot()) != want {
+			t.Errorf("line %d fails: %d calls, want %d", line, len(st.snapshot()), want)
 		}
 		offset += strings.Index(text[offset:], "\n") + 1
 	}
 }
 
-// §6, Run: after ctx ends, no request starts, and what was finished is in the output.
+// §6, Run, and §7.6: after ctx ends, no request starts. The report and the output hold
+// exactly the rows and steps that are finished, and the error is that of ctx.
 func TestRunCancelled(t *testing.T) {
+	// The calls: 0 is the untimed Head, 1 to 5 put, 6 to 10 put-over, 11 to 15 head, 16 to
+	// 20 head-absent, 21 to 25 get.
 	latency := latencyPlan(5, 4096)
+	// The calls: 0 to 3 and 4 to 7 are the put steps, 8 to 11 and 12 to 15 the get steps.
 	throughput := throughputPlan(4096, []int{1, 1}, 1024)
 	for _, tc := range []struct {
-		name   string
-		probes measure.Probes
-		plan   measure.Plan
-		at     int // the index of the call that cancels
-		rows   int // latency rows that finished before it
-		steps  int // steps that finished before it
+		name       string
+		probes     measure.Probes
+		plan       measure.Plan
+		at         int // the index of the call that cancels
+		rows       int // finished latency rows, if that call returns no error of its own
+		rowsFailed int // finished latency rows, if that call returns the error of ctx
+		steps      int // finished steps, in both cases
 	}{
-		{"latency, the untimed Head", measure.ProbeLatency, latency, 0, 0, 0},
-		{"latency, in the first row", measure.ProbeLatency, latency, 2, 0, 0},
-		{"latency, in the second row", measure.ProbeLatency, latency, 8, 1, 0},
-		{"latency, in the last row", measure.ProbeLatency, latency, 22, 4, 0},
-		{"throughput, in the first step", measure.ProbeThroughput, throughput, 1, 0, 0},
-		{"throughput, in the second step", measure.ProbeThroughput, throughput, 5, 0, 1},
-		{"throughput, in a get step", measure.ProbeThroughput, throughput, 9, 0, 2},
+		{"latency, the untimed Head", measure.ProbeLatency, latency, 0, 0, 0, 0},
+		{"latency, in the first row", measure.ProbeLatency, latency, 2, 0, 0, 0},
+		{"latency, the last of the first row", measure.ProbeLatency, latency, 5, 1, 0, 0},
+		{"latency, in the second row", measure.ProbeLatency, latency, 8, 1, 1, 0},
+		{"latency, in the last row", measure.ProbeLatency, latency, 22, 4, 4, 0},
+		{"latency, the last of the run", measure.ProbeLatency, latency, 25, 5, 4, 0},
+		{"throughput, in the first step", measure.ProbeThroughput, throughput, 1, 0, 0, 0},
+		{"throughput, the last of the first step", measure.ProbeThroughput, throughput, 3, 0, 0, 0},
+		{"throughput, in the second step", measure.ProbeThroughput, throughput, 5, 0, 0, 1},
+		{"throughput, in a get step", measure.ProbeThroughput, throughput, 9, 0, 0, 2},
+		{"throughput, the last of the run", measure.ProbeThroughput, throughput, 15, 0, 0, 3},
 	} {
 		for _, fails := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, fails=%t", tc.name, fails), func(t *testing.T) {
@@ -953,31 +975,92 @@ func TestRunCancelled(t *testing.T) {
 				if got := len(st.snapshot()); got != tc.at+1 {
 					t.Errorf("%d calls, want none after the %d that began before the end of ctx", got, tc.at+1)
 				}
-				if len(report.Latency) < tc.rows || len(report.Throughput) < tc.steps {
-					t.Fatalf("the report has %d rows and %d steps, want at least %d and %d",
-						len(report.Latency), len(report.Throughput), tc.rows, tc.steps)
+				if strings.Contains(out.String(), `first="context canceled"`) {
+					t.Errorf("the end of ctx is counted as a failed request:\n%s", out.String())
 				}
-				for i, r := range report.Latency[:tc.rows] {
-					if r.Op != latencyOps[i] || r.OK != 5 {
+				rows := tc.rows
+				if fails {
+					rows = tc.rowsFailed
+				}
+				if len(report.Latency) != rows || len(report.Throughput) != tc.steps {
+					t.Fatalf("the report has %d rows and %d steps, want %d and %d:\n%+v",
+						len(report.Latency), len(report.Throughput), rows, tc.steps, report)
+				}
+
+				// The whole output: the header of the probe, unless ctx ended before it, then
+				// a line for each finished row or step, and the O4 line after five rows.
+				var want string
+				switch {
+				case tc.probes == measure.ProbeThroughput:
+					want = render(t, func(w io.Writer) error { return measure.WriteThroughputHeader(w, tc.plan) })
+				case tc.at > 0:
+					want = render(t, func(w io.Writer) error { return measure.WriteLatencyHeader(w, 5) })
+				}
+				for i, r := range report.Latency {
+					if r.Op != latencyOps[i] || r.OK != 5 || r.Errors != 0 {
 						t.Errorf("row %d = %+v, want %s with 5 OK", i, r, latencyOps[i])
 					}
-					line := render(t, func(w io.Writer) error { return measure.WriteLatencyRow(w, r) })
-					if line == "" || !strings.Contains(out.String(), line) {
-						t.Errorf("the output lacks the finished row %q:\n%s", line, out.String())
-					}
+					want += render(t, func(w io.Writer) error { return measure.WriteLatencyRow(w, r) })
 				}
-				for i, s := range report.Throughput[:tc.steps] {
-					if s.Op != "put" || s.OK != 4 {
-						t.Errorf("step %d = %+v, want put with 4 OK", i, s)
+				for i, s := range report.Throughput {
+					if op := []string{"put", "put", "get", "get"}[i]; s.Op != op || s.OK != 4 || s.Errors != 0 {
+						t.Errorf("step %d = %+v, want %s with 4 OK", i, s, op)
 					}
-					line := render(t, func(w io.Writer) error { return measure.WriteStep(w, s) })
-					if line == "" || !strings.Contains(out.String(), line) {
-						t.Errorf("the output lacks the finished step %q:\n%s", line, out.String())
-					}
+					want += render(t, func(w io.Writer) error { return measure.WriteStep(w, s) })
+				}
+				var o4 measure.O4
+				if rows == len(latencyOps) {
+					// The clock advances 1 ms for each call, so every sample is 1 ms.
+					o4 = measure.O4{Small: time.Millisecond, SmallOK: true}
+					want += "o4: cannot judge: no successful get at 64KiB\n"
+				}
+				if report.O4 != o4 {
+					t.Errorf("O4 = %+v, want %+v", report.O4, o4)
+				}
+				if out.String() != want {
+					t.Errorf("wrote\n%s\nwant\n%s", out.String(), want)
 				}
 			})
 		}
 	}
+
+	// §7.6: a row is also cut short by a failure of §7.5 that is no error of the store.
+	t.Run("latency, the last head returns the wrong size", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		st := newFake()
+		st.hook = func(_ context.Context, i int, _ call) error {
+			if i == 15 {
+				cancel()
+				st.headSize = func(n int64) int64 { return n - 1 } // read later in this same call
+			}
+			return nil
+		}
+		var out bytes.Buffer
+		report, err := measure.Run(ctx, config(st, &out, &fakeClock{step: time.Millisecond}, measure.ProbeLatency, latency))
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("Run: %v, want %v", err, context.Canceled)
+		}
+		if got := len(st.snapshot()); got != 16 {
+			t.Errorf("%d calls, want 16", got)
+		}
+		if strings.Contains(out.String(), "head returned size") {
+			t.Errorf("the output holds the failure of the row that was cut short:\n%s", out.String())
+		}
+		if len(report.Latency) != 2 || report.O4 != (measure.O4{}) {
+			t.Fatalf("the report is %+v, want the rows put and put-over only", report)
+		}
+		want := render(t, func(w io.Writer) error { return measure.WriteLatencyHeader(w, 5) })
+		for i, r := range report.Latency {
+			if r.Op != latencyOps[i] || r.OK != 5 || r.Errors != 0 {
+				t.Errorf("row %d = %+v, want %s with 5 OK", i, r, latencyOps[i])
+			}
+			want += render(t, func(w io.Writer) error { return measure.WriteLatencyRow(w, r) })
+		}
+		if out.String() != want {
+			t.Errorf("wrote\n%s\nwant\n%s", out.String(), want)
+		}
+	})
 
 	t.Run("before Run", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -1032,6 +1115,8 @@ func TestRunRefuses(t *testing.T) {
 		{"no Store", func(c *measure.Config) { c.Store = nil }},
 		{"no Out", func(c *measure.Config) { c.Out = nil }},
 		{"no probe", func(c *measure.Config) { c.Probes = 0 }},
+		{"both probes and an unknown one", func(c *measure.Config) { c.Probes = measure.ProbeAll | 4 }},
+		{"only an unknown probe", func(c *measure.Config) { c.Probes = 4 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, rand := newFake(), &zeroReader{}
