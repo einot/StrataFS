@@ -961,10 +961,12 @@ there, because `fsinfo` is not a block.
 4231, HKDF-SHA-256 against RFC 5869 Appendix A, and AES-256-GCM against NIST's GCM
 test vectors.
 
-**The combined construction** is tested against golden vectors. The session computes
-them with two programs that share no code with each other or with strata, and fills
-in their values below. A test compares exact bytes, so it also shows that a later
-release writes the same format.
+**The combined construction** is tested against golden vectors. The session computed
+their values on 2026-12-21 with two programs that share no code with each other or
+with strata. One is in Go, with the standard library. The other is in Node.js, over
+OpenSSL, with an HKDF written by hand. Both gave the same output, and so did the Go
+program built with the `purego` tag. A test compares exact bytes, so it also shows
+that a later release writes the same format.
 
 **The inputs of the golden vectors.** `seq(a, n)` is the *n* bytes `a`, `a+1`, and so
 on. `pat(n)` is *n* bytes, where byte *i* is *i* mod 251.
@@ -979,22 +981,104 @@ on. `pat(n)` is *n* bytes, where byte *i* is *i* mod 251.
 | `F` | `pat(300)` |
 | `r` of `fsinfo` | `seq(0xc0, 32)` |
 
-| Vector | What is computed | Values |
-|---|---|---|
-| G1 | `PRK` and the seven keys of §2, for `K` and `id` | the session fills these |
-| G2 | The encrypted configuration object, all 221 bytes, its `check` and its SHA-256 | the session fills these |
-| G3 | The plain configuration object, all 214 bytes, its `check` and its SHA-256 | the session fills these |
-| G4 | For `P0` and `P1` as each of the four kinds: the name, `A`, `blockKey` and the body | the session fills these |
-| G5 | For `P2` as `indirect` and `P3` as `data`: the name, `blockKey`, the tag, and the SHA-256 of the body | the session fills these |
-| G6 | The plain names of `P0` to `P3` | the session fills these |
-| G7 | The encrypted `fsinfo` object for `F`, the `r` above and G2's object: `msgKey`, the associated data and the whole object, 420 bytes | the session fills these |
-| G8 | The plain `fsinfo` object for `F` and G3's object, 404 bytes | the session fills these |
-| G9 | `PRK` and the name of `P1` as `data`, for `K` and `id2` | the session fills these |
-| G10 | A body that passes the tag and holds another plaintext: `P0` sealed with the `blockKey` and `A` of `P1`'s name as `data`. `Open` with `P1`'s name must refuse it at step 3 of the fetch (§3) | the session fills these |
+| Vector | What is computed |
+|---|---|
+| G1 | `PRK` and the seven keys of §2, for `K` and `id` |
+| G2 | The encrypted configuration object, all 221 bytes, its `check` and its SHA-256 |
+| G3 | The plain configuration object, all 214 bytes, its `check` and its SHA-256 |
+| G4 | For `P0` and `P1` as each of the four kinds: the name, `A`, `blockKey` and the body |
+| G5 | For `P2` as `indirect` and `P3` as `data`: the name, `blockKey`, the tag, and the SHA-256 of the body |
+| G6 | The plain names of `P0` to `P3` |
+| G7 | The encrypted `fsinfo` object for `F`, the `r` above and G2's object: `msgKey`, the associated data and the whole object, 420 bytes |
+| G8 | The plain `fsinfo` object for `F` and G3's object, 404 bytes |
+| G9 | `PRK` and the name of `P1` as `data`, for `K` and `id2` |
+| G10 | A body that passes the tag and holds another plaintext: `P0` sealed with the `blockKey` and `A` of `P1`'s name as `data`. `Open` with `P1`'s name must refuse it at step 3 of the fetch (§3) |
 
-`SealFsinfo` draws its own `r`, so G7 is tested with `OpenFsinfo`. The golden vectors
-also pass in a build with the `purego` tag, which selects Go's generic AES and GCM
-code.
+**The values.** Each line holds a name, one space and a value: lower-case hexadecimal,
+except a byte count in decimal on each `.len` line and `true` or `false` on two lines
+of G10.
+
+```text
+G1.PRK 417e7502c38837c356dc6d3f1c84cfac0efea0e929628cb89ce52f74716620ad
+G1.checkKey 36329cdba0a0eda3f52d3a032ed901d6ba26a2eb29b0891832dbb7716561ba26
+G1.fsinfoKey f994ab980feca02fd00c657f0ba9042c9bedee6b43f9fb1f7a5c321caca60bca
+G1.nameKey.data cb11f37abb4bdbdff4a5e0a22baf31c30e7f25ed0e15d9501263c2e9d635564e
+G1.nameKey.indirect 2305cd21ed5545b7c38ddb2d826ed519247b41d03aee33c5a792dd670510f31b
+G1.nameKey.inode-file 547f4f6fca40e6d950cc274aabacc40ec162c22c896ffa1dd39d79660b2072a2
+G1.nameKey.dirent 12798b02bbed375ea214d70b089385cbc5e712d95a1c1dce6bab5189d37d4d99
+G1.bodyKey dd6a13f21f3264c42a6a431e88c9bc4d2bf4bb0c48347d6a44499ed7916307ba
+G2.object 7374726174612066696c6573797374656d20636f6e66696775726174696f6e0a666f726d617420330a656e6372797074696f6e206165732d3235362d67636d0a6d61782d6368756e6b20313034383537360a696420613061316132613361346135613661376138613961616162616361646165616662306231623262336234623562366237623862396261626262636264626562660a636865636b20653430666332643664366139303239393039313566353132633765626662313236656331383235353031306164626331353865323939626165666232323462300a
+G2.check e40fc2d6d6a902990915f512c7ebfb126ec18255010adbc158e299baefb224b0
+G2.sha256 4ba9065ed8bdad1841ca93e7255fd59081ec2ac64357784126822be7264936f9
+G2.len 221
+G3.object 7374726174612066696c6573797374656d20636f6e66696775726174696f6e0a666f726d617420330a656e6372797074696f6e206e6f6e650a6d61782d6368756e6b20313034383537360a696420613061316132613361346135613661376138613961616162616361646165616662306231623262336234623562366237623862396261626262636264626562660a636865636b20323537346439666633643663303231643330636233393336396234626237346339386633333765626336636332616464636235323338356332386432313063660a
+G3.check 2574d9ff3d6c021d30cb39369b4bb74c98f337ebc6cc2addcb52385c28d210cf
+G3.sha256 a1f17dea8bed3f802aa976981bb4715adad7d57120b72c882e39c83727313a60
+G3.len 214
+G4.P0.data.name 855d1428821aa7f391b913e9aa2a702757eec9a796d2060857de0e9a13825e75
+G4.P0.data.A 7374726174612f332f626c6f636b2f646174612f855d1428821aa7f391b913e9aa2a702757eec9a796d2060857de0e9a13825e75
+G4.P0.data.blockKey 3642d6804bd18bdba55816744da9bf70b8eae6f24799ae587e37697343c0ef18
+G4.P0.data.body 04687e769001504480f2d4e733965caa
+G4.P0.indirect.name 62ae79c317cdb081281ffe89007097cbeca0ecbff6e29da36bf8867a4ac32c6e
+G4.P0.indirect.A 7374726174612f332f626c6f636b2f696e6469726563742f62ae79c317cdb081281ffe89007097cbeca0ecbff6e29da36bf8867a4ac32c6e
+G4.P0.indirect.blockKey 136e30f9edf9b66e8eb0bd83d6f2980d629039d24af699b4a316460f29761e63
+G4.P0.indirect.body cfc616b69dc759a536a08aed87051b03
+G4.P0.inode-file.name 553e34861e0edc5263d173834e478ecff9e20227a180da9d622d4eb92c78efef
+G4.P0.inode-file.A 7374726174612f332f626c6f636b2f696e6f64652d66696c652f553e34861e0edc5263d173834e478ecff9e20227a180da9d622d4eb92c78efef
+G4.P0.inode-file.blockKey e9ad102f455fced40d3042e0eabdea3cb54f5772de032d58a634b29522f866c3
+G4.P0.inode-file.body df9b5360e2d1fe0d3003a93d8525052e
+G4.P0.dirent.name f07c165e05800f6ad1d30d35db602d7b662bbce8757d19ca7b8c05911d6c839d
+G4.P0.dirent.A 7374726174612f332f626c6f636b2f646972656e742ff07c165e05800f6ad1d30d35db602d7b662bbce8757d19ca7b8c05911d6c839d
+G4.P0.dirent.blockKey 4154abc011edfece00c2e66ac9bfbaecb35281334e64f9e3d5ec9944c7d0f4fb
+G4.P0.dirent.body d4f817a4656feb57380dc932755cf057
+G4.P1.data.name 793816da5bfd2537f747497b8c38a150624c0ae0ed7f20b04a2b600af4fc90dd
+G4.P1.data.A 7374726174612f332f626c6f636b2f646174612f793816da5bfd2537f747497b8c38a150624c0ae0ed7f20b04a2b600af4fc90dd
+G4.P1.data.blockKey b769d2596c60bb1a74aa5f42ca8c0d1cfa35be34bc9c9588001b4259a82d18fb
+G4.P1.data.body 83e2fa429aa4d01899b602fb2d5be8b91cc9ab6b7c7e
+G4.P1.indirect.name db07249d2b12948e11992ed9750f48e9d9e79a8877ba4a18fdbd87134512e98e
+G4.P1.indirect.A 7374726174612f332f626c6f636b2f696e6469726563742fdb07249d2b12948e11992ed9750f48e9d9e79a8877ba4a18fdbd87134512e98e
+G4.P1.indirect.blockKey bd2e042d5974db5e5d51d06d695b133030d3a6261befb692254dc63ddd44a332
+G4.P1.indirect.body e6444cc8972c64862975ded5eaa49b75aafd4f117a05
+G4.P1.inode-file.name de2be2d1cf403f6a62fa4efc97df384445071915cb10e3f424a43c233f447191
+G4.P1.inode-file.A 7374726174612f332f626c6f636b2f696e6f64652d66696c652fde2be2d1cf403f6a62fa4efc97df384445071915cb10e3f424a43c233f447191
+G4.P1.inode-file.blockKey 408f8136ebbed005dcfee27c3558cc6554ccafa8e45538aa0e070a65f72dd957
+G4.P1.inode-file.body ecc9e99d2cab2ef851f7b06c2e8d9a948470da380c18
+G4.P1.dirent.name 302646e7de74ef90b3519f85191d9ab8f65ac1aaa5caf845c7afbfa7a20ae840
+G4.P1.dirent.A 7374726174612f332f626c6f636b2f646972656e742f302646e7de74ef90b3519f85191d9ab8f65ac1aaa5caf845c7afbfa7a20ae840
+G4.P1.dirent.blockKey f5f72a3ce311ff82fb935e3ef0db2d054f06b50db5f4e9b6284e66831d1c27e7
+G4.P1.dirent.body f62a569893f65882c6cc19d3f6bbb771a16403fe0a94
+G5.P2.indirect.name f34b875001bd9a9c98d9214005f702456f97763a9e30b36710b6b447377e8caa
+G5.P2.indirect.blockKey a49f72e1bbd7868273c249308899923981a1ff2d46465ce3e6b8d0fa65427087
+G5.P2.indirect.tag 96db43d71088d835bfa51e38d3ddee24
+G5.P2.indirect.body-sha256 daed474ab533b3fb092fa3a4008cb06bd764cc340b499b39cc9b44c59d9130db
+G5.P3.data.name 17b6b7760ca914d223bb6700b92d6bc7aa387893de00225de9eeeb51f5317860
+G5.P3.data.blockKey fb8df43178f532a64f23971f5b8b55d5ea85e8b01d0fc30882b1fd6b3d92e16f
+G5.P3.data.tag 2fb7270d16f502f3a4711302e2bedf70
+G5.P3.data.body-sha256 29a90379633c80fa3429c44aaf8b9ace40c3e0ea78824c273703c8a07ef1c9e5
+G6.P0.name e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+G6.P1.name 82ba7e1f6f4171d3648bb4f785ca31992efe32df6e024acb5bccd297feb2f263
+G6.P2.name 4b640d85ab3ba30fd02c9fc9db4a8928f416322ad27022ea58a65aaee68a4df2
+G6.P3.name 631b84027d6b9e52b539c4e8373622d23032dfadc64d60af87339c9037e4f769
+G7.msgKey 2fb595320dd602395b0a692d626bee7928cc917ad59ad5bffa1f4900203fc4c7
+G7.AD 5346534900030200a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf4ba9065ed8bdad1841ca93e7255fd59081ec2ac64357784126822be7264936f9c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf
+G7.object 5346534900030200a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf4ba9065ed8bdad1841ca93e7255fd59081ec2ac64357784126822be7264936f9c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf88449bb9868b87c51cb322b0b577a8657c7b5a716bfbd4501941e90d04c6f5e539548e900ffb2d25716a418a2ab1338be602c8815255d9186059cc00c88e6a762252a8fb84421f6d29c12c19beef5993203d407143cb5b304547619ea47b4ee91f1ed5140c039c524a505e6766b55804212a63271aa532a04d0f0e0e449cf29da828a6c8ffc0ae9c550e7b60efdd2d0f31ad02b4bf001cc7d71f8f3dad0955a9502f28748e3e2de1c9765393213587f16046fb5ef9b01ec54fd5e0bcc670a39c9c077cbcd74ad8335c76bb89c5328e71418b46c474f42ca8184b05984bcb9e031466fe17d0c7f4283156274fed4757b529e9a2747fb0ffa8f869fffee6d3b507d192cb6c2f58564dd4753152c486b1f512e71d633079f41d873f6d28a73be225de1ed2e5a302a46dcb768e082f499431582f034fed65bca22ce94703
+G7.len 420
+G8.object 5346534900030100a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfa1f17dea8bed3f802aa976981bb4715adad7d57120b72c882e39c83727313a60000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30b59770ed80e53d6899c3c6c9c93ec8651649b0b9190dee53a4cd660d02ae7889
+G8.len 404
+G9.PRK 8dcaa3c5075c39d7951948c3dfcd807f9a3b9738d263846e7443337f2e316d03
+G9.name 0c6bd4fa97fecf76e4e7f13244401a3b1fd94adb0f09871ac7404733bdf7e6c5
+G10.name 793816da5bfd2537f747497b8c38a150624c0ae0ed7f20b04a2b600af4fc90dd
+G10.body 0c2b8b99e8af24c40cc976fcd23722d4
+G10.tag-passes true
+G10.name-matches false
+```
+
+`G10.tag-passes` and `G10.name-matches` say that the body passes the tag, and that the
+name computed again does not match. A body of the empty `P0` is the tag alone.
+
+`SealFsinfo` draws its own `r`, so G7 is tested with `OpenFsinfo`. strata's tests of
+the golden vectors also pass in a build with the `purego` tag, which selects Go's
+generic AES and GCM code.
 
 **The properties that tests show:**
 
@@ -1093,8 +1177,8 @@ takes key material by value.
 
 ## Assumptions
 
-Each is my judgement. The owner's decisions are in *Context*. Points marked **Owner**
-were for the owner. Where a decision of the owner settles one, the point says so.
+Each is my judgement. The owner's decisions are in *Context*. Some points were put to
+the owner, and each of them says how and when the owner settled it. None is still open.
 
 1. **Each kind has its own name key, and the kind is in the key of a body** (§3).
    This changes D5, which names one name key, and puts the kind in the associated data.
@@ -1119,16 +1203,18 @@ were for the owner. Where a decision of the owner settles one, the point says so
    owner's decision R1, which replaced my proposal of a random 96-bit nonce. What is
    still mine: the place of `r` in the envelope, the least length of 120 bytes, and
    G7's `r`.
-9. **`--generate-key` is a flag of its own** (§8). **Owner.** D8 does not say who makes
-   the key file.
+9. **`--generate-key` is a flag of its own** (§8). D8 does not say who makes the key
+   file. The session asked: "Do you accept Assumptions 9 and 12 of ADR 0062 as
+   written?" The owner answered on 2026-12-22: "Accept both".
 10. **A key file owned by root is accepted**, beside one owned by strata's own user
     (§8). Root can read every file anyway.
 11. **`strata create` refuses a key of text** (§8): bytes that are each printable, a
     tab, a line feed or a carriage return. The security review asked for the last
     three.
-12. **strata does not delete an unfinished `strata-config`** (§9). **Owner:** the
-    operator deletes it with another tool. ADR 0061 §3 allows no `Delete` on a key of
-    format 3. R2 adds `--resume`, and leaves this point as it was.
+12. **strata does not delete an unfinished `strata-config`** (§9). The operator deletes
+    it with another tool. ADR 0061 §3 allows no `Delete` on a key of format 3. R2 adds
+    `--resume`, and leaves this point as it was. The owner accepted it on 2026-12-22,
+    with Assumption 9.
 13. **A plain filesystem mounts with no flag** (§7). The owner's decision R6 settles it.
 14. **The flash cache holds the bucket's bytes** (§11). The owner's decision R7 settles
     it. It costs one decryption for each hit.
