@@ -35,8 +35,8 @@ store.
 `internal/measure` holds everything that a test can check without a network, a clock wait
 or gigabytes of traffic. `cmd/strata-measure` is thin.
 
-The package doc comment of `internal/measure` and the file doc comment of each file in
-`cmd/strata-measure` carry this Spec line:
+The package doc comment of `internal/measure` and the file doc comment of each non-test
+file in `cmd/strata-measure` carry this Spec line:
 
 ```go
 // Spec: docs/strata-measure.md;
@@ -207,7 +207,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 
 1. Read the arguments (§3.2 and §3.3).
 2. If the help was asked for, write the help text (§9) to standard output and exit 0.
-   Nothing is opened.
+   Nothing is opened. If the write fails, exit 1 as the failures below do.
 3. Make the checks of §3.4.
 4. Read the credentials through `getenv`. If `AWS_ACCESS_KEY_ID` or
    `AWS_SECRET_ACCESS_KEY` is empty, fail with
@@ -228,14 +228,19 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 12. Write `"\ndone in " + elapsed.Round(time.Second).String() + "\n"` to standard output,
     and exit 0. *elapsed* is the time since step 8.
 
-A failure in steps 4 to 12 writes `"strata-measure: " + measure.Escape(err.Error()) + "\n"`
-to standard error, and the program exits 1. These are the failures:
+A failure in step 2 or in steps 4 to 12 writes
+`"strata-measure: " + measure.Escape(err.Error()) + "\n"` to standard error, and the
+program exits 1. These are the failures:
 
+- an error that the write of the help text returns, in step 2;
 - the missing credentials of step 4, with the text given there;
 - an error that `open` returns, with that error's text;
 - an error that `CheckBucket` or `NewRunPrefix` returns;
 - an error that a write to standard output returns, in step 8 or step 12;
 - an error that `Run` returns, other than the end of `ctx` in step 10.
+
+Step 10 comes before step 11. So if `ctx` has ended, the run is reported as interrupted,
+whatever error `Run` returned, or if it returned none.
 
 A failed request is not a failure of `run`. If only requests failed, `Run` returns a nil
 error, and `run` exits 0 after the `done in` line.
@@ -360,9 +365,10 @@ type Report struct {
 // Run validates c, then runs the selected probes and writes their sections to c.Out as
 // each row or step ends. It returns what it measured. If ctx ends, it starts no further
 // request and returns the report so far with an error for which errors.Is(err, ctx.Err())
-// holds. Before any request it refuses: a nil Store or Out; a Prefix that does not begin
-// with RootPrefix, end with "/", and hold more than RootPrefix; an invalid Plan; Probes that
-// is 0 or holds a bit outside ProbeAll.
+// holds. If a write to c.Out fails, it returns the writer's error instead, also when ctx
+// has ended. Before any request it refuses: a nil Store or Out; a Prefix that does not
+// begin with RootPrefix, end with "/", and hold more than RootPrefix; an invalid Plan;
+// Probes that is 0 or holds a bit outside ProbeAll.
 // After those checks and before any request, it reads the 32-byte run key from Rand with
 // io.ReadFull. If that read fails, it returns the error and makes no request.
 func Run(ctx context.Context, c Config) (Report, error)
@@ -438,6 +444,11 @@ throughput probe alone still needs `Samples >= 1`.
 **When a write to `c.Out` fails.** `Run` starts no further request. It returns the
 report so far and the writer's error. That error is not a failure of a request. The row,
 the step or the O4 result whose write failed is in the report, because it was measured.
+
+**The writer's error comes first.** `ctx` can end during the last request of a row that
+is then finished (§7.6). If the write of that row, or of the O4 line, then fails, `Run`
+returns the writer's error, not `ctx.Err()`. `run` is not affected, because it checks
+`ctx` before the error of `Run` (§4).
 
 **When `Run` returns nil.** `Run` returns a nil error when every selected probe ran to
 the end and `ctx` had not ended when the last probe ended. That is so also when requests
@@ -943,9 +954,18 @@ processor time were measured once, on one machine.
 **Traffic and time.**
 
 - The latency probe moves 150 bodies of each size, which is about 760 MiB.
-- The throughput probe moves at most 16 GiB in 32 steps of at most 10 s each.
+- The throughput probe moves at most 16 GiB in 32 steps.
+- A step starts no request after 10 s. Then it waits for the requests in flight (§7.2).
+  Each of them can take up to four tries, and a try that stalls ends after 30 s without
+  progress (ADR 0054).
 - The latency probe makes 1,000 requests, one at a time.
 - So a full run moves about 17 GiB and takes up to about 8 minutes.
+- The 8 minutes assume a store that never stalls, whose requests end within about a
+  second, and whose latency requests take about 100 ms on average. Then each step ends
+  soon after 10 s, which gives about 5.5 minutes for 32 steps. The 1,000 latency
+  requests take about 2 minutes more.
+- A store that stalls or throttles can make a run take longer, and nothing bounds the
+  extra time.
 
 **Memory on the client, at 128 requests of 1 MiB at once.**
 
