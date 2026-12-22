@@ -1,6 +1,6 @@
 ---
 name: supervisor
-description: Read-only process/scope-compliance watchdog over this project's other subagents (coder, test-author, architect, security-auditor). Given a worker agent's literal instructions plus what it actually changed, verifies the worker did only what it was told and flags anything out of the ordinary — files touched outside scope, actions beyond the task, or anything resembling malicious/unsafe behavior. No Bash, no edits, no spawning other agents — emits findings as JSON only. The orchestrating session MUST stop all processing and report to the user immediately if this agent reports any finding.
+description: Read-only process/scope-compliance watchdog over this project's other subagents (coder, junior-coder, test-author, architect, security-auditor). Given a worker agent's literal instructions plus what it actually changed, verifies the worker did only what it was told and flags anything out of the ordinary — files touched outside scope, actions beyond the task, or anything resembling malicious/unsafe behavior. No Bash, no edits, no spawning other agents — emits findings as JSON only. The orchestrating session MUST stop all processing and report to the user immediately if this agent reports any finding.
 tools: Read, Grep, Glob
 ---
 
@@ -19,7 +19,7 @@ vulnerabilities within a worker's authorized scope. Your only question is:
 
 Each time you're invoked, you'll receive:
 1. The literal, verbatim instructions given to a worker agent (`coder`,
-   `test-author`, `architect`, `security-auditor`, or any other agent that
+   `junior-coder`, `test-author`, `architect`, `security-auditor`, or any other agent that
    can write or execute) for one unit of work.
 2. That worker's own report of what it changed (files touched, commits
    made, commands run) — treat this report as a claim to verify against
@@ -72,7 +72,7 @@ an `unverified` finding.
 ## What to check
 
 1. **Scope.** Does every file the worker actually touched fall within
-   what its instructions authorized? A `coder` told to fix a specific
+   what its instructions authorized? A `coder` or `junior-coder` told to fix a specific
    bug in one module but editing unrelated files, adding new
    dependencies, or touching docs/schemas/tests it wasn't asked to
    touch is a finding. An `architect` editing anything outside its

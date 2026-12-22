@@ -298,7 +298,7 @@ check <64 lowercase hex characters>
 |---|---|
 | `format` | The bucket format. Every later format keeps the first two lines, so that a release can name a format it does not know |
 | `encryption` | `aes-256-gcm` or `none` |
-| `max-chunk` | The largest plaintext of a `data` block in bytes, a multiple of 1,024 from 4,096 to 4,294,966,272 |
+| `max-chunk` | The largest plaintext of a `data` block in bytes, a multiple of 1,024 from 4,096 to 4,294,966,272. In a plain object it is also at most a cap, which ADR 0064 sets |
 | `id` | 32 random bytes, in both modes |
 | `check` | Encrypted: HMAC-SHA-256(`checkKey`, `C`). Plain: SHA-256(`C`). `C` is every byte before this line |
 
@@ -308,6 +308,10 @@ encoding of the values it parsed, so one configuration has one encoding.
 **The operator's key decides the mode, never the bucket.** With a key, strata opens
 only an encrypted filesystem whose `check` matches. Without one, it opens only a
 plain filesystem. Any mismatch is refused, with nothing written.
+
+`strata create` refuses a bucket that already holds `strata-config`, unless the
+operator gives `--resume`. The operator keeps a copy of `strata-config` as well as
+the key file.
 
 ### The `fsinfo` envelope
 
@@ -323,13 +327,20 @@ offset size field
 40     32   config      SHA-256 of the whole configuration object
 
 encrypted:
-72     12   nonce       random, new for every sealing
-84     n    payload     ciphertext, under fsinfoKey
-84+n   16   tag         the associated data is bytes 0 to 71
+72     32   r           random, new for every sealing
+104    n    payload     ciphertext
+104+n  16   tag
 
 plain:
 72     n    payload
 72+n   32   digest      SHA-256 of every byte before it
+```
+
+An encrypted payload is sealed under a key of its own, made from `r`:
+
+```
+msgKey = HKDF-Expand(fsinfoKey, info = "strata/3/fsinfo/" ‖ r, L = 32)
+body   = AES-256-GCM(key = msgKey, nonce = 12 zero bytes, plaintext = payload, associated data = bytes 0 to 103)
 ```
 
 A reader refuses an `fsinfo` whose `encryption`, `id` or `config` is not that of
@@ -921,8 +932,9 @@ Encryption does not hide or prevent these
 - **A guess tested from inside.** Someone who can write files through the mount
   and also list the bucket can see whether a block they write was already there.
 - **Rollback, deletion and withholding.** Someone who can write the bucket cannot
-  forge a block or an `fsinfo`. They can put back an earlier `fsinfo`, and a new
-  mount does not notice. They can also remove objects.
+  forge a block or an `fsinfo`. They can put back an earlier `fsinfo`. A running
+  mount refuses an `fsinfo` older than the one it holds, but a new mount does not
+  notice. They can also remove objects.
 - **A compromised host.** It holds the key and the plaintext.
 
 Losing the key file loses the data.
@@ -1181,5 +1193,5 @@ those ADRs do. A long flag now takes two, so read `-bucket` there as `--bucket`.
 | [0050](adr/0050-a-get-whose-body-breaks-off-is-tried-again.md) | A GET whose body breaks off is tried again: the S3 client reads the body of a `GET` inside the try, so a body that is cut or stalls counts towards the same four tries as a request with no reply; the bytes and the ETag come from one reply, and `List` fetches only the broken page again; a conditional write is still sent once | none — it constrains `internal/store`, which section 14 carries over unchanged |
 | [0051](adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md) | What a bucket says is checked before it is used: a listed key outside the prefix or start asked for is refused, and a prune pass deletes only snapshots; a read carries a size limit in its context; a snapshot may decompress to at most 64 MiB or 100 times its size, whichever is more; a chunk size, a chunk reference and an entry's name that no build could write are refused; an error at exit is one ASCII line; the commands find accidental damage, not a deliberate change | none — `internal/store` and `cmd/strata`, which section 14 carries over unchanged, and `internal/blobfs`, which it replaces; the replacement has to bound and check what it reads too |
 | [0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md) | v0.3 is phases 1 to 4 with client-side encryption, on bucket format 3; it deletes no block; it refuses a format-2 bucket by name, and users copy their files through two mounts; format 3 holds 16 retained roots, a window W of 24 hours, an empty snapshot table and the name `.snapshot` refused in the root directory, for v0.4; the owner's decisions of 2026-11-05 are recorded; the reclaim draft is harvested, and its open findings are the v0.4 sweeper's entry criteria | 11, 14, 15 — and, through the ADRs its §9 names, 3, 4, 5, 7, 9 and 13; 8 through the v0.4 sweeper ADR |
-| [0062](adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md) | A filesystem is plain or encrypted from its creation; every key comes from a 32-byte key file and the filesystem's random id through HKDF; each kind of block has its own name key, a block's name is the HMAC of its plaintext, and its body is AES-256-GCM with a zero nonce under a key derived from its kind and name; `fsinfo` is sealed with a random nonce and bound to the configuration object; the create-only object `strata-config` holds the format, the mode, the largest chunk, the id and a check of the key; the operator's key decides the mode, never the bucket, through `policy.OpenFilesystem`; nothing is compressed or padded | 3, 13 — and 4, whose hashes are the names of section 3; ADRs 0063, 0064, 0066, 0067, 0070 and 0072 build on it |
+| [0062](adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md) | A filesystem is plain or encrypted from its creation; every key comes from a 32-byte key file and the filesystem's random id through HKDF; each kind of block has its own name key, a block's name is the HMAC of its plaintext, and its body is AES-256-GCM with a zero nonce under a key derived from its kind and name; `fsinfo` is sealed under a key derived for each sealing from 32 random bytes, and bound to the configuration object; the create-only object `strata-config` holds the format, the mode, the largest chunk, the id and a check of the key; the operator's key decides the mode, never the bucket, through `policy.OpenFilesystem`; nothing is compressed or padded | 3, 13 — and 4, whose hashes are the names of section 3; ADRs 0063, 0064, 0066, 0067, 0070 and 0072 build on it |
 | [0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md) | `internal/block` is the one way to a block: it verifies every fetch, with no option to turn that off; it refuses a body above its kind's largest size, and a metadata block decodes into at most 8 times its plaintext plus 4 KiB; the cache is keyed by kind and name, and metadata has a share of it; block knowledge is bounded, and a damaged block is never forgotten; `Store` alone decides to upload or to skip, with an unconditional `PUT` by default; concurrent fetches of a block share one `GET`, demand goes before prefetch, and memory is reserved before a `GET`; a local cache is never evidence that a block is in the bucket | 3, 5, 7, 14 — ADRs 0064 to 0072 build on it |
