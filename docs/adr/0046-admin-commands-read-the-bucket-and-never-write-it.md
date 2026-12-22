@@ -19,6 +19,9 @@ its first and third rows.
 after 30 s without progress, not after 30 s in all. Assumption 4's figure for a bucket that
 never answers still holds. A bucket that answers slowly but steadily is not given up, and
 Assumption 4 gains a sentence saying so. No decision moved.
+**Revised:** 2026-12-22, cross-reference only, for ADR 0063 §9 (#15). The S3 client now
+keeps up to 128 idle connections, and not Go's default of two. Assumption 8 said that it
+keeps Go's default, and is corrected. No decision moved.
 
 ## Context
 
@@ -1120,9 +1123,10 @@ proposals, and *Context* says who decided them since.
    search, and the exit status carries the verdict.
 7. **A lost root pointer is damage**, by the README's own test for one. A bucket
    with only epoch-1 snapshots is not.
-8. **The S3 client keeps its connection settings.** Go keeps two idle
-   connections for each host by default, so eight workers open new ones often.
-   That costs time and not correctness.
+8. **This ADR does not change the S3 client's connection settings.** When it was
+   written, the client kept Go's default of two idle connections for each host, so
+   eight workers opened new ones often. That cost time and not correctness. Since
+   ADR 0063 §9 the client keeps up to 128, which is enough for the eight workers.
 9. **Listings are consistent.** AWS documents it. I have no such source for Dell
    ECS. The second look with `Get` means that a late listing cannot cause a
    false finding there, but a stale one could hide a deletion.

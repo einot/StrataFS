@@ -5,7 +5,7 @@
 **Revised:** 2026-12-22 — for #15. ADR 0063 §9 lets the client keep 128 idle connections,
 so dead ones could use up every try of a call. §5 gains *Dead idle connections*: after a
 try that ends without a whole reply, `do` closes the idle connections. §8 gains review
-checks 8 to 10, and §9 gains tests P7 to P12. Assumptions 10 to 14, three alternatives,
+checks 8 to 10, and §9 gains tests P7 to P16. Assumptions 10 to 14, three alternatives,
 two consequences and the open gaps on HTTP/2 are new. §1 and Assumption 3 now name a case
 on HTTP/2 that the limit does not reach. The limit, the errors, the number of tries and
 the waits did not change. The rule is the architect's decision, after a review
@@ -272,12 +272,13 @@ Tests P1 to P6 are in `internal/store/s3_progress_test.go`. They set a short lim
 | P5 | passes: the client timeout bounds the body too. It guards §2. |
 | P6 | passes: a negative timeout set no limit before either. It guards §1. |
 
-Tests P7 to P12 are in `internal/store/s3_dead_conns_test.go`, for §5's *Dead idle
-connections*. The limit is 1 s. P7 to P11 first open 8 connections with 8 `Get`s at once,
-and leave them idle. P12 opens one, with one `Get`. The server knows which connection each
-request comes on. A connection that is opened in this way is **old**, and any later one is
-**new**. If this first step makes any other number of requests or connections, the test
-stops with a fixture error, since a late dial would look new.
+Tests P7 to P16 are in `internal/store/s3_dead_conns_test.go`, for §5's *Dead idle
+connections*. All but P12 run over HTTP/1.1. They first open 8 connections with 8 `Get`s at
+once, and leave them idle. P12 opens one, with one `Get`. The server knows which connection
+each request comes on. A connection that is opened in this way is **old**, and any later
+one is **new**. If this first step makes any other number of requests or connections, the
+test stops with a fixture error, since a late dial would look new. The first step runs with
+a limit of 5 s, so that a slow machine does not fail it. The rest runs with 1 s.
 
 - **P7. Dead idle connections cost one try.** The server never answers a request on an old
   connection, and answers one on a new connection. `Put`, `Delete` and `GetWithETag` each
@@ -300,8 +301,25 @@ stops with a fixture error, since a late dial would look new.
   one `Get`, it never answers a request on that connection. `Put` succeeds, with one
   request on the old connection and one on a new one. P12 cannot show §5's blocked write,
   because its server reads the body.
+- **P13. A reply after a dead connection closes nothing.** The server never answers a
+  request on an old connection. It answers the first request on a new connection with an
+  empty `503`, and the next with `200`. `Put` succeeds. The server receives one request on
+  an old connection and two on one new connection, and only one new connection is opened.
+- **P14. The last try of four closes them too.** The server answers three tries of a `Put`
+  with a `503`, and never answers the fourth. The `Put` returns the error of a stall, after
+  four requests on old connections. The server now answers no request on an old connection.
+  The next `GetWithETag` succeeds with one request, on a new connection.
+- **P15. A caller that gives up during the wait closes nothing.** The server answers two
+  tries of a `Put` with a `503`, and never answers the third. The caller cancels after the
+  server sees the third request go away, within the wait of 800 ms. The `Put` returns
+  `context.Canceled` after three requests. The next `GetWithETag` succeeds on an old
+  connection, and no new connection is opened. P15 also guards the order of review check 9.
+- **P16. An object above the read's limit closes nothing.** `GetWithETag` with a limit of 8
+  bytes gets a larger object. It returns an error that wraps a `*TooLargeError`, after one
+  request. The next `GetWithETag`, without a limit, succeeds on an old connection, and no
+  new connection is opened.
 
-**The expected red run** of P7 to P12, against `468340c`:
+**The expected red run** of P7 to P16, against `468340c`:
 
 | Test | Without the fix |
 |---|---|
@@ -311,6 +329,10 @@ stops with a fixture error, since a late dial would look new.
 | P10 | passes: it guards the row on `5xx` and `429` |
 | P11 | passes: it guards the row on the caller's context |
 | P12 | fails: all four tries go to the one old connection |
+| P13 | fails: all four tries take an old connection |
+| P14 | fails: the `GetWithETag` stalls on four old connections |
+| P15 | passes: it guards the row on the caller's context, for the wait |
+| P16 | passes: it guards the row on an object above the limit |
 
 ### 10. CHANGES
 
