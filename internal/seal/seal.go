@@ -1,20 +1,27 @@
 // Package seal turns plaintext into the bytes that the bucket stores, and back.
 // It holds the kinds and names of blocks, the configuration object that says how
-// a filesystem is opened, the envelope of fsinfo, and the sealer of a filesystem
-// that is not encrypted.
+// a filesystem is opened, the envelope of fsinfo, the key of an encrypted
+// filesystem, and two sealers: one for a filesystem that is encrypted, and one
+// for a filesystem that is not.
 //
 // It does no I/O and logs nothing. A Sealer comes only from a function that asks
 // policy.OpenFilesystem first, so no block is read or written without that
 // decision.
 //
-// An error says whose fault it is. One that matches an exported error of this
-// package is about bytes that somebody stored, or about a want that is not the
-// plaintext's name. A wrong argument is the caller's fault and matches none of
-// them, so that a block is never marked as damaged for it. No error repeats a
-// byte of what it was given, and every error comes with the zero value.
+// Nothing that holds key material prints it. It is kept behind a function, where
+// fmt cannot follow, and no function takes or returns it by value.
 //
-// Spec: docs/adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md §3, §5, §6, §10, §12, §13;
-// docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §1, §2, §3, §4
+// An error says whose fault it is. ErrNoKey and ErrKeySpent are about the key
+// that the caller gave. One that matches another exported error of this package
+// is about bytes that somebody stored, or about a want that is not the
+// plaintext's name. Any other wrong argument is the caller's fault and matches
+// none of them, so that a block is never marked as damaged for it. Nor does a
+// failure of Go's cryptography match one. No error repeats a byte of what it was
+// given, and every error comes with the zero value.
+//
+// Spec: docs/adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md §2, §3, §4, §5, §6, §8, §10, §12, §13;
+// docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §1, §2, §3, §4;
+// docs/adr/0014-state-machines-are-tables-and-permission-checks-are-policies.md §2, §3
 package seal
 
 import (

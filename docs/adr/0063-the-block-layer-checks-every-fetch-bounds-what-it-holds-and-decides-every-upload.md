@@ -11,6 +11,9 @@ of the length. That contradicted ADR 0062 §3 and §13, which this ADR may not w
 it is corrected in place. §16 gives the golden vectors of the plain mode to P2, says what
 P2 leaves out, and names what must exist before the release. Assumption 4 follows ADR
 0062 §13, and Assumption 25 is new.
+**Revised:** 2026-12-22 — §16 only. P3 also gets the published vectors of the primitives
+and the `purego` run in CI, which ADR 0062 §14 asks for and no pull request had. §16 says
+which properties of ADR 0062 §14 P3 shows, and which it leaves. No decision moved.
 **Issue:** #15; with #106, #111, #201 and #228
 
 ## Context
@@ -996,7 +999,7 @@ that no lock is held across a call of the store.
 |---|---|---|
 | P1 | `internal/store`'s idle connections, and `cmd/strata-measure` with its package `internal/measure`, as `docs/strata-measure.md` specifies them | nothing |
 | P2 | `internal/seal`: kinds, names, the interface with `ErrNameMismatch`, the configuration object, `policy.OpenFilesystem`, and the plain sealer, with the golden vectors G3, G6 and G8 | nothing |
-| P3 | `internal/seal`: the key and its machine, and the encrypted sealer, with the golden vectors G1, G2, G4, G5, G7, G9 and G10 | P2 |
+| P3 | `internal/seal`: the key and its machine, and the encrypted sealer, with the golden vectors G1, G2, G4, G5, G7, G9 and G10, the published vectors of the primitives, and the `purego` run in CI | P2 |
 | P4 | `internal/block`: the cache and the knowledge | P2, for `Kind` and `Name` |
 | P5 | `internal/block`: the flights and the scheduler | P4 |
 | P6 | `internal/block`: `Layer` with `Name`, `Fetch`, `Prefetch`, the tier, and the end of the layer | P3, P5 |
@@ -1010,6 +1013,18 @@ outside the releases, and `HEAD` has no flag (O2, O3).
 configuration object of an encrypted filesystem, and its policy has every row. So
 `UnlockPlain` refuses such an object with `policy.ErrKeyMissing`, and a test shows it with
 the object of G2.
+
+**What P3 shows, and what it leaves.** Of the properties of ADR 0062 §14, P3 shows these:
+
+- the encrypted half of 1, 2, 3, 5, 15 and 16, and all of 4, 6, 7, 13 and 24;
+- of 8, the refusals at `UnlockKeyed`, but not the requests that are recorded;
+- of 12, the prints, the walk and the errors of `internal/seal`, but not the logs at the
+  debug level, since `internal/seal` logs nothing;
+- of 17, the same forms at `UnlockKeyed`.
+
+The rest needs a bucket, a key file, a command or a whole filesystem. Properties 9 to 11,
+14 and 18 to 22, and the open parts of 8 and 12, stay with the pull requests that build
+those. P3 reads no key file and adds no flag.
 
 **What must exist before the release.** P2 builds no cap on the `max-chunk` of a plain
 filesystem, since ADR 0064 proposes its value (ADR 0062 §6, R3). No release may write format 3

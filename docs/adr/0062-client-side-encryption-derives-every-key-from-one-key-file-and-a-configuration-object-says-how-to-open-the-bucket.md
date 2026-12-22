@@ -10,6 +10,18 @@ length included, where ADR 0063 §4 said otherwise. §5 and §13 say which error
 refusal gives. §13 gains `Kind.Valid`, `ErrOtherConfig`, `ConfigObjectKey` and
 `MaxConfigObject`, and gives `UnknownFormatError` its form and its text. No byte of the
 format, no label, no golden vector and no decision of the owner changed.
+**Revised:** 2026-12-22, second — eight gaps are closed before the key and the encrypted
+sealer are written. §8, §10, §13, §14, *Alternatives considered*, *Consequences* and
+*Sources* are corrected in place, and Assumptions 34 to 42 record what is my judgement.
+§8 kept key material behind one pointer. A measurement showed that `fmt` prints through
+it, so the material is now behind a function. §10 says that the key is judged before the
+object, which error each case gives, where a build without this use of GCM refuses, and
+who logs a failed `Destroy`. §13 says what a `Key` that `NewKey` did not make does. §14
+says how the golden vectors are compared, and where the published vectors and the
+`purego` build run. The review of that code found that the test of property 12 for a
+panic's traceback could not fail. So property 12 now asks for a walk by `reflect` in its
+place, and §8 says what a traceback prints, as measured. No byte of the format, no label,
+no golden vector and no decision of the owner changed.
 **Issue:** #17 and #54; with #15
 
 ## Context
@@ -533,19 +545,42 @@ help. `strata create --help`, the output of `strata create` and the README say s
 and the AES and GCM objects inside a sealer, which hold round keys:
 
 - It is never in a log, an error, a flag's value, the environment or the bucket.
-- The types that hold it implement `fmt.Formatter` and `slog.LogValuer`, and print a
-  fixed text. They are held only by pointer, because `fmt` cannot call a method on an
-  unexported field.
-- `Key`'s `Format` and `LogValue` have value receivers. So a dereferenced `Key` prints
-  the fixed text too. `Key`'s one field is a pointer to its state, so a copy of the
-  value holds no byte of the key.
-- No function takes or returns key material by value. A panic's traceback prints the
-  words of a function's arguments, so a value there could show the key.
+- **It is reached only through a function.** `Key` has one field, a function that returns
+  a pointer to the state that holds `K`. The struct of the encrypted sealer has one field
+  of that form too. Behind it are all the keys that the sealer keeps, and any HMAC, AES
+  or GCM object that it keeps. No other field of the two structs holds key material, or a
+  pointer to it. `fmt` prints a function as an address, and never looks behind it. So a
+  copy of either struct holds no byte of a key.
+- A sealer keeps the four name keys, `bodyKey` and `fsinfoKey`. It does not keep `K`,
+  `PRK` or `checkKey`.
+- The types that hold it also implement `fmt.Formatter` and `slog.LogValuer`, and print a
+  fixed text. `Format` and `LogValue` have value receivers on `Key` and on the struct of
+  the encrypted sealer, so a dereferenced value prints the fixed text too. They take no
+  lock and read no state.
+- No function takes or returns key material by value, as an array or a struct that holds
+  it. A panic's traceback prints the first bytes of an array argument, so a value there
+  could show part of the key. Of a slice it prints only the address, the length and the
+  capacity, and of a pointer only the address.
 - An error about a key names its path and the reason, and no byte of it.
+
+**Why the fixed text is not enough.** `fmt` cannot call a method on a value in an
+unexported field, and prints that value by reflection. For `%w` it calls no method of a
+value that is not an error. For `%T` and `%p` it calls none either.
+
+**Why a pointer is not enough.** This section first held `K` behind one pointer. `fmt`
+prints a pointer inside another value as an address for `%v`. For a verb that does not
+fit a pointer, such as `%s`, it reports a bad verb and then prints what the pointer points
+to. The session measured this with Go 1.27.4: a struct with an unexported `Key` field
+showed `K`. A second pointer closes most of these cases, and a third closes all that were
+tried. But such a rule counts how many pointers `fmt` follows, and one more struct around
+the sealer could change the count. A function needs no count. It has a second advantage:
+`fmt` reads nothing behind it, so a print and a `Destroy` at the same time are no data
+race.
 
 **A `Key` is live, then spent.** `Key.Destroy` clears `K` and makes the `Key` spent.
 Nothing else clears it. A function that is given a spent `Key` returns `ErrKeySpent`,
-and computes nothing, so it never derives a key from cleared bytes. `cmd/strata` calls
+and computes nothing, so it never derives a key from cleared bytes. A copy of a `Key`
+shares its state, so `Destroy` through one copy spends them all. `cmd/strata` calls
 `Destroy` once it holds the sealer: a mount after `UnlockKeyed`, and `strata create`
 after its last use of the key (§13). Go promises nothing about other copies of `K`,
 such as those a garbage collector moved, so clearing is an effort and not a claim.
@@ -705,10 +740,39 @@ func OpenFilesystem(p Protection, given, verified bool) error
 
 `UnlockPlain` and `UnlockKeyed` (§13) are the only ways to get a sealer, and each asks
 this policy before it returns one. The steps of §6 come before the policy, as §9's step 4
-orders them. So a damaged object is refused as damaged, whatever key was given.
+orders them. So a damaged object is refused as damaged, whatever live key was given.
 `UnlockPlain` asks with `given` and `verified` both false, since no key was tried, and
-`UnlockKeyed` with `given` true. So no code path reads or writes a block without the policy, and the operator's
-choice of mode is in which function `cmd/strata` calls, never in a nil key.
+`UnlockKeyed` with `given` true. So no code path reads or writes a block without the
+policy, and the operator's choice of mode is in which function `cmd/strata` calls, never
+in a nil key.
+
+**The key is judged first.** A missing or spent `Key` is a fault in strata, and not in the
+bucket. So it is named first, whatever else is wrong. `NewKeyedConfig` and `UnlockKeyed`
+work in this order, and stop at the first refusal:
+
+1. If there is no key, return `ErrNoKey`. A nil `*Key` is no key, and so is a `Key` that
+   `NewKey` did not make.
+2. Take the `Key`'s lock for reading. If the `Key` is spent, return `ErrKeySpent`.
+3. `NewKeyedConfig` judges `maxChunk` (§6). `UnlockKeyed` takes the steps of §6, compares
+   `check`, and asks the policy.
+4. Make one AES-256-GCM object. If Go refuses, return an error.
+
+With a live `Key`, `UnlockKeyed` gives these errors. Each matches no other error that
+`internal/seal` or `internal/policy` exports:
+
+| The object | The error matches |
+|---|---|
+| is damaged: step 1, 2 or 4 of §6 refuses it, or it is plain and step 5 does | `ErrConfigDamaged` |
+| has another format: step 3 of §6 refuses it | `*UnknownFormatError` |
+| is plain | `policy.ErrKeyNotUsed` |
+| is encrypted, and its `check` does not match | `policy.ErrKeyMismatch` |
+| is encrypted, and its `check` matches | none. The result is a sealer |
+
+**Why step 4.** Under `GODEBUG=fips140=only`, Go refuses `cipher.NewGCM`. Without this
+step, `strata create` could write a `strata-config` for a filesystem that the same process
+cannot use. The object is made with 32 zero bytes as its key, and encrypts nothing. The
+error of step 4 matches no error that the two packages export, since it says nothing about
+the bucket.
 
 **What the policy rule does not reach:**
 
@@ -738,13 +802,23 @@ var keyStates = fsm.NewTable("key",
 	fsm.Edge[keyState, keyEvent]{From: keyLive, On: keyDestroy, To: keySpent})
 ```
 
+- The `String` methods give `Live`, `Spent` and `Destroy`, and `keyState(N)` or
+  `keyEvent(N)` for any other value (ADR 0014 §3). The field that holds the
+  `fsm.Machine` is named `key`, as the table is.
 - The `Key`'s state holds a `sync.RWMutex` beside an `fsm.Machine` and `K`. Every
   function that reads `K` holds the lock for reading, from its check that the state is
-  live to its last read of `K`. `Destroy` holds it for writing while it fires
+  live at least to its last read of `K`. `Destroy` holds it for writing while it fires
   `keyDestroy` and clears `K`. So no function computes on bytes that are being
-  cleared.
+  cleared. A function that runs beside a `Destroy` gives its full result or
+  `ErrKeySpent`.
 - A second `Destroy` finds no edge. It returns the `fsm.IllegalError`, and changes
-  nothing.
+  nothing. That error matches `fsm.ErrIllegal`, and not `ErrKeySpent`. `Destroy` of no
+  key returns `ErrNoKey`.
+- **`internal/seal` logs nothing.** `cmd/strata` owns the `Key`, so it is the owner that
+  ADR 0014 §9 asks to log a failed `Fire`, at `Error`. If the error of `Destroy` matches
+  `fsm.ErrIllegal`, only one transition can have failed. So `cmd/strata` logs `machine` as
+  `key`, `from` as `Spent` and `event` as `Destroy`, with the error under `err`. It cannot
+  read them from the error, because the types of the state and the event are not exported.
 - The transition is not security-relevant. No caller causes it, and it only narrows
   what can be done, so it fails safe (ADR 0018 §5). No policy guards it.
 
@@ -889,21 +963,30 @@ func (k Kind) Prefix() string // "b/" for KindData, "m/" for the others; "" if n
 type Name [32]byte
 
 // Key is the content of a key file. It is live until Destroy, and spent after.
-// Its one field is a pointer to its state. Format and LogValue have value
-// receivers and print a fixed text.
-type Key struct{ /* unexported: one pointer */ }
+// Its one field is a function that returns a pointer to its state (§8). Format
+// and LogValue have value receivers and print the fixed text "key", in every
+// state. Only NewKey makes a usable Key: the zero Key is no key.
+type Key struct{ /* unexported: one function */ }
 
-func NewKey(b []byte) (*Key, error) // exactly 32 bytes, copied
+func (k Key) Format(f fmt.State, verb rune)
+func (k Key) LogValue() slog.Value
+
+// NewKey copies b, which must have exactly 32 bytes. It does not judge them, and
+// does not change b.
+func NewKey(b []byte) (*Key, error)
 
 // Destroy clears the key's bytes and makes the Key spent (§10). A second
-// Destroy returns an error and changes nothing.
+// Destroy returns an error that matches fsm.ErrIllegal, and changes nothing. It
+// returns ErrNoKey for a nil *Key and for the zero Key.
 func (k *Key) Destroy() error
 
-// ErrNoKey is the error of a function that needs a key and is given a nil *Key.
-var ErrNoKey error
+// ErrNoKey is the error of a function that needs a key and is given none: a nil
+// *Key, or a Key that NewKey did not make.
+var ErrNoKey = errors.New("no key was given to a function that needs one")
 
-// ErrKeySpent is the error of every function that is given a spent Key.
-var ErrKeySpent error
+// ErrKeySpent is the error of NewKeyedConfig and UnlockKeyed for a Key that was
+// destroyed.
+var ErrKeySpent = errors.New("the key was already destroyed")
 
 // Config is what a verified configuration object says. It holds no secret.
 type Config struct {
@@ -928,7 +1011,7 @@ type UnverifiedConfig struct {
 }
 
 // NewPlainConfig and NewKeyedConfig draw an id, and return the bytes of a new
-// configuration object. NewKeyedConfig returns ErrNoKey for a nil key. Both
+// configuration object. NewKeyedConfig judges the key first (§10). Both
 // refuse a maxChunk that a reader of the object would refuse (§6).
 func NewPlainConfig(maxChunk uint32) ([]byte, error)
 func NewKeyedConfig(maxChunk uint32, key *Key) ([]byte, error)
@@ -941,7 +1024,7 @@ func ReadUnverifiedConfig(object []byte) (UnverifiedConfig, error)
 // UnlockPlain and UnlockKeyed decode a configuration object, verify its check,
 // ask policy.OpenFilesystem, and return the sealer of that filesystem.
 // UnlockPlain has no key to verify an encrypted object's check with, so there it
-// goes on to the policy, which refuses. UnlockKeyed returns ErrNoKey for a nil key.
+// goes on to the policy, which refuses. UnlockKeyed judges the key first (§10).
 func UnlockPlain(object []byte) (Sealer, error)
 func UnlockKeyed(object []byte, key *Key) (Sealer, error)
 
@@ -1009,7 +1092,7 @@ it says bucket format 4, and this build reads only format 3; nothing in it is ve
 4. `Open` returns plaintext only after every check of §3 has passed, both limits on the
    length and the refusal of the name of 32 zero bytes included. On an error it returns
    nil. It does not change `body`. In plain mode the result can share memory with
-   `body`.
+   `body`. In encrypted mode it shares none.
 5. A consistency point uses `Name` to decide what to upload, and passes that name to
    `Seal` as `want`. A difference is an internal error that uploads nothing.
 6. `Name` and `Seal` refuse an invalid kind and a plaintext above the limit of §12.
@@ -1019,16 +1102,18 @@ it says bucket format 4, and this build reads only format 3; nothing in it is ve
 7. In encrypted mode, `SealFsinfo` draws a new `r` of 32 bytes at each call (§5). In plain
    mode it draws nothing, and neither does `Seal` in any mode.
 8. No error, name or method shows key material.
-9. `NewKeyedConfig` and `UnlockKeyed` refuse a nil key with `ErrNoKey`. No function
-   reads a nil key as a choice of plain mode.
-10. Every function that takes a `Key` returns `ErrKeySpent` for a spent one, and holds
-    the `Key`'s lock for reading while it reads `K` (§10). None computes on cleared
-    bytes.
+9. `NewKeyedConfig` and `UnlockKeyed` refuse a nil key with `ErrNoKey`, and also a `Key`
+   that `NewKey` did not make. No function reads a nil key as a choice of plain mode, and
+   none panics for one.
+10. `NewKeyedConfig` and `UnlockKeyed` return `ErrKeySpent` for a spent `Key`, before they
+    look at another argument. They hold the `Key`'s lock for reading while they read `K`
+    (§10). None computes on cleared bytes.
 11. A wrong argument is a fault of the caller, and says nothing about the bucket. Its
     error matches no error that this package exports. These are the cases: an invalid
     kind, a plaintext above the limit, a name of 32 zero bytes given to `Open` or to
-    `Seal`, and a `maxChunk` that `NewPlainConfig` or `NewKeyedConfig` refuses. So
-    `Seal` gives `ErrNameMismatch` (ADR 0063 §2) only for arguments that it accepts.
+    `Seal`, a `maxChunk` that `NewPlainConfig` or `NewKeyedConfig` refuses, and a slice of
+    another length than 32 given to `NewKey`. So `Seal` gives `ErrNameMismatch` (ADR 0063
+    §2) only for arguments that it accepts. A missing or spent `Key` has its own errors.
 12. No error repeats a byte of a configuration object, an `fsinfo`, a body or a
     plaintext. Its text is constant, except for numbers that strata parsed or counted.
 13. `SealFsinfo` and `OpenFsinfo` return bytes that share no memory with their argument.
@@ -1036,6 +1121,14 @@ it says bucket format 4, and this build reads only format 3; nothing in it is ve
 14. A function that returns an error returns the zero value beside it. So a refused
     `Unlock` gives a nil `Sealer`. An empty result without an error can be nil or not.
 15. No method panics for an invalid kind.
+16. In encrypted mode, only a bad length, a failed tag or a wrong name makes `Open` give
+    `ErrCorrupt`. If Go refuses to derive a key, or to make an AES or GCM object, the error
+    matches no error that this package exports. So no block is marked as damaged for it.
+
+**How a missing key prints.** `Format` and `LogValue` of the zero `Key` give `key`, as for
+any other. For a nil `*Key`, neither method can run. `fmt` prints its own text, `<nil>`.
+`slog` prints an error text of its own, which begins with `LogValue panicked` and names
+functions of Go. Neither panics.
 
 A length is compared as an `int64`. `max-chunk` can be larger than an `int` on a 32-bit
 platform.
@@ -1046,9 +1139,12 @@ there, because `fsinfo` is not a block.
 
 ### 14. How the design is verified
 
-**The primitives** are tested against published vectors: HMAC-SHA-256 against RFC
-4231, HKDF-SHA-256 against RFC 5869 Appendix A, and AES-256-GCM against NIST's GCM
-test vectors.
+**The primitives** are tested against published vectors:
+
+- HMAC-SHA-256 against test cases 1 to 3 of RFC 4231;
+- HKDF-SHA-256 against test cases 1 to 3 of RFC 5869 Appendix A;
+- AES-256-GCM against test cases 13, 14 and 16 of the GCM specification that McGrew and
+  Viega submitted to NIST.
 
 **The combined construction** is tested against golden vectors. The session computed
 their values on 2026-12-21 with two programs that share no code with each other or
@@ -1167,7 +1263,26 @@ name computed again does not match. A body of the empty `P0` is the tag alone.
 
 `SealFsinfo` draws its own `r`, so G7 is tested with `OpenFsinfo`. strata's tests of
 the golden vectors also pass in a build with the `purego` tag, which selects Go's
-generic AES and GCM code.
+generic AES and GCM code. CI runs that build in the `test` job of `ci.yml`, after the race
+run, with `go test -tags purego ./internal/seal`. The tests of the primitives run in both
+builds.
+
+**How strata is compared with each value.** `internal/seal` gives nobody a derived key, and
+has no hook for a test that would. A test derives each value itself, with Go's `crypto/hkdf`,
+`crypto/hmac`, `crypto/aes` and `crypto/cipher`, and compares it with its line above. It
+then compares strata by effect:
+
+| Values | What shows that strata computes the same |
+|---|---|
+| `G1.PRK`, `G1.checkKey` and G2 | `UnlockKeyed` accepts `G2.object` with `K` |
+| the four `G1.nameKey` values | the names of G4 and G5 |
+| `G1.bodyKey`, and each `A` and `blockKey` | the bodies of G4, and the tags and digests of G5 |
+| `G1.fsinfoKey`, `G7.msgKey` and `G7.AD` | `OpenFsinfo` opens `G7.object` |
+| `G9.PRK` and `G9.name` | the name of `P1` as `data`, from a sealer for `id2`. The test computes the `check` of that configuration object |
+| G10 | `Open` refuses the body with `ErrCorrupt`. The test shows with its own GCM that the tag passes |
+
+Each value in the left column is an input of the result in the right column. So a wrong one
+gives a wrong result.
 
 **The properties that tests show:**
 
@@ -1202,13 +1317,34 @@ generic AES and GCM code.
     targets. No object key, body, request URL or request header holds a marked string,
     its SHA-256, or its hex. The SHA-256 of the plaintext of every block, metadata
     included, is absent from the bucket.
-12. **Key material.** `%v`, `%+v`, `%#v`, `%s`, `%x`, JSON and `slog` of every type that
-    holds a key show no byte of it: alone, inside a struct, as a dereferenced value,
-    and inside a sealer. No error does either. A panic's traceback in a function that
-    holds a key shows none, and nor do logs at the debug level.
-13. **Nil and spent keys.** `NewKeyedConfig` and `UnlockKeyed` refuse an untyped `nil`
-    and a typed nil, `(*Key)(nil)`, with `ErrNoKey`. Every function given a `Key`
-    after `Destroy` returns `ErrKeySpent`. A second `Destroy` returns an error.
+12. **Key material.** No print of a `Key` or of an encrypted sealer shows a byte of `K` or
+    of a key of G1:
+    - **The prints:** `fmt` with every verb from `!` to `~`, `%p`, `%w` and `%T` included.
+      Each is tried with no flag and with `+`, `#`, a space, `0`, `-`, ` #` and `+#`. JSON,
+      and `slog`'s text and JSON handlers.
+    - **The values:** the pointer; the dereferenced value, which for a sealer is reached
+      through `reflect`; a struct with a sealer, a `*Key`, a `Key` or a dereferenced
+      sealer in an unexported field; a pointer to each such struct; a struct inside a
+      struct; and a slice and a map of them, alone and in an unexported field.
+    - **What is searched for:** the raw bytes, hex in both cases, and lists of the bytes in
+      each form that the verb gives, decimal, octal, binary and hex included. A control
+      shows that the search finds a key in a struct that holds it bare.
+    - No error shows one either, and nor do logs at the debug level.
+    - **The walk** shows §8's rule directly. It starts from a `*Key`, a `Key`, an encrypted
+      sealer and a dereferenced one, and follows every field and pointer by `reflect`. No
+      array, slice or string of bytes that it reaches without calling a function holds the
+      first bytes of `K`, `PRK` or a key of G1. So no receiver of the two types can carry
+      key bytes into a panic's traceback. Controls show that the walk finds a bare key, and
+      that it stops at a function.
+    - **What stays with review:** that no other function takes key material by value, where
+      a traceback could print it. A test from outside the package cannot make strata's
+      functions that take key material panic.
+13. **Nil, zero and spent keys.** `NewKeyedConfig` and `UnlockKeyed` refuse an untyped
+    `nil`, a typed nil, `(*Key)(nil)`, and `new(Key)` with `ErrNoKey`, and so does
+    `Destroy`. After `Destroy`, both return `ErrKeySpent`. Each of these errors comes also
+    when the object is damaged or `maxChunk` is out of range. A second `Destroy` returns
+    an error that matches `fsm.ErrIllegal`. `Destroy` through a copy spends the original.
+    A `Destroy` beside calls of both functions gives each a full result or `ErrKeySpent`.
 14. **The invariant, checked as it runs.** A test sealer records each `blockKey` and
     `msgKey` with its plaintext and associated data, through a whole filesystem's
     workload. No key is used with two different pairs.
@@ -1245,11 +1381,21 @@ generic AES and GCM code.
     `OpenFsinfo`.
 22. **Read limits.** Each fetch passes `MaxBody` of its kind to `store.WithMaxBytes`.
 23. **`policy.OpenFilesystem`** over every input.
+24. **FIPS 140-only.** The test binary runs itself again under `GODEBUG=fips140=only`.
+    There, `NewKeyedConfig`, and `UnlockKeyed` with the right key, return an error that
+    matches no exported one. The other refusals of `UnlockKeyed` are as in §10's table, and
+    plain mode works. The `purego` build leaves this test out, since Go stops a `purego`
+    program that starts under that setting.
 
 **What only review can show:** that no code derives a key by another route; that no
 code seals under a name it was given; that `Seal` reads `plaintext` once, and names and
-encrypts its own copy; that every path to a block goes through `UnlockPlain` or `UnlockKeyed`; and that no function
-takes key material by value.
+encrypts its own copy; that every path to a block goes through `UnlockPlain` or
+`UnlockKeyed`; and that no function takes key material by value.
+
+Property 12 shows that `Key` and the struct of the encrypted sealer reach key material
+only through their function field (§8), for the values that a test can make. The walk looks
+for the bytes of a key. So review still checks that neither struct holds key material in
+another form outside that field, such as the round keys of an AES object.
 
 ### 15. Documents
 
@@ -1357,6 +1503,33 @@ the owner, and each of them says how and when the owner settled it. None is stil
     seldom, so the copy costs nothing that matters.
 33. **The texts of `ErrCorrupt` and `ErrConfigDamaged`, and the fixed texts of the two
     sealers** (§13).
+34. **Key material is behind a function, and not behind more pointers** (§8). The session
+    measured both, and both were clean in every form that it tried. I chose the one whose
+    reason needs no count. The plain sealer keeps its form, since it holds no secret.
+35. **The key is judged before the object and before `maxChunk`** (§10). Invariant 10 and
+    §10's "whatever key was given" did not agree. A spent key is a fault in strata, and an
+    error about the bucket would hide it. The lock is held from that check, so the order
+    does not depend on when a `Destroy` runs.
+36. **No hook for tests** (§14). A hook that returns a derived key would be a way out for
+    key material. The results that depend on each key are compared instead.
+37. **The zero `Key` is no key** (§10, §13). Go cannot stop a caller from making one. The
+    error is the one for a nil `*Key`, and `Destroy` returns it too, so that a mistake is
+    seen.
+38. **The text `key`, the texts of `ErrNoKey` and `ErrKeySpent`, and that a `Key` prints the
+    same live or spent** (§13). A print that read the state would need the lock.
+39. **`cmd/strata` logs a failed `Destroy`** (§10). ADR 0014 §9 gives the log to the owner
+    of the machine. `internal/seal` has no logger, and `cmd/strata` decides when the key
+    ends.
+40. **The trial of AES-256-GCM** (§10): that it exists, that it comes last, and that its key
+    is 32 zero bytes. It comes last so that a damaged object or a wrong key is still named
+    as such. No key of §2 is used for it, since each has one use.
+41. **The published vectors, the `purego` run and the FIPS test come with the encrypted
+    sealer** (§14, ADR 0063 §16). §14 asked for the first two and named no pull request. Which
+    test cases, and the step in the `test` job, are my choice. The step has no race
+    detector, because the race run before it covers the same Go code of strata.
+42. **`NewKey` does not judge or clear its argument** (§13). §8 gives the judgement of the
+    content to `strata create`. The buffer belongs to the code that read the key file, so
+    that code clears it. That is an effort, as for `K`.
 
 ## Alternatives considered
 
@@ -1401,6 +1574,12 @@ the owner, and each of them says how and when the owner settled it. None is stil
 - **A nil `*Key` for a plain filesystem**, in one `NewConfig` and one `Unlock`. The
   operator's explicit choice (D8) would become one pointer, and a key lost on the way
   would open the filesystem as plain. The security review found this.
+- **Key material behind one more pointer, or two.** With one more, a struct that held a
+  dereferenced sealer in an unexported field still showed a key. With two, nothing that was
+  tried did. It is safe only while `fmt` follows no more pointers than it does today (§8).
+- **An exported or internal function that returns the derived keys, for tests.** Every
+  golden value could then be compared directly. It would also be the one function that
+  hands out key material (§14).
 - **`strata create` finishes an unfinished `strata-config` without being asked.** A
   `strata-config` that W copied from another filesystem would then be finished too. The
   owner chose `--resume` (R2).
@@ -1425,7 +1604,8 @@ the owner, and each of them says how and when the owner settled it. None is stil
   filesystem and copy, and the old bucket stays readable to anyone who saved it.
 - Encryption cannot be added to an existing filesystem, or removed.
 - strata in encrypted mode does not run under `GODEBUG=fips140=only`, where Go refuses
-  `cipher.NewGCM` with a nonce that the caller gives. Go calls that setting a testing
+  `cipher.NewGCM` with a nonce that the caller gives. `NewKeyedConfig` and `UnlockKeyed`
+  refuse there (§10), so nothing is written. Go calls that setting a testing
   aid. strata makes no claim of FIPS compliance.
 - Without the key, `strata verify` can check little of an encrypted bucket (ADR 0070).
 - Hard to change later: every label, the construction, the configuration object and
@@ -1486,6 +1666,24 @@ says otherwise.
     a given key." §3 repeats a nonce only with equal inputs, which §4 argues is safe.
 - Go, *FIPS 140-3 Compliance*: <https://go.dev/doc/security/fips140>. `fips140=only` "is
   not intended to be used in production". (*Consequences*)
+- Go 1.27.4, read in the installed release on 2026-12-22:
+  - `src/fmt/print.go`. `printValue` follows a pointer at depth 0 only. `badVerb` prints a
+    value again from depth 0, and no method is called while it runs. `fmtPointer` prints a
+    function as an address. (§8)
+  - `src/log/slog/value.go`. `Value.Resolve` recovers from a panic of `LogValue`, and gives
+    an error that begins with "LogValue panicked". (§13)
+  - `src/crypto/internal/fips140/fips140.go`. "FIPS 140-3 mode is incompatible with the
+    purego build tag". (§14)
+- The session's measurements of 2026-12-22 with Go 1.27.4 on darwin/arm64, as the session
+  gave them: what each form of a `Key` and of a sealer prints, and that `cipher.NewGCM`
+  alone fails under `fips140=only`. (§8, §10)
+- The session's measurement of a panic's traceback with Go 1.27.4, as the session gave it.
+  An array of bytes as an argument shows its first 10 bytes, one by one. A slice shows its
+  address, length and capacity. The frame of an inlined function shows no arguments, so a
+  test that made `Format` panic passed even with `K` as a direct field of `Key`. (§8, §14)
+- D. McGrew and J. Viega, *The Galois/Counter Mode of Operation (GCM)*, as submitted to
+  NIST, Appendix B. **Secondhand.** I could not decode the PDF. The session gave the three
+  test cases, and says that it checked them against OpenSSL. (§14)
 - Go 1.24, package `crypto/rand`: <https://pkg.go.dev/crypto/rand@go1.24.0>. `Read`
   "never returns an error, and always fills b entirely". (§5, §8)
 - Go 1.24, package `compress/flate`: <https://pkg.go.dev/compress/flate@go1.24.0>. It
@@ -1517,7 +1715,7 @@ says otherwise.
   of §4; how two tags over one ciphertext reveal GCM's authentication key; that
   PBKDF2 is the only password hash in Go's standard library; that Go's crypto packages
   select their generic code under the `purego` build tag; and that a Go traceback
-  prints the words of a function's arguments.
+  prints only the address of a pointer argument.
 - The security review of 2026-12-21, as the session gave it: its verdict, findings 2
   to 5 and its suggestions. (*Context*, §3, §4, §6 to §14)
 
