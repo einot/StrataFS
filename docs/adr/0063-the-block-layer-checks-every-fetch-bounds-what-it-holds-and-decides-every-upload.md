@@ -1123,7 +1123,8 @@ Each is my judgement. The owner's decisions are in *Context*.
     I state both.
 24. **The status** (*Status*). This ADR named its own condition for acceptance, and the
     condition is met. The changes of 2026-12-22 bring it in line with ADR 0062 as it was
-    accepted, and decide nothing that ADR 0062 left open.
+    accepted. They also settle what Assumptions 21 to 23 record, which ADR 0062 leaves to
+    this ADR.
 
 ## Alternatives considered
 
