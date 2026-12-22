@@ -219,6 +219,21 @@ func TestRunOutputFails(t *testing.T) {
 	}
 }
 
+// §4, step 2: a help text that cannot be written is a failure, and still opens nothing.
+func TestHelpOutputFails(t *testing.T) {
+	for _, arg := range []string{"--help", "-h"} {
+		t.Run(arg, func(t *testing.T) {
+			// Every text holds the empty trigger, so every Write fails.
+			w := &testFailWriter{trigger: "", err: errors.New("disk full")}
+			res := testRun{args: []string{arg}, out: w}.do(t)
+			checkFailed(t, res, "disk full")
+			if len(res.opened) != 0 {
+				t.Errorf("open was called with %+v", res.opened)
+			}
+		})
+	}
+}
+
 // §5: no output holds a value of the three variables.
 func TestRunNeverPrintsCredentials(t *testing.T) {
 	env := map[string]string{

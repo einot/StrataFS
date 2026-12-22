@@ -1073,6 +1073,79 @@ func TestRunCancelled(t *testing.T) {
 	})
 }
 
+// prefixWriter accepts every write until one whose bytes begin with prefix. It fails that
+// write, and every later one, with err. With a nil err it never fails.
+type prefixWriter struct {
+	prefix string
+	err    error
+	failed bool
+}
+
+func (w *prefixWriter) Write(p []byte) (int, error) {
+	if w.err != nil && (w.failed || bytes.HasPrefix(p, []byte(w.prefix))) {
+		w.failed = true
+		return 0, w.err
+	}
+	return len(p), nil
+}
+
+// §6, "The writer's error comes first": ctx ends during the last request of a row that is
+// then finished, and the write that follows fails.
+func TestRunReturnsTheWritersErrorFirst(t *testing.T) {
+	errOut := errors.New("the output failed")
+	for _, tc := range []struct {
+		name   string
+		at     int    // the index of the call that cancels, and is OK
+		prefix string // of the write that fails
+		rows   int
+	}{
+		{"the row", 5, "put ", 1},
+		{"the O4 line", 25, "o4:", 5},
+	} {
+		// The control: with an Out that never fails, the error is that of ctx.
+		for _, writeErr := range []error{errOut, nil} {
+			t.Run(fmt.Sprintf("%s, write error %v", tc.name, writeErr), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				st := newFake()
+				st.hook = func(_ context.Context, i int, _ call) error {
+					if i == tc.at {
+						cancel()
+					}
+					return nil
+				}
+				w := &prefixWriter{prefix: tc.prefix, err: writeErr}
+				report, err := measure.Run(ctx, config(st, w, &fakeClock{step: time.Millisecond},
+					measure.ProbeLatency, latencyPlan(5, 4096)))
+				if writeErr == nil {
+					if !errors.Is(err, context.Canceled) {
+						t.Errorf("Run: %v, want %v", err, context.Canceled)
+					}
+				} else if !errors.Is(err, errOut) || errors.Is(err, context.Canceled) {
+					t.Errorf("Run: %v, want %v and not %v", err, errOut, context.Canceled)
+				}
+				if w.failed != (writeErr != nil) {
+					t.Errorf("a write that begins with %q failed: %t, want %t", tc.prefix, w.failed, writeErr != nil)
+				}
+				if got := len(st.snapshot()); got != tc.at+1 {
+					t.Errorf("%d calls, want %d", got, tc.at+1)
+				}
+				if len(report.Latency) != tc.rows {
+					t.Fatalf("the report has rows %+v, want %d", report.Latency, tc.rows)
+				}
+				for i, r := range report.Latency {
+					if r.Op != latencyOps[i] || r.OK != 5 || r.Errors != 0 {
+						t.Errorf("row %d = %+v, want %s with 5 OK and no error", i, r, latencyOps[i])
+					}
+				}
+				if want := tc.rows == len(latencyOps); report.O4.SmallOK != want {
+					t.Errorf("O4 = %+v, want SmallOK %t", report.O4, want)
+				}
+			})
+		}
+	}
+}
+
 // §6, Run and Validate: what Run refuses, before any request and any read of Rand.
 func TestRunRefuses(t *testing.T) {
 	base := func(st *fakeStore, rand io.Reader) measure.Config {
