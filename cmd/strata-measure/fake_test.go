@@ -43,7 +43,13 @@ func (s *testStore) record(method, key string) error {
 	c := testCall{method, key}
 	s.mu.Lock()
 	s.calls = append(s.calls, c)
+	n := len(s.calls)
 	s.mu.Unlock()
+	// A run with the plan of testRun.do makes fewer than 100 calls. The bound stops a step
+	// that never claims its bytes, which would otherwise go on for all of StepTime.
+	if n >= 10_000 {
+		panic("testStore: 10000 calls: a step of the run does not stop")
+	}
 	if s.hook != nil {
 		return s.hook(c)
 	}
@@ -161,7 +167,7 @@ func (r testRun) do(t *testing.T) testResult {
 		return r.store, nil
 	}
 	plan := measure.Plan{LatencySizes: []int64{4096}, Samples: 2, ThroughputSizes: []int64{4096},
-		Parallel: []int{1, 2}, StepTime: 3 * time.Second,StepBytes: 4 * 4096}
+		Parallel: []int{1, 2}, StepTime: time.Minute, StepBytes: 4 * 4096}
 	getenv := func(name string) string { return r.env[name] }
 	res.status = run(r.ctx, r.args, getenv, r.out, &stderr, open, plan)
 	res.stdout, res.stderr = stdout.String(), stderr.String()

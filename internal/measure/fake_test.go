@@ -24,15 +24,16 @@ const testPrefix = "strata-measure/20261222T131448Z-0a1b2c3d/"
 
 // call is one call that a fakeStore received.
 type call struct {
-	method  string // "Put", "Get", "Head" or "List"
-	key     string // of Put, Get and Head
-	prefix  string // of List
-	after   string // of List
-	max     int    // of List
-	n       int    // len(data) of Put
-	limit   int64  // store.MaxBytes of the call's ctx
-	limited bool   // whether the ctx had such a limit
-	err     error  // what the call returned
+	method   string // "Put", "Get", "Head" or "List"
+	key      string // of Put, Get and Head
+	prefix   string // of List
+	after    string // of List
+	max      int    // of List
+	n        int    // len(data) of Put
+	limit    int64  // store.MaxBytes of the call's ctx
+	limited  bool   // whether the ctx had such a limit
+	deadline bool   // whether the ctx had a deadline
+	err      error  // what the call returned
 }
 
 // keptBody holds the slice that a Put was given, and a copy made at the call.
@@ -71,6 +72,7 @@ func newFake(keys ...string) *fakeStore {
 
 func (s *fakeStore) begin(ctx context.Context, c call) (int, error) {
 	c.limit, c.limited = store.MaxBytes(ctx)
+	_, c.deadline = ctx.Deadline()
 	s.mu.Lock()
 	i := len(s.calls)
 	s.calls = append(s.calls, c)
@@ -253,7 +255,15 @@ func failEvery(method string, n int) func(context.Context, int, call) error {
 	}
 }
 
-// fakeClock advances by step on each call. With step 0 it never advances.
+// The bounds of a fakeClock, so that a step that would never stop comes to an end. No
+// correct run of these tests comes near them.
+const (
+	clockRunaway = 10_000  // after this many calls, each call adds an hour
+	clockPanic   = 100_000 // this call panics
+)
+
+// fakeClock advances by step on each call. With step 0 it never advances, up to
+// clockRunaway calls.
 type fakeClock struct {
 	step time.Duration
 
@@ -266,6 +276,12 @@ func (c *fakeClock) now() time.Time {
 	defer c.mu.Unlock()
 	t := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC).Add(time.Duration(c.calls) * c.step)
 	c.calls++
+	if c.calls >= clockPanic {
+		panic(fmt.Sprintf("fakeClock: %d calls: a step of Run does not stop", c.calls))
+	}
+	if over := c.calls - clockRunaway; over > 0 {
+		t = t.Add(time.Duration(over) * time.Hour)
+	}
 	return t
 }
 
@@ -366,11 +382,15 @@ func render(t *testing.T, write func(io.Writer) error) string {
 	return b.String()
 }
 
-// checkCalls checks §7.4 and the limit of §7.1 and §7.2 on every call that Run made.
+// checkCalls checks §7.4 and the limit of §7.1 and §7.2 on every call that Run made. Run
+// was given a ctx with no deadline, so no call has one: StepTime cuts no request short.
 func checkCalls(t *testing.T, calls []call) {
 	t.Helper()
 	sizes := make(map[string]int)
 	for i, c := range calls {
+		if c.deadline {
+			t.Errorf("call %d: the ctx of a %s has a deadline", i, c.method)
+		}
 		if c.method == "List" {
 			t.Errorf("call %d is a List", i)
 			continue

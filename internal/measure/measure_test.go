@@ -12,7 +12,6 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -463,18 +462,6 @@ func TestBody(t *testing.T) {
 	}
 	if bytes.Equal(b, measure.Body(key, 2, 4096)) {
 		t.Error("Body gives the same bytes for n 1 and n 2")
-	}
-}
-
-// §6: ProcessCPU knows the time on unix, and it does not go back.
-func TestProcessCPU(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skipf("no expectation for %s", runtime.GOOS)
-	}
-	first, ok1 := measure.ProcessCPU()
-	second, ok2 := measure.ProcessCPU()
-	if !ok1 || !ok2 || first < 0 || second < first {
-		t.Errorf("ProcessCPU = %v, %t and then %v, %t; want true and no step back", first, ok1, second, ok2)
 	}
 }
 

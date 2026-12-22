@@ -90,6 +90,7 @@ func TestRunLatency(t *testing.T) {
 		t.Errorf("the key %q of the untimed Head is written", calls[0].key)
 	}
 	methods := map[string]string{"put": "Put", "put-over": "Put", "head": "Head", "head-absent": "Head", "get": "Get"}
+	var allStored []string // the keys of the put rows of every size
 	for i, size := range sizes {
 		var stored []string
 		for j, op := range latencyOps {
@@ -114,8 +115,9 @@ func TestRunLatency(t *testing.T) {
 			switch op {
 			case "put":
 				stored = keys
-				if !distinct(keys) {
-					t.Errorf("the put keys of %d are not distinct: %q", size, keys)
+				allStored = append(allStored, keys...)
+				if !distinct(allStored) {
+					t.Errorf("the put keys up to size %d are not distinct: %q", size, allStored)
 				}
 			case "put-over", "head", "get":
 				if !slices.Equal(keys, stored) {
@@ -408,13 +410,188 @@ func TestRunThroughputIsParallel(t *testing.T) {
 	}
 }
 
+// straggler holds the first call of a method until the other calls of a step have come. If
+// they do not come in a while, it lets the call go and says so.
+type straggler struct {
+	method   string
+	total    int64 // calls of the step, with the one that is held
+	seen     atomic.Int64
+	timedOut atomic.Bool
+	others   chan struct{} // closed at call number total
+}
+
+func (s *straggler) hook(_ context.Context, _ int, c call) error {
+	if c.method != s.method {
+		return nil
+	}
+	switch s.seen.Add(1) {
+	case 1:
+		select {
+		case <-s.others:
+		case <-time.After(2 * time.Second):
+			s.timedOut.Store(true)
+		}
+	case s.total:
+		close(s.others)
+	}
+	return nil
+}
+
+// §7.2: each worker loops on its own, and all of them claim from the one StepBytes of the
+// step. So while one request hangs, the other workers make all the other requests.
+func TestRunThroughputWorkersAreIndependent(t *testing.T) {
+	const requests, size = 8, 1024
+	for _, method := range []string{"Put", "Get"} {
+		t.Run(method, func(t *testing.T) {
+			h := &straggler{method: method, total: requests, others: make(chan struct{})}
+			st := newFake()
+			st.hook = h.hook
+			report := mustRun(t, config(st, io.Discard, &fakeClock{}, measure.ProbeThroughput,
+				throughputPlan(requests*size, []int{4}, size)))
+			if h.timedOut.Load() {
+				t.Errorf("while the first %s was held, the other %d were not all made", method, requests-1)
+			}
+			if len(report.Throughput) != 2 {
+				t.Fatalf("%d steps, want 2", len(report.Throughput))
+			}
+			for _, s := range report.Throughput {
+				if s.OK != requests || s.Errors != 0 {
+					t.Errorf("%s step: %d OK and %d errors, want %d and 0", s.Op, s.OK, s.Errors, requests)
+				}
+			}
+		})
+	}
+}
+
+// §7.2: StepTime does not cut short a request in flight. Each request takes longer than
+// StepTime in real time. The Clock of the Config stands still, so that a slow machine
+// cannot end a step before its one request starts.
+func TestRunStepTimeCutsNoRequestShort(t *testing.T) {
+	st := newFake()
+	st.hook = func(ctx context.Context, _ int, _ call) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+			return nil
+		}
+	}
+	plan := throughputPlan(1024, []int{1}, 1024)
+	plan.StepTime = 500 * time.Millisecond
+	report := mustRun(t, config(st, io.Discard, &fakeClock{}, measure.ProbeThroughput, plan))
+	if len(report.Throughput) != 2 {
+		t.Fatalf("%d steps, want 2", len(report.Throughput))
+	}
+	for _, s := range report.Throughput {
+		if s.OK != 1 || s.Errors != 0 {
+			t.Errorf("%s step: %d OK and %d errors, first %q; want 1 and 0", s.Op, s.OK, s.Errors, s.FirstErr)
+		}
+	}
+	checkCalls(t, st.snapshot())
+}
+
+// §7.1 and §7.2: a put row and a put step store new keys, over the whole run. Only the
+// put-over rows write a key again.
+func TestRunPutsNewKeysOverTheWholeRun(t *testing.T) {
+	const samples = 3
+	st := newFake()
+	plan := measure.Plan{LatencySizes: []int64{1024, 2048}, Samples: samples, ThroughputSizes: []int64{2048, 1024},
+		Parallel: []int{1, 2}, StepTime: time.Second, StepBytes: 8192}
+	mustRun(t, config(st, io.Discard, &fakeClock{}, measure.ProbeAll, plan))
+	calls := st.snapshot()
+	checkCalls(t, calls)
+
+	// The Puts of the latency probe come first: a put row and a put-over row of each size.
+	var keys []string
+	for i, key := range keysOf(ofMethod(calls, "Put")) {
+		if i < 4*samples && (i/samples)%2 == 1 {
+			continue // put-over
+		}
+		keys = append(keys, key)
+	}
+	// 2 rows of 3, and 2 steps each of 8192/2048 and 8192/1024.
+	if want := 6 + 8 + 16; len(keys) != want {
+		t.Fatalf("%d Puts that are not put-over, want %d", len(keys), want)
+	}
+	if !distinct(keys) {
+		t.Errorf("a key is stored as new twice: %q", keys)
+	}
+}
+
+// sizeStore is a measure.Store that keeps only the size of each object, so that a Put
+// allocates almost nothing.
+type sizeStore map[string]int
+
+func (s sizeStore) Put(_ context.Context, key string, data []byte) error {
+	s[key] = len(data)
+	return nil
+}
+
+func (s sizeStore) Get(_ context.Context, key string) ([]byte, error) {
+	n, ok := s[key]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	return make([]byte, n), nil
+}
+
+func (s sizeStore) Head(_ context.Context, key string) (store.ObjectInfo, error) {
+	n, ok := s[key]
+	if !ok {
+		return store.ObjectInfo{}, store.ErrNotFound
+	}
+	return store.ObjectInfo{Key: key, Size: int64(n)}, nil
+}
+
+func (s sizeStore) List(context.Context, string, string, int) ([]store.ObjectInfo, error) {
+	return nil, errors.New("sizeStore: Run calls no List")
+}
+
+// §7.1: the body of a Put is made before the Clock call that starts its timing. The clock
+// here shows the bytes that the process has allocated so far, one nanosecond for each. So
+// a body made inside the timed interval adds at least its size to the sample. The other
+// rows are not judged, since a Get allocates its result.
+func TestRunLatencyMakesTheBodyBeforeTheClock(t *testing.T) {
+	const samples, size = 3, 1 << 20
+	c := config(sizeStore{}, io.Discard, &fakeClock{}, measure.ProbeLatency, latencyPlan(samples, size))
+	c.Clock = func() time.Time {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return time.Unix(0, 0).Add(time.Duration(m.TotalAlloc))
+	}
+	report := mustRun(t, c)
+	if len(report.Latency) != len(latencyOps) {
+		t.Fatalf("%d rows, want %d", len(report.Latency), len(latencyOps))
+	}
+	for i, row := range report.Latency[:2] {
+		if row.Op != latencyOps[i] || row.OK != samples || len(row.Samples) != samples {
+			t.Errorf("row %d = %+v; want %s with %d OK", i, row, latencyOps[i], samples)
+		}
+		for j, d := range row.Samples {
+			if d >= size/2 {
+				t.Errorf("row %s: %d bytes were allocated while Put %d of %d bytes was timed", row.Op, int64(d), j, size)
+			}
+		}
+	}
+	// The clock does count: an allocation of this size moves it by at least as much.
+	before := c.Clock()
+	allocated = make([]byte, size)
+	if d := c.Clock().Sub(before); d < size {
+		t.Errorf("the clock advanced by %d for an allocation of %d bytes", int64(d), size)
+	}
+	allocated = nil
+}
+
+// allocated keeps an allocation of a test from being optimised away.
+var allocated []byte
+
 // §7.2: a step that StepTime stops. The clock advances 1 s for each call, and there is one
 // worker. A step calls Clock once for t0, once at each pass of the worker's loop, and once
 // at the end. So pass k sees k seconds. Passes 1 to 9 see less than StepTime, 10 s, and
 // make a request. Pass 10 sees 10 s and stops. The call at the end sees 11 s. That is 9
 // requests, an Elapsed of 11 s, and 12 calls of Clock: t0, 10 passes and the end.
 func TestRunThroughputStopsByTime(t *testing.T) {
-	plan := throughputPlan(1<<30, []int{1}, 1024)
+	plan := throughputPlan(1<<20, []int{1}, 1024) // StepBytes allows 1024 requests
 	st := newFake()
 	clock := &fakeClock{step: time.Second}
 	c := config(st, io.Discard, clock, measure.ProbeThroughput, plan)
