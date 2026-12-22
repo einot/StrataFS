@@ -6,8 +6,9 @@
 so dead ones could use up every try of a call. §5 gains *Dead idle connections*: after a
 try that ends without a whole reply, `do` closes the idle connections. §8 gains review
 checks 8 to 10, and §9 gains tests P7 to P12. Assumptions 10 to 14, three alternatives,
-two consequences and two open gaps on HTTP/2 are new. The limit, the errors, the number of
-tries and the waits did not change. The rule is the architect's decision, after a review
+two consequences and the open gaps on HTTP/2 are new. §1 and Assumption 3 now name a case
+on HTTP/2 that the limit does not reach. The limit, the errors, the number of tries and
+the waits did not change. The rule is the architect's decision, after a review
 finding, and not one of the owner's decisions below.
 **Issue:** #226; with #15
 
@@ -45,6 +46,8 @@ A try of a request fails when it makes no progress for the **progress limit**.
 - Zero means 30 s, as before. A negative value means no limit, as before. A positive
   value is the limit.
 - `cmd/strata` sets no `Timeout`, so strata uses 30 s. No flag reaches it.
+- **One case escapes the limit.** On HTTP/2, a blocked write of one request can hold a
+  `GET` on the same connection for longer (§5).
 
 ### 2. What progress is
 
@@ -131,8 +134,8 @@ whole reply**, as this table defines it:
 | The caller's context ends, during the try or during the wait after it | no. That says nothing about the connections. |
 
 - **When.** If another try follows, `do` closes them after the wait, just before that try.
-  If the last try failed, `do` closes them before it returns the error. So each such try
-  closes them at most once. If the caller's context ends during the wait, `do` returns
+  If the last try ended without a whole reply, `do` closes them before it returns the
+  error. So each such try closes them at most once. If the caller's context ends during the wait, `do` returns
   `ctx.Err()` and closes nothing, although the try before the wait failed.
 - **The last try and `PutIfMatch` are included,** for the benefit of the next call. After a
   swap that stalls, that is the read of the root pointer that ADR 0022 needs.
@@ -162,8 +165,16 @@ whole reply**, as this table defines it:
     method go to the same connection.
 
   The next call after a last try can also meet the dead connection, if the transport has
-  not yet removed the failed request from it. These gaps are older than the 128 idle
-  connections, which do not change them (*What this does not decide*).
+  not yet removed the failed request from it.
+- **A blocked write can also hold a `GET` without a limit.** The blocked `PUT` holds the
+  connection's write lock. A `GET` on the same connection that still has bytes of its reply
+  to read needs that lock, to tell the server that it can send more. A wait for a lock
+  ignores every context. So the progress limit, or the caller's context, cancels the try,
+  but `do` stays in its read until the write ends or the connection closes. A close of the
+  reply's body can wait in the same way, so `errorFor` and `drain` can too.
+
+  These gaps on HTTP/2 are older than the 128 idle connections, which do not change them
+  (*What this does not decide*).
 
 ### 6. The limits that stay
 
@@ -279,7 +290,9 @@ stops with a fixture error, since a late dial would look new.
   succeeds with one request, on a new connection.
 - **P10. A `503` or a `429` closes nothing.** The server answers the first `Put` with that
   status, and the next request with `200`. The `Put` succeeds after two requests, and no
-  new connection is opened.
+  new connection is opened. In a third case, the server answers every try of a `Put` with
+  an empty `503`. The `Put` returns an error after four requests, the next `GetWithETag`
+  succeeds, and no new connection is opened.
 - **P11. A caller that gives up closes nothing.** The server holds a `Put`, and the caller
   cancels it. The `Put` returns `context.Canceled`. The next `GetWithETag` succeeds, and
   no new connection is opened.
@@ -315,7 +328,9 @@ Each is my judgement, except the owner's decisions in *Context*.
    wait for the headers is bounded by the limit.
 2. **A piece of the request body that is read is progress**, although its bytes may wait
    in a buffer (§7).
-3. **The timer runs until the body is closed**, so `errorFor` and `drain` are bounded.
+3. **The timer runs until the body is closed**, so `errorFor` and `drain` are bounded. On
+   HTTP/2 this does not hold while another request's write is blocked on the same
+   connection (§5).
 4. **`S3Config.Timeout` keeps its name,** and zero and a negative value keep their
    meanings. A new name would change every test that sets it, for no gain.
 5. **The words of the error,** `no progress for <limit>`. `%v` prints the limit as Go
@@ -386,8 +401,8 @@ Each is my judgement, except the owner's decisions in *Context*.
   about 30 s, and no longer the call itself (§5). A final commit that meets them once, in
   such a call, can still end within its 60 s. `PutIfMatch` has one try, so a dead
   connection still fails it.
-- After a failed try, the next requests open new connections, also if the old ones were
-  healthy.
+- After a try that ended without a whole reply, the next requests open new connections, also
+  if the old ones were healthy.
 
 ## What this does not decide
 
@@ -398,14 +413,20 @@ Each is my judgement, except the owner's decisions in *Context*.
   the transport does not show.
 - **`store.Local`,** which has no time limit.
 - **A dead HTTP/2 connection that is not idle** (§5): one that several requests share, or
-  one on which a large `PUT` is blocked in its write. `HTTP2Config` has two settings that
-  bear on it, and both are off by default:
+  one on which a large `PUT` is blocked in its write. The second can also hold a `GET` on
+  that connection without a limit. There are three options to weigh later. The first two
+  are settings of `HTTP2Config` that are off by default:
   - `SendPingTimeout` tests a silent connection with a ping, and closes it if no answer
-    comes. By my reading of the source, it covers both cases.
-  - `WriteByteTimeout` closes a connection that takes no bytes for that time. It covers
-    only the blocked write.
+    comes. By my reading of the source, it covers all of this. Its cost: a ping that waits
+    behind a send buffer that drains slowly can close a live connection after
+    `PingTimeout`, 15 s by default.
+  - `WriteByteTimeout` closes a connection when a write fails to finish in time. It covers
+    only the blocked write, and what that write holds up. Its cost: over TLS the limit is
+    for a whole write, so a slow uplink can lose a connection that still moves bytes.
+  - HTTP/1.1 only, so that no two requests share a connection. Its cost is more connections
+    and handshakes, and ADR 0053 §1 keeps HTTP/2 today.
 
-  Whether strata sets either one is open.
+  Which of them strata uses, if any, is open.
 
 ## Sources
 
@@ -438,6 +459,15 @@ Go's source as installed here, release 1.27.4. `go.mod` names 1.24.
     removed only after that. Lines 819 to 863: the connection still takes requests.
     `internal/http2/http2.go`, lines 326 to 329: no deadline without a timeout.
     `internal/http2/config.go`, lines 55 and 60: the server's windows of 1 MiB.
+  - The `GET` that a blocked write holds, in `internal/http2/transport.go`: lines 2439 to
+    2449, a read takes the write lock to send a window update, and `flow.go`, lines 11 and
+    48, says when. Lines 2462 to 2478: a close takes it too, if bytes are unread. "Acquiring
+    this mutex can block indefinitely."
+  - The costs of the two settings: `internal/http2/http2.go`, lines 330 to 340, one deadline
+    for each write, and `crypto/tls/conn.go`, lines 153 to 158 and 187 to 203, a write that
+    timed out fails every later one. `internal/http2/transport.go`, lines 2894 to 2904: on a
+    live connection, only the answer to the ping ends its wait. `internal/http2/config.go`,
+    line 65: the 15 s.
   - `net/http/transport.go`, lines 1457 to 1477 and 1169 to 1198: a connection that was
     given to a caller whose context ended goes to a call that waits.
   - `net/http/internal/http2/client_conn_pool.go`, lines 222 to 236: the race of
