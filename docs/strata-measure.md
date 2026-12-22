@@ -643,12 +643,13 @@ or its percentiles would not be comparable with those of a whole one.
 
 - `ctx` has ended at the check before one of its requests, so the row makes fewer than
   `Samples` requests;
-- one of its requests returns an error, and `ctx` has ended when it returns. This holds
-  whichever request it is, the last one included. The error is not counted as a failure.
+- one of its requests fails (§7.5), and `ctx` has ended when it returns. This holds
+  whichever request it is, the last one included, and for every failure of §7.5, also one
+  with no error of the store. The failure is not counted.
 
 **A latency row is finished** when it has made all `Samples` requests and is not cut
 short. It is written and reported even if `ctx` ended during its last request, provided
-that request did not return an error.
+that request was OK.
 
 **A throughput step is cut short** if any of its workers, at a check of its loop, finds
 that `ctx` has ended. That check comes before the checks of time and bytes. So a step is
@@ -656,12 +657,14 @@ cut short also when `ctx` ends during the last request of a worker, whether that
 succeeds or fails. **A step is finished** when every worker stopped for time or bytes.
 
 **After a row or step that is cut short,** `Run` starts no further request, and writes
-nothing more. If `ctx` has ended before a probe writes its header, the probe writes
-nothing. For the latency probe, that check comes after the warm-up `Head`. It returns the report of the finished rows and steps, with `ctx.Err()`.
+nothing more. `Run` returns the report of the finished rows and steps, with `ctx.Err()`.
+
+If `ctx` has ended before a probe writes its header, the probe writes nothing. For the
+latency probe, that check comes after the warm-up `Head`.
 
 **The O4 line** is written, and `Report.O4` is set, only if every row of the latency
 probe is finished. This holds also when `ctx` ended during the last request of the last
-`get` row and that request succeeded. Then `Run` writes the O4 line, starts no further
+`get` row and that request was OK. Then `Run` writes the O4 line, starts no further
 request, and returns `ctx.Err()`.
 
 **The end of the run.** After the last selected probe, `Run` checks `ctx` once more. If it
