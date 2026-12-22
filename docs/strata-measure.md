@@ -661,6 +661,14 @@ go=go1.24.0 os=linux/amd64 cpus=8 commit=unknown
 
 `Run` uses these writers. Each writer returns the first error of `w`, or nil.
 
+```go
+func WriteLatencyHeader(w io.Writer, samples int) error
+func WriteLatencyRow(w io.Writer, r Row) error
+func WriteO4(w io.Writer, o O4) error
+func WriteThroughputHeader(w io.Writer, p Plan) error
+func WriteStep(w io.Writer, s Step) error
+```
+
 Each writer writes exactly the bytes that the Go code below writes. The code defines the
 output. It is not the required implementation.
 
