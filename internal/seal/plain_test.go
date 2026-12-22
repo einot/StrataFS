@@ -375,7 +375,7 @@ func TestPlainSealerPrintsAFixedText(t *testing.T) {
 	slog.New(slog.NewJSONHandler(&line, nil)).Info("opened", "sealer", s)
 	var record map[string]any
 	if err := json.Unmarshal(line.Bytes(), &record); err != nil {
-		t.Fatalf("the slog JSON handler printed %q, which is not JSON: %v", line.String(), err)
+		t.Fatalf("the slog JSON handler printed %q, want JSON (ADR 0062 §13): %v", line.String(), err)
 	}
 	if record["sealer"] != sealerText {
 		t.Errorf("the slog JSON handler shows the sealer as %v, want %q (ADR 0062 §13)", record["sealer"], sealerText)

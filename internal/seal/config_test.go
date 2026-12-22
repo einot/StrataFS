@@ -197,7 +197,7 @@ func TestConfigEveryBitOfThePlainObject(t *testing.T) {
 		}
 	}
 	if formats != 3 {
-		t.Errorf("%d changes gave another digit, want 3: 1, 2 and 7", formats)
+		t.Errorf("%d changes gave another digit, want 3: 1, 2 and 7 (ADR 0062 §6)", formats)
 	}
 }
 
