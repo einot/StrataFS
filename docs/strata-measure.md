@@ -1,0 +1,765 @@
+# strata-measure
+
+`strata-measure` measures an S3 endpoint for strata's block layer. It is built from
+this repository and is **not released**. `CHANGES` and the README do not name it.
+
+ADR 0063 §13 is the decision behind it. By the owner's decision O2 of 2026-12-21, the
+probes of §13 live in this program and not in `--check`. This document specifies the
+program in full: its command line, its output, and the package that does the work.
+
+The Go signatures, the formats and the texts in code blocks are exact. A worker
+reproduces them and reports a problem with one, and does not change it.
+
+## 1. What the program does
+
+- It runs two probes with strata's own S3 client and signer, `internal/store`.
+- The **latency probe** times single requests, one at a time.
+- The **throughput probe** times many requests at once.
+- It prints a table for each probe, and a line that judges the owner's rule O4.
+- It writes only under `strata-measure/`, and it deletes nothing.
+- It refuses a bucket that holds any key outside `strata-measure/`.
+
+Each run judges one store. The owner compares a run on ECS with a run on AWS. The
+program does not measure M4, the duplicate fraction, and it sets no default of §13.
+
+CI builds, vets and tests the program through `./...`. CI does not run it against a
+store.
+
+## 2. Where the code lives
+
+| Path | What it holds |
+|---|---|
+| `internal/measure/` | The probes, the start check, the output writers, and `ProcessCPU` |
+| `cmd/strata-measure/` | `main` and `run`: the command line, the store opener, the header |
+
+`internal/measure` holds everything that a test can check without a network, a clock wait
+or gigabytes of traffic. `cmd/strata-measure` is thin.
+
+The package doc comment of `internal/measure` and the file doc comment of each file in
+`cmd/strata-measure` carry this Spec line:
+
+```go
+// Spec: docs/strata-measure.md;
+// docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §13
+```
+
+**Go.** The code uses only the standard library, and only APIs that exist in Go 1.24.
+CI's `gomod` job builds with go.mod's version, which is 1.24. So `sync.WaitGroup.Go` is
+not available.
+
+**No state machine and no policy.** The program keeps counters and runs in a fixed
+order. It has no named state, so neither `internal/fsm` nor `internal/policy` applies.
+A stop signal for the workers is a `context.Context` or a counter.
+
+## 3. The command line
+
+### 3.1 The flags
+
+| Letter | Long flag | Value | Default |
+|---|---|---|---|
+| `-b` | `--bucket` | `s3://BUCKET`, required | none |
+| `-e` | `--endpoint` | `URL` | AWS for the region |
+| | `--region` | `REGION` | `us-east-1` |
+| | `--path-style` | on or off | off |
+| | `--probe` | `latency`, `throughput` or `all` | `all` |
+| `-h` | `--help` | on or off | off |
+
+- The credentials come from the environment: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`
+  and `AWS_SESSION_TOKEN`.
+- The sizes, counts and times are not flags. ADR 0063 §13 fixes them, so that runs on two
+  stores can be compared. Tests change them through `measure.Plan`.
+- `--probe latency` runs only the latency probe. `--probe throughput` runs only the
+  throughput probe.
+
+### 3.2 How the arguments are read
+
+The rules are those of ADR 0049 §1. The program knows the letters `b`, `e` and `h`,
+because ADR 0049 §2 gives a command line a letter only if it has the long flag.
+
+- **A long flag** is `--NAME`. A name is not abbreviated.
+- **A one-letter flag** is `-L`.
+- **A value** is the next argument or, for a long flag, what follows `=`. Examples are
+  `--bucket X`, `--bucket=X` and `-b X`. The first `=` ends the name.
+- **A letter takes no value in the same argument.** `-bX` and `-b=X` are refused.
+- **A value that begins with `-`** is taken from the next argument only in two cases:
+  a digit follows the dash, or the value is `-` alone. Any other needs `=`, as in
+  `--bucket=-odd`.
+- **A flag that is on or off** takes no next argument. `--path-style` turns it on, and
+  `--path-style=false` turns it off. After `=`, every spelling that
+  `strconv.ParseBool` accepts works: `1`, `t`, `T`, `TRUE`, `true`, `True`, `0`, `f`,
+  `F`, `FALSE`, `false` and `False`. There is no `--no-` form.
+- **Letters can be joined** behind one dash. Only the last one may take a value.
+- **An empty value is refused** for every flag.
+- **A repeated flag** is allowed, and the last value counts.
+- **`--`** ends the flags. Any argument after it is refused.
+- **Any argument that is not a flag is refused.** This includes `-` alone and the empty
+  argument.
+- **The arguments are read from left to right.** The first fault is the one reported.
+- **For an argument with one dash**, the long name is looked for first. The name ends at
+  the first `=`. Then the characters are read from the left. The first one that cannot
+  stand where it is decides which text of §3.3 applies.
+- **Help acts as soon as it is read.** `--help`, `--help=true` and `-h` print the help.
+  Nothing after them is looked at, and a fault before them is reported instead. The
+  letter `h` does the same among joined letters, so `-hx`, `-hb=X` and `-h=false` print
+  the help. `-xh` is refused. `--help=false` asks for no help, and the reading goes on.
+
+An implementation can build on `flag.FlagSet`, as `cmd/strata/flags.go` does, with a
+`FlagSet` named `strata-measure`. That gives the texts of §3.3 for a value of the wrong
+kind. The parser is a copy and is not shared, because `cmd/strata/flags.go` is in
+package `main` and depends on that package's globals.
+
+### 3.3 The error texts
+
+The table follows ADR 0049 §3. *ARG* is the argument as given, quoted by `%q`. A known
+flag's name is printed without quotes and without its value. Where a letter was given,
+the texts name the letter. The advice about `=` names the long flag.
+
+| Case | Example | Text |
+|---|---|---|
+| One dash, long name | `-bucket X`, `-bucket=X`, `-path-style` | `unknown flag -bucket; did you mean --bucket?` |
+| Two dashes, a letter | `--b X`, `--b=X` | `unknown flag --b; did you mean -b?` |
+| Unknown long flag | `--foo=1` | `unknown flag "--foo"` |
+| Unknown letter | `-x`, `-r` | `unknown flag "-x"` |
+| Several characters, and one of them is not a letter flag | `-foo`, `-xh` | `unknown flag "-foo": a long flag takes two dashes` |
+| A letter with its value in the same argument | `-bX`, `-b=X`, `-buckt`, `-bh` | `unknown flag "-bX": -b takes its value as the next argument, and a long flag takes two dashes` |
+| No value | `--bucket` at the end | `--bucket needs a value` |
+| The next argument begins with `-` and is refused as a value | `--bucket --probe` | `--bucket needs a value, but the next argument is "--probe": write --bucket=VALUE for a value that begins with -` |
+| Empty value | `--region ""`, `--region=` | `--region has an empty value` |
+| An on or off value of the wrong kind | `--path-style=x` | `invalid value "x" for --path-style: parse error` |
+| A probe that is not one of the three | `--probe x` | `invalid value "x" for --probe: give latency, throughput or all` |
+| Not a flag | `x` | `unexpected argument "x": strata-measure takes only flags` |
+
+- The row *Unknown long flag* prints only the two dashes and the name, never *ARG*. So
+  `--=x` gives `unknown flag "--"`, and `---bucket` gives `unknown flag "---bucket"`.
+- The row *Unknown letter* is for one dash and one character, in ASCII or not. So `-=`
+  gives `unknown flag "-="`, and `-Ţ` gives `unknown flag "-Ţ"`.
+- With a letter, the texts name the letter. Examples are `-b needs a value` and
+  `-e has an empty value`. The advice about `=` still names the long flag:
+  `-b needs a value, but the next argument is "-e": write --bucket=VALUE for a value that begins with -`.
+- In the two rows on a value of the wrong kind, the text after the last colon is that of
+  the error that the flag's `flag.Value` returns. Go's boolean value returns
+  `parse error`.
+
+### 3.4 The checks after the flags
+
+If the help was not asked for, the program makes these checks in this order. Each
+failure is a usage error. `"<v>"` is the value through `strconv.Quote`.
+
+| Check | Text |
+|---|---|
+| No `--bucket` | `--bucket is required` |
+| `--bucket` does not begin with `s3://` | `--bucket "<v>" is not s3://BUCKET: strata-measure measures an S3 endpoint` |
+| Nothing follows `s3://` | `--bucket "<v>" has no bucket name` |
+| A `/` follows the name | `--bucket "<v>" names something after the bucket: give s3://BUCKET alone` |
+| `--endpoint` holds `@` | `--endpoint holds "@": strata-measure takes no user name or password in the URL, only credentials in the environment` |
+| `--endpoint` is not of the form `http://HOST[:PORT]` or `https://HOST[:PORT]` | `--endpoint is not of the form http://HOST[:PORT] or https://HOST[:PORT]` |
+
+The second endpoint check refuses a value if any of these holds:
+
+- `url.Parse` returns an error;
+- the scheme that `url.Parse` gives is not `http` or `https`;
+- `Opaque` is not empty, or `Host` is empty;
+- `Path` is not empty and not `/`;
+- the value holds `?` or `#`.
+
+The check for `@` comes first. So a value with a user name or password is refused by a
+text that does not repeat it, also when `url.Parse` would fail on it. Neither endpoint
+text repeats the value. The check of the endpoint is skipped when no `--endpoint` is
+given.
+
+### 3.5 Where this departs from ADR 0049
+
+There is one departure. ADR 0049 §4 gives strata status 1 for an `--endpoint` that is not
+a URL, because the S3 client refuses it after strata has started. `strata-measure` checks
+the form of the endpoint itself, before it opens anything. So the refusal judges the
+command line alone, and it gets status 2 as every other usage error.
+
+### 3.6 Usage errors and the exit status
+
+A usage error writes this to standard error, and the program exits with status 2. It
+opens nothing and writes nothing to standard output.
+
+```text
+"strata-measure: " + measure.Escape(msg) + "\n" + "Run \"strata-measure --help\" to list the flags.\n"
+```
+
+| Status | When |
+|---|---|
+| 0 | Every selected probe ran to the end, or the help was printed |
+| 1 | The credentials are missing, the store could not be opened, the bucket was refused, a listing or the output failed, or the run was interrupted |
+| 2 | The command line is wrong |
+
+A failed request is a measurement, not a fault. It is counted and shown, and the run goes
+on. Status 0 says that every probe ran to the end, not that every request succeeded.
+
+## 4. A run, from start to end
+
+The entry point that a test calls is `run`:
+
+```go
+// run runs strata-measure with args, which leave out the program's name, and returns the
+// exit status. main calls it with signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM),
+// os.Getenv, os.Stdout, os.Stderr, an open that calls store.NewS3 (returning a nil
+// interface on error), and measure.DefaultPlan().
+func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer,
+	open func(store.S3Config) (measure.Store, error), plan measure.Plan) int
+```
+
+1. Read the arguments (§3.2 and §3.3).
+2. If the help was asked for, write the help text (§9) to standard output and exit 0.
+   Nothing is opened.
+3. Make the checks of §3.4.
+4. Read the credentials through `getenv`. If `AWS_ACCESS_KEY_ID` or
+   `AWS_SECRET_ACCESS_KEY` is empty, fail with
+   `AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set`. `open` is not called.
+5. Call `open(store.S3Config{Endpoint, Bucket, Region, Creds, PathStyle})`. `Endpoint` is
+   the value as given, or empty when none was given. `Bucket` is the name without
+   `s3://`. `Timeout` stays zero.
+6. Call `measure.CheckBucket`. If it refuses the bucket, nothing is written to standard
+   output.
+7. Call `measure.NewRunPrefix(time.Now(), crypto/rand.Reader)`.
+8. Write the header to standard output (§8.1).
+9. Call `measure.Run` with the store, standard output, the prefix, the plan and the
+   probes chosen. `Clock`, `Rand` and `CPU` are nil.
+10. If `ctx` has ended, write
+    `strata-measure: interrupted: the objects written so far stay in the bucket` and a
+    newline to standard error, and exit 1.
+11. If `Run` returned another error, fail with it.
+12. Write `"\ndone in " + elapsed.Round(time.Second).String() + "\n"` to standard output,
+    and exit 0. *elapsed* is the time since step 8.
+
+A failure in steps 4 to 11 writes `"strata-measure: " + measure.Escape(err.Error()) + "\n"`
+to standard error, and the program exits 1.
+
+Ctrl-C or SIGTERM cancels `ctx`. The rows and steps that are finished have already been
+printed.
+
+## 5. What no output holds
+
+- **No output holds the value of `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` or
+  `AWS_SESSION_TOKEN`.** The program never prints a value that it read through
+  `getenv`. The store's errors redact what they send (ADR 0037).
+- **No output repeats an `--endpoint` value that §3.4 refuses.**
+- **Standard output holds the endpoint only after §3.4 has accepted it.** So the header
+  never holds a user name, a password, a query or a fragment from the endpoint.
+- **A usage error can repeat what was typed.** The texts of §3.3 and §3.4 that hold
+  *ARG*, the next argument or `"<v>"` repeat it on standard error, as ADR 0049 §3 does.
+  So a mistyped argument such as `-e=https://user:password@host` is repeated. Only the
+  two endpoint texts never repeat their value. A usage error opens nothing and writes
+  nothing to standard output.
+- The guarantees of this section do not cover such an argument. The program cannot know
+  which part of a malformed argument is a value.
+
+## 6. The package internal/measure
+
+```go
+const RootPrefix = "strata-measure/"
+
+// Store is all that the probes ask of a bucket. *store.S3 is one. It has no Delete.
+type Store interface {
+	Put(ctx context.Context, key string, data []byte) error
+	Get(ctx context.Context, key string) ([]byte, error)
+	Head(ctx context.Context, key string) (store.ObjectInfo, error)
+	List(ctx context.Context, prefix, after string, max int) ([]store.ObjectInfo, error)
+}
+
+// Plan holds the sizes, counts and limits of the probes.
+type Plan struct {
+	LatencySizes    []int64       // bytes, in the order run
+	Samples         int           // requests of each latency row
+	ThroughputSizes []int64       // bytes, in the order run
+	Parallel        []int         // requests at once, one step each, in the order run
+	StepTime        time.Duration // a step starts no request after this
+	StepBytes       int64         // a step starts no request that would pass this
+}
+
+// DefaultPlan returns ADR 0063 §13's plan: LatencySizes 4096, 65536, 1048576, 4194304;
+// Samples 50; ThroughputSizes 65536, 1048576; Parallel 1, 2, 4, 8, 16, 32, 64, 128;
+// StepTime 10s; StepBytes 536870912.
+func DefaultPlan() Plan
+
+// Validate returns a non-nil error, naming the field, if: any size is below 1; Samples < 1;
+// any Parallel < 1; StepTime <= 0; StepBytes is below the largest ThroughputSize; or a
+// list that a selected probe needs is empty. (Run calls it with the probes selected.)
+func (p Plan) Validate(probes Probes) error
+
+type Probes uint8
+
+const (
+	ProbeLatency Probes = 1 << iota
+	ProbeThroughput
+	ProbeAll = ProbeLatency | ProbeThroughput
+)
+
+type Config struct {
+	Store  Store
+	Out    io.Writer
+	Prefix string                       // the run's prefix from NewRunPrefix
+	Plan   Plan
+	Probes Probes
+	Clock  func() time.Time             // nil: time.Now. May be called from many goroutines at once.
+	Rand   io.Reader                    // nil: crypto/rand.Reader. Run reads the run key from it once.
+	CPU    func() (time.Duration, bool) // nil: ProcessCPU. May be called from any goroutine.
+}
+
+// Row is one row of the latency probe.
+type Row struct {
+	Op       string          // "put", "put-over", "head", "head-absent", "get"
+	Size     int64
+	OK       int
+	Errors   int
+	FirstErr string          // Error() of the first failure, "" if none
+	Samples  []time.Duration // the successful requests' times, in the order made
+}
+
+// Step is one step of the throughput probe.
+type Step struct {
+	Op       string // "put" or "get"
+	Size     int64
+	Parallel int
+	OK       int
+	Errors   int
+	FirstErr string
+	Elapsed  time.Duration // Clock at the step's end minus Clock at its start
+	CPU      time.Duration // CPU() at the end minus at the start
+	CPUKnown bool          // both CPU() calls returned true
+	Procs    int           // runtime.GOMAXPROCS(0) at the step's start
+}
+
+const (
+	O4SmallSize = 4096
+	O4LargeSize = 65536
+)
+
+// O4 is the owner's rule O4 for one store.
+type O4 struct {
+	Small, Large     time.Duration // medians (Percentile 50) of the get rows at O4SmallSize and O4LargeSize
+	SmallOK, LargeOK bool          // that row exists and has OK > 0
+}
+
+func (o O4) Judged() bool // SmallOK && LargeOK
+func (o O4) Holds() bool  // Judged() && Large <= 2*Small
+func JudgeO4(rows []Row) O4
+
+type Report struct {
+	Latency    []Row
+	O4         O4 // zero unless the latency probe ran
+	Throughput []Step
+}
+
+// Run validates c, then runs the selected probes and writes their sections to c.Out as
+// each row or step ends. It returns what it measured. If ctx ends, it starts no further
+// request and returns the report so far with an error for which errors.Is(err, ctx.Err())
+// holds. Before any request it refuses: a nil Store or Out; a Prefix that does not begin
+// with RootPrefix, end with "/", and hold more than RootPrefix; an invalid Plan; Probes == 0.
+// After those checks and before any request, it reads the 32-byte run key from Rand with
+// io.ReadFull. If that read fails, it returns the error and makes no request.
+func Run(ctx context.Context, c Config) (Report, error)
+
+// ForeignObjectError is CheckBucket's refusal.
+type ForeignObjectError struct{ Key string }
+
+// Error returns exactly:
+//
+//	"the bucket holds " + strconv.QuoteToASCII(Key) + ", which is not under strata-measure/; use a bucket made for strata-measure"
+func (e *ForeignObjectError) Error() string
+
+// CheckBucket makes at most two calls, both List with max 1:
+//  1. List(ctx, "", "", 1). No key: return false, nil. A key not beginning with RootPrefix:
+//     return false, &ForeignObjectError{Key}.
+//  2. List(ctx, "", RootPrefix+"\U0010FFFF", 1). Any key: return false, &ForeignObjectError{Key}.
+//     No key: return true, nil (earlier runs' objects are there).
+//
+// A List error is returned wrapped, with the text "listing the bucket: " before it. It calls
+// nothing but List.
+func CheckBucket(ctx context.Context, s Store) (earlier bool, err error)
+
+// NewRunPrefix returns RootPrefix + now.UTC().Format("20060102T150405Z") + "-" + the lowercase
+// hex of 4 bytes read from r + "/".
+func NewRunPrefix(now time.Time, r io.Reader) (string, error)
+
+// Percentile returns the nearest-rank p-th percentile of samples (which need not be sorted
+// and are not changed): sort a copy ascending and take element ceil(p*n/100)-1. It returns
+// false if samples is empty or p is outside 1..100.
+func Percentile(samples []time.Duration, p int) (time.Duration, bool)
+
+// SizeLabel: n > 0 and n % 1048576 == 0 -> "<n/1048576>MiB"; else n > 0 and n % 1024 == 0 ->
+// "<n/1024>KiB"; else "<n>B".
+func SizeLabel(n int64) string
+
+// Escape returns s with each byte 0x20..0x7E kept and every other character written as its
+// Go escape: for the rune (or invalid byte) at i, strconv.QuoteToASCII of it without the
+// surrounding quotes.
+func Escape(s string) string
+
+// ProcessCPU returns the process's user plus system CPU time, from getrusage(RUSAGE_SELF)
+// in a file built for unix, and (0, false) in a file built for every other platform.
+func ProcessCPU() (time.Duration, bool)
+
+// BodySeed returns the seed of the body with sequence number n: key with its bytes 24 to 31
+// replaced by their XOR with n as a big-endian uint64.
+func BodySeed(key [32]byte, n uint64) [32]byte
+
+// Body returns a newly allocated slice of size bytes, filled by
+// rand.NewChaCha8(BodySeed(key, n)).Read, where rand is math/rand/v2.
+func Body(key [32]byte, n uint64, size int64) []byte
+```
+
+`ProcessCPU` lives in two files. One carries `//go:build unix`, and the other carries
+`//go:build !unix`.
+
+**What the package uses from `internal/store`.** These exist at `546bf8e` and do not
+change in P1:
+
+```go
+var ErrNotFound = errors.New("store: object not found")
+
+type ObjectInfo struct {
+	Key  string
+	Size int64
+	ETag string
+}
+
+// WithMaxBytes returns a ctx that limits a read to n bytes. MaxBytes reads the limit back.
+func WithMaxBytes(ctx context.Context, n int64) context.Context
+func MaxBytes(ctx context.Context) (n int64, ok bool)
+
+type Credentials struct {
+	AccessKeyID     string
+	SecretAccessKey string
+	SessionToken    string
+}
+
+type S3Config struct {
+	Endpoint  string
+	Bucket    string
+	Region    string
+	Creds     Credentials
+	PathStyle bool
+	Timeout   time.Duration
+}
+
+func NewS3(cfg S3Config) (*S3, error)
+```
+
+`*store.S3` has the four methods of `measure.Store`, with the same signatures.
+
+**The start check's bound** is `RootPrefix+"\U0010FFFF"`. The code carries a comment
+that explains it:
+
+- U+10FFFF is the largest code point. Its UTF-8 form, `F4 8F BF BF`, sorts after the
+  form of every other valid character.
+- So in UTF-8 byte order the bound sorts after every key under `strata-measure/`, except
+  a key whose next character is U+10FFFF and that is longer than the bound.
+- Every key that is not under `strata-measure/` and sorts after that range also sorts
+  after the bound.
+- A key under `strata-measure/` that begins with U+10FFFF is refused as foreign.
+  `strata-measure` never writes one, so the error can only refuse a bucket, never accept
+  one.
+
+## 7. What Run does
+
+`Run` runs the latency probe if it is selected, then the throughput probe if it is
+selected.
+
+### 7.1 The latency probe
+
+1. Before the first row, `Run` makes one `Head` of a key under `Prefix` that nothing
+   writes. It is not timed and not counted, and its result is ignored. It opens a
+   connection.
+2. `Run` calls `WriteLatencyHeader`.
+3. For each size in `Plan.LatencySizes`, in order, `Run` makes five rows in this order.
+   Each row is `Samples` requests, made one at a time. Each request is timed as
+   `Clock()` after it, minus `Clock()` before it.
+
+   | Row | Requests | A request is OK if |
+   |---|---|---|
+   | `put` | `Put` of `Samples` new keys `K[0..n-1]`, all distinct, under `Prefix` | `err == nil` |
+   | `put-over` | `Put` to `K[i]` again, with a new body of the same size | `err == nil` |
+   | `head` | `Head(K[i])` | `err == nil` and `Size` is the row's size |
+   | `head-absent` | `Head` of `Samples` keys under `Prefix` that nothing writes | `errors.Is(err, store.ErrNotFound)`. A nil error is a failure |
+   | `get` | `Get(K[i])`, with `ctx` carrying `store.WithMaxBytes(ctx, size)` | `err == nil` and the length is the size |
+
+   A failure in an earlier row does not stop a later row.
+4. `Run` calls `WriteLatencyRow` as each row ends.
+5. After the last row, `Run` calls `WriteO4(w, JudgeO4(rows))`.
+
+The body of each `Put` is made before the `Clock()` call that starts its timing. So the
+time to make a body is not in a latency sample.
+
+The latency probe calls `Clock` only twice for each request: just before it and just
+after it. It calls `Clock` at no other time, so the warm-up `Head` makes no call.
+
+### 7.2 The throughput probe
+
+`Run` calls `WriteThroughputHeader`. Then, for each size in `Plan.ThroughputSizes`, in
+order, it runs:
+
+1. the `put` steps, one for each `Parallel` value, in order;
+2. then the `get` steps, one for each `Parallel` value, in order.
+
+`Run` calls `WriteStep` as each step ends.
+
+**A step.**
+
+- `t0 = Clock()`, and the step starts `Parallel` workers.
+- A worker loops. It stops if `ctx` has ended, or if `Clock().Sub(t0) >= StepTime`, or if
+  fewer than `Size` bytes remain of the step's `StepBytes`. Otherwise it claims `Size`
+  bytes and makes one request.
+- Each pass of the loop makes the three tests in that order, and stops at the first that
+  holds. So a pass calls `Clock` once, unless `ctx` has ended.
+- A request in flight is never cut short by `StepTime`.
+- The step ends when every worker has stopped. `Elapsed = Clock() - t0`.
+- So at most `Parallel` requests are in flight, and `OK + Errors <= StepBytes / Size`.
+- A step calls `Clock` once for `t0`, once at each check of the worker loop, and once at
+  the end. It calls `Clock` at no other time.
+
+**A `put` request** stores a new key under `Prefix`. It is OK if `err == nil`.
+
+**A `get` request** reads a key that a `put` step of the same size stored without an
+error.
+
+- It reads each such key once before it reads any key twice.
+- The cursor goes on across all `get` steps of that size.
+- `ctx` carries `store.WithMaxBytes(ctx, size)`.
+- It is OK if `err == nil` and the length is the size.
+- If no key of the size was stored, every `get` request of that size fails with an error.
+
+A `get` checks the length of what it read, not the bytes.
+
+### 7.3 The bodies
+
+- **The run key.** `Run` reads 32 bytes from `Rand` once, after validation and before
+  any request. This is the run key.
+- **The sequence number.** Each `Put` of the run, in either probe, has a sequence number.
+  The numbers are 1, 2, 3 and so on, with no gap and no repeat. A number is taken only
+  for a `Put` that is then made.
+- **The bytes.** The body of the `Put` with number *n* and size *s* is exactly
+  `Body(key, n, s)`. That is the first *s* bytes of a ChaCha8 stream whose seed is
+  `BodySeed(key, n)`.
+- **A new buffer for each `Put`.** Each body is a slice allocated for that `Put` alone.
+  Nothing writes to it after `Put` is called with it, also after `Put` returns. `Run`
+  never gives the same slice, or a slice that shares its memory, to two calls.
+
+**Why a buffer is never reused.** `Put` can return while `net/http` may still read the
+request's body. This can happen after a failed RoundTrip, or after a reply that comes
+before the whole body was sent. Nothing tells the caller when that reading ends.
+
+- `store` wraps the caller's slice in a reader and does not copy it.
+- `net/http` documents that a caller must wait for the body's `Close` before it reuses
+  the body. `store` gives no way to wait for it.
+- A run goes on after a failed request. So a reused buffer could change under a request
+  that `net/http` still sends.
+
+**What the bodies show.** ChaCha8 is a cryptographically strong generator, and each body
+has its own seed. So a store can compress these bytes, or find a duplicate among them of
+any size, only if it can tell ChaCha8's output from random bytes. This holds whatever
+`Rand` returns, because the sequence number makes every seed of a run different. With
+`Rand` an all-zero reader, the bodies are still different from each other.
+
+### 7.4 The keys
+
+Every key that `Run` passes to `Put`, `Get` or `Head` begins with `Prefix`. `Run` never
+calls `List`.
+
+These key forms are suggested, not required:
+
+- `latency/warmup`
+- `latency/<size>/<i>`
+- `latency/<size>/absent/<i>`
+- `throughput/<size>/<seq>`
+
+## 8. The output
+
+### 8.1 The header
+
+`run` writes the header to standard output, exactly:
+
+```text
+"strata-measure: run <prefix without RootPrefix and without the final \"/\">\n"
+"bucket=<Q(bucket name)> endpoint=<Q(endpoint as given, \"\" when none)> region=<Q(region)> path-style=<true|false>\n"
+"go=<runtime.Version()> os=<GOOS>/<GOARCH> cpus=<runtime.GOMAXPROCS(0)> commit=<C>\n"
+```
+
+- *Q* is `strconv.QuoteToASCII`.
+- *C* is the `vcs.revision` of `debug.ReadBuildInfo`, with `+modified` after it if
+  `vcs.modified` is `true`. It is `unknown` if there is no revision.
+- If `CheckBucket` returned `earlier`, the next line is
+  `note: the bucket holds objects of earlier runs; they stay` and a newline.
+
+### 8.2 The writers
+
+`Run` uses these writers. Each returns the writer's error.
+
+```text
+func WriteLatencyHeader(w io.Writer, samples int) error
+  writes "\nlatency: <samples> requests each, one at a time, in milliseconds\n"
+  then fmt "%-12s %6s %4s %6s %9s %9s %9s\n" of "op","size","ok","errors","p50","p90","p99"
+
+func WriteLatencyRow(w io.Writer, r Row) error
+  fmt "%-12s %6s %4d %6d %9s %9s %9s\n": Op, SizeLabel(Size), OK, Errors, then p50, p90, p99
+  each as fmt "%.3f" of milliseconds (float64(d)/1e6), or "-" when OK == 0.
+  If Errors > 0, then "  error op=<Op> size=<SizeLabel> count=<Errors> first=<Q>\n", where
+  Q = strconv.QuoteToASCII(first 200 bytes of FirstErr).
+
+func WriteO4(w io.Writer, o O4) error
+  Judged: "o4: median get 4KiB=<%.3f ms> 64KiB=<%.3f ms> ratio=<R> rule=<holds|fails>\n",
+  R = fmt "%.2f" of float64(Large)/float64(Small), or "-" when Small == 0.
+  Not judged: "o4: cannot judge: no successful get at <X>\n", X = "4KiB", "64KiB" or "4KiB and 64KiB".
+
+func WriteThroughputHeader(w io.Writer, p Plan) error
+  writes "\nthroughput: each step stops after <p.StepTime.String()> or <SizeLabel(p.StepBytes)>, per second\n"
+  then fmt "%-4s %6s %8s %8s %6s %8s %9s %9s %5s\n" of
+  "op","size","parallel","requests","errors","seconds","MiB/s","req/s","cpu%"
+
+func WriteStep(w io.Writer, s Step) error
+  fmt "%-4s %6s %8d %8d %6d %8.2f %9s %9s %5s\n": Op, SizeLabel(Size), Parallel, OK, Errors,
+  Elapsed.Seconds(), MiB/s = "%.1f" of OK*Size/1048576/seconds, req/s = "%.1f" of OK/seconds,
+  both "-" when Elapsed == 0; cpu% = "%.0f" of 100*CPU/(Elapsed*Procs), "-" when !CPUKnown,
+  Elapsed == 0 or Procs < 1.
+  If Errors > 0, then "  error op=<Op> size=<SizeLabel> parallel=<Parallel> count=<Errors> first=<Q>\n".
+```
+
+### 8.3 Escaping
+
+- The first error of a row or a step is text that a server can choose. The writers cut
+  it to 200 bytes and print it through `strconv.QuoteToASCII`.
+- The header prints the bucket name, the endpoint and the region through
+  `strconv.QuoteToASCII`.
+- A fatal error and a usage error go to standard error through `measure.Escape`. That is
+  the rule of `escapeText` in `cmd/strata`, from ADR 0051 §6.
+- So no output holds a byte below 0x20 other than a newline, and no byte at or above 0x7F.
+
+### 8.4 Percentiles and O4
+
+- A percentile is the nearest rank over the successful samples: rank = ⌈p·n/100⌉. With 50
+  samples, p50 is the 25th sample, p90 the 45th and p99 the 50th.
+- O4 compares nanoseconds. It holds if and only if the median `GET` of 64 KiB is at most
+  twice the median `GET` of 4 KiB.
+
+## 9. The help text
+
+`--help` and `-h` write this to standard output, exactly. The text ends with one newline
+after its last line.
+
+```text
+strata-measure - measure an S3 endpoint for strata's block layer
+
+It runs the probes of ADR 0063 section 13 with strata's own S3 client, and
+prints a table for each. It writes only under strata-measure/, refuses a
+bucket that holds anything else, and deletes nothing. Use a bucket made for
+it, and delete the bucket afterwards.
+
+A full run moves about 17 GiB and takes up to about 8 minutes. On AWS,
+requests and traffic out of the region are billed.
+
+Usage:
+  strata-measure --bucket s3://BUCKET [flags]
+
+Credentials come from AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and
+AWS_SESSION_TOKEN.
+
+Exit status:
+  0  every probe ran to the end; a failed request is counted, not fatal
+  1  the bucket was refused, the run was interrupted, or it failed
+  2  the command line is wrong
+
+Flags:
+A long flag takes two dashes and a one-letter flag takes one. Give a value as
+--flag VALUE or --flag=VALUE, or as -f VALUE.
+
+  -b, --bucket s3://BUCKET
+        the bucket to measure in
+  -e, --endpoint URL
+        S3 endpoint, as http://HOST[:PORT] or https://HOST[:PORT] (default: AWS for the given region)
+  -h, --help
+        print this help, then exit
+      --path-style
+        use path-style S3 addressing (required by MinIO and most S3-compatible servers)
+      --probe NAME
+        the probe to run: latency, throughput or all (default all)
+      --region REGION
+        S3 region (default us-east-1)
+```
+
+The flags are in the layout of ADR 0049 §5, sorted by long name.
+
+## 10. What a run costs
+
+The numbers on traffic, time and memory are derived, not measured. The numbers on
+processor time were measured once, on one machine.
+
+**Traffic and time.**
+
+- The latency probe moves 150 bodies of each size, which is about 760 MiB.
+- The throughput probe moves at most 16 GiB in 32 steps of at most 10 s each.
+- The latency probe makes 1,000 requests, one at a time.
+- So a full run moves about 17 GiB and takes up to about 8 minutes.
+
+**Memory on the client, at 128 requests of 1 MiB at once.**
+
+- A `put` step holds one body for each request in flight, so at most 128 MiB.
+- A body of a failed request can stay in memory a little longer, until `net/http` stops
+  reading it.
+- Each body becomes garbage after its `Put`. With Go's default `GOGC=100`, the heap can
+  grow to about twice the live memory. So the bodies can take about 256 MiB.
+- A `get` step holds about twice 128 MiB in short-lived buffers that read the replies.
+
+**Processor time on the client.**
+
+- Each body is made once, and SigV4 computes the SHA-256 of every body.
+- The session measured both on 2026-12-22, on one goroutine, with 1 MiB for each
+  operation, in five runs of one second. It used Go 1.27.4 on an Apple M5 Pro
+  (darwin/arm64).
+
+  | Operation | Speed |
+  |---|---|
+  | `rand.NewChaCha8(seed).Read` | 2.5 to 2.6 GB/s |
+  | `sha256.Sum256` of the same bytes | 3.3 to 3.5 GB/s |
+
+- So on that machine, to fill a body costs about 1.3 times as much as to hash it.
+- Another machine, or another Go version, can give other numbers.
+- The `cpu%` column of each throughput step shows the share of the client's processors
+  that the step used. A step near 100% measures the client, not the store.
+
+**The store's own retries count in the latencies.** The S3 client tries a request up to
+four times. That is how strata behaves, and `S3Config` cannot switch it off.
+
+**A failed try can close the idle connections.** By ADR 0054 §5, the S3 client closes all
+its idle connections after a try that ends without a whole reply.
+
+- Such a try is a `RoundTrip` error, a stall, or the body of a `GET` that breaks off.
+- A `5xx` or a `429` closes nothing, so throttling keeps the connections.
+- Connections that are in use are not touched.
+- The requests after such a try can dial and make a TLS handshake again, and their times
+  include that.
+- A try that fails can be followed by a try that succeeds. So a request that is counted
+  as OK can also close the connections, and the output does not show it.
+
+The block layer pays the same cost after the same failure, so this is part of what the
+program measures. Keep it in mind when a row or a step follows one with errors.
+
+## 11. Sources
+
+Fetched on 2026-12-22 through a tool that summarises what it fetches and quotes in short
+pieces.
+
+- Go, package `net/http`, `RoundTripper`, at Go 1.24.0:
+  <https://pkg.go.dev/net/http@go1.24.0#RoundTripper>. "Callers should not mutate or
+  reuse the request until the Response's Body has been closed." RoundTrip "may do so in a
+  separate goroutine even after RoundTrip returns", and callers that reuse the body "must
+  arrange to wait for the Close call". `Client.Do`: "The Body may be closed
+  asynchronously after Do returns." §7.3 rests on these.
+- Go, package `math/rand/v2`, at Go 1.24.0:
+  <https://pkg.go.dev/math/rand/v2@go1.24.0>. "A ChaCha8 is a ChaCha8-based
+  cryptographically strong random number generator." `NewChaCha8(seed [32]byte)`.
+  `(*ChaCha8).Read` was added in Go 1.23: it "reads exactly len(p) bytes into p" and
+  "always returns len(p) and a nil error".
+- The Go Blog, *Secure Randomness in Go 1.22*: <https://go.dev/blog/chacha8rand>.
+  ChaCha8Rand "is never more than twice as slow" as Go 1's generator, and "on typical
+  servers the difference is never more than 3ns". Its output is fixed by a published C2SP
+  specification.
+- ADR 0049, *A long flag takes two dashes, and a one-letter flag takes one*, and
+  `cmd/strata/flags.go`, which implements it, read at `546bf8e`.
+- `internal/store/s3.go` at `546bf8e`. The request's body is a reader over the caller's
+  slice, with no copy. Nothing in `store` waits for `net/http` to close the request's body.
