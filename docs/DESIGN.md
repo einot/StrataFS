@@ -463,7 +463,8 @@ part of a file has short ranges and an empty part has long ones:
   in exactly one cell.
 - **Above level 0** the cells of the level below take the place of the slots. A cell
   that holds data is one entry, and each longest run of cells without data is one
-  entry. A cell there is a longest range with at most 1310 entries.
+  entry. A cell that begins after the end of the file is no entry. A cell there is a
+  longest range with at most 1310 entries.
 - **The levels end** at the first one where the whole range is a cell. Its block is
   the top block.
 
@@ -484,8 +485,9 @@ deduplicate:
    chunk's hash.
 7. **Spans, `used` and shapes add up.** At every level the entries' spans sum to
    their parent's span, and at the top to the inode's `size`. Each entry above level 0
-   describes its child. Extending a file by truncation adds a hole at its end rather
-   than leaving the tree short.
+   describes its child. When a truncate extends a file, a short last chunk is filled
+   with zeros to the end of its slot or to the new end of the file. The rest is a
+   hole.
 
 Locating the byte at offset *x*: start at `root` with *x*; at each level, sum
 entry spans until the running total exceeds *x*, then descend into that entry
