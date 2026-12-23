@@ -35,12 +35,14 @@ const (
 	wordEncrypted = "aes-256-gcm"
 )
 
-// The range of max-chunk and its step, in bytes. They are uint64 because the
-// largest does not fit an int on a 32-bit platform.
+// The range of max-chunk and its step, in bytes. The range of a plain filesystem
+// ends at maxPlainMaxChunk, and that of an encrypted one at maxMaxChunk. They are
+// uint64 because the largest does not fit an int on a 32-bit platform.
 const (
-	minMaxChunk  uint64 = 4096
-	maxMaxChunk  uint64 = 4294966272
-	maxChunkStep uint64 = 1024
+	minMaxChunk      uint64 = 4096
+	maxMaxChunk      uint64 = 4294966272
+	maxPlainMaxChunk uint64 = 16777216
+	maxChunkStep     uint64 = 1024
 )
 
 // Config is what a verified configuration object says. It holds no secret (ADR
@@ -199,18 +201,22 @@ func UnlockKeyed(object []byte, key *Key) (Sealer, error) {
 	}, nil
 }
 
-// checkMaxChunk judges a max-chunk: a multiple of 1024 from 4096 to 4294966272.
-// It is the one place that does, for the decoder and for the code that makes an
-// object, so strata never writes an object that a mount would call damaged.
+// checkMaxChunk judges a max-chunk: a multiple of 1024 from 4096 to 4294966272 in
+// an encrypted object, and to 16777216, which is 16 MiB, in a plain one. It is the
+// one place that does, for the decoder and for the code that makes an object, so
+// strata never writes an object that a mount would call damaged.
 //
-// encrypted has no effect yet. A plain object also gets a cap, by the owner's
-// decision R3 (ADR 0062 §6): no key protects it, so whoever can write the bucket
-// can raise its max-chunk, and with it what one fetch reads. ADR 0064 proposes
-// the cap's value. It belongs in this function, and no release may write format
-// 3 without it.
+// Only a plain object has the lower cap (ADR 0062 §6): no key protects it, so
+// whoever can write the bucket can raise its max-chunk, and with it what one fetch
+// reads. The value is a choice (ADR 0064 §9): a read of 1 MiB touches at most 2
+// chunks, and at 16 MiB the whole mount can fetch 8 chunks at once.
 func checkMaxChunk(encrypted bool, maxChunk uint64) error {
-	if maxChunk < minMaxChunk || maxChunk > maxMaxChunk || maxChunk%maxChunkStep != 0 {
-		return fmt.Errorf("seal: max-chunk %d is not a multiple of %d from %d to %d", maxChunk, maxChunkStep, minMaxChunk, maxMaxChunk)
+	upper := maxPlainMaxChunk
+	if encrypted {
+		upper = maxMaxChunk
+	}
+	if maxChunk < minMaxChunk || maxChunk > upper || maxChunk%maxChunkStep != 0 {
+		return fmt.Errorf("seal: max-chunk %d is not a multiple of %d from %d to %d", maxChunk, maxChunkStep, minMaxChunk, upper)
 	}
 	return nil
 }
