@@ -192,7 +192,7 @@ func testReadWithExecutePermission(t *testing.T, b backend) {
 // the size put it there, before and after a Commit and after a reopen.
 //
 // Source: docs/DESIGN.md section 4, "A zero hash on the way down means the
-// region was never written and reads as zeros"; the Commit doc comment.
+// region holds only zeros, and it reads as zeros"; the Commit doc comment.
 func testBytesAndHoles(t *testing.T, b backend) {
 	e := newEnv(t, b)
 	h := e.create(callerOwner, e.root(), "file", 0o644)

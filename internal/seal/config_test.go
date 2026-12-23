@@ -1,10 +1,9 @@
 // Clean-room tests of the configuration object, written from ADR 0062 §6, §10,
-// §13 and §14 and ADR 0063 §16 without sight of the implementation.
+// §13 and §14, ADR 0063 §16 and ADR 0064 §9 without sight of the implementation.
 //
-// They cover property 17 of ADR 0062 §14 but for the cap on the max-chunk of a
-// plain object, which ADR 0064 sets, the part of property 3 about strata-config
-// in plain mode, and of property 8 that UnlockPlain refuses an encrypted object.
-// No test here relies on a plain object with a max-chunk above 1 MiB.
+// They cover property 17 of ADR 0062 §14, with the cap of ADR 0064 §9 on the
+// max-chunk of a plain object, the part of property 3 about strata-config in
+// plain mode, and of property 8 that UnlockPlain refuses an encrypted object.
 package seal_test
 
 import (
@@ -62,6 +61,9 @@ func checkPlainAccepted(t *testing.T, what string, object []byte, maxChunk uint3
 	if got, want := s.Config(), (seal.Config{Encrypted: false, MaxChunk: maxChunk, ID: id}); got != want {
 		t.Errorf("%s: Config() = %+v, want %+v (ADR 0062 §6)", what, got, want)
 	}
+	if got, want := s.MaxBody(seal.KindData), int64(maxChunk); got != want {
+		t.Errorf("%s: MaxBody(data) = %d, want the max-chunk %d (ADR 0062 §6, §13)", what, got, want)
+	}
 }
 
 // checkEncryptedDecodes checks what both readers say of an encrypted object that
@@ -114,7 +116,7 @@ func TestConfigGoldenPlainObject(t *testing.T) {
 }
 
 func TestNewPlainConfig(t *testing.T) {
-	for _, maxChunk := range []uint32{4096, 5120, 1048576} {
+	for _, maxChunk := range []uint32{4096, 5120, 1048576, 16777216} {
 		what := fmt.Sprintf("NewPlainConfig(%d)", maxChunk)
 		var ids [2][32]byte
 		for i := range ids {
@@ -142,14 +144,31 @@ func TestNewPlainConfig(t *testing.T) {
 	}
 }
 
+// 16778240 is the first multiple of 1,024 above the cap of ADR 0064 §9. Of the
+// values above the cap, only it and 4294966272 show the cap: 16777217 is refused
+// without it too, because it is not a multiple of 1,024.
 func TestNewPlainConfigRefusesABadMaxChunk(t *testing.T) {
-	for _, maxChunk := range []uint32{0, 1, 1024, 3072, 4095, 4097, 4294967295} {
+	for _, maxChunk := range []uint32{
+		0, 1, 1024, 3072, 4095, 4097, 16777217, 16778240, 4294966272, 4294967295,
+	} {
 		what := fmt.Sprintf("NewPlainConfig(%d) (§13, invariant 11)", maxChunk)
 		object, err := seal.NewPlainConfig(maxChunk)
 		checkMatch(t, what, err, mNothing)
 		if object != nil {
 			t.Errorf("%s: gave %d bytes, want nil (ADR 0062 §13, invariant 14)", what, len(object))
 		}
+	}
+}
+
+// ADR 0064, "The test surface", pins this text.
+func TestNewPlainConfigErrorText(t *testing.T) {
+	const want = "seal: max-chunk 16778240 is not a multiple of 1024 from 4096 to 16777216"
+	_, err := seal.NewPlainConfig(16778240)
+	if err == nil {
+		t.Fatal("NewPlainConfig(16778240): got no error, want a refusal (ADR 0064 §9)")
+	}
+	if got := err.Error(); got != want {
+		t.Errorf("NewPlainConfig(16778240) says %q, want %q (ADR 0064, the test surface)", got, want)
 	}
 }
 
@@ -343,14 +362,21 @@ func TestConfigThatIsNotCanonical(t *testing.T) {
 	}
 }
 
-// The upper end is shown with an encrypted object, since ADR 0064 sets a lower
-// cap for a plain one (ADR 0062 §6).
+// The upper end depends on the mode: 4294966272 in an encrypted object (ADR 0062
+// §6), and the cap of 16777216 in a plain one (ADR 0064 §9). The check of each
+// plain object here is right, so only its max-chunk can make it damaged.
 func TestConfigUpperEndOfMaxChunk(t *testing.T) {
 	const top uint32 = 4294966272
 	checkEncryptedDecodes(t, "max-chunk 4294966272", configObject(wordAES, "4294966272", goldenID()), top, goldenID())
+	checkEncryptedDecodes(t, "max-chunk 16778240", configObject(wordAES, "16778240", goldenID()), 16778240, goldenID())
 	checkEncryptedDecodes(t, "max-chunk 4096", configObject(wordAES, "4096", goldenID()), 4096, goldenID())
 	for _, n := range []string{"4294966273", "4294967296"} {
 		checkDamaged(t, "encrypted, max-chunk "+n, configObject(wordAES, n, goldenID()))
+	}
+
+	checkPlainAccepted(t, "plain, max-chunk 16777216", configObject(wordNone, "16777216", goldenID()), 16777216, goldenID())
+	for _, n := range []string{"16778240", "4294966272"} {
+		checkDamaged(t, "plain, max-chunk "+n, configObject(wordNone, n, goldenID()))
 	}
 }
 

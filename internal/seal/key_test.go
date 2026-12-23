@@ -1,5 +1,6 @@
 // Clean-room tests of the key, of NewKeyedConfig and of UnlockKeyed, written from
-// ADR 0062 §6, §8, §10, §13 and §14 without sight of the implementation.
+// ADR 0062 §6, §8, §10, §13 and §14 and ADR 0064 §9 without sight of the
+// implementation.
 //
 // They cover property 13 of ADR 0062 §14, property 17 at UnlockKeyed, the part of
 // property 3 about an encrypted strata-config, and the refusals of property 8.
@@ -220,6 +221,8 @@ func TestUnlockKeyedWithAWrongKey(t *testing.T) {
 	}
 }
 
+// The object is decoded before the policy is asked. So a plain object above the
+// cap of ADR 0064 §9 is damaged, and one at the cap gets the policy's refusal.
 func TestUnlockKeyedOfAPlainObject(t *testing.T) {
 	good := strings.Join(configLines("3", wordNone, defaultChunk, idHex(goldenID())), "")
 	wrong := []byte(good + "check " + strings.Repeat("5a", 32) + "\n")
@@ -232,6 +235,10 @@ func TestUnlockKeyedOfAPlainObject(t *testing.T) {
 	} {
 		checkUnlockKeyed(t, "G3.object with "+c.name, unhex(t, g3Object), c.key, mKeyNotUsed)
 		checkUnlockKeyed(t, "a plain object with a wrong check, with "+c.name, wrong, c.key, mConfigDamaged)
+		checkUnlockKeyed(t, "plain, max-chunk 16777216, with "+c.name, configObject(wordNone, "16777216", goldenID()), c.key, mKeyNotUsed)
+		for _, n := range []string{"16778240", "4294966272"} {
+			checkUnlockKeyed(t, "plain, max-chunk "+n+", with "+c.name, configObject(wordNone, n, goldenID()), c.key, mConfigDamaged)
+		}
 	}
 }
 
@@ -298,9 +305,11 @@ func TestUnlockKeyedOfAnAlteredCanonicalObject(t *testing.T) {
 	checkUnlockKeyed(t, "a SHA-256 check", configObject(wordAES, defaultChunk, goldenID()), key, mKeyMismatch)
 }
 
+// 16778240 is above the cap of a plain filesystem, which an encrypted one does
+// not have (ADR 0064 §9).
 func TestNewKeyedConfig(t *testing.T) {
 	key, other := newKey(t, goldenKey()), newKey(t, otherKey())
-	for _, maxChunk := range []uint32{4096, 5120, 1048576, 4294966272} {
+	for _, maxChunk := range []uint32{4096, 5120, 1048576, 16778240, 4294966272} {
 		what := fmt.Sprintf("NewKeyedConfig(%d)", maxChunk)
 		var ids [2][32]byte
 		for i := range ids {
@@ -341,6 +350,19 @@ func TestNewKeyedConfigRefusesABadMaxChunk(t *testing.T) {
 	key := newKey(t, goldenKey())
 	for _, maxChunk := range []uint32{0, 1, 1024, 3072, 4095, 4097, 4294967295} {
 		checkNewKeyedConfigRefused(t, "a live Key (§13, invariant 11)", maxChunk, key, mNothing)
+	}
+}
+
+// ADR 0064, "The test surface": in encrypted mode the last number stays
+// 4294966272.
+func TestNewKeyedConfigErrorText(t *testing.T) {
+	const want = "from 4096 to 4294966272"
+	_, err := seal.NewKeyedConfig(4294967295, newKey(t, goldenKey()))
+	if err == nil {
+		t.Fatal("NewKeyedConfig(4294967295): got no error, want a refusal (ADR 0062 §6)")
+	}
+	if got := err.Error(); !strings.HasSuffix(got, want) {
+		t.Errorf("NewKeyedConfig(4294967295) says %q, want it to end with %q (ADR 0064, the test surface)", got, want)
 	}
 }
 
