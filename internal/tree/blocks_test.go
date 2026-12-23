@@ -49,6 +49,9 @@ type gridTestGiven struct {
 	ref       block.Ref
 	goroutine int
 	copy      weak.Pointer[byte]
+
+	// level is that of the node, if a walk is judged.
+	level int
 }
 
 // gridTestBlocks is a Blocks over a map.
@@ -76,6 +79,17 @@ type gridTestBlocks struct {
 	// before (ADR 0064 §13, test 14).
 	judges bool
 	given  []gridTestGiven
+
+	// walks is true during a call of gridTestWalk. level is then that of the item
+	// that visit was given last, and so that of the node that is fetched next.
+	walks bool
+	level int
+
+	// nests says that visit makes fetches of its own.
+	nests bool
+
+	// acts has the action of each fetch of a Ref, for some nodes.
+	acts map[block.Ref]gridTestAction
 }
 
 func gridTestNewBlocks(t testing.TB) *gridTestBlocks {
@@ -183,12 +197,40 @@ func (b *gridTestBlocks) setScript(s *gridTestScript) {
 	b.script = s
 }
 
+// onFetch makes every fetch of the node ref do act.
+func (b *gridTestBlocks) onFetch(ref block.Ref, act gridTestAction) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.acts == nil {
+		b.acts = make(map[block.Ref]gridTestAction)
+	}
+	b.acts[ref] = act
+}
+
+// setWalk says whether a walk runs, and the level of its last item.
+func (b *gridTestBlocks) setWalk(walks bool, level int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.walks, b.level = walks, level
+}
+
+// count is the number of fetches so far.
+func (b *gridTestBlocks) count() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.log)
+}
+
 func (b *gridTestBlocks) Fetch(ctx context.Context, r block.Ref) ([]byte, error) {
 	f := &gridTestFetch{ref: r, goroutine: gridTestGoroutine(), n: -1}
 
 	b.mu.Lock()
 	s := b.script
 	act, last := b.arrive(s, f)
+	if chosen := b.acts[r]; chosen != nil && !f.leaf() {
+		act = chosen
+	}
+	level := b.level
 	b.log = append(b.log, f)
 	b.active++
 	if f.leaf() {
@@ -226,18 +268,38 @@ func (b *gridTestBlocks) Fetch(ctx context.Context, r block.Ref) ([]byte, error)
 		f.n = len(p)
 	}
 	if judges && len(p) > 0 {
-		b.given = append(b.given, gridTestGiven{ref: r, goroutine: f.goroutine, copy: weak.Make(&p[0])})
+		b.given = append(b.given, gridTestGiven{ref: r, goroutine: f.goroutine, copy: weak.Make(&p[0]), level: level})
 	}
 	return p, err
 }
 
 // judge checks that nothing holds a block that goroutine got earlier in this
 // call. The blocks of other goroutines are not judged (ADR 0064 §13).
+//
+// A walk holds the nodes above the one that it fetches. So for each higher level
+// the copy that was given last there is left out. It is told by its place in
+// given and not by its name, since one name can be at several places.
 func (b *gridTestBlocks) judge(goroutine int) {
 	runtime.GC()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for _, g := range b.given {
+	above := make(map[int]int)
+	if b.walks {
+		for i, g := range b.given {
+			if g.goroutine == goroutine && g.level > b.level {
+				above[g.level] = i
+			}
+		}
+	}
+	for i, g := range b.given {
+		if place, ok := above[g.level]; ok && place == i {
+			continue
+		}
+		if b.walks && g.goroutine == goroutine && g.copy.Value() != nil {
+			b.t.Errorf("at the fetch of a node of level %d, block %d that the walk got, %v of level %d, is still held, and it is not "+
+				"above that node (ADR 0064 §11, §13 test 19)", b.level, i, g.ref, g.level)
+			continue
+		}
 		if g.goroutine == goroutine && g.copy.Value() != nil {
 			b.t.Errorf("at the next fetch of goroutine %d, the block %v that it got earlier is still held (ADR 0064 §5, §13 test "+
 				"14)", goroutine, g.ref)

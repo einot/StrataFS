@@ -24,9 +24,14 @@ package tree_test
 //	read_workers_test.go  tests 13, 14, 16 and 17, an early cancel, and two reads at once
 //	read_bounds_test.go   test 18, and the least span below the top node
 //
+// Those for P4, the walk, are there too, with the same fake and builder. They
+// cover §11, and what §8, §10 and §12 say of Walk:
+//
+//	walk_test.go  tests 19 to 24, and the table of P4 in The test surface
+//
 // No test of this package may call t.Parallel: TestDecodeNodeAllocates counts
-// the allocations of the whole process, and the tests of ReadAt count its
-// goroutines.
+// the allocations of the whole process, and the tests of ReadAt and Walk count
+// their goroutines.
 
 import (
 	"crypto/sha256"
