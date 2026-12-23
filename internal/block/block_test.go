@@ -6,8 +6,7 @@ package block
 // Of the properties of ADR 0063 §15, this file covers:
 //   - 2, the key only: data is under "b/", and each other kind is under "m/".
 //
-// Still open: P6 and P7 show 2, 8, 11, 12, 15 and 17 to 22 again through Fetch and Store,
-// with both sealers. Property 9 is all P6's.
+// layer_test.go shows 2 again through Fetch, and layer_store_test.go through Store.
 
 import (
 	"strings"

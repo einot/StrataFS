@@ -7,14 +7,14 @@ package block
 // Of the properties of ADR 0063 §15, this file covers:
 //   - 53: the options and their defaults;
 //   - 1 to 4, the half of Name, Fetch and Prefetch;
+//   - 3, the half of Store too: the key and the body of a PUT equal G4, G5 and G6;
 //   - 5 to 10, 47 and 50: what is verified, the table of errors, and the kinds.
 //
-// layer_flight_test.go covers the rest of what P6 shows.
-//
-// Still open for P7: 22, 33, 35 to 40, 44, 48 and 49, and the Store half of 1 to 4, 7, 11, 12,
-// 15, 17 to 21, 41, 43, 45 and 46.
+// layer_flight_test.go covers the rest of what P6 shows. layer_store_test.go,
+// layer_join_test.go and layer_stats_test.go cover what P7 shows.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -422,8 +422,9 @@ func layerTestPat(n int) []byte {
 func TestLayerGoldenVectors(t *testing.T) {
 	const what = "§15 property 3, ADR 0062 §14"
 
-	// fetchGolden checks the name that the layer gives, and fetches the stored body.
-	fetchGolden := func(t *testing.T, s seal.Sealer, b layerTestBlock) {
+	// golden checks the name that the layer gives, fetches the stored body, and stores the
+	// plaintext through a layer over an empty bucket.
+	golden := func(t *testing.T, s seal.Sealer, b layerTestBlock) {
 		t.Helper()
 		h := layerTestNew(t, s, nil)
 		if got, err := h.l.Name(b.ref.Kind, b.plain); err != nil || got != b.ref {
@@ -432,13 +433,19 @@ func TestLayerGoldenVectors(t *testing.T) {
 		h.store.serve(b)
 		h.fetchBlock(what, b)
 		h.wantCalls(what, 0, b.ref, layerTestGet)
+
+		up := layerTestNew(t, s, nil)
+		up.uploadBlock(what, b)
+		if put := up.wantCalls(what, 0, b.ref, layerTestPut)[0]; !bytes.Equal(put.body, b.body) {
+			t.Errorf("ADR 0063 %s: Store puts a body of %d bytes that is not the golden one of %d bytes", what, len(put.body), len(b.body))
+		}
 	}
 
 	t.Run("G4", func(t *testing.T) {
 		s := layerTestUnlockKeyed(t, layerTestHex(t, layerTestG2))
 		for _, v := range layerTestG4 {
 			t.Run(fmt.Sprintf("%v/%d", v.kind, len(v.plain)), func(t *testing.T) {
-				fetchGolden(t, s, layerTestBlock{
+				golden(t, s, layerTestBlock{
 					ref:   layerTestGoldenRef(t, v.kind, v.name),
 					plain: []byte(v.plain),
 					body:  layerTestHex(t, v.stored),
@@ -462,7 +469,7 @@ func TestLayerGoldenVectors(t *testing.T) {
 					t.Errorf("ADR 0063 %s: the SHA-256 of the body is %x, want %s", what, sum, v.sum)
 				}
 				b.ref = layerTestGoldenRef(t, v.kind, v.name)
-				fetchGolden(t, s, b)
+				golden(t, s, b)
 			})
 		}
 	})
@@ -482,7 +489,7 @@ func TestLayerGoldenVectors(t *testing.T) {
 		} {
 			for _, k := range v.kinds {
 				t.Run(fmt.Sprintf("%v/%d", k, len(v.plain)), func(t *testing.T) {
-					fetchGolden(t, s, layerTestBlock{ref: layerTestGoldenRef(t, k, v.name), plain: v.plain, body: v.plain})
+					golden(t, s, layerTestBlock{ref: layerTestGoldenRef(t, k, v.name), plain: v.plain, body: v.plain})
 				})
 			}
 		}

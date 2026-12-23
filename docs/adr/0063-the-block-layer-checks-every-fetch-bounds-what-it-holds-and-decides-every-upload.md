@@ -39,6 +39,15 @@ record, a logger that panics, and two rules for the counters (§2, §10). Proper
 are more exact, and 50 to 53 are new (§15). §16 says what P6 holds and shows. Assumptions 40
 to 51 are new. The tables of states, the defaults of §13, the format and O1 to O5 did not
 move.
+**Revised:** 2026-12-23 — before the code of P7, which holds `Store` and the counters. §21 is
+new and pins the names that P7's tests use. Corrected in place: what a `Store` takes from the
+one that it joined, which was too much (§8); a second look at the knowledge after a `HEAD`
+(§8); what a `Store` on a read-only bucket gives (§2); and which waiting calls `Close` can
+answer at once (§12, property 46). Settled in place: the steps and the errors of a `Store` (§2,
+§8), what each counter counts and when (§10), and one more look at a flight's `ctx`, for a
+counter only (§4). Properties 1, 19, 35 to 37, 39, 40, 44 to 46 and 48 are more exact, and 54
+to 60 are new (§15). §16 says what P7 shows. Assumptions 52 to 63 are new. The tables of
+states, the table of §8, the defaults of §13, the format and O1 to O5 did not move.
 **Issue:** #15; with #106, #111, #201 and #228
 
 ## Context
@@ -125,7 +134,8 @@ type Objects interface {
 	Put(ctx context.Context, key string, data []byte) error
 }
 
-// ReadOnly makes Objects of a reader. Its Put returns store.ErrUnsupported.
+// ReadOnly makes Objects of a reader. Its Put returns store.ErrUnsupported, and asks r
+// nothing.
 func ReadOnly(r store.Reader) Objects
 
 // Ref names one block: what it holds, and its name.
@@ -210,18 +220,24 @@ damaged (§10). When `ctx` ends, the request is withdrawn.
 **`Store`** makes sure that the block is in the bucket:
 
 1. **nil means that the block may be referenced.** This mount's `PUT` of it succeeded, or
-   the block was `Known`, or `HEAD` is on and found it (§8). A consistency point swaps
-   `fsinfo` only after every `Store` has returned nil (ADR 0068).
+   the block was `Known`, or `HEAD` is on and found it (§8). The `PUT` is this call's own,
+   or that of a `Store` that this call joined. A consistency point swaps `fsinfo` only after
+   every `Store` has returned nil (ADR 0068).
 2. `want` comes from `Name`. `Store` reads `plaintext` once, into a copy of its own, and
    gives that copy and `want.Name` to `Seal`. `Seal` names its own copy of those bytes,
    and refuses if that name is not `want.Name`. Then `Store` uploads nothing and returns
    `ErrChanged`.
-3. If `Store` skips the upload because the block is `Known`, it does not read
-   `plaintext`.
+3. `Store` does not read `plaintext` if the block is `Known`, or if it takes the answer of
+   another `Store`'s `PUT`. So a `plaintext` that does not have the name `want` is found only
+   by a `Store` that seals. The block that `want` names is stored all the same.
 4. The caller may not change `plaintext` until `Store` returns. `Store` keeps no
    reference to it afterwards.
 5. On any error the block may or may not be in the bucket. The caller calls `Store`
    again at its next consistency point.
+6. A `Known` block gives nil even if `ctx` has ended. Any other block whose `ctx` has ended
+   gives `ctx.Err()`, with no request.
+7. While this call's own `HEAD` or `PUT` runs, `Store` returns only when that request has
+   returned. The request runs in the caller's goroutine.
 
 `want` reaches the sealer only to be compared. `Seal` names the bytes that it encrypts,
 and never seals under the name that it is given. So ADR 0062 §13's second invariant
@@ -236,8 +252,9 @@ block that is whole and consistent.
 
 **`Forget`** removes the `Known` entry of a block, if it has one. The block is then
 `Unknown`, or `Suspect` if the `Suspect` bound has overflowed (§7). It leaves a `Suspect`
-block `Suspect`, and does not touch the cache. It ignores an invalid `Ref`. Nothing in v0.3
-calls it outside tests. It is there for #111 (§11).
+block `Suspect`, and does not touch the cache. It ignores an invalid `Ref`. On a closed layer
+it works as before, since it makes no request (§12). Nothing in v0.3 calls it outside tests.
+It is there for #111 (§11).
 
 **`StopPrefetch` and `Close`** are in §12, and **`Stats`** is in §10.
 
@@ -253,8 +270,8 @@ var (
 )
 
 // Error is what Fetch and Store return, as a *Error, except when the caller's
-// context ended. Callers that waited for one flight share one *Error, so nobody
-// may change it.
+// context ended. Calls of Fetch that waited for one flight share one *Error, so
+// nobody may change it. Each call of Store makes its own.
 type Error struct {
 	Op  string // "fetch" or "store"
 	Ref Ref
@@ -274,6 +291,11 @@ func (e *Error) Unwrap() error // Err
 - `Fetch` puts `ErrClosed` and the constant error of a panic in an `*Error` of its own. It
   compares both with `==`.
 - Anything else is the caller's own `ctx.Err()`. `Fetch` returns it bare.
+
+**Who makes the `*Error` of a `Store`.** Each call makes its own, with `Op` `"store"` and its
+own `want`. A call that joined another can have another kind, since the join is by object key
+(§8). So the two share the cause, and never the `*Error`. §8 says which error a `Store`
+returns when its upload ends.
 
 This ADR adds one error to `internal/seal`, as ADR 0062 §13 allows:
 
@@ -301,15 +323,18 @@ itself, before it calls `Seal`. So any other failure of `Seal` is a fault in str
 | The body does not open, or does not have the name | `ErrDamaged` and `seal.ErrCorrupt` | `VerifyFailed` |
 | `Open` failed for any other reason | the sealer's error, and none of the five above | no event |
 | The store failed: no answer, a 5xx after its tries, a refused credential | the store's own error, and none of the five above | no event |
-| A `Store` on a read-only bucket | `store.ErrUnsupported` | no event |
+| A `Store` on a read-only bucket that reaches the `PUT` | `store.ErrUnsupported` | no event |
 | A zero name, an invalid kind, or a plaintext above the limit | `ErrInvalid` | no event |
 | The name that `Seal` computed differs from `want` | `ErrChanged` and `seal.ErrNameMismatch` | no event |
 | `Seal` failed for any other reason | the sealer's error, and none of the five above | no event |
-| The caller's own `ctx` ended before the flight had a result | `ctx.Err()`, not inside an `Error` | no event |
+| The caller's own `ctx` ended before the flight had a result, or before the `Store` had one (§8) | `ctx.Err()`, not inside an `Error` | no event |
 | The layer is closed | `ErrClosed` | no event |
 | The code of a flight panicked, or called `runtime.Goexit` (§9) | one constant error, and none of the five above | no event |
 
 - **Where a row names two errors**, the `Err` of the `*Error` matches both.
+- **The layer has no read-only mode.** Over `ReadOnly`, `Store` runs §8 unchanged. So a `Known`
+  block gives nil, and so does a block that a `HEAD` finds. Both are in the bucket. Only a
+  `Store` that comes to the `PUT` is refused, and the reader sees no write.
 - **The order of the refusals.** `Fetch` and `Store` look first whether the layer is closed,
   and then whether an argument is invalid. After that, §9's list decides for `Fetch`, and §8's
   steps for `Store`. So an invalid `Ref` gives `ErrClosed` on a closed layer, and `ErrInvalid`
@@ -394,6 +419,9 @@ held. The layer starts no other goroutine for it:
   layer closed, while the `GET` runs. If a good, damaged, too long or absent object is
   reported all the same, it has its normal event, record, offer and place in the cache. The
   answer is true of the bucket, whoever still waits. Any other error fires nothing.
+- **One count reads the `ctx` again.** After a `GET` that failed for another reason than an
+  absent or too long object, the flight reads its `ctx` once more. That decides only whether
+  `GetErrors` rises (§10). It changes no result, event, record or offer.
 - **Each step happens once for each flight**, and not for each waiter. All of them are done
   before a waiter that stayed returns.
 
@@ -629,10 +657,16 @@ that began before an upload of the same block ended can report old damage after 
 block is then `Suspect` although it is sound, and is uploaded once more. ADR 0040 §6
 accepts that.
 
+The reverse order clears a failure. If a fetch finds damage while a `PUT` of the block runs,
+`Stored` comes after it, and the block is then `Known`. Such a fetch has most often read the
+object as it was before the `PUT`, and the layer cannot tell. `docs/DESIGN.md` §3 states the
+same rule: an upload that was in flight when the fetch failed restores the trust.
+
 ### 8. The upload decision
 
 **One place.** `Store` is the only code that calls `Put`, and one function makes the
-decision. It is pure, and no other code in strata decides to upload or to skip:
+decision, `decideUpload` (§21). It is pure, and no other code in strata decides to upload or
+to skip:
 
 | Knowledge | `HEAD` is off for the kind | `HEAD` is on for the kind |
 |---|---|---|
@@ -647,8 +681,16 @@ When it is on:
 - The block is sealed first. The `HEAD` skips the upload only if the object has exactly
   the length of the sealed body. A shorter object is uploaded again.
 - It fires no event. The block stays `Unknown`, and the next `Store` of it asks again.
+- **After the `HEAD`, `Store` looks at the knowledge once more**, and asks the function again.
+  A fetch can have found damage while `Store` waited for its slot or for the `HEAD`. The block
+  is then `Suspect`, and the `PUT` follows although the `HEAD` matched. A `HEAD` sees only the
+  length, so without this look the repair would be lost.
 - Any other answer leads to the `PUT`: no object, an error, or a store without `HEAD`.
-  The `PUT` decides the result.
+  The `PUT` decides the result. This holds even if a fetch has made the block `Known` in the
+  meantime. The `HEAD` can be the newer answer, and an upload that was not needed loses
+  nothing.
+- Damage that is found before the leader's look in step 2 below causes no `HEAD`. Damage that
+  is found while the leader waits for its slot costs one `HEAD` that was not needed.
 - It proves less than `Known` does. An object of the right length with wrong bytes is
   skipped, which is #30. That risk belongs to whoever turns the option on.
 
@@ -660,18 +702,47 @@ its own for that reason.
 
 **What one `Store` does:**
 
-1. Refuse if the layer is closed. Then refuse an invalid `want`, and a plaintext above the
-   kind's limit. Skip if the block is `Known`.
-2. If another `Store` of the same object key is running, wait for it. Its success is this
-   call's success, and its failure is this call's failure. If it ended only because its
-   own caller gave up, start again from step 1.
+1. Judge the call. The first of these that applies decides:
+   - The layer is closed: `ErrClosed`.
+   - `want` is invalid, or `plaintext` is above the kind's limit: `ErrInvalid`.
+   - The block is `Known`: nil, also if `ctx` has ended.
+   - `ctx` has ended: `ctx.Err()`, bare.
+2. If another `Store` of the same object key is running, join it, and wait as described
+   below. If none is, become the leader. The leader asks the knowledge again, and skips if
+   the block is now `Known`.
 3. Wait for an upload slot and its memory (§9).
 4. Read `plaintext` once, into a copy of its own. Call `Seal` with that copy and
    `want.Name`. `Seal` copies it again, names that copy, and refuses a name that is not
-   `want.Name` (§2).
-5. Ask with `HEAD` if the table says so.
-6. `PUT` the body. On success, fire `Stored`, give the layer's copy of the plaintext to
-   the cache, and give the body to the tier.
+   `want.Name` (§2). An error of `Seal` ends the `Store`, as §2's table says. That error is the
+   result even if `ctx` has ended or the layer has closed by then.
+5. Ask with `HEAD` if the function says so. Then look at the knowledge again, and ask the
+   function again.
+6. `PUT` the body. On success, do these in order: fire `Stored`, log `block repaired` if it
+   was a repair (§10), give the layer's copy of the plaintext to the cache, and give the body
+   to the tier.
+7. Release the slot, and then end the join. Both happen however the leader ends.
+
+**Before each request**, the `HEAD` and the `PUT`, `Store` reads the context that the
+scheduler gave the upload (§9). If it has ended, `Store` makes no further request.
+
+**What the leader returns:**
+
+| What happened | The result |
+|---|---|
+| The leader found the block `Known` in step 2 | nil |
+| The `PUT` returned nil | nil, and the whole of step 6. This holds even if `ctx` has ended or the layer has closed: the block is stored |
+| The `HEAD` matched, and the block is not `Suspect` | nil, also if `ctx` has ended or the layer has closed |
+| The `PUT` returned an error, or no further request was allowed. The upload's context has ended with the cause `ErrClosed` | `ErrClosed`, in an `*Error` |
+| The same, and the upload's context has ended for another reason | the caller's `ctx.Err()`, bare |
+| The `PUT` returned an error, and the upload's context is alive | the store's error, in an `*Error` |
+| The wait for the slot failed | `ErrClosed` in an `*Error`, or the caller's `ctx.Err()` bare |
+
+After a `PUT` that failed, `Store` reads the upload's context once, before the release. The
+release ends that context too (§9), so a later look would say that every upload was cut.
+
+The cause `ErrClosed` is the layer's own, so a caller may not cancel its `ctx` with it. If a
+caller does, `Store` can return `ErrClosed` in an `*Error` although the layer is open. The
+result is still an error, and never a nil that nothing backs.
 
 **The join of step 2 is `Store`'s own.** The scheduler gives an upload a slot and its
 memory, and knows no key (§9). Two rules keep a burst at one `PUT`:
@@ -680,8 +751,58 @@ memory, and knows no key (§9). Two rules keep a burst at one `PUT`:
   knowledge again. Another leader can have stored the block between step 1 and that moment.
 - The leader fires `Stored` before other calls can no longer join it.
 
-It runs in the caller's goroutine, so nothing reads `plaintext` after it returns. The
-copy that the cache gets is the layer's alone, and its capacity equals its length. In
+**A call that joined takes only the answer of the leader's `PUT`:**
+
+| How the leader ended | What the joined call does |
+|---|---|
+| Its `PUT` returned nil | It looks at the knowledge once. If the block is `Suspect`, it starts again from step 1. Otherwise it returns nil |
+| Its `PUT` returned an error that the leader returns as the store's own | It returns the same cause, in an `*Error` of its own |
+| In any other way: a skip because the block was `Known`, a skip by `HEAD`, the end of its `ctx`, `Close`, `ErrChanged`, another error of `Seal`, a panic or `runtime.Goexit` | It starts again from step 1, with its own `plaintext` |
+
+- **Why no other end counts.** The end of a `ctx`, a changed buffer and a panic are the
+  leader's own matters. A skip rests on what the leader saw, and that can be from before the
+  joined call began. In between, a fetch can have found the block missing. So each nil without
+  a `PUT` rests on the call's own look or its own `HEAD`. After a skip of a `Known` block, the
+  new start costs nothing, since step 1 then finds the block `Known` too.
+- **Why it looks at the knowledge.** After the `PUT` has answered, the leader still fills the
+  cache and offers the body to the tier. A fetch can find the block missing in that time. A
+  call that joins then, or that joined earlier, may not return nil on the strength of the
+  older `PUT`. The look closes that gap up to the moment when the joined call returns.
+- **A joined call makes no request, and adds nothing to the cache or the tier.** The leader
+  adds the block, under its own `Ref` only. In a plain filesystem the two can have different
+  kinds, and a later `Fetch` of the other kind then makes a `GET`.
+- **It holds nothing.** It has no slot and no memory while it waits.
+
+**How the join begins and ends.** An entry for the object key is in a map from step 2 to step
+7. In one hold of the join's mutex, a call finds the entry, or adds one and is the leader. The
+leader ends the join in a `defer`, which runs after the one that releases the slot. The
+entry's result begins as "start again", and only an answer of the `PUT` changes it. In one
+hold the entry leaves the map and its channel is closed. So when a joined call returns, the
+block is in the cache, the tier has been offered the body, and the slot is free. There are
+never two leaders of one key at once.
+
+**What wakes a joined call:** the end of the leader, the close of the layer, or the end of
+its own `ctx`. If several are ready, the first of these that applies decides:
+
+1. The leader has ended with an answer of its `PUT`: the table above.
+2. The layer is closed: `ErrClosed`.
+3. Its own `ctx` has ended: `ctx.Err()`, bare.
+4. Otherwise the leader has ended in another way, and the call starts again.
+
+A call that was woken by 2 or 3 looks first whether the leader has ended by then. The other
+joined calls and the leader go on.
+
+**A panic in the leader**, or a `runtime.Goexit`, goes on to the leader's caller. `Store` does
+not recover it and does not log it. The slot and the join end all the same.
+
+**What a new start costs.** After a leader that was cut, one joined call becomes the new
+leader and the others join it. With `HEAD` on, a block that is stored and `Unknown` costs one
+`HEAD` for each joined call, one after the other. That is accepted, since `HEAD` is off by
+default. A call can start again more than once. In each round the leader returns, so a burst
+of *n* calls takes at most *n* rounds.
+
+**Where it runs.** `Store` runs in the caller's goroutine, so nothing reads `plaintext` after
+it returns. The copy that the cache gets is the layer's alone, and its capacity equals its length. In
 either mode the body shares no memory with that copy, by ADR 0062 §13's third invariant.
 So the store and the tier can hold the body while the cache holds the copy.
 
@@ -816,6 +937,8 @@ and adds a budget. The budget is right here for three reasons:
   `indirect` block and fetch its child, at any depth, with any number of walks at once.
 - `Store` has slots and memory of its own. A consistency point that fetches metadata while
   uploads fill their slots still moves on.
+- A `Store` that joined another holds no slot. The leader that it waits for waits only for a
+  slot, the store or the tier, and never for another `Store` of the same key.
 
 So every flight that runs ends when the store answers or gives up, and every demand flight
 that waits starts in turn. A prefetch that waits has no such promise. Under steady demand it
@@ -893,7 +1016,9 @@ holds two pools, one for fetches and one for uploads, and does what they say.
 
 **Locks.** One mutex guards the flights, the queues, the pools and the layer's phase (§12).
 The cache and the knowledge each have a leaf mutex. Only the cache's may be taken under the
-first. None is held across a call of the store, the sealer, the tier or the logger, a wait,
+first. The join of `Store` (§8) has a leaf mutex of its own. Under it, only its map, its
+entries and the count `StoreJoins` change. The leader looks at the knowledge after that hold,
+and not in it. None is held across a call of the store, the sealer, the tier or the logger, a wait,
 or the cancellation of a context.
 
 **Connections.** Go's HTTP transport keeps two idle connections for each host by default,
@@ -980,24 +1105,74 @@ type PrefixStats struct {
 }
 ```
 
-- `Gets`, `Heads` and `Puts` count calls of the store. The store's own second tries are
-  not visible here.
-- The byte counts are stored bytes of calls that succeeded.
+- **The prefix is that of the `Ref` of the call or of the flight.** A call that ends with
+  `ErrClosed` at once, or with `ErrInvalid`, counts nowhere.
+- `Gets`, `Heads` and `Puts` count calls of `Objects`, each just before it is made. So a `Put`
+  that `ReadOnly` refuses counts too. The store's own second tries are not visible here.
+- The byte counts are stored bytes of calls that succeeded. `GetBytes` grows by the length of
+  the body of each `Get` that returned a nil error, so also of a damaged one, before it is
+  opened. `PutBytes` grows by the length of the sealed body for each `Put` that returned nil.
+  A call that returned an error adds nothing.
+- `HeadsFound` counts each `HEAD` that returned a nil error, whatever the length. A `HEAD`
+  that failed counts in `Heads` only.
 - `CacheHits` and `CacheMisses` count calls of `Fetch`, once each. A hit on the second look
   is a hit and no miss. A miss is a call that started or joined a flight. A call that ended
   before that, with `ErrClosed` or `ctx.Err()`, is neither.
 - `FetchJoins` counts the calls of `Fetch` that joined a flight.
 - `Prefetches` counts the calls of `Prefetch` that returned true. `PrefetchRefused` counts
-  those refused because prefetch had stopped or had no slot, the block was too large, or the
-  queue was full. A block that was cached, a `ctx` that had ended and an invalid `Ref` count
-  in neither.
+  those refused because prefetch had stopped, the layer was closed, prefetch had no slot, the
+  block was too large, or the queue was full. A block that was cached, a `ctx` that had ended
+  and an invalid `Ref` count in neither. The first rule of §9's list that applies decides. So
+  a cached block counts as refused once prefetch has stopped.
 - `GetErrors` and `PutErrors` count store failures. Missing and damaged blocks have
   counts of their own. A `GET` that returns an error after the flight's own `ctx` has ended
   counts in `Gets` and not in `GetErrors`. If its error says that the object is absent or too
-  long, it counts in `Missing` or `Damaged` as always.
+  long, it counts in `Missing` or `Damaged` as always. `PutErrors` counts a `PUT` whose error
+  the leader returns as the store's own (§8). A `PUT` that was cut counts in `Puts` only.
+- `Damaged` and `Missing` count the answers of a `GET`, and so the events `VerifyFailed` and
+  `GetNotFound`. If `Open` failed for another reason, neither counts.
+- `StoreJoins` counts the calls of `Store` that joined another, once each, however often a
+  call starts again. It rises in the hold in which the call first joins, before the call
+  waits. So a test can wait for it (§21).
+- `SkippedKnown` counts the calls of `Store` that returned nil because one of their own looks
+  said `Known` before any `HEAD`: in step 1, at a new start, or as the leader. `SkippedHead`
+  counts those that returned nil because of their own `HEAD`, also if the look after it said
+  `Known`.
+- A call that takes the answer of another `Store`'s `PUT` counts in `StoreJoins` only. A call
+  that joined and then started again can count in `StoreJoins` and in one of the others.
+  `ErrChanged` has no counter.
 - Each `Tier.Get` counts in at most one place. `TierHits` counts a body that passed every
   check, `TierDamaged` one that failed a check, and `TierMisses` an answer of false. If `Open`
   failed for another reason, none counts. Without a tier, all three stay 0.
+
+**Which count follows from which outcome** of the scheduler (§19):
+
+| Outcome | What rises |
+|---|---|
+| `fetchNone` | nothing |
+| `fetchHit` | `CacheHits` |
+| `fetchJoined` | `CacheMisses` and `FetchJoins` |
+| `fetchStarted` | `CacheMisses` |
+| `prefetchQueued`, `prefetchJoined` | `Prefetches` |
+| `prefetchCached`, `prefetchEnded` | nothing |
+| `prefetchStopped`, `prefetchNoShare`, `prefetchTooLarge`, `prefetchQueueFull` | `PrefetchRefused` |
+
+**When a count can be seen:**
+
+- **What a request or the tier answered** is counted before the flight ends, or before the
+  upload releases its slot. These are `Gets`, `GetBytes`, `GetErrors`, `Heads`, `HeadsFound`,
+  `SkippedHead`, `Puts`, `PutBytes`, `PutErrors`, `Damaged`, `Missing` and the three of the
+  tier. `Close` waits for both ends, so these are final when `Close` returns.
+- **What a call did** is counted before that call returns. These are `CacheHits`,
+  `CacheMisses`, `FetchJoins`, `StoreJoins`, `SkippedKnown`, `Prefetches` and
+  `PrefetchRefused`. A call that runs beside `Close` can count after `Close` has returned.
+- **No relation between two counters is promised while calls run.** All are exact when no
+  call, flight or upload is left.
+- Each counter is an `atomic.Int64` of its own. So a count takes no lock, and is whole on a
+  32-bit platform too.
+- `KnownEntries`, `SuspectEntries`, `SuspectUnrecorded`, `CacheDataBytes` and `CacheMetaBytes`
+  are values of the moment. `Stats` calls `counts` of the knowledge once and `bytes` of the
+  cache once (§18). The bytes include the 256 of each entry.
 
 **How they are read.** There is no new flag and no listener. The mount calls `Stats` and
 logs one record, `block layer counters`:
@@ -1027,8 +1202,12 @@ applies to each:
 - **The keys.** A record about a failed block has `key`, `kind` and `err`. The `err` is the
   cause, as in the `Err` of an `*Error`. `block repaired` has `key` and `kind`.
   `too many damaged blocks to remember` has none. §9 says what `block fetch panicked` holds.
-- **A store failure has no record here**, and nor has an `Open` that failed for another reason.
-  Their callers get the error. A store error can also quote what a server sent (§2).
+- **`block repaired`** has the key and the kind of the `want` of the `Store` that made the
+  `PUT`. It is written directly after `Stored` has fired, with no lock held. The `Repaired` of
+  the change that `fire` returned decides, and nothing else (§18).
+- **A store failure has no record here**, of a `GET`, a `HEAD` or a `PUT`. Nor has an `Open` or
+  a `Seal` that failed for another reason, an `ErrChanged`, or a panic in a `Store`. Their
+  callers get the error or the panic. A store error can also quote what a server sent (§2).
 - **A logger that panics changes no result.** Every record of the package goes through one
   function that drops such a panic. Otherwise, a handler could turn a good block into the
   error of a panic.
@@ -1048,7 +1227,9 @@ yet.
 **What this ADR does not give:**
 
 - `Forget` does not stop a `Store` that already decided to skip, or a `Stored` event that
-  comes after it. v0.4 needs an exclusion between a delete batch and a fan-out.
+  comes after it. Nor does it stop a `Store` that joined another. That one can return nil after
+  the `Forget`, for a `PUT` that answered before it. v0.4 needs an exclusion between a delete
+  batch and a fan-out.
 - A `DELETE` whose outcome is unknown can land after a later `PUT`. ADR 0061 §8 lists it
   as a condition for the sweeper's ADR. Nothing here solves it.
 - `HeadFound` no longer makes a block `Known`. So with `HEAD` on, each skip rests on an
@@ -1071,10 +1252,19 @@ yet.
 - **`Close`** makes every later `Fetch` and `Store` return `ErrClosed`, a `Fetch` of a
   cached block included, and every later `Prefetch` return false. It works in this order:
   1. In one hold of the mutex, the phase becomes `Closed`. Every call that waits for a
-     flight or for an upload slot gets `ErrClosed` at once, and not when the request has
-     returned. Every flight is abandoned, and nothing starts again.
+     flight, for an upload slot or for another `Store` gets `ErrClosed` at once, and not when
+     the request has returned. Every flight is abandoned, and nothing starts again.
   2. With no lock held, it cancels the requests in flight. It waits until each has returned,
      each upload has released its slot, and no goroutine is left. Then it returns.
+
+  A `Store` whose own `HEAD` or `PUT` runs does not wait in this sense. The request runs in
+  the caller's goroutine, so that call returns when its request has returned (§2), and `Close`
+  waits for it.
+
+  A `Store` that waits for another is not in the count that `Close` waits for, since it makes
+  no request. To wake it, the scheduler has a channel. It is closed once, in the hold in which
+  the phase first becomes `Closed`. After a leader has released its slot, it calls neither the
+  store nor the tier, and counts nothing (§8, §10).
 
   After it, the layer sends no request. A second `Close` waits for the same end. `Name`,
   `Forget` and `Stats` still work, so the mount can log the counters last.
@@ -1186,7 +1376,9 @@ comparable:
 | A flight, for fetches and uploads | Yes, `flightPhase` |
 | The layer's life | Yes, `layerPhase`, an `fsm.Atomic` that the scheduler holds (§12) |
 | The cache | No state. It may gain or lose any entry at any step (ADR 0018 §2) |
-| Slots, bytes, queue lengths, `SuspectUnrecorded` | Counts, not named states (ADR 0018 §2) |
+| Slots, bytes, queue lengths, `SuspectUnrecorded`, the counters of §10 | Counts, not named states (ADR 0018 §2) |
+| The join of `Store` (§8) | No named state (ADR 0018 §2). For each key there is an entry or none. Its result is a value that is fixed before the entry's channel is closed, once |
+| `uploadStep` and `headAnswer` (§21) | Values that a pure function takes and returns. Nothing keeps one |
 | The two `HEAD` settings | Values that never change after `New` |
 
 **No exemption is granted**, and `docs/adr/exemptions.md` gains no row. No transition here
@@ -1215,6 +1407,8 @@ exists, since a `Layer` needs a sealer. Whether a mount may write is the backend
   writer performs the drain itself, and a lost wake-up would stop every writer over the
   limit. The scheduler has no such hand-over. One function, under one mutex, admits flights
   after every change. A waiter waits on a channel that is closed once.
+- The join of `Store` has no hand-over either. The end of the leader wakes every joined call,
+  and each goes on by itself. Whichever is first becomes the next leader.
 - That function and the queues are plain data. §15's property 25 runs every short sequence
   of events against the rules. That gives what a small model would.
 - **What does need a model is ADR 0068's.** `ConsistencyPoint.tla` uses this layer's promise
@@ -1231,7 +1425,7 @@ property is shown with both sealers.
 | # | Property | The defect it catches |
 |---|---|---|
 | **Keys and sizes** | | |
-| 1 | Each kind round-trips through `Store` and `Fetch`, at lengths 0, 1, 15, 16, 17 and the limit | a kind or an edge length that is not handled |
+| 1 | Each kind round-trips through `Store` and `Fetch`, at lengths 0, 1, 15, 16, 17 and the limit. A second `Layer` over the same fake does the `Fetch`, since `Store` fills the cache of its own layer | a kind or an edge length that is not handled |
 | 2 | `data` is stored under `b/` only, and each other kind under `m/` only | data blocks among the metadata |
 | 3 | The stored key and body equal the golden vectors G4, G5 and G6 of ADR 0062 §14 | a layer that changes what the sealer made |
 | 4 | One byte over the limit, a zero name and an invalid kind give `ErrInvalid` with no request | a hole that is fetched, or a block that nothing can read back |
@@ -1252,7 +1446,7 @@ property is shown with both sealers.
 | 16 | The table has exactly the 14 edges | an edge that clears `Suspect` |
 | 17 | After many more distinct blocks than the bound, stored or fetched, `KnownEntries` is at most the bound | #106 and #201 |
 | 18 | The latest half of `KnownEntries` is still skipped | a bound that forgets what is in use |
-| 19 | Damage, then a good fetch, then `Store`: one `PUT` and no `HEAD`, with `HEAD` on and off | a repair that is lost |
+| 19 | Damage that is found before the `Store` starts, then a good fetch, then `Store`: one `PUT` and no `HEAD`, with `HEAD` on and off. It logs `block repaired` once | a repair that is lost |
 | 20 | Past the `Suspect` bound, each damaged block is still uploaded at its next `Store`, also after a good fetch and with `HEAD` on | an overflow that loses the repair |
 | 21 | Plain: damage seen as `indirect` makes the next `Store` of the same bytes as `dirent` upload | knowledge that is keyed by the kind |
 | 22 | `Forget` makes a `Known` block upload again, and leaves a `Suspect` one `Suspect` | a hook that loses a repair |
@@ -1270,33 +1464,44 @@ property is shown with both sealers.
 | 33 | A `Fetch` succeeds while every upload slot is taken by a `PUT` that does not return | a consistency point that blocks its own fetches |
 | 34 | A sealer that panics, or calls `runtime.Goexit`, gives every waiter an error, and the slot is free again. The log does not hold the panic's value | a panic that hangs a mount, or shows plaintext |
 | **Uploads** | | |
-| 35 | Each cell of §8's table, by the requests that are made | a decision that is made somewhere else |
+| 35 | Each cell of §8's table, by the requests that are made, for data and for metadata, each with the other's option set the other way. Each cell of §21's table, by the function | a decision that is made somewhere else |
 | 36 | Two `Store`s of one block at once make one `PUT`. If the first caller cancels, the second still stores the block | a block that is reported as stored and is not |
-| 37 | A `PUT` that fails, or that takes effect and returns an error, is followed by a second `PUT` at the next `Store`, with equal bytes | an unknown outcome that is taken for success |
+| 37 | A `PUT` that fails and stores nothing, one that takes effect and returns an error, and one that fails after `ctx` has ended: each fires no event and caches nothing. Each is followed by a second `PUT` at the next `Store`, with equal bytes | an unknown outcome that is taken for success |
 | 38 | With `HEAD` on: an object of another length is uploaded again, a `HEAD` error leads to a `PUT`, and a block that was found is asked for again at the next `Store` | a `HEAD` that is believed too much |
-| 39 | Bytes that do not have the name `want` give `ErrChanged` and `seal.ErrNameMismatch`, with no request and no change of knowledge | a parent that names one thing and a bucket that holds another |
-| 40 | `Store` through `ReadOnly` gives `store.ErrUnsupported`, and the reader sees no write | a read-only mount that writes |
+| 39 | The block is `Unknown`, and no other `Store` of it runs. Bytes that do not have the name `want` then give `ErrChanged` and `seal.ErrNameMismatch`, with no request and no change of knowledge | a parent that names one thing and a bucket that holds another |
+| 40 | `Store` through `ReadOnly`: an `Unknown` block gives `store.ErrUnsupported` and no event. A `Known` one gives nil, and so does one that a `HEAD` finds. The reader sees no write in any of them | a read-only mount that writes |
 | **The tier, the counters and the end** | | |
 | 41 | A tier hit makes no `GET`, and the next `Store` of that block still makes a `PUT` | a local cache that is taken as evidence |
 | 42 | A damaged, cut or too long body from the tier is dropped and fetched from the store, and fires no event | a bad disk that damages a read or marks a good block `Suspect` |
 | 43 | In an encrypted filesystem, the tier is offered ciphertext only | plaintext on a local disk |
-| 44 | Each counter equals what the fake recorded, over a scripted run | a measurement that misleads |
-| 45 | `StopPrefetch` abandons each flight that no demand waiter wants, and no other. `Store` and `Fetch` still work | a final commit that cannot read |
-| 46 | `Close` gives each waiting call `ErrClosed` at once, also when a request does not return. After `Close`, `Fetch` and `Store` give `ErrClosed`, `Stats` still answers, no goroutine is left, and the fake sees no more calls | a request that outlives the mount |
+| 44 | Over a scripted run, `Stats` equals a value that the test writes out. `Gets`, `Heads`, `Puts` and the bytes also equal what the fake recorded. Every field of `PrefixStats` is above 0 in both prefixes, and differs between them. A test can use more than one `Layer` for this | a measurement that misleads |
+| 45 | `StopPrefetch` abandons each flight that no demand waiter wants, and no other. `Store` and `Fetch` still work, also a `Store` that joined another | a final commit that cannot read |
+| 46 | `Close` gives `ErrClosed` at once to each call that waits for a flight, for an upload slot or for another `Store`, also when a request does not return. A `Store` whose own `HEAD` or `PUT` runs returns when that has returned, and `Close` not before. After `Close`, `Fetch` and `Store` give `ErrClosed`, `Stats` still answers, no goroutine is left, and the fake sees no more calls | a request that outlives the mount |
 | **ADR 0062's interface** | | |
 | 47 | Encrypted: G10 of ADR 0062 §14, stored under `P1`'s name as `data`, gives `ErrDamaged` and `seal.ErrCorrupt`, fires `VerifyFailed`, and is not cached | a fetch that trusts the tag alone |
-| 48 | A test sealer changes the caller's buffer while `Seal` runs. The `Store` succeeds, and the cached plaintext, the stored body and the name all belong to the bytes that `Store` read | cached bytes that differ from the bytes that were named |
+| 48 | A test sealer changes the caller's buffer when its `Seal` is called, before it seals. It does so in the goroutine of the `Store`, so the test has no race. The `Store` succeeds, and the cached plaintext, the stored body and the name all belong to the bytes that `Store` read | cached bytes that differ from the bytes that were named |
 | 49 | A `Seal` error that does not wrap `seal.ErrNameMismatch` is returned as it is, not as `ErrChanged`, with no request | a fault that looks like a changed buffer |
 | 50 | An `Open` error that does not wrap `seal.ErrCorrupt` is returned as §2's table says. It fires no event, and nothing is logged, cached or offered. For a body from the tier, there is also no `Drop` and no `GET` | a fault of the process that marks a sound block `Suspect` |
 | **The flight and `New`** | | |
 | 51 | A flight that is abandoned before its `GET` makes none. If it is abandoned while the `GET` runs, an answer still has its event, record, offer and place in the cache, and any other error fires nothing | a cancellation that is taken for damage, or damage that is forgotten |
 | 52 | A logger that panics on every record changes no result | a good block that is reported as a panic |
 | 53 | `New` refuses a nil `Objects`, a nil `Sealer` and each negative number. It gives each zero number the default of §13, and each number reaches what it bounds | a default of 0 that overflows at the first failure |
+| **The join of `Store`** | | |
+| 54 | A `Store` that joined starts again when its leader ends with no answer of a `PUT`: the leader's `ctx` ends while it waits for a slot, during its `HEAD` and during its `PUT`; its `HEAD` matches; it gets `ErrChanged`, or another error of `Seal`; it panics; it calls `runtime.Goexit`. The joined call then makes a request of its own and returns its own result | a cancellation that is inherited, or a nil that no request backs |
+| 55 | A `Store` that joined takes the answer of the leader's `PUT`: nil, or the same cause in an `*Error` with its own `Ref`. It makes no request, adds nothing to the cache or the tier, and does not look at its own `plaintext`. In a plain filesystem this holds between two kinds of metadata | an error that names another block |
+| 56 | A fetch finds the block missing after the leader's `PUT` has answered and before the leader returns. A `Store` that had joined before that, and one that joins after it, each return nil only after a second `PUT` | nil for a block that this mount has found missing |
+| 57 | With `HEAD` on, damage that is found while the `HEAD` is held gives a `PUT`, although the `HEAD` matches. A `HEAD` that does not find the block gives a `PUT`, although the block has become `Known` | a `HEAD` that hides a repair |
+| 58 | A leader that panics or calls `runtime.Goexit`, in `Seal`, `Head`, `Put` or `Tier.Put`: its caller sees the panic with its own value, nothing is logged, and the slot is free. After a panic in `Tier.Put`, a joined call returns nil with no second `PUT` | a panic that hangs a consistency point |
+| 59 | After the end of `ctx` or `Close`, a `Store` starts no further request. A `PUT` that returned nil all the same has its event, its place in the cache, its offer, its counts and the result nil. One that failed gives `ctx.Err()` or `ErrClosed`, and counts in `Puts` only | a stored block that is forgotten, or a cut that is reported as a failure of the store |
+| 60 | Over many rounds, 8 `Store`s of a fresh block at once make exactly one `PUT`, and all return nil | a leader that does not ask the knowledge again, or that ends its join too early |
 
 **What only review can show:** that no other code reads or writes a block's key; that
 `Store` reads `plaintext` once, into its own copy, and gives `Seal` only that copy; that
-outside tests, `New` gets only a sealer that `UnlockPlain` or `UnlockKeyed` returned; and
-that no lock is held across a call of the store.
+outside tests, `New` gets only a sealer that `UnlockPlain` or `UnlockKeyed` returned;
+that no lock is held across a call of the store; that the leader looks at the knowledge after
+it has added its entry; and that `Stored` fires before the join ends. Property 60 finds a
+fault in the last two only by chance. That a call which joined a leader that then skipped a
+`Known` block starts again is for review too, since no test can hold a leader there.
 
 ### 16. The pull requests of phase 1
 
@@ -1393,7 +1598,31 @@ reads the knowledge through `lookup` (§18). There, "skipped" reads as "is `Know
 | 45, 46 | What `Fetch` and `Prefetch` do, and that no call follows `Close` |
 
 Property 6 is the block layer's part of property 22 of ADR 0062 §14. P7 shows 22, 33, 35 to 40,
-44, 48 and 49, and the `Store` half of the others.
+44, 48, 49 and 54 to 60, and the `Store` half of the others.
+
+**What P7 shows, and what it leaves.** P7 adds `Store` with its join, `ReadOnly`,
+`ErrChanged`, `Forget`, `Stats` and every counter. `HeadData` and `HeadMeta` have their effect
+from here on. It fires `Stored` and writes `block repaired`. Its tests use the names of §21:
+
+| Properties of §15 | What P7 shows |
+|---|---|
+| 22, 33, 35 to 40, 44, 48, 49, 54 to 60 | All of it |
+| 1, 2, 3 | The key and the body that a `Store` puts, and the round trip |
+| 4 | A `Store` with an invalid `want`, and one with a `plaintext` above the limit |
+| 7 | The rows of §2's table that a `Store` can reach |
+| 11, 12, 15 | A change of the caller's buffer after `Store` returned, the slice that a `Store` cached, and a `Store` with `CacheBytes` 0 |
+| 17 to 21 | The requests of a `Store` after those stores and fetches |
+| 41, 43 | A `Store` after a tier hit makes a `PUT`. A `Store` offers the tier the stored body only |
+| 45, 46 | What a `Store` does at `StopPrefetch` and at `Close` |
+| 52 | A logger that panics on `block repaired` changes no result |
+
+With P7 the block layer is complete, and so is phase 1 but for what §13 measures. Every
+property of §15 is then shown by a test. These stay open:
+
+- what only review can show (§15);
+- the record `block layer counters` and its times (§10), which ADR 0069 wires;
+- the properties of ADR 0062 §14 that need a key file, a command or a whole filesystem;
+- that a consistency point waits for every `Store`, which is ADR 0068's.
 
 **When each may be built.** ADR 0061 §9 says that each ADR is accepted before the code it
 governs is written. ADRs 0062 and 0063 are both Accepted, so each PR may start once the
@@ -1800,6 +2029,59 @@ var errFetchPanicked error
   `*Error`. Of a text, only that it holds what §2 says. No test compares two `*Error`s by
   pointer.
 
+### 21. The test surface of P7
+
+These names are pinned as §18's to §20's are. The exported names are §2's and §10's.
+
+```go
+type uploadStep uint8
+
+const (
+	uploadSkip uploadStep = iota + 1 // String "skip"
+	uploadAsk                        // String "ask"
+	uploadPut                        // String "put"
+)
+
+// String returns the bare word, or "uploadStep(n)" for a value with no name.
+func (s uploadStep) String() string
+
+// headAnswer is what Store knows from a HEAD.
+type headAnswer uint8
+
+const (
+	headOff      headAnswer = iota + 1 // HEAD is off for the kind
+	headNotAsked                       // HEAD is on, and was not asked
+	headMatches                        // it returned a nil error and exactly the length of the sealed body
+	headOther                          // it returned anything else
+)
+
+// decideUpload is the upload decision of §8. It is pure.
+func decideUpload(s blockState, head headAnswer) uploadStep
+```
+
+| State | `headOff` | `headNotAsked` | `headMatches` | `headOther` | any other value |
+|---|---|---|---|---|---|
+| `Unknown` | put | ask | skip | put | put |
+| `Known` | skip | skip | skip | put | put |
+| `Suspect` | put | put | put | put | put |
+| any other value | put | put | put | put | put |
+
+- **Everything that the table does not name leads to the upload.** A needless upload costs a
+  `PUT`. A needless skip loses a block.
+- **`Known` with `headOther` is an upload.** Only a block that became `Known` while its `HEAD`
+  ran comes there (§8).
+- **`Store` asks the function after each look that decides:** in step 1 of §8, as the leader,
+  and after its `HEAD`. In step 1, only a skip has an effect. `HeadData` gives the head value
+  for the kind `data`, and `HeadMeta` for the others. The look of a joined call after a `PUT`
+  that succeeded is no upload decision, and does not ask it.
+- **`StoreJoins` of `Stats` is the sign of a call that joined.** It rises before the call waits.
+  So a test holds a leader, starts another `Store`, waits until the count rises, and lets the
+  leader go. No other name shows a joined call.
+- **An upload that waits for its slot** is in `WaitingDemand` of the upload counts of
+  `scheduler.counts` (§19).
+- **Nothing else is pinned.** The names of the join, of the counters and of the steps of a
+  `Store` are the code's own.
+
 ## Assumptions
 
 Each is my judgement. The owner's decisions are in *Context*.
@@ -1963,6 +2245,43 @@ Each is my judgement. The owner's decisions are in *Context*.
 50. **How a cancelled `GET` and a `Tier.Get` count** (§10).
 51. **Which bytes property 5 changes** (§15). 64 bytes cover a whole small body and its tag. To
     try each byte at 1 MiB would hash a terabyte.
+52. **A joined call takes only the answer of a `PUT`** (§8). The first text gave it every
+    success and every failure of the leader but one. A skip that is inherited can return nil
+    for a block that a fetch has found missing since. The look of Assumption 53 would find that
+    too. I keep both, so that no nil rests on another call's look or `HEAD`. With `HEAD` on, the
+    rule costs a `HEAD` for each joined call.
+53. **A joined call looks at the knowledge after a `PUT` that succeeded** (§8), and the join has
+    one end, after everything else. The alternative was two moments: the entry leaves the map
+    after `Stored`, and the joined calls wake at the end. That leaves a gap between the two
+    steps, and it does nothing for a call that joined before the `PUT` answered. It also lets
+    two leaders of one key run at once. The look costs one lookup. A stale failure can cause
+    one more `PUT`, as §7 accepts.
+54. **A failure that is found while a `PUT` runs is cleared by `Stored`** (§7). A version for
+    each key would tell an old answer from a new one. It would need memory for each block, for
+    an object that is lost within the time of one `PUT`.
+55. **After a `HEAD`, the knowledge is asked in every case, and `Known` does not outweigh a
+    `HEAD` that did not find the block** (§8, §21). Nothing asked for that cell. It keeps the
+    code to one rule, and it leads to the upload.
+56. **`Store` reads the upload's context before a `HEAD` too** (§8). The `HEAD` would do no
+    harm. But "no request after the end" is one rule for both requests, and simple to test.
+57. **A `PUT` that succeeded is a success whatever has ended** (§8). The alternative was to
+    return `ErrClosed` or `ctx.Err()` for a block that is stored. That would be true too, but
+    the next `Store` would skip the block anyway.
+58. **The second look at a flight's `ctx` is for `GetErrors` only** (§4). It keeps a cut `GET`
+    from looking like a failure of the store. Assumption 41 stands for everything else.
+59. **What each counter counts, and when** (§10): in particular that a joined call is counted
+    once and before it waits, that a `HEAD` that failed has no count of its own, and that
+    `ErrChanged` has none. `ErrChanged` is a fault in strata, and its caller sees the error.
+60. **A joined call can start again without a bound of its own** (§8). In each round one call
+    returns. A steady stream of new calls that are all cut could keep one waiting. No caller
+    does that, and a consistency point is one fan-out.
+61. **A panic in a `Store` is not logged here** (§8). The caller gets it, with its goroutine.
+    A flight has no such caller, which is why it logs one (§9).
+62. **`ReadOnly` has no part in the decision** (§2). The layer could refuse every `Store` at
+    once, but a `Known` block or one that a `HEAD` finds is in the bucket, and nil says so. A
+    read-only mount refuses writes above this layer (§14).
+63. **The test surface of P7, properties 54 to 60, and that the join needs no TLA+ model** (§14
+    to §16, §21).
 
 ## Alternatives considered
 
@@ -1999,6 +2318,12 @@ Each is my judgement. The owner's decisions are in *Context*.
 - **Retry a damaged fetch once.** ADR 0046's `verify` does. On a mount it doubles the cost of
   each read of a damaged block, which any client can repeat.
 - **An HTTP endpoint for the counters.** It is a listener that needs its own access control.
+- **No join for `Store`.** Two uploads of one block are harmless, and the code would be
+  shorter. But two writers of the same new content would then send it twice, and on a versioned
+  bucket it is stored twice.
+- **A joined call that takes over a leader that was cut.** The seal and the slot would be
+  saved. But the leader's work runs in its caller's goroutine, on its caller's bytes. A new
+  start needs no hand-over, which is what could lose a wake-up (§14).
 
 ## Consequences
 
@@ -2111,6 +2436,39 @@ For the revision of 2026-12-23 before P6, nothing was fetched. I read these at `
 
 I did not read ADRs 0037 and 0053. That they govern the text of a store error is what the
 session says, and for ADR 0037 also a comment in `s3.go`.
+
+For the revision of 2026-12-23 before P7, nothing was fetched and no web search was made. The
+session gave me the questions, with recommended answers from readers of the design. I read these
+at `214ce7e`:
+
+- this ADR, all of it;
+- in `internal/block`, all of the seven files that are no tests, and of the tests all of
+  `layer_fake_test.go`, `layer_test.go` and `layer_flight_test.go`. Of `scheduler_test.go`,
+  lines 1 to 385, 1055 to 1239 and 1435 to the end. Of `knowledge_test.go`, the first 116
+  lines. Of the other tests, the declarations that a search gave;
+- in `internal/seal`, all of `seal.go`, `plain.go` and `keyed.go`, and the declarations of
+  `config.go` by a search;
+- in `internal/store`, all of `store.go` and `limit.go`. Of `s3.go`, only `Head`, most of `Put`,
+  and the lines on `ErrUnsupported`, by a search;
+- all of `internal/fsm/fsm.go`;
+- ADR 0018 §2 to §4 and half of §5; ADR 0040 §3 to §6; ADR 0054 §4 and most of §5; ADR 0061 §4
+  and the end of §3; the invariants of ADR 0062 §13; V10 to V12 of `docs/vocabulary.md`;
+- `docs/DESIGN.md`, §3 on the prefixes and on keys, integrity and the cache; the end of §13;
+  and the first items of §14;
+- all of `.claude/agents/test-author.md` and `.claude/agents/coder.md`;
+- by searches: the headings of ADRs 0014, 0018 and 0040; every line of a Markdown file in the
+  repository that names ADR 0063 or `internal/block`, up to the first 150; and the lines on the
+  block layer and its counters in `docs/DESIGN.md`, `docs/adr/README.md`,
+  `docs/adr/exemptions.md`, `docs/strata-measure.md` and ADRs 0055 and 0061;
+- by more searches: the lines on keyed machines and security in ADRs 0014 and 0018, on joins and
+  `HEAD` in ADR 0040, on `Seal` and the invariants in ADR 0062, and on contexts in ADR 0054; the
+  headings of `docs/DESIGN.md`; the Go version in `go.mod`; the guards in
+  `.claude/settings.json`; and three searches for file names only.
+
+I did not open ADR 0048 for this revision.
+
+After the code of P7 was written, I read all of its `store.go`, `stats.go`, `fetch.go`,
+`layer.go` and `block.go`, and searched its `scheduler.go` for the close of the layer.
 
 In this repository, ADR 0062 as it was accepted, at `d0f5869`: all of it, on 2026-12-22.
 This ADR's text on `Seal`, `Open`, the key and the golden vectors follows that reading.
