@@ -334,9 +334,9 @@ func cancelFailure(r block.Ref) error {
 }
 
 // TestEditAtDepth1 covers the rows of test 36 of ADR 0065 §15 that give a
-// *BlocksError in a tree of depth 1. The last six rows are not in the table there.
-// Two follow from "Missing, damaged and malformed blocks are not counted" and from
-// the way that §12 gives. Four follow from "The type decides" in §12.
+// *BlocksError in a tree of depth 1, if all 20 blocks change and the node is not
+// malformed. The last six rows are two rows of the table there. Missing and damaged
+// blocks are not counted, and the type of an error decides, not what it matches.
 func TestEditAtDepth1(t *testing.T) {
 	w := depth1(t)
 	node := w.node()
