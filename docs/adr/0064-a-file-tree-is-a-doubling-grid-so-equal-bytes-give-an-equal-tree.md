@@ -13,6 +13,11 @@ allocate, and which false shape only `RuleChild` finds. Assumption 26 is new.
 parts are valid. §12 says what stops a worker, which of two faults the caller gets, and which `Ref` a
 `*MalformedError` has. §13 says which grids `newTrees` accepts, what the canonical builder takes and
 returns, and how tests 13, 14, 16 and 17 judge. *The test surface* gains P3. Assumption 27 is new.
+**Revised:** 2026-12-23 — corrects two statements that the code of P3 showed to be wrong. The design and the
+code do not change, and no decision of the owner changes. §5 now gives the memory that the lists of a
+read allocate, and not only the size of their entries. §10 and Assumption 23 said that the first failure of a
+call is no state, because it is no field of a type. It is one, so §10 grants exemption E17 from the
+state rule, and `docs/adr/exemptions.md` gains its row.
 **Issue:** #15 (phase 2), with #18, #111, #260 and #266
 
 ## Context
@@ -472,9 +477,17 @@ lower level, wherever they are in the file. No leaf is fetched if a node has a f
 | What | Bound |
 |---|---|
 | Blocks of a read of *n* bytes in a sound v0.3 tree | `n/S + 2` leaves, and at most 2 nodes for each level while *n* ≤ 1638·`S` |
-| Memory of a 1 MiB read, beside the reply | One node, or one leaf for each worker. The list of leaves is at most about 16 KiB. The list of the nodes of one level has at most 2 in a sound v0.3 tree, and is at most about 32 KiB in a hostile one |
+| Memory of a 1 MiB read, beside the reply | One node, or one leaf for each worker. The lists of places below |
+| Allocated for the list of leaves | At most about 24 KiB. With 1 MiB chunks it has 1 or 2 leaves |
+| Allocated for the list of the nodes of one level | At most about 44 KiB, in a hostile tree. In a sound v0.3 tree it has at most 2 nodes |
+| Allocated for all lists at one time | At most about 110 KiB, in a hostile tree |
 | Leaves fetched at once by one read | 8, a quarter of the block layer's 32 slots |
 
+- **The sizes of the lists are of allocated memory**, on a 64-bit machine. They are *D*, and not measured. A leaf takes 48
+  bytes in its list, and a node 88. So 258 of them (§8) are about 12 KiB and 22 KiB. `append` makes room ahead of need, for
+  at most about twice as many. The most at one time is when the list of one level is full and that of the next one grows. Then
+  the old and the new array of the growing list exist together: 44 + 22 + 44 KiB. The lists are not bounded further, since
+  this is about a tenth of the reply.
 - **Each node and each leaf is fetched once for each place that it has in the tree**, however
   many parts touch it. Two places with one name are two fetches, which the block layer joins
   or serves from its cache. An empty part fetches nothing.
@@ -1178,12 +1191,21 @@ func (t *Trees) Walk(ctx context.Context, r Root, from uint64, visit func(Item) 
 **When two calls meet.** Nothing happens. A `Trees` holds two values that never change. The
 block layer joins equal fetches.
 
-**No state machine, no policy and no exemption.** This was checked against ADR 0014 and ADR 0018:
+**No state machine and no policy, and one exemption.** This was checked against ADR 0014 and ADR 0018:
 
-- **State.** The state rule reaches state with named states (ADR 0018 §1). A depth, a level and a
-  count are values. The first failure of a call (§12) is a local value that is written once and
-  ends with the call. It is not the field of a type, as the sticky error of E6 is. The same holds for the
-  first panic, and for the record that no more blocks are to be taken.
+- **State.** The state rule reaches state with named states (ADR 0018 §2). A depth, a level, a
+  count and the index of the next leaf are values.
+- **Exemption E17, from the state rule: how a read stops.** The code is the fields `stopped`, `err`, `panicked` and
+  `panicValue` of `crew`, in `internal/tree/read.go`. They record that no more blocks are to be taken, the first failure, and
+  the first panic of a started goroutine (§12).
+  - **Why the rule reaches them.** They are fields that several goroutines share, and `stopped` decides whether a worker can take a
+    block. ADR 0018 §3 counts such a flag, `FS.dirty`, as in reach of the rule, and its §4 exempts the sticky error of E6.
+  - **Why a table would catch nothing.** `stopped` goes only from false to true, and never back. To set it is legal from either
+    value. A later failure or panic is legal too, and does not replace the first. So no event is ever illegal.
+  - **What holds the rule instead.** One mutex guards the four fields, and only the methods of `crew` use them while workers run. A
+    `crew` belongs to one call and ends with it. Tests 16 and 17 show that nothing is taken after a record, and that the first
+    failure and the first panic are kept.
+  - **What ends it.** A way to start a `crew` again, or a third thing that it can be, brings the fields under the rule.
 - **Policy.** The checks of `Splice`, `Check` and `ReadAt` judge arguments and bytes, and not a caller. So
   they are validators (ADR 0014, Assumption 18).
 - **What ADR 0069 must look at.** E10 exempts the clamp of `Write` at `MaxFileSize`, in
@@ -1748,8 +1770,8 @@ as in *Decision*.
 21. **The package's name, and `Blocks` as an interface** (§10). It lets the tests use a map.
 22. **A panic is raised again in the caller's goroutine** (§12). That keeps what the RPC layer
     does today. It comes before an error, because a fault of strata should not hide behind one.
-23. **The first failure of a call is no state** (§10). The state rule names no local value of one
-    call.
+23. **How a read stops is exempt from the state rule, as E17** (§10). The rule could also be read not to reach a flag without
+    named states. I read it as ADR 0018 §3 and E6 do, so the reason is on record.
 24. **The sizes of the tests** (the small grids, 10 slots, a minute) are *G*.
 25. **ADR 0067 should add a field of required features** (§3). This is a recommendation. It would revise ADR 0045 §2. The owner
     has not decided this.
