@@ -31,7 +31,8 @@ var _ Blocks = (*block.Layer)(nil)
 
 // Trees reads the trees of one layout. It holds no state, so all its methods can
 // run at the same time. No goroutine outlives the call that started it. Every
-// block of a Root that a method is given must be in the bucket (ADR 0064 §10).
+// block of a Root that a method is given must be in the bucket, except for next
+// in Check (ADR 0064 §10).
 type Trees struct {
 	blocks Blocks
 	layout Layout
