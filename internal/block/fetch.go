@@ -30,7 +30,8 @@ func (l *Layer) Fetch(ctx context.Context, r Ref) ([]byte, error) {
 	if !validRef(r) {
 		return nil, fetchError(r, ErrInvalid)
 	}
-	plaintext, _, err := l.scheduler.fetch(ctx, r, l.fetchNeed(r), l.fetchCode(r))
+	plaintext, outcome, err := l.scheduler.fetch(ctx, r, l.fetchNeed(r), l.fetchCode(r))
+	l.counters.of(r.Kind).countFetch(outcome)
 	if err == nil {
 		return plaintext, nil
 	}
@@ -52,9 +53,13 @@ func (l *Layer) Prefetch(ctx context.Context, r Ref) bool {
 	if !validRef(r) {
 		return false
 	}
+	counters := l.counters.of(r.Kind)
 	switch l.scheduler.prefetch(ctx, r, l.fetchNeed(r), l.fetchCode(r)) {
 	case prefetchQueued, prefetchJoined:
+		counters.prefetches.Add(1)
 		return true
+	case prefetchStopped, prefetchNoShare, prefetchTooLarge, prefetchQueueFull:
+		counters.prefetchRefused.Add(1)
 	}
 	return false
 }
@@ -87,6 +92,7 @@ func (l *Layer) fetchCode(r Ref) func(context.Context) ([]byte, error) {
 // returns is an *Error. ctx is the flight's, and no caller's.
 func (l *Layer) fetchBlock(ctx context.Context, r Ref) ([]byte, error) {
 	limit := l.sealer.MaxBody(r.Kind)
+	counters := l.counters.of(r.Kind)
 
 	if l.tier != nil {
 		if body, ok := l.tier.Get(ctx, r, limit); ok {
@@ -94,42 +100,55 @@ func (l *Layer) fetchBlock(ctx context.Context, r Ref) ([]byte, error) {
 			// an event.
 			plaintext, err := l.openBody(r, body)
 			if err == nil {
+				counters.tierHits.Add(1)
 				return plaintext, nil
 			}
 			if !errors.Is(err, seal.ErrCorrupt) {
 				// A fault of this process. The store's body would meet it too.
 				return nil, fetchError(r, err)
 			}
+			counters.tierDamaged.Add(1)
 			l.tier.Drop(r)
 			l.logBlock(slog.LevelWarn, "local cache entry failed verification", r, damagedBy(err))
+		} else {
+			counters.tierMisses.Add(1)
 		}
 	}
 
-	// ctx is read only here. Once the store has answered, the answer is true of
-	// the bucket, whoever still waits for it.
+	// Only this look at ctx decides anything. Once the store has answered, the
+	// answer is true of the bucket, whoever still waits for it.
 	if err := ctx.Err(); err != nil {
 		return nil, fetchError(r, err)
 	}
 
+	counters.gets.Add(1)
 	body, err := l.objects.Get(store.WithMaxBytes(ctx, limit), r.Key())
 	if err != nil {
 		var tooLarge *store.TooLargeError
 		switch {
 		case errors.Is(err, store.ErrNotFound):
+			counters.missing.Add(1)
 			err = fmt.Errorf("%w: %w", ErrMissing, err)
 			l.recordFailure(r, blockGetNotFound, "block missing", err)
 		case errors.As(err, &tooLarge):
+			counters.damaged.Add(1)
 			err = damagedBy(err)
 			l.recordFailure(r, blockVerifyFailed, "block failed verification", err)
+		case ctx.Err() == nil:
+			// This look is for the count alone: a GET that was cut is no failure of
+			// the store.
+			counters.getErrors.Add(1)
 		}
-		// Any other failure says nothing about the object. It is not logged, since
-		// its text can quote what a server sent.
+		// Any failure but the first two says nothing about the object. It is not
+		// logged, since its text can quote what a server sent.
 		return nil, fetchError(r, err)
 	}
+	counters.getBytes.Add(int64(len(body)))
 
 	plaintext, err := l.openBody(r, body)
 	if err != nil {
 		if errors.Is(err, seal.ErrCorrupt) {
+			counters.damaged.Add(1)
 			err = damagedBy(err)
 			l.recordFailure(r, blockVerifyFailed, "block failed verification", err)
 		}

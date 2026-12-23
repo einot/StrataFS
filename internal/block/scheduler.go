@@ -118,10 +118,15 @@ type schedulerConfig struct {
 // wg counts the goroutines of the fetches, the uploads that hold a slot, and
 // the registrations of prefetch requests. It grows only in a hold in which the
 // phase is not Closed, so never while close waits for its end.
+//
+// closing is closed once, in the hold in which the phase first becomes Closed.
+// It wakes a Store that waits for another one. The scheduler does not know such
+// a call, and wg does not count it, since it makes no request.
 type scheduler struct {
-	cache *cache
-	log   *slog.Logger
-	wg    sync.WaitGroup
+	cache   *cache
+	log     *slog.Logger
+	wg      sync.WaitGroup
+	closing chan struct{}
 
 	mu         sync.Mutex
 	layerPhase *fsm.Atomic[layerPhase, layerEvent]
@@ -161,6 +166,7 @@ func newScheduler(c schedulerConfig) *scheduler {
 	return &scheduler{
 		cache:      c.Cache,
 		log:        c.Log,
+		closing:    make(chan struct{}),
 		layerPhase: fsm.NewAtomic(layerPhases, layerServing),
 		fetches:    newPool(c.Fetches, c.FetchBytes, c.WaitingPrefetches),
 		uploads:    newPool(c.Uploads, c.UploadBytes, 0),
@@ -519,8 +525,11 @@ func (s *scheduler) stopPrefetch() {
 func (s *scheduler) close() {
 	s.hold(func(out *aftermath) {
 		out.cause = ErrClosed
-		_, _, err := s.layerPhase.Fire(layerClose)
+		from, _, err := s.layerPhase.Fire(layerClose)
 		out.fail(err)
+		if err == nil && from != layerClosed {
+			close(s.closing)
+		}
 		for _, t := range s.joinable {
 			t.resolve(nil, ErrClosed)
 			s.forgetLocked(t)
