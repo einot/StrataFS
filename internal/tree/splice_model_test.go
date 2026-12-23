@@ -393,7 +393,7 @@ type gridTestHistory struct {
 }
 
 // cut is a Keep above 0 and below the size, which is above 1. In one of 8 it is at most
-// 148, and in one of 8 it is anywhere in the file. In the others it is in the last slots,
+// 108, and in one of 8 it is anywhere in the file. In the others it is in the last slots,
 // so that the file does not shrink away. It is at the start of a slot, one byte before
 // the end of one, or anywhere inside one.
 func (h *gridTestHistory) cut() uint64 {

@@ -234,7 +234,7 @@ func gridTestBuild(t testing.TB, c gridTestCut, names Blocks, f gridTestFile) gr
 	if f.size == 0 {
 		return tr
 	}
-	if c.inline && f.size <= 148 {
+	if c.inline && f.size <= 108 {
 		tr.root.Used = f.size
 		copy(tr.root.Inline[:], f.slot(0))
 		return tr
@@ -589,11 +589,11 @@ func TestBuilderRoots(t *testing.T) {
 	}{
 		{"empty", data, zeros(data, 0), 0, false, false},
 		{"1 byte", data, gridTestSlots(data, 1, 0), 1, false, true},
-		{"148 bytes", data, gridTestSlots(data, 148, 0), 148, false, true},
-		{"148 zeros", data, zeros(data, 148), 148, false, true},
-		{"149 bytes", data, gridTestSlots(data, 149, 0), 149, true, false},
-		{"149 zeros", data, zeros(data, 149), 0, false, false},
-		{"149 zeros that are written", data, gridTestFlat(data, make([]byte, 149)), 0, false, false},
+		{"108 bytes", data, gridTestSlots(data, 108, 0), 108, false, true},
+		{"108 zeros", data, zeros(data, 108), 108, false, true},
+		{"109 bytes", data, gridTestSlots(data, 109, 0), 109, true, false},
+		{"109 zeros", data, zeros(data, 109), 0, false, false},
+		{"109 zeros that are written", data, gridTestFlat(data, make([]byte, 109)), 0, false, false},
 		{"one slot", data, gridTestSlots(data, 4096, 0), 4096, true, false},
 		{"three slots of zeros", data, zeros(data, 12288), 0, false, false},
 		{"the empty inode file", inode, zeros(inode, 0), 0, false, false},

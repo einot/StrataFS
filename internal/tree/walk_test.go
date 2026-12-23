@@ -1190,7 +1190,7 @@ func TestWalkWithoutNodes(t *testing.T) {
 	ctx := context.Background()
 	data := gridTestDataCut(t, 4096, gridTestReal)
 	inode := gridTestInodeCut(gridTestReal)
-	for _, size := range []uint64{0, 1, 148} {
+	for _, size := range []uint64{0, 1, 108} {
 		s := gridTestSet(t, data, gridTestFlat(data, gridTestBytes(0, int(size))))
 		s.walk(t, fmt.Sprintf("%d bytes", size), ctx, 0, gridTestDescend, gridTestWalked{})
 	}
@@ -1202,11 +1202,11 @@ func TestWalkWithoutNodes(t *testing.T) {
 		kind seal.Kind
 		hole bool
 	}{
-		{"a chunk of 149 bytes", data, 149, seal.KindData, false},
+		{"a chunk of 109 bytes", data, 109, seal.KindData, false},
 		{"a chunk of 4096 bytes", data, 4096, seal.KindData, false},
 		{"an inode file of 1 byte", inode, 1, seal.KindInodeFile, false},
 		{"an inode file of 100 bytes", inode, 100, seal.KindInodeFile, false},
-		{"a hole of 149 bytes", data, 149, seal.KindData, true},
+		{"a hole of 109 bytes", data, 109, seal.KindData, true},
 		{"a hole of 1 TiB", data, 1 << 40, seal.KindData, true},
 		{"a hole of 1 byte in the inode file", inode, 1, seal.KindInodeFile, true},
 	} {

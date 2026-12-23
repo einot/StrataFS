@@ -627,7 +627,7 @@ func TestConstants(t *testing.T) {
 		{"LeafEntries", tree.LeafEntries, 1638},
 		{"UpperEntries", tree.UpperEntries, 1310},
 		{"MaxDepth", tree.MaxDepth, 3},
-		{"InlineSize", tree.InlineSize, 148},
+		{"InlineSize", tree.InlineSize, 108},
 		{"MinSpan", tree.MinSpan, 4096},
 	} {
 		if tc.got != tc.want {

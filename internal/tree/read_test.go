@@ -409,11 +409,11 @@ func TestReadWithoutNodes(t *testing.T) {
 		data    []uint64
 		fetches int
 	}{
-		{"a chunk of 149 bytes", 149, []uint64{0}, 1},
+		{"a chunk of 109 bytes", 109, []uint64{0}, 1},
 		{"a chunk of 4096 bytes", 4096, []uint64{0}, 1},
 		{"1 inline byte", 1, []uint64{0}, 0},
-		{"148 inline bytes", 148, []uint64{0}, 0},
-		{"148 inline zeros", 148, nil, 0},
+		{"108 inline bytes", 108, []uint64{0}, 0},
+		{"108 inline zeros", 108, nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := gridTestSet(t, c, gridTestSlots(c, tc.size, tc.data...))
