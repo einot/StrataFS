@@ -291,7 +291,7 @@ The counts are nodes, for a file of at most 2^31 slots. All are *D*, and are upp
 | Zeros over data | 3 | 9 |
 | A truncate | 3 | 35, and all after the cut |
 | Growth | 7 | 3 |
-| An `Edit` of *k* slots with a cut and growth | 9*k* + 10 | 9*k* + 38 |
+| An `Edit` of *k* slots with a cut and growth | 9*k* + 10 | 9*k* + 38, and all after the cut |
 
 **Data over data.** No range changes its number of entries, so the cells stay. The nodes that hold the
 slot get a new name, one for each level.
@@ -498,7 +498,8 @@ slot.
    the old root and no blocks. Nothing is fetched.
 4. **Go down.** Fetch the old nodes on the way to each changed slot that begins before `Keep`. If `Keep` is below the old
    size, or `Size` is above `Keep`, fetch those on the way to the last slot that begins before `Keep` too. Those of one level
-   are fetched at most 8 at once. A way ends at a hole. Each fetched node is checked against the grid (§8).
+   are fetched at most 8 at once. A way ends at a hole. Each fetched node is checked against the grid (§8). The caller's
+   goroutine is one of the workers, as in §5. So a level with one node to fetch starts no goroutine.
 5. **Build the slot at `Keep`** (below).
 6. **Go up**, from level 0, one level at a time, by the steps of the next list.
 7. **Name the new nodes**, and return.
@@ -561,7 +562,7 @@ hold:
 
 Its bytes below `Keep` stay, and the rest of the new slot is zero. Then it is treated as a chunk
 that was given, with the look for zeros. So a chunk that is cut can become a hole. No splice
-fetches more than this one leaf.
+fetches more than this one leaf. Its leaf is fetched in the caller's goroutine.
 
 **It returns** the new root, and the blocks that the new tree needs:
 
@@ -603,7 +604,7 @@ namespace, and ADR 0068 decides what a failure of one file does to the others (*
 | An `Edit` of *k* slots with a cut and growth | 10*k* + 38, the sum of the single ones |
 
 - **The sum was not reached.** In the session's model, the fetches stayed at least 26 below it with the smaller grids. With the
-  grid of 8s, where the sum is 10*k* + 13, they stayed at least 8 below (*S*).
+  grid of 8s, where the sum is 10*k* + 13, they stayed at least 7 below (*S*).
 - **Zeros** fetch the nodes that go, at most 9. The last step at level 0 can also fetch a node with one entry, and then not
   join.
 - **A truncate** fetches the 3 nodes on the way, and what each of the 21 and 11 steps of §2 takes in. A node with one entry
@@ -652,6 +653,13 @@ one of these does not hold:
 7. Each leaf of the new tree is in the list, or the old tree has it at the same place with the same span.
 8. Each node of the new tree is in the list, or the old tree has it with the same level, name, start, span and shape.
 9. Each entry describes its child, and `used` of the root is that of the top node.
+10. In every node of the new tree that `Check` opens, and for a root that is a leaf, each leaf begins at a slot and covers
+    exactly one. Each hole at level 0 begins and ends at a slot. Only the end of the file can be inside a slot.
+
+**Why point 10.** A last leaf that was not filled when the file grew still reads right, because a hole follows it. But the next
+splice would refuse the tree with `ErrLayout`, and the file could then only be cut to 0. The point needs `S` only. It refuses
+no correct splice: every node that `Check` opens is new, or `Splice` fetched it and judged it by the same rule (§8). A correct
+splice keeps a node that ended the file and no longer does only if its last slot was whole.
 
 For an inline root it compares the bytes.
 
@@ -677,8 +685,10 @@ or after it counts as a hole.
   growth. It is decoded with the `Expect` of the new tree too. If it is right as the old tree names it, and refused as the new tree
   does, the result is `ErrMismatch`.
 
-  An example of that fault: the old top node is [*A*, *X*]. *A* has 1638 slots, and *X* has leaves of 4096 and of 100 bytes. The file
-  grows by a hole, and the splice keeps *X* without filling its last leaf.
+  An example of that fault, with `S` 4096: the old top node is [*A*, *X*]. *A* has 1638 slots, and *X* has leaves of 4096 and of
+  100 bytes. The file grows by a hole, and the splice keeps *X* without filling its last leaf. `DecodeNode` refuses *X* there only
+  because 100 is below the least span of 4,096 bytes. A longer last leaf, as almost every one is with chunks of 1 MiB, is found
+  by point 10.
 - **A block of the list that it does not reach is not judged**, and is no mismatch. To store it changes no file. `Check` cannot
   know why it is there, because it skips equal subtrees.
 
@@ -699,7 +709,7 @@ fetch. For 256 changed chunks it looks at some hundreds of nodes, most of them i
 **How it stays independent:**
 
 - it is in a file of its own, and uses only `DecodeNode`, `CheckRoot`, `Name` and `Fetch`;
-- it knows nothing of ranges, cells and capacities;
+- it knows the length of a slot, and nothing of ranges, cells and capacities;
 - it is written from this section, in its own pull request, before `Splice` exists (§14);
 - its tests put faults into trees that the tests built.
 
@@ -710,8 +720,8 @@ fetch. For 256 changed chunks it looks at some hundreds of nodes, most of them i
 | A change that was lost, or put in another slot | A wrong `Edit`. That is ADR 0068's to test |
 | An old chunk that was lost, moved or doubled | A fault in `DecodeNode`, which both use |
 | Bytes after a cut that came back | An old tree that was already wrong |
-| A block that is missing from the list | A tree with the right bytes and the wrong shape. The tests of §13 find that |
-| A node at a wrong level | A block of the list that no root needs |
+| A block that is missing from the list | A tree with the right bytes and the wrong shape: whole slots, but in nodes that §2 would cut in another way. The tests of §13 find that |
+| A node at a wrong level, and a last leaf that was not filled when the file grew | A block of the list that no root needs |
 | A false `used` or a false shape field | A chunk whose `Ref` is not the name of its bytes. `Store` finds that when it seals, but not if it already knows the name |
 
 **What follows from `ErrMismatch`.** It is a fault of strata and not of the bucket. Nothing of the file is stored, and
@@ -1061,9 +1071,9 @@ func (l Layout) DecodeNode(plaintext []byte, want Expect) (Node, error)
 
 // EncodeNode returns the plaintext of a node. It returns ErrInvalid for a level or a count
 // out of range, a span of 0, two adjacent holes, holes only, spans that sum to more than
-// 2^62, or a Child that is impossible by §8. It compares each span with what is left of
-// 2^62 before it adds it. It does not know the layout, so it does not check the least or
-// largest span.
+// 2^62, a Child that is impossible by §8, or a Child at level 0 that is not the zero Shape.
+// It compares each span with what is left of 2^62 before it adds it. It does not know the
+// layout, so it does not check the least or largest span.
 func EncodeNode(level int, entries []Entry) ([]byte, error)
 
 // Trees reads and changes the trees of one layout. It holds no state, so all its methods
@@ -1263,6 +1273,7 @@ After a fetch, `Splice` returns `ErrLayout` for a sound node that is not on the 
 | A node of the list with a wrong name, or that `DecodeNode` refuses at that place | `ErrMismatch` |
 | A node of the new tree that is not in the list, and not in the old tree by point 8 of §6 | `ErrMismatch`, without a fetch |
 | A node of the bucket that is right as the old tree names it, and refused as the new tree does | `ErrMismatch` |
+| A node of the new tree with a leaf or a hole at level 0 that breaks point 10 of §6, from the list or from the bucket | `ErrMismatch` |
 | Any other fault of a block of the bucket | What `Fetch` says, or the `*MalformedError` with its `Ref` |
 
 **What a call returns:**
@@ -1358,15 +1369,18 @@ give 8192.
 | # | Property | The defect it finds |
 |---|---|---|
 | 25 | `Check` returns nil for the built tree of every `Edit` of test 28's kind. It accepts another sound shape of the same bytes. It accepts a node that is built and listed although its parent was fetched and left out. An `Edit` that changes nothing gives nil for the old root, without a fetch | A check that stops a good save |
-| 26 | One fault at a time gives `ErrMismatch`: a change that is left out, also when the new root is the old root; two leaves that change places; an old leaf in place of a new one; a wrong leaf before `Keep`; bytes at `Keep` or after it that came back; a wrong tail of the slot at `Keep`; a block that is missing from the list; a node with a wrong name; a false `used`, count or end, also for a child that is not in the list; a false `used` in the root; a wrong size; another root for an `Edit` that changes nothing. Also the two cases below | A check that finds nothing, or that blames the bucket |
+| 26 | One fault at a time gives `ErrMismatch`: a change that is left out, also when the new root is the old root; two leaves that change places; an old leaf in place of a new one; a wrong leaf before `Keep`; bytes at `Keep` or after it that came back; a wrong tail of the slot at `Keep`; a block that is missing from the list; a node with a wrong name; a false `used`, count or end, also for a child that is not in the list; a false `used` in the root; a wrong size; another root for an `Edit` that changes nothing. Also the cases below | A check that finds nothing, or that blames the bucket |
 | 27 | It never fetches an old block that begins at `Keep` or after it, and skips equal subtrees. With `Keep` 0 it fetches nothing. A write that adds a level is accepted while an old node that it does not touch is missing | A check that costs a walk, or that fails on damage that the splice did not need |
 
-**The two cases of test 26:**
+**The named cases of test 26:**
 
 - *A level is left out.* The grid has 3 for all numbers. The file has 24 slots, with data in slots 0, 6 and 23. A write to slot 9
   makes a tree with three levels of nodes. The faulty new top node is [*N1*, *X*]. *N1* is the right new node of level 1. *X* is the old
   node of level 0 over slot 23, where a node of level 1 must be. The result is `ErrMismatch`, without a fetch of *X*.
-- *The end is not filled.* The fault is that of the example in §6: *X* is kept, although its last leaf had to grow.
+- *The end is not filled.* The fault is that of the example in §6: *X* is kept, although its last leaf had to grow. There are two
+  variants: `S` 4096 with a last leaf of 100 bytes, and `S` 8192 with a last leaf of 5,000 bytes. Only point 10 finds the second.
+- *The end is not filled, from depth 0.* `S` is 8192. The old root is one chunk of 5,000 bytes, and the file grows to 3 slots. The
+  faulty new top node is that chunk with a span of 5,000, and a hole up to the end. The result is `ErrMismatch`, by point 10.
 
 **Writing:**
 
@@ -1376,7 +1390,7 @@ give 8192.
 | 29 | **One tree.** Each root of tests 28 and 30, and the names of all its blocks, equal those of the canonical builder | A tree that depends on history |
 | 30 | Every pattern of data and holes in 10 slots, with each small grid. From each one: every write of data and of zeros to one slot, every truncate to a slot's start and to one byte before its end, and growth to three sizes. For up to 7 slots, also every pair of slots | A rare split or join |
 | 31 | The named cases below | A gap that the session's model found, or a `used` of the wrong node |
-| 32 | The new nodes, the nodes that go and the fetches of tests 28 and 30 are within §2's and §6's bounds, for the grid of 8s and at most 256 slots. The depth is at most 3 there. A truncate makes at most 5 steps at level 0 and 2 at level 1, so 10 takes the place of 35. The nodes that go are then at most 9*k* + 13, and the fetches of an `Edit` of *k* slots at most 10*k* + 13. Real grid: a file of 1,638, 1,639, 2,145,780 and 2,145,781 slots of one repeated chunk has depth 1, 2, 2 and 3 | A cost that this ADR excludes |
+| 32 | The new nodes, the nodes that go and the fetches of tests 28 and 30 are within §2's and §6's bounds, for the grid of 8s and at most 256 slots. The depth is at most 3 there. A truncate makes at most 5 steps at level 0 and 2 at level 1, so 10 takes the place of 35. The nodes that go are then at most 9*k* + 13, without those after the cut, and the fetches of an `Edit` of *k* slots at most 10*k* + 13. Real grid: a file of 1,638, 1,639, 2,145,780 and 2,145,781 slots of one repeated chunk has depth 1, 2, 2 and 3 | A cost that this ADR excludes |
 | 33 | The list is complete, children first, and each `Ref` once: a fresh fake with only the blocks of all splices reads every byte | A swap that names an absent block |
 | 34 | The same edit twice gives the same root and no new name. A chunk is still returned | A repair that is lost |
 | 35 | `Keep` 0 makes no fetch, also with a malformed and with an off-grid old root. With equal bytes and a missing old node, a fresh fake reads the whole file from the list. A failed splice returns no blocks | A file that cannot be repaired |
@@ -1385,7 +1399,7 @@ give 8192.
 | 38 | Each case of the table "What must be readable" of §7: with a neighbour missing, a data write succeeds, and zeros or a truncate that join it fail. A truncate to the start of a damaged node succeeds. With 3 for all numbers and 27 slots of data: a cut to 3 slots, growth to 27 and a write to slot 20 succeed in one `Edit`, while the old node over slot 20 is missing | A damaged file that cannot be written or cut |
 | 39 | Each `ErrLayout` case of §8, with an old tree made by hand. With 3 for all numbers, a tree of 24 slots with data in slots 0, 1, 2 and 23 is accepted. Its hole covers three ranges. `RuleRootUsed` and `RuleChild` for false counts. No case returns blocks | A tree that is changed by rules that it does not follow |
 | 40 | `Check` returns nil for every result of tests 28 and 30, and makes no fetch that `Splice` did not make | Two readings of this ADR |
-| 41 | Tests 13, 16 and 17 for `Splice`, with one changed slot under each of 9 nodes of level 0. At most 8 nodes are fetched at once. All goroutines have ended when it returns. An error gives the zero `Root` and no blocks. A panic, `Goexit`, the end of `ctx` and `ErrClosed` do what §12 says | A splice that hangs, or that leaves work behind |
+| 41 | Tests 13, 16 and 17 for `Splice`, on the real grid, with one changed slot under each of 9 nodes of level 0, under one top node. The fetch of the lone top node is the case of the caller's goroutine. The level with 9 nodes is the case of a started goroutine. At most 8 nodes are fetched at once. All goroutines have ended when it returns. An error gives the zero `Root` and no blocks. A panic, `Goexit`, the end of `ctx` and `ErrClosed` do what §12 says | A splice that hangs, or that leaves work behind |
 
 **The named cases of test 31.** The grid has 3 for *B* and for both capacities:
 
@@ -1436,6 +1450,9 @@ followed the rules of §2 and §6, and compared each result with a tree built fr
   test 30, truncates followed by growth, every pair of slots up to 7 slots, and random edits up to 256 slots.
 - The rule of §6 for growth alone was checked afterwards, as §6 says it: 2,307,437 cases with the same five grids, and no
   failure.
+- The rule of §6 for the last slot before `Keep` in a hole was checked too. Without it, 330 of 253,889 cases with (3,3,3) give a
+  wrong root. With it, about 574,000 cases with (3,3,3) and (4,4,4) give none. The case of test 31 for it was confirmed.
+- With the grid of 8s, 203,175 Edits stayed within the 9*k* + 13 and 10*k* + 13 of test 32. None came nearer than 7 to either.
 - It found the two gaps that the first two rows of the table above show. The rules without the two fixes fail.
 - The rule "join only if a number of entries falls" fails too.
 - With the real numbers: the four depths of test 32, and fills of a full node for ranges from 2^1 to 2^20. Those made at most 3
@@ -1526,10 +1543,12 @@ T9 has 4 different blocks, T10 has 4, and T11 has 6. T11 names 8.8 GB of chunks,
 |---|---|
 | §3, the row `max-chunk` | The cap is 16,777,216 |
 | §4, *Block sizing* | "fixed 1 MiB today" becomes the slot of `max-chunk` bytes. The text on the chunker gains the least span of 4,096 and what a later chunker must bring (§3) |
+| §4, *Block sizing*, the row "Metadata block", "One round trip fetches 1638 references or 256 inodes" | One round trip fetches 1638 references at level 0, 1310 above, or 256 inodes |
 | §4, *Block sizing*, the rows "Reference", "40 B" and "Fanout", "1638" | A reference is 40 bytes at level 0 and 50 above. The fan-out is 1638 at level 0 and 1310 above |
 | §4, *Block sizing*, the tree "cannot tell one chunker from another" | This is true of the readers. The v0.3 writer refuses a tree that is not on its grid (§3) |
 | §4, *Indirect blocks*, the format | An entry above level 0 is 50 bytes, with `used` and the shape field (§1). The reserved bytes stay |
 | §4, *Indirect blocks*, "The body is `16 + 40 × count` bytes … the last block of each level is short" | It is `16 + 50 × count` above level 0. Any block can be short |
+| §4, *Indirect blocks*, "One structure carries every file, the inode file and the directories included" | Regular files and the inode file are on the doubling grid. ADR 0066 decides the tree of a directory |
 | §4, *Indirect blocks*, the six rules | Replaced by the ranges, the cells and the seven rules of §2 |
 | §4, "An edit that leaves the number of leaf entries unchanged …" | Replaced: an edit rewrites the changed chunks and at most the nodes of §2's table. A split or a join can move entries between those nodes. Every other node stays as it is |
 | §4, "A zero hash on the way down means the region was never written and reads as zeros" | "was never written" becomes "holds only zeros" |
@@ -1560,12 +1579,17 @@ Other documents gain a line that points here, and keep their decisions:
     one policy with no other change.
 - **ADR 0007**: a `Revised` line. The limit of format 3 is §9's.
 - **ADR 0061**: a `Revised` line. The chunker interface of its §1 and §9 is one fixed layout (§3).
-  That #18 "can land in any release" holds only if ADR 0067 adds the field of required features.
-- **ADR 0062** §6: the value of the cap. A chunker can change on an existing filesystem only if ADR 0067 adds
-  the field of required features.
+  That #18 "can land in any release" holds only if ADR 0067 adds the field of required features. In §2, decision 1 names the
+  40-byte reference of ADR 0001. A reference above level 0 is 50 bytes.
+- **ADR 0062**, in two places:
+  - §6: the value of the cap. A chunker can change on an existing filesystem only if ADR 0067 adds the field of required
+    features;
+  - §12, "so ADR 0001's fanout of 1638 does not change": it is 1638 at level 0 and 1310 above. This ADR changes it, and not
+    encryption.
 - **ADR 0063** §5: a `Revised` line, for two rules:
   - `Splice` departs from rule 4, with the bound of §8 here;
-  - in rule 5, "each name once" is once for each key of §11 here.
+  - in rule 5, "each name once" is once for each key of §11 here. Above level 0, a node names one child at most 1,310 times.
+    So three levels make about 2.8 × 10^9 leaves, and not 4.4 × 10^9.
 - **`docs/nfsv4-assessment.md`**, in three places:
   - it says that holes are only at level 0 and that adjacent holes are merged. Holes can be at every
     level, and two holes from two nodes can be adjacent. `SEEK` is still answered from nodes alone;
