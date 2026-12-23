@@ -934,45 +934,56 @@ predeclared identifier, or a TLA+ reserved word. V8 has the others.
 
 ## V11. Flight phase
 
-Go types `flightPhase` and `flightEvent`, in `internal/block`. Table `flightPhases`, named
-`"flightPhase"`, which is the `machine` value in log lines and the `Machine` of an
-`fsm.IllegalError`. Field `flightPhase` of `flight`, an
+Go types `flightPhase` and `flightEvent`, in `internal/block/flight.go`. Table
+`flightPhases`, named `"flightPhase"`, which is the `machine` value in log lines and the
+`Machine` of an `fsm.IllegalError`. Field `flightPhase` of `flight`, an
 `*fsm.Machine[flightPhase, flightEvent]`, one for each fetch and each upload, under the
 mutex of the `scheduler` (ADR 0063 §9, §19). No TLA+ spec models it (ADR 0063 §14).
 
-Every entry is reserved, ADR 0063, until PR P5 of that ADR's §16 is on the branch.
+Every entry exists as of `86fc67c`, coder's commit for PR P5 of ADR 0063 §16, having been
+reserved, ADR 0063, until it was on the branch. Each was confirmed, by reading, in
+`internal/block/flight.go`. That file declares the two types, the eleven constants with the
+`String` values that the table gives, `flightPhases` with the 12 edges of ADR 0063 §9,
+`flight`, and the `pool` that makes every `Fire`. The `scheduler`, in
+`internal/block/scheduler.go`, calls the pool under its mutex. Nothing imports the package
+yet, so nothing fires an event outside its tests.
 
 | Name | Kind | Go | TLA+ | Meaning | Status |
 |---|---|---|---|---|---|
-| `QueuedPrefetch` | state | `flightQueuedPrefetch` | none | waits for a slot, and no demand has joined it | reserved, ADR 0063 |
-| `QueuedDemand` | state | `flightQueuedDemand` | none | waits for a slot, and demand started or joined it. An upload that waits is here | reserved, ADR 0063 |
-| `RunningPrefetch` | state | `flightRunningPrefetch` | none | its code runs, and it counts against prefetch's share | reserved, ADR 0063 |
-| `RunningDemand` | state | `flightRunningDemand` | none | its code runs, and demand started or joined it, also if that demand has left | reserved, ADR 0063 |
-| `LeavingPrefetch` | state | `flightLeavingPrefetch` | none | abandoned from `RunningPrefetch`: its code is cancelled and has not returned, and it still counts against the share | reserved, ADR 0063 |
-| `LeavingDemand` | state | `flightLeavingDemand` | none | abandoned from `RunningDemand`: its code is cancelled and has not returned | reserved, ADR 0063 |
-| `Done` | state | `flightDone` | none | holds no slot and no memory; terminal | reserved, ADR 0063 |
-| `Promote` | event | `flightPromote` | none | demand joined a prefetch: `QueuedPrefetch` to `QueuedDemand`, `RunningPrefetch` to `RunningDemand` | reserved, ADR 0063 |
-| `Admit` | event | `flightAdmit` | none | the flight got its slot and its memory: each `Queued` state to the `Running` one of its class | reserved, ADR 0063 |
-| `Abandon` | event | `flightAbandon` | none | nothing wants the flight any more: each `Queued` state to `Done`, each `Running` state to the `Leaving` one of its class | reserved, ADR 0063 |
-| `Settle` | event | `flightSettle` | none | its code has returned, or the upload released its slot: each `Running` and `Leaving` state to `Done` | reserved, ADR 0063 |
+| `QueuedPrefetch` | state | `flightQueuedPrefetch` | none | waits for a slot, and no demand has joined it | exists, as of `86fc67c` |
+| `QueuedDemand` | state | `flightQueuedDemand` | none | waits for a slot, and demand started or joined it. An upload that waits is here | exists, as of `86fc67c` |
+| `RunningPrefetch` | state | `flightRunningPrefetch` | none | its code runs, and it counts against prefetch's share | exists, as of `86fc67c` |
+| `RunningDemand` | state | `flightRunningDemand` | none | its code runs, and demand started or joined it, also if that demand has left | exists, as of `86fc67c` |
+| `LeavingPrefetch` | state | `flightLeavingPrefetch` | none | abandoned from `RunningPrefetch`: its code is cancelled and has not returned, and it still counts against the share | exists, as of `86fc67c` |
+| `LeavingDemand` | state | `flightLeavingDemand` | none | abandoned from `RunningDemand`: its code is cancelled and has not returned | exists, as of `86fc67c` |
+| `Done` | state | `flightDone` | none | holds no slot and no memory; terminal | exists, as of `86fc67c` |
+| `Promote` | event | `flightPromote` | none | demand joined a prefetch: `QueuedPrefetch` to `QueuedDemand`, `RunningPrefetch` to `RunningDemand` | exists, as of `86fc67c` |
+| `Admit` | event | `flightAdmit` | none | the flight got its slot and its memory: each `Queued` state to the `Running` one of its class | exists, as of `86fc67c` |
+| `Abandon` | event | `flightAbandon` | none | nothing wants the flight any more: each `Queued` state to `Done`, each `Running` state to the `Leaving` one of its class | exists, as of `86fc67c` |
+| `Settle` | event | `flightSettle` | none | its code has returned, or the upload released its slot: each `Running` and `Leaving` state to `Done` | exists, as of `86fc67c` |
 
 ## V12. Layer phase
 
-Go types `layerPhase` and `layerEvent`, in `internal/block`. Table `layerPhases`, named
-`"layerPhase"`, which is the `machine` value in log lines and the `Machine` of an
-`fsm.IllegalError`. Field `scheduler.layerPhase`, an
+Go types `layerPhase` and `layerEvent`, in `internal/block/scheduler.go`. Table
+`layerPhases`, named `"layerPhase"`, which is the `machine` value in log lines and the
+`Machine` of an `fsm.IllegalError`. Field `scheduler.layerPhase`, an
 `*fsm.Atomic[layerPhase, layerEvent]`. Every `Fire` is made under the scheduler's mutex, and
 a read needs no lock (ADR 0063 §12, §19). No TLA+ spec models it (ADR 0063 §14).
 
-Every entry is reserved, ADR 0063, until PR P5 of that ADR's §16 is on the branch.
+Every entry exists as of `86fc67c`, coder's commit for PR P5 of ADR 0063 §16, having been
+reserved, ADR 0063, until it was on the branch. Each was confirmed, by reading, in
+`internal/block/scheduler.go`. That file declares the two types, the five constants with the
+`String` values that the table gives, `layerPhases` with the 6 edges of ADR 0063 §12, and
+the `scheduler`, which makes every `Fire`. Nothing imports the package yet, so nothing fires
+an event outside its tests.
 
 | Name | Kind | Go | TLA+ | Meaning | Status |
 |---|---|---|---|---|---|
-| `Serving` | state | `layerServing` | none | takes every call | reserved, ADR 0063 |
-| `Quiet` | state | `layerQuiet` | none | refuses prefetches, and takes fetches and stores | reserved, ADR 0063 |
-| `Closed` | state | `layerClosed` | none | refuses all three, and starts no flight; terminal | reserved, ADR 0063 |
-| `StopPrefetch` | event | `layerStopPrefetch` | none | `Serving` to `Quiet`; `Quiet` and `Closed` stay | reserved, ADR 0063 |
-| `Close` | event | `layerClose` | none | every state to `Closed` | reserved, ADR 0063 |
+| `Serving` | state | `layerServing` | none | takes every call | exists, as of `86fc67c` |
+| `Quiet` | state | `layerQuiet` | none | refuses prefetches, and takes fetches and stores | exists, as of `86fc67c` |
+| `Closed` | state | `layerClosed` | none | refuses all three, and starts no flight; terminal | exists, as of `86fc67c` |
+| `StopPrefetch` | event | `layerStopPrefetch` | none | `Serving` to `Quiet`; `Quiet` and `Closed` stay | exists, as of `86fc67c` |
+| `Close` | event | `layerClose` | none | every state to `Closed` | exists, as of `86fc67c` |
 
 **Checked against rule 1.** The new bare names of V11 and V12 are UpperCamel ASCII letters.
 None equals an operator of the four modules, a Go keyword or predeclared identifier, or a

@@ -1153,7 +1153,7 @@ property is shown with both sealers.
 | **The scheduler** | | |
 | 23 | 32 `Fetch` calls of one block at once make one `GET`, and all get equal bytes | a read that costs 32 times as much |
 | 24 | Never more than `Fetches` `GET`s at once. The flights in `RunningPrefetch` and `LeavingPrefetch` never hold more than half of the slots or of `FetchBytes`. The reserved bytes stay within `FetchBytes`, except for one block that is alone | a limit that does not hold |
-| 25 | Over every sequence of up to 6 events on 3 blocks and 2 slots, the queues keep §9's rules, and some flight can always start or end. §19 has the events, the sizes and the checks | a rare order that strands a flight |
+| 25 | Over every sequence of up to 6 events on 3 blocks and 2 or 4 slots, the queues keep §9's rules, and some flight can always start or end. §19 has the events, the sizes and the checks | a rare order that strands a flight |
 | 26 | No prefetch starts while demand waits | a prefetch that delays a reader |
 | 27 | Demand that joins a waiting prefetch overtakes the other prefetches. One that joins a running prefetch makes no second `GET` and frees its share | a reader that waits behind a prefetch |
 | 28 | One waiter that cancels returns at once, and the others get the block | one client that cancels another's read |
