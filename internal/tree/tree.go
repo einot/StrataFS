@@ -29,7 +29,7 @@ const (
 	LeafEntries  = 1638 // entries in a node of level 0, and slots in the shortest range
 	UpperEntries = 1310 // entries in a node above level 0
 	MaxDepth     = 3    // levels of nodes in one tree
-	InlineSize   = 148  // bytes of a file that its inode can hold
+	InlineSize   = 108  // bytes of a file that its inode can hold
 	MinSpan      = 4096 // least span of an entry that is not the last of its file
 )
 
