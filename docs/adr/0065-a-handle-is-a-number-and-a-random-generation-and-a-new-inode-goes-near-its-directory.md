@@ -4,6 +4,11 @@
 reserved space (§13, O1), and the random generation, with which "never" is a chance and not a
 certainty (§13, O2).
 **Date:** 2026-12-23
+**Revised:** 2026-12-23 — made exact after the code of PR P1. The list of invalid arguments in §12
+gains the cases that `NewCodec` and `Relink` also refuse, and says when `Release` judges number 1.
+Each case is a fault of strata. A client can ask to move a directory into itself, but the check of
+§9 refuses that before `Relink` is called. §11 names the helper `decode`. No rule of the format,
+no decision and no test of §15 changes.
 **Issue:** #15 (phase 3) and #107
 
 ## Context
@@ -555,10 +560,10 @@ Two more things can then fail, because `Splice` must read such a block for them 
 
 ### 11. The state and policy rules
 
-- **The life of a record** is a machine (§6). `docs/vocabulary.md` V13 reserves its names.
+- **The life of a record** is a machine (§6). `docs/vocabulary.md` V13 has its names.
 - **The create verifier is exempt from the state rule: E18.** The code is `Record.Exclusive` and
   `Record.Verifier` in `internal/inode`. These write them:
-  - `Codec.Judge`, which fills a `Record` from the bytes;
+  - `decode`, an unexported helper that fills a `Record` from the bytes. Only `Codec.Judge` calls it;
   - the code of the backend that makes an object. The ADR that writes it adds its symbol to E18;
   - `(*Record).ClearVerifier`.
 
@@ -806,14 +811,20 @@ func (p *Placer) NoGrowth(end Number)
   wrong `Edit`. A record that is not in `changed` keeps its bytes.
 
 **Invalid arguments.** The error for a fault of an argument is always `inode.ErrInvalid`. That
-includes `NewCodec` for the zero layout, and `NewFile` for a nil `Blocks` or the zero `Codec`.
-The cases that are not said above:
+includes `NewFile` for a nil `Blocks` or the zero `Codec`. The cases that are not said above:
 
-- `Allocate`, `Change` and `Release` of number 0 or above `MaxNumber`, and `Release` of 1;
+- `NewCodec` for the zero layout, and for `tree.InodeFileLayout()`, which has no inline content;
+- `Allocate`, `Change` and `Release` of number 0 or above `MaxNumber`, and `Release` of 1. Each is
+  a wrong number, so it is judged before the state of `before`;
 - `Change` with another generation, type or `BTime`, or with a verifier that `before` does not
   have;
-- `Relink` with nil and nil, with a parent that is no directory, with a removal at count 0, or
-  with a new name for a directory whose count is not 0;
+- `Relink` in these cases, all judged before `ErrTooMany`:
+  - `r` is nil, or `from` and `to` are both nil;
+  - `r` is the same pointer as `from` or `to`;
+  - `from` or `to` is no directory;
+  - `r` has a type that no record has;
+  - a removal or a move, also inside one directory, of an `r` whose count is 0;
+  - a new name for a directory whose count is not 0;
 - `Take` for directory 0 or above `MaxNumber`. If the directory's own block is not known, `Take`
   goes on with step 2;
 - `Learn`, `Give`, `Undo`, `Forget` and `NoGrowth` return nothing, and ignore what is out of

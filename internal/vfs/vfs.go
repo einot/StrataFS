@@ -169,6 +169,9 @@ type DirEntry struct {
 // requires it: "If two file handles from the same server are equal, they must
 // refer to the same file". So a backend that gives an object's number out again
 // must tell the two objects apart by something that a crash does not take back.
+// A random value of at least 64 bits is enough. The chance that a handle ever
+// reaches another object is then k / 2^64, for k later objects that get the same
+// number.
 //
 // A handle goes on naming its object for as long as the object exists. Once the
 // object's creation is durable, that holds after a restart and after a crash
