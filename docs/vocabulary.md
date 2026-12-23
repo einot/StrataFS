@@ -914,7 +914,9 @@ Every entry exists as of `e0a20d5`, coder's commit for PR P4 of ADR 0063 §16, h
 reserved, ADR 0063, until it was on the branch. Each was confirmed, by reading, in
 `internal/block/knowledge.go`. That file declares the two types, the nine constants with the
 `String` values that the table gives, `blockStates` with the 14 edges of ADR 0063 §7, and
-`knowledge`. Nothing calls the package yet, so nothing fires an event outside its tests.
+`knowledge`. The `Layer` fires `Verified`, `VerifyFailed` and `GetNotFound` through it, in
+`internal/block/fetch.go`. Only tests fire `Stored`, until PR P7 of ADR 0063 §16. Nothing
+imports the package yet, so no event fires outside its tests.
 
 | Name | Kind | Go | TLA+ | Meaning | Status |
 |---|---|---|---|---|---|

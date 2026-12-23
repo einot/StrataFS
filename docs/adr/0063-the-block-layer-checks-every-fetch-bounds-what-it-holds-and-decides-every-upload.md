@@ -2104,7 +2104,10 @@ For the revision of 2026-12-23 before P6, nothing was fetched. I read these at `
   `helpers_test.go`. Of `key.go`, only what a search gave;
 - in `internal/store`, all of `limit.go` and `store.go`; the errors of a reply in `s3.go`; and
   the lines on limits and contexts in `s3.go`, and the methods of `local.go`, by a search;
-- ADR 0062 §12 to §14.
+- ADR 0062 §12 to §14;
+- by two searches, what `docs/DESIGN.md`, `docs/adr/README.md`, `docs/adr/exemptions.md` and
+  ADRs 0055 and 0061 say of the block layer, and the `Error` and `Warn` records of
+  `internal/blobfs`, without its tests.
 
 I did not read ADRs 0037 and 0053. That they govern the text of a store error is what the
 session says, and for ADR 0037 also a comment in `s3.go`.
