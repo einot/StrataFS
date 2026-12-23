@@ -53,6 +53,8 @@ departs from rule 4, with the bound of its §8. In rule 5, "each name once" is o
 key of its §11. Above level 0, a block names one child at most 1,310 times. So three levels
 make about 2.8 × 10^9 leaves, and not 4.4 × 10^9. The cap that §16 asks for before the
 release is 16,777,216 (its §9). No decision moved.
+**Revised:** 2026-12-23 — the result of O4, and the owner's waiver of its second store (§17,
+O4). The 64 KiB metadata block is confirmed, and §13 says so. The rule itself did not move.
 **Issue:** #15; with #106, #111, #201 and #228
 
 ## Context
@@ -1291,7 +1293,7 @@ does no harm.
 
 | Value | Default | Status | What confirms or changes it |
 |---|---|---|---|
-| Metadata block | 64 KiB | In the format. **Must be confirmed before phase 2 merges** | The latency of a `GET` at 4 KiB and 64 KiB, by the owner's rule O4 (§17) |
+| Metadata block | 64 KiB | In the format. **Confirmed on 2026-12-23, on one store** (§17, O4) | The latency of a `GET` at 4 KiB and 64 KiB, by the owner's rule O4 (§17) |
 | `max-chunk` | 1 MiB | Kept | The latency and throughput of `GET` at 1 MiB and 4 MiB |
 | `Fetches` | 32 | Provisional | The smallest number of parallel `GET`s that reaches 90% of the best throughput |
 | `Uploads` | 32 | Provisional | The same for `PUT` |
@@ -1316,7 +1318,8 @@ most 64 MiB. `FetchBytes` matters only for larger chunks.
 on both stores, the median `GET` of 64 KiB takes at most twice the median
 `GET` of 4 KiB. A smaller block makes trees deeper: 2^30 chunks need 3 levels at 64 KiB, 4
 at 16 KiB and 5 at 4 KiB, which is derived. So a smaller block pays only where the time of a
-`GET` depends strongly on its size.
+`GET` depends strongly on its size. On 2026-12-23 the rule held on one store, and the owner
+waived the other (§17, O4).
 
 **The probes.** By the owner's decision O2 (§17), they live in a program,
 `cmd/strata-measure`, built from the repository and not part of a release. It uses
@@ -1708,6 +1711,27 @@ notice.
 KiB takes at most twice the median `GET` of 4 KiB, on both stores (§13).
 **The alternative not chosen:** judge by a whole cold walk of three levels. It is closer to
 what a user feels. But it needs phase 2, which the decision has to come before.
+
+**The result of 2026-12-23.** The owner ran the latency probe of `strata-measure` against
+their own S3-compatible store:
+
+| Request | Median |
+|---|---|
+| `GET` of 4 KiB | 4.408 ms |
+| `GET` of 64 KiB | 5.701 ms |
+
+The ratio is 1.29, so the rule holds there. The store is taken to be the owner's Dell ECS,
+because the output that reached the session did not name it, and the program cannot tell.
+
+**What was not measured.** AWS S3, the other of the two stores. The owner has no AWS
+credentials.
+
+**The owner's waiver of 2026-12-23.** The owner accepted the ECS result alone. The rule above
+stays as it was decided, and only its second store is waived. So the 64 KiB metadata block is
+confirmed, and the pull requests P2 to P6 of ADR 0064 §14 may merge.
+
+**The risk that stays.** If 64 KiB is slow on AWS S3, a smaller block after the release needs
+a new storage format.
 
 #### O5. Starting P1 before the review
 
