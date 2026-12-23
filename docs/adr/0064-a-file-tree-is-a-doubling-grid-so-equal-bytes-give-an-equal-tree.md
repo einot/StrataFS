@@ -3,6 +3,11 @@
 **Status:** Accepted on 2026-12-23. The owner chose the shape, and accepted the four
 recommendations that *Context* lists.
 **Date:** 2026-12-23
+**Revised:** 2026-12-23 — makes the codec exact before P2. No decision of the owner changes.
+§13 gains the values of N1 to N5. It names the field of `Layout` that holds the grid, and says
+what follows a small grid. Only `newTrees` judges a grid. §10, §13 and *The test surface* give the
+range of `Child.Entries` for `EncodeNode`. *The test surface* also says what `DecodeNode` can
+allocate, and which false shape only `RuleChild` finds. Assumption 26 is new.
 **Issue:** #15 (phase 2), with #18, #111, #260 and #266
 
 ## Context
@@ -1084,6 +1089,8 @@ func (l Layout) DecodeNode(plaintext []byte, want Expect) (Node, error)
 // EncodeNode returns the plaintext of a node. It returns ErrInvalid for a level or a count
 // out of range, a span of 0, two adjacent holes, holes only, spans that sum to more than
 // 2^62, a Child that is impossible by §8, or a Child at level 0 that is not the zero Shape.
+// Above level 0, Child.Entries of an entry that is not a hole must be from 1 to the largest
+// count of the level below. Every other value is ErrInvalid, a negative one included.
 // It compares each span with what is left of 2^62 before it adds it. It does not know the
 // layout, so it does not check the least or largest span.
 func EncodeNode(level int, entries []Entry) ([]byte, error)
@@ -1339,7 +1346,7 @@ definitions of §2, from Ω down by halves. It is slow and simple. It is in a `_
 |---|---|---|
 | 1 | Golden nodes N1 to N5 (below), byte for byte | A wrong offset, order or width |
 | 2 | Decoding gives back what was encoded, for counts 1, 2, one below the largest and the largest, at each level | A codec that agrees only with itself at small sizes |
-| 3 | `EncodeNode` refuses each case of its comment, the sum that wraps included (below) | A writer that makes damage |
+| 3 | `EncodeNode` refuses each case of its comment, the sum that wraps included (below). `Child.Entries` is refused at −1, at 0, at one above the largest count of the level below, and at 2049, whose low 11 bits are 1 | A writer that makes damage |
 | 4 | Each rule of §8 refuses a node that breaks only it, and names that rule. With two faults, the first of the order is named. The sum that wraps is `RuleSum` | A check that is missing |
 | 5 | `CheckRoot` accepts each shape at its limits: 0, 1, 148, 149, `S`, `S`+1, `MaxSize`. It refuses each case that *The test surface* lists for it | An impossible inode that is used |
 | 6 | Fuzzing `DecodeNode`, with the sum that wraps as a seed: no panic, no allocation that grows with the input, and encoding an accepted node gives the same bytes | A second form of one node |
@@ -1427,8 +1434,9 @@ give 8192.
 Tests 28 and 30 run in a fixed number of steps in the merge bar, with a printed seed. All tests of a
 pull request together stay under about a minute.
 
-**The seam.** The numbers of the grid are unexported fields of `Layout`, and both constructors set them. The seam is
-unexported too. So every test with a small grid or with the builder is in package `tree` itself, tests 25 and 40 included:
+**The seam.** `Layout` holds the numbers of the grid in one unexported field, `grid grid`, and both constructors set it. The
+seam is unexported too. So every test with a small grid or with the builder is in package `tree` itself, tests 25 and 40
+included. Such a test can copy a layout and set the field `grid` of the copy:
 
 ```go
 // grid holds the numbers of §2.
@@ -1440,19 +1448,23 @@ type grid struct {
 }
 
 // encodeNode is EncodeNode with the limits of g: levels below g.depthMax, and at most
-// g.leafMax or g.upperMax entries in the node and in each child.
+// g.leafMax or g.upperMax entries in the node and in each child. It does not judge g, and
+// does not look at g.base.
 func (g grid) encodeNode(level int, entries []Entry) ([]byte, error)
 
-// newTrees is New with a copy of l whose numbers are g.
+// newTrees is New with a copy of l whose numbers are g. It returns ErrInvalid for a
+// g.leafMax below g.base, and for a g.upperMax below 2.
 func newTrees(b Blocks, l Layout, g grid) (*Trees, error)
 ```
 
 - `New` uses `grid{1638, 1638, 1310, 3}`. `EncodeNode` is `encodeNode` on that grid. `Splice` and the builder call the
   method.
-- The small grids of the tests are {3, 3, 3, 16}, {4, 4, 3, 16} and {8, 8, 8, 16}. A `leafMax` below `base` is `ErrInvalid`,
-  and so is an `upperMax` below 2.
-- `MaxSize`, `CheckRoot` and `DecodeNode` of a layout follow the fields. `MaxSize` stays the lesser of 2^31·`S` and 2^62.
-- P2 adds the fields and `encodeNode`, and P3 adds `newTrees` (§14).
+- The small grids of the tests are {3, 3, 3, 16}, {4, 4, 3, 16} and {8, 8, 8, 16}. Only `newTrees` judges a grid, so P2 has
+  no test of an impossible one.
+- `CheckRoot` and `DecodeNode` of a layout follow its field `grid`. *The test surface* lists what follows it.
+- `MaxSize` does not follow it. It is the lesser of 2^31·`S` and 2^62 for every grid (§9). A small grid cannot hold that many
+  slots, and the tests stay far below.
+- P2 adds the field and `encodeNode`, and P3 adds `newTrees` (§14).
 
 **What the session's model has shown so far** (*S*). It is a program outside the repo, with one slot as the unit. It
 followed the rules of §2 and §6, and compared each result with a tree built from nothing:
@@ -1487,6 +1499,23 @@ others. The nodes:
 | N3 | Level 1, two entries: a hole, span 6,709,248; name `seq(0x60, 32)`, span 4096, `used` 4096, 1 entry, no hole at an end. The shape fields are `0x0000` and `0x0001` |
 | N4 | Level 1, two entries: name `seq(0x80, 32)`, span 13,418,496, `used` 8192, 4 entries, a hole at both ends; name `seq(0xa0, 32)`, span 6,709,248, `used` 6,709,248, 1638 entries, no hole at an end. The shape fields are `0xc004` and `0x0666` |
 | N5 | Level 2, 1310 entries. Entry *i*, from 0, has the name `SHA-256` of *i* as 8 big-endian bytes, the span 6,870,269,952, the `used` 6,870,269,952 − 4096·*i*, 1024 entries, and no hole at an end. The shape field is `0x0400`. The spans sum to 9,000,053,637,120 and the `used` to 8,996,541,747,200. The length is 65,516 |
+
+**The values of the nodes.** Each line holds a name, one space and a value. The value is lower-case
+hexadecimal, except a byte count in decimal on each `.len` line. `N5.sha256` is the SHA-256 of the
+plaintext of N5. A Python program and a Perl program, written apart, gave the same values:
+
+```text
+N1.node 53494e44010000010000000000000000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f0000000000000001
+N1.len 56
+N2.node 53494e44010000030000000000000000202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000002000404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f0000000000000064
+N2.len 136
+N3.node 53494e440101000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000066600000000000000000000000606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f000000000000100000000000000010000001
+N3.len 116
+N4.node 53494e44010100020000000000000000808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f0000000000ccc0000000000000002000c004a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf000000000066600000000000006660000666
+N4.len 116
+N5.sha256 224d147e9b73b24f77ef8658de30f364dc1c71cfca17f9e6561c5f5d51a2d28e
+N5.len 65516
+```
 
 For the roots, `C` is 4096 and the filesystem is plain. The output is `Root`, and the name
 of each block:
@@ -1658,6 +1687,9 @@ as in *Decision*.
 24. **The sizes of the tests** (the small grids, 10 slots, a minute) are *G*.
 25. **ADR 0067 should add a field of required features** (§3). This is a recommendation. It would revise ADR 0045 §2. The owner
     has not decided this.
+26. **What the codec promises beyond §8** (*The test surface*). `DecodeNode` allocates nothing for a node that it accepts. That
+    makes "a view" something that a test can measure. A false pair of a number of entries and two ends has no rule of its own,
+    since `RuleChild` always finds it. `MaxSize` ignores a small grid, since only tests have one.
 
 ## Alternatives considered
 
@@ -1883,7 +1915,8 @@ test that needs anything else has found a gap in this ADR.
   policy's refusal, since the decoder runs first.
 - 4,294,966,272 stays accepted in an encrypted object, and is refused in a plain one.
 
-**P2, in `internal/tree`.** Tests can be outside the package, except those of `encodeNode`.
+**P2, in `internal/tree`.** Tests can be outside the package, except those of `encodeNode` and those with a small grid. The
+numbers in this table are those of the real grid. The second table has those of a small one.
 
 | Name | What a test may rely on |
 |---|---|
@@ -1896,8 +1929,10 @@ test that needs anything else has found a gap in this ADR.
 | `RuleRootUsed` | Empty and Hole: 0. Inline and Chunk: `size`. Tree: 1 to `size` |
 | `RuleRootInline` | For Inline, the bytes from `size` on. For every other shape, all 148 |
 | `EncodeNode` | A new slice each time, of exactly 16 + 40·*n* bytes at level 0 and 16 + 50·*n* above. After an error, `nil`. The level is 0 to 2. At level 0 every `Child` must be the zero `Shape`. Above, that of a hole must be, and another must be possible by §8 |
-| `grid.encodeNode` | Unexported, so its tests are in package `tree`. With `grid{1638, 1638, 1310, 3}` it gives what `EncodeNode` gives. With a small grid it takes levels up to 15, and refuses what is above that grid's numbers |
+| `Child.Entries` in `EncodeNode` | For an entry above level 0 that is not a hole: 1 to 1638 at level 1, and 1 to 1310 at level 2. Every other value is `ErrInvalid`, a negative one included |
+| `grid.encodeNode` | Unexported, so its tests are in package `tree`. With `grid{1638, 1638, 1310, 3}` it gives what `EncodeNode` gives |
 | `DecodeNode` | Reads `plaintext`, never writes or copies it. After an error, the zero `Node`. A nil or empty input is `RuleLength` |
+| What `DecodeNode` allocates | Nothing for a node that it accepts. For one that it refuses, at most one allocation, the `*MalformedError` |
 | `Expect.Level` | `ErrInvalid` below 0 and above 2, before anything of `plaintext` is judged |
 | `Expect.Last` | If true, the last entry can span 1 byte or more. If false, every entry spans at least 4,096 bytes, or 65,536 for the inode file |
 | `Expect.Span` | `ErrInvalid` above 2^62, before anything of `plaintext` is judged. For 0, `RuleSum` for any node that passes the rules before it |
@@ -1905,9 +1940,22 @@ test that needs anything else has found a gap in this ADR.
 | `RuleCount` | 1638 is accepted at level 0, and 1310 above. One entry more than that gives `RuleLength`, since the node is then over 65,536 bytes. A count that does not fit the length gives `RuleCount`. So does a node of level 1 whose entries have 40 bytes |
 | `RuleSpan` | At level 0 a leaf of one slot is accepted, and one byte more is refused. A hole has no upper limit but `RuleSum`. Nor has a child above level 0 |
 | `RuleShape` | For an entry that is not a hole, `used` 0 and span + 1 are refused, and 1 and the span are accepted. 0 entries are refused. At level 1, 1638 are accepted and 1639 refused. At level 2, 1310 are accepted and 1311 refused. Each of the bits 11 to 13 is refused, also in a hole |
+| A number of entries with ends that it cannot have | 1 entry with a hole at an end, or 2 entries with a hole at both. No rule for the parent's entry judges this, and `EncodeNode` accepts it. No sound child has such a shape, so `RuleChild` refuses every sound child |
 | `Node.Len`, `Node.Shape`, `Node.Entry` | The zero `Node` has length 0 and the zero `Shape`. `Entry` out of range panics. At level 0, `Entry` gives the zero `Shape` as `Child` |
 | `Entry.Hole` | True exactly for the zero name |
 | `Rule` | `uint8`. The rules of a node are 1 to 11: `RuleLength`, `RuleMagic`, `RuleVersion`, `RuleLevel`, `RuleCount`, `RuleReserved`, `RuleSpan`, `RuleHoles`, `RuleSum`, `RuleShape`, `RuleChild`. Those of a root are 12 to 16, in §8's order. 17 is `RuleLeaf`. Another value prints as `Rule(<n>)` |
 | `MalformedError` | A pointer. `errors.Is(err, ErrMalformed)` holds, and `errors.As` gives the rule. The texts are in §12 |
 | Two calls at once | Every function of P2 is safe, if nobody changes the input |
 | Nil | A nil `*MalformedError` is never returned as an `error` |
+
+**P2 with a small grid**, in package `tree`. A test copies a layout and sets its field `grid`, or calls `encodeNode` on a `grid`:
+
+| What | How it follows the grid |
+|---|---|
+| `Expect.Level`, and the level of `encodeNode` | 0 to `depthMax` − 1. Every other value is `ErrInvalid` |
+| `RuleCount`, and the count of `encodeNode` | At most `leafMax` entries at level 0, and `upperMax` above. One entry more gives `RuleCount`, since the node is still under 65,536 bytes |
+| `RuleShape`, and `Child.Entries` in `encodeNode` | 1 to `leafMax` at level 1, and 1 to `upperMax` above level 1 |
+| `RuleRootDepth` | A `depth` above `depthMax` |
+| `MaxSize`, and so `RuleRootSize` | They do not follow it. They are those of the real grid |
+| `base` | Nothing of P2 looks at it |
+| Every other rule | It does not follow the grid. `RuleLength` stays 56 to 65,536 |
