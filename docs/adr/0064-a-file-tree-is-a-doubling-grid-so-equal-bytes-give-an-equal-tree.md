@@ -27,6 +27,8 @@ which `Ref` the errors of `Walk` have. §13 makes tests 19, 23 and 24 exact, and
 that has one `Ref` twice, since such a list could lose a chunk. It says which slot is judged by which point, when
 a node is skipped, which node is judged first, where each node comes from, and what `Check` holds. §8, §10 and §12 follow. §13
 says how the tests make a list, and makes tests 25 to 27 exact. *The test surface* gains P5. Assumption 29 is new.
+**Revised:** 2026-12-23 — the 64 KiB metadata block is confirmed, and O4 no longer holds back
+P2 (*Context*, §9, §14). ADR 0063 §17, O4, has the record. No decision moved.
 **Issue:** #15 (phase 2), with #18, #111, #260 and #266
 
 ## Context
@@ -44,8 +46,8 @@ that cap.
 These decisions are taken and are not reopened here:
 
 - Bucket format 3, names from content, and the four kinds of block (ADR 0062 §2).
-- A metadata block is at most 64 KiB of plaintext, if the measurement of O4 confirms it
-  (ADR 0063 §13).
+- A metadata block is at most 64 KiB of plaintext, which is confirmed since 2026-12-23
+  (ADR 0063 §13, and §17, O4).
 - An envelope of 10^8 files and 1 PiB in one filesystem (ADR 0061 §2).
 - Fixed chunks in v0.3. Chunks cut on content are #18, and do not gate v0.3.
 - No block is deleted in v0.3 (ADR 0061 §3).
@@ -1069,7 +1071,7 @@ this is derived, for a plain filesystem:
 - **The change that a user sees** comes at the cutover. ADR 0069 writes the `BREAKING:` line
   and the README. Nothing is written in `CHANGES` now.
 
-**If O4 fails and the metadata block becomes smaller**, these change, and the rules and the
+**If the metadata block becomes smaller**, these change, and the rules and the
 API do not. All *D*:
 
 | Block | Entries at level 0, and *B* | Entries above | Largest depth for 2^31 slots | Inodes in one block |
@@ -1079,8 +1081,8 @@ API do not. All *D*:
 | 4 KiB | 102 | 81 | 5 | 16 |
 
 `RuleLength`, `RuleCount`, the limits of level and depth, the inode-file layout, the costs of §2, §6
-and §7 and the golden vectors change with them. So the codec's pull request merges only after the
-measurement.
+and §7 and the golden vectors change with them. So the codec's pull request had to wait for the
+measurement, which is now done (ADR 0063 §17, O4).
 
 ### 10. The package
 
@@ -1782,7 +1784,8 @@ T9 has 4 different blocks, T10 has 4, and T11 has 6. T11 names 8.8 GB of chunks,
 - **P6 must join a work range with holes, with what is outside the file, and with another work range.** Growth needs all
   three (§6). It never joins an old cell that no change touches, so it never fetches a neighbour.
 - P1 depends on nothing, and can go first or beside the others.
-- P2 merges only after the measurement of O4 on both stores (§9).
+- P2 had to wait for the measurement of O4 on both stores (§9). The rule held on one, and the owner
+  waived the other. So P2 to P6 may merge (ADR 0063 §17, O4).
 - P3 needs P2. P4 and P5 need P3. P6 needs P5, and P7 needs P6.
 - All of them are for `coder`: they parse bytes from the bucket, or decide what is written.
 
@@ -2078,7 +2081,7 @@ needs a new format number. If ADR 0067 adds a field of required features, such a
 - **Cloning a range between files.** The grid allows it for whole slots at the same alignment. The
   API would gain a chunk that is a name and not bytes.
 - **How the v0.4 mark runs in parallel.** The sweeper's ADR.
-- **The 64 KiB metadata block.** O4 confirms it or changes §9's table.
+- **The 64 KiB metadata block.** ADR 0063 §17, O4, confirms it.
 
 ## Sources
 
