@@ -1,10 +1,12 @@
 package block
 
 // The fakes and the helpers of the clean-room tests of the Layer. They are written from
-// ADR 0063 §2, §4, §10, §15 and §20 and ADR 0062 §12 and §13, without reading the code.
+// ADR 0063 §2, §4, §8, §10, §15, §20 and §21 and ADR 0062 §12 and §13, without reading the
+// code.
 //
-// This file has no test. layer_test.go and layer_flight_test.go list the properties of
-// ADR 0063 §15 that they cover, and those that P7 leaves open.
+// This file has no test. layer_test.go, layer_flight_test.go, layer_store_test.go,
+// layer_join_test.go and layer_stats_test.go list the properties of ADR 0063 §15 that they
+// cover.
 
 import (
 	"bytes"
@@ -17,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,15 +39,18 @@ const (
 // The methods of the two fakes, as the list of calls names them.
 const (
 	layerTestGet     = "Get"
+	layerTestHead    = "Head"
+	layerTestPut     = "Put"
 	layerTestTierGet = "Tier.Get"
 	layerTestTierPut = "Tier.Put"
 	layerTestDrop    = "Tier.Drop"
 )
 
-// The messages of ADR 0063 §10 that a fetch can log.
+// The messages of ADR 0063 §10.
 const (
 	layerTestMsgDamaged  = "block failed verification"
 	layerTestMsgMissing  = "block missing"
+	layerTestMsgRepaired = "block repaired"
 	layerTestMsgOverflow = "too many damaged blocks to remember"
 	layerTestMsgBadTier  = "local cache entry failed verification"
 	layerTestMsgPanicked = "block fetch panicked"
@@ -107,12 +113,21 @@ func layerTestEach(t *testing.T, f func(t *testing.T, s seal.Sealer)) {
 	t.Run("encrypted", func(t *testing.T) { f(t, layerTestKeyedSealer(t)) })
 }
 
-// layerTestSealer is a real sealer of which a test can change Name or Open.
+// layerTestSealer is a real sealer of which a test can change Name, Seal or Open. A test
+// changes a field only while no call runs.
 type layerTestSealer struct {
 	seal.Sealer
 
 	name func(k seal.Kind, plaintext []byte) (seal.Name, error)
+	seal func(k seal.Kind, plaintext []byte, want seal.Name) ([]byte, error)
 	open func(k seal.Kind, name seal.Name, body []byte) ([]byte, error)
+}
+
+func (s *layerTestSealer) Seal(k seal.Kind, plaintext []byte, want seal.Name) ([]byte, error) {
+	if s.seal != nil {
+		return s.seal(k, plaintext, want)
+	}
+	return s.Sealer.Seal(k, plaintext, want)
 }
 
 func (s *layerTestSealer) Name(k seal.Kind, plaintext []byte) (seal.Name, error) {
@@ -217,8 +232,11 @@ type layerTestCall struct {
 	limit   int64
 	limited bool
 
-	// body is the slice that Get returned, or that Tier.Put was given.
+	// body is the slice that Get returned, or that Put or Tier.Put was given.
 	body []byte
+
+	// ok says that Get, Head or Put returned a nil error, or that Tier.Get returned true.
+	ok bool
 }
 
 // layerTestCalls is the one list of the calls of both fakes, in order.
@@ -233,10 +251,11 @@ func (c *layerTestCalls) add(call *layerTestCall) {
 	c.list = append(c.list, call)
 }
 
+// returned notes that call succeeded, and its body.
 func (c *layerTestCalls) returned(call *layerTestCall, body []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	call.body = body
+	call.body, call.ok = body, true
 }
 
 func (c *layerTestCalls) count() int {
@@ -286,6 +305,15 @@ func (g *layerTestGate) wait(ctx context.Context) error {
 	}
 }
 
+// hold waits for the gate in a call that has no ctx.
+func (g *layerTestGate) hold() {
+	select {
+	case g.entered <- context.Background():
+	default:
+	}
+	<-g.opened
+}
+
 // layerTestReply is what a fake answers for one key. The zero value is an empty body.
 type layerTestReply struct {
 	body  []byte
@@ -311,15 +339,68 @@ func (r layerTestReply) copied() []byte {
 	return b
 }
 
+// layerTestAnswer is what the fake store answers to each HEAD, or to each PUT, of one key. The
+// zero value is a success: HEAD answers from the stored body, and PUT stores a copy of the body.
+type layerTestAnswer struct {
+	gate *layerTestGate // nil holds nothing
+	end  func()         // called after the gate, if it is not nil
+
+	err    error // returned
+	ctxErr bool  // it returns the error of its ctx, wrapped
+
+	longer int64 // of HEAD: added to the length of the stored body
+	stores bool  // of PUT: it stores the body although it returns an error
+}
+
+// finish waits for the gate, calls end, and returns the error of the answer. An error of the
+// ctx is wrapped, as a real store may do. So a test sees whether Store returns ctx.Err() itself.
+func (a layerTestAnswer) finish(ctx context.Context) error {
+	if a.gate != nil {
+		if err := a.gate.wait(ctx); err != nil {
+			return fmt.Errorf("the request of the fake store was cut: %w", err)
+		}
+	}
+	if a.end != nil {
+		a.end()
+	}
+	if err := ctx.Err(); err != nil && a.ctxErr {
+		return fmt.Errorf("the request of the fake store was cut: %w", err)
+	}
+	return a.err
+}
+
 // layerTestStore is the fake of Objects. A key without a reply has no object.
 type layerTestStore struct {
-	t      *testing.T
-	calls  *layerTestCalls
-	yields int // if above 0, Get gives way up to so many times. Set before the first call
+	t         *testing.T
+	calls     *layerTestCalls
+	yields    int // if above 0, Get gives way up to so many times. Set before the first call
+	putYields int // the same for Put
 
-	mu            sync.Mutex
-	replies       map[string]layerTestReply
-	running, most int
+	mu                    sync.Mutex
+	replies               map[string]layerTestReply
+	heads, puts           map[string]layerTestAnswer
+	running, most         int // of Get
+	putRunning, putAtMost int
+}
+
+// setHead sets the answer to each HEAD of the object of r.
+func (s *layerTestStore) setHead(r Ref, answer layerTestAnswer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.heads == nil {
+		s.heads = make(map[string]layerTestAnswer)
+	}
+	s.heads[r.Key()] = answer
+}
+
+// setPut sets the answer to each PUT of the object of r.
+func (s *layerTestStore) setPut(r Ref, answer layerTestAnswer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.puts == nil {
+		s.puts = make(map[string]layerTestAnswer)
+	}
+	s.puts[r.Key()] = answer
 }
 
 func (s *layerTestStore) set(key string, reply layerTestReply) {
@@ -395,14 +476,105 @@ func (s *layerTestStore) Get(ctx context.Context, key string) ([]byte, error) {
 	return body, nil
 }
 
-func (s *layerTestStore) Head(_ context.Context, key string) (store.ObjectInfo, error) {
-	s.t.Errorf("ADR 0063 §16: P6 has no Store, but the layer asked for HEAD of %s", key)
-	return store.ObjectInfo{}, errors.New("no HEAD in these tests")
+// object returns the reply of key, and the answer to a HEAD of it.
+func (s *layerTestStore) object(key string) (reply layerTestReply, ok bool, answer layerTestAnswer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	reply, ok = s.replies[key]
+	return reply, ok, s.heads[key]
 }
 
-func (s *layerTestStore) Put(_ context.Context, key string, _ []byte) error {
-	s.t.Errorf("ADR 0063 §16: P6 has no Store, but the layer asked for PUT of %s", key)
-	return errors.New("no PUT in these tests")
+// Head answers from the object as it is after the gate. An error of the answer comes with the
+// size of the object, so that a caller which looks at the size alone is found.
+func (s *layerTestStore) Head(ctx context.Context, key string) (store.ObjectInfo, error) {
+	call := &layerTestCall{method: layerTestHead, key: key, ctx: ctx}
+	s.calls.add(call)
+	_, _, answer := s.object(key)
+	err := answer.finish(ctx)
+	reply, ok, _ := s.object(key)
+	info := store.ObjectInfo{Key: key, Size: int64(len(reply.body)) + answer.longer}
+	switch {
+	case err != nil:
+		return info, err
+	case !ok:
+		return store.ObjectInfo{}, layerTestNotFound()
+	case reply.err != nil:
+		return store.ObjectInfo{}, reply.err
+	}
+	s.calls.returned(call, nil)
+	return info, nil
+}
+
+func (s *layerTestStore) enterPut(key string) layerTestAnswer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.putRunning++
+	s.putAtMost = max(s.putAtMost, s.putRunning)
+	return s.puts[key]
+}
+
+func (s *layerTestStore) leavePut() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.putRunning--
+}
+
+// putsAtOnce returns how many Puts run, and how many ran at once at most.
+func (s *layerTestStore) putsAtOnce() (running, most int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.putRunning, s.putAtMost
+}
+
+func (s *layerTestStore) Put(ctx context.Context, key string, data []byte) error {
+	call := &layerTestCall{method: layerTestPut, key: key, ctx: ctx, body: data}
+	s.calls.add(call)
+	answer := s.enterPut(key)
+	defer s.leavePut()
+
+	if s.putYields > 0 {
+		for range rand.Intn(s.putYields) {
+			runtime.Gosched()
+		}
+	}
+	err := answer.finish(ctx)
+	if err == nil || answer.stores {
+		s.set(key, layerTestReply{body: bytes.Clone(data)})
+	}
+	if err != nil {
+		return err
+	}
+	s.calls.returned(call, data)
+	return nil
+}
+
+// layerTestReader is a store.Reader over the fake store, for ReadOnly. The reader of a mount can
+// be a whole store. So this one has Put and Delete too, and each of them fails the test.
+type layerTestReader struct{ objects *layerTestStore }
+
+var _ Objects = layerTestReader{}
+
+func (r layerTestReader) Put(_ context.Context, key string, _ []byte) error {
+	r.objects.t.Errorf("ADR 0063 §2, §15 property 40: ReadOnly asks the reader nothing for a PUT, but it was asked to put %s", key)
+	return errors.New("no Put in these tests")
+}
+
+func (r layerTestReader) Delete(_ context.Context, key string) error {
+	r.objects.t.Errorf("ADR 0063 §2, §15 property 40: the layer deletes nothing, but the reader was asked to delete %s", key)
+	return errors.New("no Delete in these tests")
+}
+
+func (r layerTestReader) Get(ctx context.Context, key string) ([]byte, error) {
+	return r.objects.Get(ctx, key)
+}
+
+func (r layerTestReader) Head(ctx context.Context, key string) (store.ObjectInfo, error) {
+	return r.objects.Head(ctx, key)
+}
+
+func (r layerTestReader) List(_ context.Context, prefix, _ string, _ int) ([]store.ObjectInfo, error) {
+	r.objects.t.Errorf("ADR 0063 §2: Objects has no List, but the reader was asked to list %q", prefix)
+	return nil, errors.New("no List in these tests")
 }
 
 // layerTestNotFound is the error of a store that has no object under a key.
@@ -417,6 +589,28 @@ type layerTestTier struct {
 
 	mu      sync.Mutex
 	entries map[Ref]layerTestReply
+	offers  map[Ref]layerTestOffer
+}
+
+// layerTestOffer is what each Tier.Put of one Ref does before it returns.
+type layerTestOffer struct {
+	gate *layerTestGate // nil holds nothing
+	end  func()         // called after the gate, if it is not nil
+}
+
+func (c *layerTestTier) setOffer(r Ref, offer layerTestOffer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.offers == nil {
+		c.offers = make(map[Ref]layerTestOffer)
+	}
+	c.offers[r] = offer
+}
+
+func (c *layerTestTier) offer(r Ref) layerTestOffer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.offers[r]
 }
 
 func (c *layerTestTier) set(r Ref, reply layerTestReply) {
@@ -463,6 +657,13 @@ func (c *layerTestTier) Put(r Ref, body []byte) {
 	if c.keeps {
 		c.set(r, layerTestReply{body: body})
 	}
+	offer := c.offer(r)
+	if offer.gate != nil {
+		offer.gate.hold()
+	}
+	if offer.end != nil {
+		offer.end()
+	}
 }
 
 func (c *layerTestTier) Drop(r Ref) {
@@ -475,6 +676,14 @@ type layerTestFetch struct {
 	done chan struct{}
 	data []byte
 	err  error
+}
+
+// layerTestUpload is one call of Store. Its results may be read once done is closed.
+type layerTestUpload struct {
+	done     chan struct{}
+	err      error
+	returned bool // it returned, so it neither panicked nor called runtime.Goexit
+	panicked any  // the value of its panic. nil if it returned or called runtime.Goexit
 }
 
 // layerTestSlot is one call of acquire. Its results may be read once done is closed.
@@ -582,11 +791,16 @@ func (h *layerTest) fetches() poolCounts {
 	return fetches
 }
 
+func (h *layerTest) uploads() poolCounts {
+	_, uploads := h.l.scheduler.counts()
+	return uploads
+}
+
 // within waits for done. what names the section and what should happen.
 func (h *layerTest) within(done <-chan struct{}, what string) {
 	h.t.Helper()
 	if !schedTestEnds(done) {
-		h.t.Fatalf("ADR 0063 %s: it did not happen in %v; fetches %+v", what, schedTestWait, h.fetches())
+		h.t.Fatalf("ADR 0063 %s: it did not happen in %v; fetches %+v, uploads %+v", what, schedTestWait, h.fetches(), h.uploads())
 	}
 }
 
@@ -596,10 +810,15 @@ func (h *layerTest) until(what string, ok func() bool) {
 	deadline := time.Now().Add(schedTestWait)
 	for !ok() {
 		if time.Now().After(deadline) {
-			h.t.Fatalf("ADR 0063 %s: it did not happen in %v; fetches %+v", what, schedTestWait, h.fetches())
+			h.t.Fatalf("ADR 0063 %s: it did not happen in %v; fetches %+v, uploads %+v", what, schedTestWait, h.fetches(), h.uploads())
 		}
 		runtime.Gosched()
 	}
+}
+
+func (h *layerTest) untilUploads(what string, ok func(c poolCounts) bool) {
+	h.t.Helper()
+	h.until(what, func() bool { return ok(h.uploads()) })
 }
 
 func (h *layerTest) untilFetches(what string, ok func(c poolCounts) bool) {
@@ -620,7 +839,7 @@ func (h *layerTest) entered(g *layerTestGate, what string) context.Context {
 	case ctx := <-g.entered:
 		return ctx
 	case <-time.After(schedTestWait):
-		h.t.Fatalf("ADR 0063 %s: the call of the fake did not come in %v; fetches %+v", what, schedTestWait, h.fetches())
+		h.t.Fatalf("ADR 0063 %s: the call of the fake did not come in %v; fetches %+v, uploads %+v", what, schedTestWait, h.fetches(), h.uploads())
 		return nil
 	}
 }
@@ -663,6 +882,189 @@ func (h *layerTest) fetchBlock(what string, b layerTestBlock) []byte {
 	data, err := h.fetch(what, b.ref)
 	h.wantBlock(what, data, err, b)
 	return data
+}
+
+// goUpload calls Store in a goroutine.
+func (h *layerTest) goUpload(ctx context.Context, want Ref, p []byte) *layerTestUpload {
+	u := &layerTestUpload{done: make(chan struct{})}
+	h.pending.Add(1)
+	go func() {
+		defer h.pending.Done()
+		defer close(u.done)
+		defer func() { u.panicked = recover() }()
+		u.err = h.l.Store(ctx, want, p)
+		u.returned = true
+	}()
+	return u
+}
+
+// result waits for u, which must return, and gives its error.
+func (h *layerTest) result(what string, u *layerTestUpload) error {
+	h.t.Helper()
+	h.within(u.done, what+": Store returns")
+	if !u.returned {
+		h.t.Fatalf("ADR 0063 %s: Store did not return. The value of its panic is %v, and nil is a Goexit", what, u.panicked)
+	}
+	return u.err
+}
+
+// wantStored waits for u, which must return nil.
+func (h *layerTest) wantStored(what string, u *layerTestUpload) {
+	h.t.Helper()
+	if err := h.result(what, u); err != nil {
+		h.t.Errorf("ADR 0063 %s: Store gives the error %v, want nil", what, err)
+	}
+}
+
+// uploadBlock stores b, which must succeed.
+func (h *layerTest) uploadBlock(what string, b layerTestBlock) {
+	h.t.Helper()
+	h.wantStored(what, h.goUpload(h.ctx, b.ref, b.plain))
+}
+
+// wantAborted waits for u, which must end with the panic of schedTestEndByPanic, or with a
+// Goexit.
+func (h *layerTest) wantAborted(what string, u *layerTestUpload, goexit bool) {
+	h.t.Helper()
+	h.within(u.done, what+": Store ends")
+	var want any
+	if !goexit {
+		want = schedTestPanic{schedTestSecret}
+	}
+	if u.returned || u.panicked != want {
+		h.t.Errorf("ADR 0063 %s: Store returned: %v, with the error %v, and the value of its panic is %v, want no return and %v",
+			what, u.returned, u.err, u.panicked, want)
+	}
+}
+
+// wantEnded checks that a Store returned exactly want, the error of its caller's ctx.
+func (h *layerTest) wantEnded(what string, err, want error) {
+	h.t.Helper()
+	if err != want {
+		h.t.Errorf("ADR 0063 %s: Store gives the error %v, want exactly %v", what, err, want)
+	}
+}
+
+// prefixStats returns the counts of the prefix of r.
+func (h *layerTest) prefixStats(r Ref) PrefixStats {
+	stats := h.l.Stats()
+	if r.Kind == seal.KindData {
+		return stats.Data
+	}
+	return stats.Meta
+}
+
+// wantStats checks the counts of the prefix of r. Those of the other prefix must be 0.
+func (h *layerTest) wantStats(what string, r Ref, want PrefixStats) {
+	h.t.Helper()
+	stats := h.l.Stats()
+	got, other := stats.Data, stats.Meta
+	if r.Kind != seal.KindData {
+		got, other = other, got
+	}
+	if got != want {
+		h.t.Errorf("ADR 0063 §10: %s: the counts are %+v, want %+v", what, got, want)
+	}
+	if other != (PrefixStats{}) {
+		h.t.Errorf("ADR 0063 §10: %s: the counts of the other prefix are %+v, want 0", what, other)
+	}
+}
+
+// goJoin calls Store in a goroutine, and waits until it has joined another.
+func (h *layerTest) goJoin(ctx context.Context, what string, want Ref, p []byte) *layerTestUpload {
+	h.t.Helper()
+	before := h.prefixStats(want).StoreJoins
+	u := h.goUpload(ctx, want, p)
+	h.until(what+": the Store joins another", func() bool { return h.prefixStats(want).StoreJoins > before })
+	return u
+}
+
+// holdHead holds each HEAD of the object of r until the gate opens, and then gives answer.
+func (h *layerTest) holdHead(r Ref, ignoresCtx bool, answer layerTestAnswer) *layerTestGate {
+	answer.gate = h.gate(ignoresCtx)
+	h.store.setHead(r, answer)
+	return answer.gate
+}
+
+// holdPut does the same for each PUT.
+func (h *layerTest) holdPut(r Ref, ignoresCtx bool, answer layerTestAnswer) *layerTestGate {
+	answer.gate = h.gate(ignoresCtx)
+	h.store.setPut(r, answer)
+	return answer.gate
+}
+
+// holdSeal holds the first Seal of sealer, and no later one, until the gate opens. Then end
+// runs, if it is not nil, and an error of it is the error of Seal.
+func (h *layerTest) holdSeal(sealer *layerTestSealer, end func() error) *layerTestGate {
+	g := h.gate(true)
+	var later atomic.Bool
+	sealer.seal = func(k seal.Kind, plaintext []byte, want seal.Name) ([]byte, error) {
+		if !later.Swap(true) {
+			g.hold()
+			if end != nil {
+				if err := end(); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return sealer.Sealer.Seal(k, plaintext, want)
+	}
+	return g
+}
+
+// cut ends a Store whose request is held, by cancel or by Close. held is the ctx that the fake
+// got, and cut returns only when it has ended. The channel closes when Close has returned.
+func (h *layerTest) cut(what string, held context.Context, cancel func(), byClose bool) <-chan struct{} {
+	h.t.Helper()
+	ends := cancel
+	if byClose {
+		ends = h.l.Close
+	}
+	done := schedTestDone(ends)
+	h.within(held.Done(), what+": the ctx of the request ends")
+	return done
+}
+
+// wantCut checks the error of a Store of r that cut has ended.
+func (h *layerTest) wantCut(what string, r Ref, err error, byClose bool) {
+	h.t.Helper()
+	if byClose {
+		h.wantStoreError(what, r, err, ErrClosed)
+	} else {
+		h.wantEnded(what, err, context.Canceled)
+	}
+}
+
+// another returns a second Layer over the same fake store, with a cache and a knowledge of its
+// own. Both add to one list of calls.
+func (h *layerTest) another() *layerTest {
+	h.t.Helper()
+	return layerTestNew(h.t, h.s, func(n *layerTest, o *Options) {
+		n.store, n.calls = h.store, h.calls
+		o.Objects = h.store
+	})
+}
+
+// startIn brings r into the state s, without a request.
+func (h *layerTest) startIn(r Ref, s blockState) {
+	h.t.Helper()
+	switch s {
+	case blockKnown:
+		mustFire(h.t, h.l.knowledge, r, blockStored)
+	case blockSuspect:
+		mustFire(h.t, h.l.knowledge, r, blockGetNotFound)
+	}
+}
+
+// layerTestHeadFor is a change of the options that turns HEAD on or off for kind k, and sets
+// the option of the other prefix the other way.
+func layerTestHeadFor(k seal.Kind, on bool) func(h *layerTest, o *Options) {
+	return func(_ *layerTest, o *Options) {
+		o.HeadData, o.HeadMeta = on, !on
+		if k != seal.KindData {
+			o.HeadData, o.HeadMeta = !on, on
+		}
+	}
 }
 
 // goAcquire asks the scheduler for an upload slot in a goroutine.
@@ -732,7 +1134,10 @@ func (h *layerTest) wantBare(what string, data []byte, err, want error) {
 
 // layerTestSentinels are the errors that say what happened. An error may match only those
 // that its row of ADR 0063 §2 names.
-var layerTestSentinels = []error{ErrMissing, ErrDamaged, ErrInvalid, ErrClosed, seal.ErrCorrupt, store.ErrNotFound}
+var layerTestSentinels = []error{
+	ErrMissing, ErrDamaged, ErrInvalid, ErrChanged, ErrClosed,
+	seal.ErrCorrupt, seal.ErrNameMismatch, store.ErrNotFound, store.ErrUnsupported,
+}
 
 // wantError checks that a Fetch of r returned a nil slice and an *Error. The error must match
 // each of want, and no other of layerTestSentinels.
@@ -741,13 +1146,34 @@ func (h *layerTest) wantError(what string, r Ref, data []byte, err error, want .
 	if data != nil {
 		h.t.Errorf("ADR 0063 §2: %s: Fetch returned %d bytes with the error %v, want a nil slice", what, len(data), err)
 	}
+	h.wantErrorOf(what, "fetch", r, err, want...)
+}
+
+// wantStoreError does the same for the error of a Store of r.
+func (h *layerTest) wantStoreError(what string, r Ref, err error, want ...error) {
+	h.t.Helper()
+	h.wantErrorOf(what, "store", r, err, want...)
+}
+
+// wantCause checks that err is an *Error whose Err is cause itself, with nothing in between.
+func (h *layerTest) wantCause(what string, err, cause error) {
+	h.t.Helper()
+	var e *Error
+	if !errors.As(err, &e) || e.Err != cause {
+		h.t.Errorf("ADR 0063 §2: %s: Store gives the error %#v, want an *Error whose Err is exactly %v", what, err, cause)
+	}
+}
+
+// wantErrorOf checks the *Error of a call. op is its Op.
+func (h *layerTest) wantErrorOf(what, op string, r Ref, err error, want ...error) {
+	h.t.Helper()
 	var e *Error
 	if !errors.As(err, &e) {
-		h.t.Errorf("ADR 0063 %s: Fetch of %s returned the error %v, want an *Error", what, r.Key(), err)
+		h.t.Errorf("ADR 0063 %s: %s of %s returned the error %v, want an *Error", what, op, r.Key(), err)
 		return
 	}
-	if e.Op != "fetch" || e.Ref != r || e.Err == nil {
-		h.t.Errorf("ADR 0063 §2: %s: the *Error is %+v, want Op \"fetch\", the Ref %+v and an Err", what, *e, r)
+	if e.Op != op || e.Ref != r || e.Err == nil {
+		h.t.Errorf("ADR 0063 §2: %s: the *Error is %+v, want Op %q, the Ref %+v and an Err", what, *e, op, r)
 		return
 	}
 	for _, s := range []string{r.Key(), r.Kind.String(), e.Err.Error()} {
@@ -757,12 +1183,12 @@ func (h *layerTest) wantError(what string, r Ref, data []byte, err error, want .
 	}
 	for _, w := range want {
 		if !errors.Is(err, w) {
-			h.t.Errorf("ADR 0063 %s: Fetch of %s returned the error %v, which does not match %q", what, r.Key(), err, w)
+			h.t.Errorf("ADR 0063 %s: %s of %s returned the error %v, which does not match %q", what, op, r.Key(), err, w)
 		}
 	}
 	for _, s := range layerTestSentinels {
 		if errors.Is(err, s) && !slices.Contains(want, s) {
-			h.t.Errorf("ADR 0063 %s: Fetch of %s returned the error %v, which matches %q too", what, r.Key(), err, s)
+			h.t.Errorf("ADR 0063 %s: %s of %s returned the error %v, which matches %q too", what, op, r.Key(), err, s)
 		}
 	}
 }
@@ -802,7 +1228,9 @@ func (h *layerTest) wantCalls(what string, first int, r Ref, want ...string) []l
 	var got []string
 	for _, call := range calls {
 		got = append(got, call.method)
-		if call.key != r.Key() || (call.method != layerTestGet && call.ref != r) {
+		// The store's methods get a key, and no Ref.
+		ofStore := call.method == layerTestGet || call.method == layerTestHead || call.method == layerTestPut
+		if call.key != r.Key() || (!ofStore && call.ref != r) {
 			h.t.Errorf("ADR 0063 %s: %s was called for %s, want %s (kind %v)", what, call.method, call.key, r.Key(), r.Kind)
 		}
 	}
@@ -823,7 +1251,7 @@ type layerTestRecord struct {
 	level   slog.Level
 	message string
 	ref     Ref
-	cause   string // the text of err holds it
+	cause   string // the text of err holds it. A record of a repair has no err
 }
 
 // layerTestLogged is the record of message for r. Its cause is the error that ADR 0063 §2
@@ -834,6 +1262,8 @@ func layerTestLogged(message string, r Ref) layerTestRecord {
 		return layerTestRecord{slog.LevelError, message, r, store.ErrNotFound.Error()}
 	case layerTestMsgBadTier:
 		return layerTestRecord{slog.LevelWarn, message, r, seal.ErrCorrupt.Error()}
+	case layerTestMsgRepaired:
+		return layerTestRecord{slog.LevelInfo, message, r, ""}
 	default:
 		return layerTestRecord{slog.LevelError, message, r, seal.ErrCorrupt.Error()}
 	}
@@ -869,10 +1299,21 @@ func (h *layerTest) wantRecords(what string, want ...layerTestRecord) {
 		}
 		// The handler writes a space after each value, and neither a key nor a kind holds one.
 		// So the first two are the exact values.
-		for _, s := range []string{"\nkey=" + w.ref.Key() + " ", "\nkind=" + w.ref.Kind.String() + " ", "\nerr="} {
+		holds := []string{"\nkey=" + w.ref.Key() + " ", "\nkind=" + w.ref.Kind.String() + " "}
+		if w.message != layerTestMsgRepaired {
+			holds = append(holds, "\nerr=")
+		}
+		for _, s := range holds {
 			if !strings.Contains(g.text, s) {
 				h.t.Errorf("ADR 0063 §10: %s: the record %q does not hold %q", what, g.text, s)
 			}
+		}
+		if w.message == layerTestMsgRepaired {
+			// The handler begins a line for each key.
+			if n := strings.Count(g.text, "\n"); n != len(holds) {
+				h.t.Errorf("ADR 0063 §10: %s: the record %q has %d keys, want key and kind only", what, g.text, n)
+			}
+			continue
 		}
 		if _, value, _ := strings.Cut(g.text, "\nerr="); !strings.Contains(value, w.cause) {
 			h.t.Errorf("ADR 0063 §10: %s: the err of the record %q does not hold the cause %q", what, g.text, w.cause)

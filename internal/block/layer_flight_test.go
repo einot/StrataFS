@@ -12,10 +12,8 @@ package block
 //   - 45 and 46, what Fetch and Prefetch do;
 //   - 51 and 52.
 //
-// layer_test.go covers the rest of what P6 shows.
-//
-// Still open for P7: 22, 33, 35 to 40, 44, 48 and 49, and the Store half of 1 to 4, 7, 11, 12,
-// 15, 17 to 21, 41, 43, 45 and 46.
+// layer_test.go covers the rest of what P6 shows. layer_store_test.go, layer_join_test.go and
+// layer_stats_test.go cover what P7 shows.
 
 import (
 	"bytes"

@@ -8,8 +8,8 @@ package block
 //   - 17 to 22, the states and the counts, by events instead of requests. Here "skipped"
 //     reads as "is Known", and "uploaded with no HEAD" reads as "is Suspect" (§16).
 //
-// Still open: P6 and P7 show 2, 8, 11, 12, 15 and 17 to 22 again through Fetch and Store,
-// with both sealers. Property 9 is all P6's.
+// layer_flight_test.go shows 17 to 21 again through Fetch, and layer_store_test.go shows 17 to
+// 22 through Store.
 //
 // A lookup of a Known key is a use of it, so a test that depends on the order of use looks
 // at the states only after its last event, unless the lookup is the use that it tests.

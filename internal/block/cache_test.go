@@ -10,8 +10,8 @@ package block
 //   - 12, the cache's part: every returned slice has equal length and capacity;
 //   - 15, the cache's part: a budget of 0 holds nothing and still returns a usable slice.
 //
-// Still open: P6 and P7 show 2, 8, 11, 12, 15 and 17 to 22 again through Fetch and Store,
-// with both sealers. Property 9 is all P6's.
+// layer_test.go shows 8 again through Fetch, and layer_flight_test.go shows 11, 12 and 15.
+// layer_store_test.go shows 11, 12 and 15 through Store.
 //
 // A get is a use of the entry, so a test that depends on the order of use looks at what is
 // present only after its last put.

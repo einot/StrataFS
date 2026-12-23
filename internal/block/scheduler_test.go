@@ -11,7 +11,8 @@ package block
 //   - 45 and 46, the scheduler's part: which flights end, what each call gets, and that no
 //     goroutine is left.
 //
-// Still open: P6 and P7 show these again through the Layer. Property 25 is in
+// layer_flight_test.go shows these again through Fetch and Prefetch. layer_store_test.go shows
+// 33 through the Layer, and layer_join_test.go shows 45 and 46 for a Store. Property 25 is in
 // flight_test.go.
 
 import (
