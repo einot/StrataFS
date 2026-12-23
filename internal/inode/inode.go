@@ -1,8 +1,9 @@
 // Package inode is the inode record: its 256 bytes, what makes them sound, and
 // the steps of its life. It also has what goes with a record: link counts, times,
 // the generation of an object and the handle that names it. And it is the inode
-// file, which holds the records: its own record, the reads, and how changed
-// records become a change of the file. Nothing uses it yet.
+// file, which holds the records: its own record, the reads, how changed records
+// become a change of the file, and which number a new object gets. Nothing uses it
+// yet.
 //
 // It reaches the bucket only through tree.Blocks. It logs nothing and starts no
 // goroutine. It holds no lock but one inside a call of Edit, and that one never
@@ -13,7 +14,7 @@
 // record is therefore judged in full before any of it is used. The reads of the
 // file return it as it is, and their caller has to judge it.
 //
-// Spec: docs/adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md §1, §2, §3, §4, §5, §6, §8, §11, §12
+// Spec: docs/adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md §1, §2, §3, §4, §5, §6, §7, §8, §11, §12
 package inode
 
 import (
