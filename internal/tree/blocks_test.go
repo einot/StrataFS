@@ -29,6 +29,7 @@ const gridTestPatience = 5 * time.Second
 type gridTestFetch struct {
 	ref       block.Ref
 	goroutine int
+	ctx       context.Context
 
 	// held is true if the script held this fetch.
 	held bool
@@ -50,7 +51,7 @@ type gridTestGiven struct {
 	goroutine int
 	copy      weak.Pointer[byte]
 
-	// level is that of the node, if a walk is judged.
+	// level is that of the node, if a walk or a check is judged. A leaf is at -1.
 	level int
 }
 
@@ -90,7 +91,23 @@ type gridTestBlocks struct {
 
 	// acts has the action of each fetch of a Ref, for some nodes.
 	acts map[block.Ref]gridTestAction
+
+	// naming is what Name does. A nil one gives the true Ref. namers has the
+	// goroutine of each call.
+	naming gridTestNaming
+	namers []int
+
+	// checks is true during a call of gridTestCheck. running is then the largest
+	// number of goroutines that a call of Fetch or Name saw.
+	checks  bool
+	running int
+
+	// lacks says that the test expects a fetch of a block that is not in blocks.
+	lacks bool
 }
+
+// gridTestNaming is what a call of Name does.
+type gridTestNaming func(k seal.Kind, plaintext []byte) (block.Ref, error)
 
 func gridTestNewBlocks(t testing.TB) *gridTestBlocks {
 	return &gridTestBlocks{t: t, blocks: make(map[block.Ref][]byte)}
@@ -102,10 +119,64 @@ func gridTestRef(k seal.Kind, plaintext []byte) block.Ref {
 }
 
 func (b *gridTestBlocks) Name(k seal.Kind, plaintext []byte) (block.Ref, error) {
+	goroutine := gridTestGoroutine()
+	b.mu.Lock()
+	b.names++
+	b.namers = append(b.namers, goroutine)
+	naming := b.naming
+	if b.checks {
+		b.running = max(b.running, runtime.NumGoroutine())
+		if k != seal.KindIndirect {
+			b.t.Errorf("Check calls Name for a block of kind %v, want only nodes (ADR 0064 §6, The test surface, P5)", k)
+		}
+	}
+	b.mu.Unlock()
+	if naming != nil {
+		return naming(k, plaintext)
+	}
+	return gridTestRef(k, plaintext), nil
+}
+
+// onName makes every call of Name do act.
+func (b *gridTestBlocks) onName(act gridTestNaming) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.names++
-	return gridTestRef(k, plaintext), nil
+	b.naming = act
+}
+
+// setCheck says whether a check runs.
+func (b *gridTestBlocks) setCheck(checks bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.checks, b.running = checks, 0
+}
+
+// has says whether the fake has the block ref.
+func (b *gridTestBlocks) has(ref block.Ref) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, ok := b.blocks[ref]
+	return ok
+}
+
+// calls is what a check needs of the calls of Name, and of the goroutines that
+// were seen.
+func (b *gridTestBlocks) calls() (namers []int, running int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.namers), b.running
+}
+
+// levelOf is the level of the block ref by byte 5 of its stored plaintext (ADR
+// 0064 §1). A leaf is below level 0. b.mu is held.
+func (b *gridTestBlocks) levelOf(ref block.Ref) int {
+	if ref.Kind != seal.KindIndirect {
+		return -1
+	}
+	if p := b.blocks[ref]; len(p) > 5 {
+		return int(p[5])
+	}
+	return 0
 }
 
 // put stores plaintext under ref, whatever its true name is.
@@ -144,7 +215,7 @@ func (b *gridTestBlocks) clear() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.names, b.mostLeaves = 0, 0
-	b.log, b.given = nil, nil
+	b.log, b.given, b.namers = nil, nil, nil
 }
 
 // fetches is a copy of the log.
@@ -222,7 +293,7 @@ func (b *gridTestBlocks) count() int {
 }
 
 func (b *gridTestBlocks) Fetch(ctx context.Context, r block.Ref) ([]byte, error) {
-	f := &gridTestFetch{ref: r, goroutine: gridTestGoroutine(), n: -1}
+	f := &gridTestFetch{ref: r, goroutine: gridTestGoroutine(), ctx: ctx, n: -1}
 
 	b.mu.Lock()
 	s := b.script
@@ -231,6 +302,10 @@ func (b *gridTestBlocks) Fetch(ctx context.Context, r block.Ref) ([]byte, error)
 		act = chosen
 	}
 	level := b.level
+	if b.checks {
+		level = b.levelOf(r)
+		b.running = max(b.running, runtime.NumGoroutine())
+	}
 	b.log = append(b.log, f)
 	b.active++
 	if f.leaf() {
@@ -251,7 +326,7 @@ func (b *gridTestBlocks) Fetch(ctx context.Context, r block.Ref) ([]byte, error)
 	}()
 
 	if judges {
-		b.judge(f.goroutine)
+		b.judge(f.goroutine, level)
 	}
 	if f.held {
 		s.hold(b.t, last)
@@ -276,17 +351,18 @@ func (b *gridTestBlocks) Fetch(ctx context.Context, r block.Ref) ([]byte, error)
 // judge checks that nothing holds a block that goroutine got earlier in this
 // call. The blocks of other goroutines are not judged (ADR 0064 §13).
 //
-// A walk holds the nodes above the one that it fetches. So for each higher level
-// the copy that was given last there is left out. It is told by its place in
-// given and not by its name, since one name can be at several places.
-func (b *gridTestBlocks) judge(goroutine int) {
+// A walk and a check hold the nodes above the block of level that they fetch. So
+// for each higher level the copy that was given last there is left out. It is
+// told by its place in given and not by its name, since one name can be at
+// several places.
+func (b *gridTestBlocks) judge(goroutine, level int) {
 	runtime.GC()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	above := make(map[int]int)
-	if b.walks {
+	if b.walks || b.checks {
 		for i, g := range b.given {
-			if g.goroutine == goroutine && g.level > b.level {
+			if g.goroutine == goroutine && g.level > level {
 				above[g.level] = i
 			}
 		}
@@ -297,7 +373,12 @@ func (b *gridTestBlocks) judge(goroutine int) {
 		}
 		if b.walks && g.goroutine == goroutine && g.copy.Value() != nil {
 			b.t.Errorf("at the fetch of a node of level %d, block %d that the walk got, %v of level %d, is still held, and it is not "+
-				"above that node (ADR 0064 §11, §13 test 19)", b.level, i, g.ref, g.level)
+				"above that node (ADR 0064 §11, §13 test 19)", level, i, g.ref, g.level)
+			continue
+		}
+		if b.checks && g.goroutine == goroutine && g.copy.Value() != nil {
+			b.t.Errorf("at the fetch of a block of level %d, block %d that the check got, %v of level %d, is still held, and it is not "+
+				"above that block (ADR 0064 §6, §13 test 27)", level, i, g.ref, g.level)
 			continue
 		}
 		if g.goroutine == goroutine && g.copy.Value() != nil {
