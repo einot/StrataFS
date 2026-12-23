@@ -26,6 +26,10 @@ bytes of `inline` for a link count (#14), so `inline` is now 148 bytes and the
 inline threshold with it, and §10 gains a sentence saying so. §10's use of
 `inline` bytes 0 to 8 is unchanged. Assumption 14's 144 bytes was counted from
 152, and stays as the record of that choice.
+**Revised:** 2026-12-23 — cross-reference only: `docs/DESIGN.md` §4 took forty more
+bytes of `inline`, for a creation time and for the name of a block of attributes (ADR
+0065 §13). So `inline` and the inline threshold are now 108 bytes, and §10 says so.
+§10's use of `inline` bytes 0 to 8 is unchanged.
 **Issue:** #7
 
 ## Context
@@ -399,9 +403,10 @@ order and byte 8 is 1; with no verifier, byte 8 is 0. Every change that
 makes `size` non-zero is a `Write` or a `SetAttr`, which clears the
 verifier in the same step, so the two uses of `inline` never overlap. The
 record's layout, the inline threshold of 152 bytes and ADR 0001 do not
-change. §4 says so in a paragraph after the one on `change`. Since 2026-12-12
-the threshold is 148 bytes, because §4 gives the record a link count; the
-verifier's place in `inline` is as above.
+change. §4 says so in a paragraph after the one on `change`. Since 2026-12-23
+the threshold is 108 bytes, because §4 gives the record a link count, a creation
+time and a place for the name of a block of attributes; the verifier's place in
+`inline` is as above.
 
 ### 11. The test surface
 

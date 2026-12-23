@@ -22,6 +22,11 @@ only at the leaf level, that all adjacent holes merge, and that a file of holes 
 depth 1. Its §3 replaces that the chunker is an interface and injectable, and that a
 later chunker is a swap of one policy with no other change. The text below stays as the
 record.
+**Revised:** 2026-12-23 — the same threshold moved again, from 148 bytes to 108,
+because `docs/DESIGN.md` section 4 took forty bytes of the inline area for a creation
+time and for the name of a block of attributes (ADR 0065 §13). The first size needing
+a chunk is therefore 109, not 149. The same two restatements are corrected in place, and
+nothing else changed.
 **Issue:** #18, blocking phase 2 of #15
 
 ## Context
@@ -153,7 +158,7 @@ Everything here that no issue, spec section or prior decision dictated.
   block.
 - **`depth` 0 means the root names a single data chunk**, and `root` is the zero
   hash exactly when the data is inline. This saves one object and one GET for
-  every file between 149 bytes and one chunk, which is the common case; the cost
+  every file between 109 bytes and one chunk, which is the common case; the cost
   is one branch in the walk. WAFL does the analogous thing with 16 direct
   pointers, but its thresholds are not ours.
 - **Canonical shape.** Adjacent holes are merged, and `depth` is the least that
@@ -327,7 +332,7 @@ future FastCDC would be too.
   files, data is stored in the inode itself in place of the block pointers."
   Used as evidence that the uniform-depth, position-implies-offset tree is
   WAFL's actual design (so alternative 1 is the faithful translation), and that
-  the paper sets no byte threshold for the inline case — the 148 bytes in
+  the paper sets no byte threshold for the inline case — the 108 bytes in
   section 4 is this project's number, not the paper's.
 - Wen Xia et al., *FastCDC: a Fast and Efficient Content-Defined Chunking
   Approach for Data Deduplication*, USENIX ATC 2016 —

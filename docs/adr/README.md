@@ -150,3 +150,4 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0062](0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md) | Client-side encryption derives every key from one key file, and a configuration object says how to open the bucket | Accepted |
 | [0063](0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md) | The block layer checks every fetch, bounds what it holds, and decides every upload | Accepted |
 | [0064](0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) | A file tree is a doubling grid, so equal bytes give an equal tree | Accepted |
+| [0065](0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md) | A handle is a number and a random generation, and a new inode goes near its directory | Accepted |

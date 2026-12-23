@@ -370,9 +370,10 @@ fsinfo  (mutable, key "fsinfo", compare-and-swapped)
                          data blocks            (b/ prefix)
 ```
 
-The root inode describes the inode file, exactly as in §3.3. Every inode —
-including the inode file's own, and the directories' — is reached by indexing
-into the inode file. Inode number *n* lives at byte offset `n × 256`.
+The root inode describes the inode file, exactly as in §3.3. It is the inode file's
+own record, and it is only in `fsinfo`. Every other inode, the directories'
+included, is reached by indexing into the inode file. Inode number *n* lives at
+byte offset `n × 256`.
 
 `fsinfo` is the fixed location. The paper needed a fixed disk address; we need a
 fixed key. It is the only object in the bucket that is ever modified.
@@ -408,7 +409,7 @@ all of it, so the largest chunk is the read amplification of the smallest random
 read.
 
 WAFL stores very small files in the inode itself in place of block pointers
-(§3.1). We keep that: up to 148 bytes of file data, or a symlink target, live
+(§3.1). We keep that: up to 108 bytes of file data, or a symlink target, live
 inline, so a small file costs zero extra objects.
 
 ### Indirect blocks
@@ -512,36 +513,84 @@ but its blocks have different lengths. ADR 0066, which
 ```
 offset size field
 0      8    generation      tells the object from any other with its number; see below
-8      2    type            reg / dir / lnk
-10     2    mode            permission bits
+8      2    type            1 = reg, 2 = dir, 5 = lnk
+10     2    mode            permission bits, at most 07777
 12     4    uid
 16     4    gid
 20     8    size            logical length in bytes
 28     8    used            bytes actually stored; holes count nothing
-36     24   atime/mtime/ctime, nanoseconds
-60     4    depth           levels of indirection below this inode
+36     24   atime/mtime/ctime, each a signed count of nanoseconds since 1970
+60     2    flags           reserved, zero
+62     2    depth           levels of indirection below this inode
 64     32   root            hash of this file's top block
 96     8    change          version stamp; changes whenever this inode does
 104    4    nlink           link count, as NFSv3 reports it
-108    148  inline          file data or symlink target when it fits
+108    8    btime           when the object was made, in the same unit as ctime
+116    32   attrs           reserved, zero; for the hash of a block of attributes
+148    108  inline          file data or symlink target when it fits; a directory's
+                            parent in its first 8 bytes
 ```
 
 All integers in the record are big-endian, as in an indirect block.
+[ADR 0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md)
+gives the reasons for the rules below, and its §13 has what the owner decided.
+
+**Numbers.** Number 0 names no object, and its record is always zero. Number 1 is the
+root directory. The largest number is 2^39 − 1, because the inode file has at most
+2^47 bytes. A number is compared with that limit before it is multiplied by 256. The
+inode file always consists of whole blocks of 65,536 bytes, and grows by whole blocks
+at its end. So it never has to read its old last block to grow.
+
+**A free record is 256 zero bytes.** When an object is gone, its record becomes zero.
+Its number can be used again once a stored consistency point holds the removal. Before
+that, an entry in the bucket can still name the number. Every other record describes an
+object, and must be sound:
+
+- `type` is 1, 2 or 5, `mode` is at most 07777, and `generation` is not 0;
+- `nlink` is at least 1, and at least 2 for a directory;
+- `change` is from 1 to 2^63 − 1;
+- `flags` and `attrs` are zero;
+- `size`, `used`, `depth`, `root` and `inline` have one of the forms below;
+- record 1 is a directory.
+
+Any other content is damage. A reader judges each record alone, so one damaged record
+does not affect the others of its block. A damaged record is never changed and never
+given to a new object. An inode-file block has no magic and no version. These rules
+take their place.
+
+**The inode file's own record** uses the same layout, with these values. All its other
+fields are zero, and a reader checks that:
+
+| Field | Value |
+|---|---|
+| `type` | 0x0100 |
+| `size` | A multiple of 65,536, from 65,536 to 2^47 |
+| `used`, `depth`, `root` | Those of the inode file's tree. `used` is not 0 |
+| `inline` 0–7 | The number of used records, the root directory included: from 1 to `size` / 256 − 1 |
+| `inline` 8–15 | The sum of `used` over all used records: at most 2^63 − 1 |
+
+The two totals answer FSSTAT. They are for information only, and nothing is decided by
+them. A writer keeps each in its range, so a wrong total never makes a consistency
+point fail. They are taken out of `inline` before the root of the tree is judged. Each
+retained root in `fsinfo` has its own.
 
 `generation` makes a stale NFS handle detectable. A handle names one object for
 good, as the comment on `vfs.Handle` says, but an inode number can be used again,
 if only because a crash undid the creation that used it. So the generation must
 achieve two things:
 
-- Two objects that get the same inode number never have the same generation. That
+- Two objects that get the same inode number do not have the same generation. That
   holds even if a crash undid the creation of the first one.
 - An object keeps its generation for as long as it exists, across every restart.
 
 Raising the generation each time a number is used again is not enough. A crash
 takes back a raise that no consistency point holds, and the next object then gets
-the same value. ADR 0065, which [ADR
-0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md)
-§9 names and which is not yet written, decides the means.
+the same value. So the generation is 64 random bits, drawn for each new object, and
+never 0. Nothing is stored for it, so no crash and no rewind can take it back. If *k*
+later objects get the number of an object that is gone, the chance that its handle
+reaches one of them is *k* / 2^64
+([ADR 0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md)
+§4).
 
 `used` is in bytes rather than blocks because there is no fixed block to count
 once chunk sizes vary, and because it feeds NFSv3's `fattr3.used`, which RFC
@@ -555,14 +604,15 @@ too full it splits, and a block of a new level holds the pieces. `depth` is also
 the holes are, so `depth` cannot be recomputed from `size`.
 
 `size`, `depth`, `root`, `used` and `inline` together have one of these forms in a
-regular file:
+regular file. A symlink has the Inline, Hole or Chunk form, with a `size` of 1 to
+4,096:
 
 | Form | `size` | `depth` | `root` | `used` | `inline` |
 |---|---|---|---|---|---|
 | Empty | 0 | 0 | zero | 0 | zeros, or the create verifier (below) |
-| Inline | 1 to 148 | 0 | zero | `size` | the data, then zeros |
-| Hole | above 148 | 0 | zero | 0 | zeros |
-| Chunk | 149 to `max-chunk` | 0 | the chunk's hash | `size` | zeros |
+| Inline | 1 to 108 | 0 | zero | `size` | the data, then zeros |
+| Hole | above 108 | 0 | zero | 0 | zeros |
+| Chunk | 109 to `max-chunk` | 0 | the chunk's hash | `size` | zeros |
 | Tree | above `max-chunk` | 1 to 3 | the top block's hash | the sum over the top block | zeros |
 
 The inode file is never inline, so its Hole and Chunk forms begin at a `size` of 1,
@@ -592,12 +642,12 @@ reserved field is deleted as unused and is wrong the first time it is read;
 writing it costs one counter increment on a path that is already rewriting the
 record.
 
-The eight bytes, and the four of `nlink` below, come out of the inline area,
-which drops from 160 to 148. The record cannot grow instead: 256 bytes is what
-puts inode *n* at offset *n* × 256 and fits 256 inodes in one metadata block.
-The inline threshold was always this project's number rather than a derived
-one — the WAFL paper sets none — so moving it costs nothing but the handful of
-files between 149 and 160 bytes, which gain one object each.
+The eight bytes, the four of `nlink` and the forty of `btime` and `attrs` below come
+out of the inline area, which drops from 160 to 108. The record cannot grow instead:
+256 bytes is what puts inode *n* at offset *n* × 256 and fits 256 inodes in one
+metadata block. The inline threshold was always this project's number rather than a
+derived one — the WAFL paper sets none — so moving it costs nothing but the files
+between 109 and 160 bytes, which gain one object each.
 
 [nfsv4-assessment.md](nfsv4-assessment.md) records why `change` is here now
 rather than when an NFSv4 server is actually written, and what else such a
@@ -638,9 +688,24 @@ the names.
 
 `nlink` is an unsigned integer of four bytes, the width of `fattr3.nlink`. It
 follows `change` so that the fixed fields stay together, and offset 104 is a
-multiple of four. `inline` then starts at 108, which is not a multiple of
-eight. That does not matter, because `inline` is plain bytes, and `size`,
-`used` and the times are not at multiples of eight either.
+multiple of four. `btime`, `attrs` and `inline` follow it, at 108, 116 and 148,
+which are not multiples of eight. That does not matter, because every field is read
+byte by byte, and `size`, `used` and the other times are not at multiples of eight
+either.
+
+**`btime` is the time at which the object was made.** It equals the `ctime` that
+`CREATE`, `MKDIR` or `SYMLINK` gives the new object, or the creation of the filesystem
+gives the root directory. No call changes it afterwards. Nothing reads it today,
+because NFSv3 has no field for it. **It is written from the first implementation, not
+reserved as zeros**, since a time that was not stored can never be found later.
+
+**`attrs` and `flags` are reserved for ACLs and other extended attributes.** `attrs` is
+for the hash of one block that holds all attributes of the object. No release of v0.3
+writes either field. One that is not zero is damage, because a writer that ignored it
+would drop it at the next change of the record. A later release can use them in an
+existing filesystem only if it first keeps v0.3 away from it. ADR 0067, which is not
+yet written, decides if that is allowed, and how: by a new format number in `fsinfo`
+alone, which v0.3 refuses, or by a field of required features.
 
 **The create verifier lives in `inline` while the file is empty.** An
 EXCLUSIVE `CREATE` stores the client's eight-byte verifier with the regular
@@ -653,8 +718,51 @@ no field of its own: while a regular file's `size` is 0, `inline` bytes 0–7
 hold its verifier in wire order and byte 8 is 1; with no verifier, byte 8 is
 0. Every change that makes `size` non-zero is a `WRITE` or a `SETATTR`,
 which clears the verifier in the same step, so the two uses of `inline`
-never overlap, and the inline threshold stays at 148 bytes. The presence
+never overlap, and the verifier takes nothing from the inline threshold. The presence
 byte keeps the all-zero verifier distinct from none.
+
+**A directory's parent lives in `inline`.** Bytes 0–7 hold the number of the directory
+that holds its one name. The root directory names itself. `LOOKUP` of `..` and the
+check that a directory is not moved into its own subtree read it. A walk upward must
+end also if the parents form a loop, which is damage. ADR 0066 decides bytes 8–107,
+and they are zero until then.
+
+### Handles
+
+A handle names one object for good. It has 17 bytes:
+
+```
+offset size field
+0      1    form            1
+1      8    number          the inode number
+9      8    generation      that of the inode record
+```
+
+| The handle | The status |
+|---|---|
+| Another length or another form | `NFS3ERR_BADHANDLE` |
+| Number 0, a number above 2^39 − 1, or one past the end of the inode file | `NFS3ERR_STALE` |
+| A free record, or another generation | `NFS3ERR_STALE` |
+| A damaged record, a free record 1, or a block that cannot be fetched | `NFS3ERR_IO` |
+
+A failure of the store or damage never gives `NFS3ERR_STALE`, because a client drops an
+object for it. The form leaves room for a handle of a file in a snapshot.
+
+### Which number a new object gets
+
+This is how the writer behaves. It is not part of the format. A new object gets a free
+record in the first of these inode-file blocks that has one:
+
+1. the block of its directory's own record, since every creation changes it anyway;
+2. the block that the directory uses at present;
+3. a block in which objects of the directory were removed;
+4. a block that many directories share, for the first 32 numbers of a directory;
+5. the block with the most free records that strata knows, if it has at least 32;
+6. a new block at the end of the file.
+
+strata offers a number only in a block that it has read or begun.
+[ADR 0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md)
+§7 has the exact rule, its limits, its costs and what a model of it showed.
 
 ### Directories
 
@@ -710,10 +818,15 @@ A consistency point is:
    A namespace change is one write for this rule too: it changes directory
    entries and inode records together, link counts included, so a consistency
    point holds every entry and record the change touches or none of them.
+   In the inode file the unit is a record and not its block, and the point keeps
+   the content that it sealed, so a later change to the record is not deferred
+   ([ADR 0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md)
+   §7).
 2. **Hash bottom-up.** Make each changed file's new tree from its old one and the
    change. Compute hashes leaves first, so each parent is hashed only once its
    children's names are final. This pass uploads nothing, but it can fetch old
-   indirect blocks, and at most one leaf of each file. So it can wait, and it can
+   indirect blocks, and at most one leaf of each file. For the inode file, it also
+   fetches each old block in which a record changes. So it can wait, and it can
    fail. A second piece of code then compares the new tree with the old tree and the
    change, before the first block of that file is stored
    ([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md)
@@ -1047,6 +1160,8 @@ conformance suite tests both backends against the `vfs.FS` contract
 3. **Inode file and directories.** Inode file as a regular file, `dirent`
    blocks, binary-searched lookup.
    Test: a million-entry directory; verify block touch counts, not just results.
+   [ADR 0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md)
+   §15 has the list for the inode file.
 4. **Consistency points.** `IN_CP` marking, bottom-up hashing, ordered upload,
    `fsinfo` CAS.
    Test: kill the process at each step; assert the mount is always consistent
@@ -1171,8 +1286,9 @@ consistency point supersedes, when it holds one `CREATE` at the envelope:
 | The directory's level-0 block, if it has more than one `dirent` block | up to 64 KiB |
 | **Total** | **about 0.2 to 0.4 MiB** |
 
-The low end is a new inode in its parent's inode-file block. In a filesystem of
-a hundred files the total is about 30 KiB, since its blocks are small. A client
+The low end is a new inode in its parent's inode-file block, which section 4 tries
+first. In a filesystem of a hundred files the total is about 70 KiB: one whole
+inode-file block and one small `dirent` block. A client
 that makes one namespace call at a time gets one consistency point for each
 call. So an untar of 100,000 files can leave about 20 to 40 GB of superseded
 metadata at the envelope. Data that is deleted, truncated or written over is
@@ -1200,10 +1316,16 @@ has the field already, so nothing in the format depends on the rule.
   ADR 0067, which is not yet written, adds a field for one
   ([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md)
   §3). It does not gate v0.3 (ADR 0061 §1).
-- **Should the inode file be sparse?** Freed inodes leave holes. A block of the
-  inode file that is all zero is a hole and costs nothing (section 4). Whether the
-  record of a freed inode becomes zero is ADR 0065's to decide. WAFL keeps an
-  inode-map file (§3.2). A free list in `fsinfo` is simpler and probably enough.
+- **Should the inode file be sparse?** *Decided, by
+  [ADR 0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md)
+  §6.* It is. The record of a freed inode becomes zero, and a block
+  of the inode file that is all zero is a hole and costs nothing (section 4). v0.3
+  stores no map of free numbers, neither an inode-map file as WAFL has (§3.2) nor a
+  free list in `fsinfo`. It uses a number again only where it already sees the free
+  record, and only after a stored consistency point holds the removal. So free records
+  between scattered survivors stay behind if no file is made or removed near them.
+  v0.4's mark reads every inode-file block, and can then find them for no extra
+  request.
 - **Multi-writer.** Single-writer-with-detection is correct and limiting. Doing
   better means per-subtree leases or a real consensus layer, and is a much
   larger design.
@@ -1280,3 +1402,4 @@ those ADRs do. A long flag now takes two, so read `-bucket` there as `--bucket`.
 | [0062](adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md) | A filesystem is plain or encrypted from its creation; every key comes from a 32-byte key file and the filesystem's random id through HKDF; each kind of block has its own name key, a block's name is the HMAC of its plaintext, and its body is AES-256-GCM with a zero nonce under a key derived from its kind and name; `fsinfo` is sealed under a key derived for each sealing from 32 random bytes, and bound to the configuration object; the create-only object `strata-config` holds the format, the mode, the largest chunk, the id and a check of the key; the operator's key decides the mode, never the bucket, through `policy.OpenFilesystem`; nothing is compressed or padded | 3, 13 — and 4, whose hashes are the names of section 3; ADRs 0063, 0064, 0066, 0067, 0070 and 0072 build on it |
 | [0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md) | `internal/block` is the one way to a block: it verifies every fetch, with no option to turn that off; it refuses a body above its kind's largest size, and a metadata block decodes into at most 8 times its plaintext plus 4 KiB; the cache is keyed by kind and name, and metadata has a share of it; block knowledge is bounded, and a damaged block is never forgotten; `Store` alone decides to upload or to skip, with an unconditional `PUT` by default; concurrent fetches of a block share one `GET`, demand goes before prefetch, and memory is reserved before a `GET`; a local cache is never evidence that a block is in the bucket | 3, 5, 7, 14 — ADRs 0064 to 0072 build on it |
 | [0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) | A node of a file's tree covers the longest range whose entries fit in it, and the lengths of ranges double, so a sparse file has few nodes and a write to one chunk makes at most 9 new nodes, about 192 KiB; equal bytes give an equal tree; an all-zero chunk is a hole; an entry above level 0 also holds the `used`, the number of entries and the two ends of its child; a tree has at most 3 levels of nodes, and a file at most 2^31 chunks; each new tree is checked against the old tree and the change before it is stored; the `max-chunk` of a plain filesystem is at most 16 MiB; `internal/tree` reads, changes, checks and walks trees, holds no state and stores nothing | 3, 4, 5, 7, 8, 12, 14, 15 — ADRs 0065 to 0071 build on it |
+| [0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md) | A handle is 17 bytes, a form, the inode number and a generation of 64 random bits; damage and a failed fetch never give a stale handle; a free record is zero, and its number is used again only where strata already sees it, and only after a stored consistency point holds the removal; every record is judged alone; a new inode goes into its directory's block, else into a block that the directory uses or freed records in, else into a shared or another known block with room, and only then into a new block; the inode file consists of whole blocks; its own record is only in `fsinfo` and holds the totals for FSSTAT; a directory's record holds its parent; every record has its creation time, and reserved space for the hash of a block of attributes, so a file of up to 108 bytes is inline; `internal/inode` holds the codec, the life of a record and the placement | 4, 15 — ADRs 0066 to 0070 build on it |
