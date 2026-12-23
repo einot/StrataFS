@@ -37,6 +37,10 @@ type gridTestFetch struct {
 	// n is the length that was returned, or -1 if nothing was.
 	n   int
 	err error
+
+	// ended is ctx.Err() at the start of the fetch. It is recorded only during a
+	// splice, since other tests count the calls of Err.
+	ended error
 }
 
 // leaf is true for a fetch of anything but a node.
@@ -104,6 +108,35 @@ type gridTestBlocks struct {
 
 	// lacks says that the test expects a fetch of a block that is not in blocks.
 	lacks bool
+
+	// mostAll is the largest number of fetches of any kind in progress at once.
+	mostAll int
+
+	// splices is true during a call of gridTestSplice. running is then counted as
+	// for a check, nameCalls has each call of Name, and returned what each fetch
+	// returned.
+	splices   bool
+	nameCalls []gridTestNameCall
+	returned  []gridTestReturn
+
+	// leafAct is the action of each fetch of a leaf during a splice, if it is set.
+	leafAct gridTestAction
+}
+
+// gridTestNameCall is a call of Name during a splice, with the number of fetches
+// that had begun by then, and of those that were in progress.
+type gridTestNameCall struct {
+	kind      seal.Kind
+	goroutine int
+	fetches   int
+	active    int
+}
+
+// gridTestReturn is a slice that a fetch returned, and a copy of its bytes.
+type gridTestReturn struct {
+	ref  block.Ref
+	p    []byte
+	want []byte
 }
 
 // gridTestNaming is what a call of Name does.
@@ -130,6 +163,10 @@ func (b *gridTestBlocks) Name(k seal.Kind, plaintext []byte) (block.Ref, error) 
 			b.t.Errorf("Check calls Name for a block of kind %v, want only nodes (ADR 0064 §6, The test surface, P5)", k)
 		}
 	}
+	if b.splices {
+		b.running = max(b.running, runtime.NumGoroutine())
+		b.nameCalls = append(b.nameCalls, gridTestNameCall{kind: k, goroutine: goroutine, fetches: len(b.log), active: b.active})
+	}
 	b.mu.Unlock()
 	if naming != nil {
 		return naming(k, plaintext)
@@ -149,6 +186,36 @@ func (b *gridTestBlocks) setCheck(checks bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.checks, b.running = checks, 0
+}
+
+// setSplice says whether a splice runs.
+func (b *gridTestBlocks) setSplice(splices bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.splices, b.running = splices, 0
+}
+
+// spliced is what a splice did beside its fetches: its calls of Name, what the
+// fetches returned, and the largest number of goroutines that were seen.
+func (b *gridTestBlocks) spliced() (calls []gridTestNameCall, returned []gridTestReturn, running int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.nameCalls), slices.Clone(b.returned), b.running
+}
+
+// mostAtOnce is the largest number of fetches that were in progress at once.
+func (b *gridTestBlocks) mostAtOnce() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.mostAll
+}
+
+// heightOf is levelOf for a block that the fake has. ok is false for another.
+func (b *gridTestBlocks) heightOf(ref block.Ref) (level int, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, ok = b.blocks[ref]
+	return b.levelOf(ref), ok
 }
 
 // has says whether the fake has the block ref.
@@ -214,8 +281,9 @@ func (b *gridTestBlocks) change(ref block.Ref, edit func(p []byte) []byte) {
 func (b *gridTestBlocks) clear() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.names, b.mostLeaves = 0, 0
+	b.names, b.mostLeaves, b.mostAll = 0, 0, 0
 	b.log, b.given, b.namers = nil, nil, nil
+	b.nameCalls, b.returned = nil, nil
 }
 
 // fetches is a copy of the log.
@@ -278,6 +346,30 @@ func (b *gridTestBlocks) onFetch(ref block.Ref, act gridTestAction) {
 	b.acts[ref] = act
 }
 
+// meet makes the fetches of these nodes, which are different ones, wait until all of
+// them are in progress. Then each returns its block, or the error for a missing one.
+func (b *gridTestBlocks) meet(refs ...block.Ref) {
+	var mu sync.Mutex
+	arrived := 0
+	all := make(chan struct{})
+	for _, ref := range refs {
+		b.onFetch(ref, func(ctx context.Context, b *gridTestBlocks, r block.Ref) ([]byte, error) {
+			mu.Lock()
+			arrived++
+			if arrived == len(refs) {
+				close(all)
+			}
+			mu.Unlock()
+			select {
+			case <-all:
+			case <-time.After(gridTestPatience):
+				b.t.Errorf("after %v the %d nodes of one level are not all in progress at once (ADR 0064 §6)", gridTestPatience, len(refs))
+			}
+			return gridTestGood(ctx, b, r)
+		})
+	}
+}
+
 // setWalk says whether a walk runs, and the level of its last item.
 func (b *gridTestBlocks) setWalk(walks bool, level int) {
 	b.mu.Lock()
@@ -306,8 +398,16 @@ func (b *gridTestBlocks) Fetch(ctx context.Context, r block.Ref) ([]byte, error)
 		level = b.levelOf(r)
 		b.running = max(b.running, runtime.NumGoroutine())
 	}
+	if b.splices {
+		b.running = max(b.running, runtime.NumGoroutine())
+		f.ended = ctx.Err()
+		if f.leaf() && b.leafAct != nil {
+			act = b.leafAct
+		}
+	}
 	b.log = append(b.log, f)
 	b.active++
+	b.mostAll = max(b.mostAll, b.active)
 	if f.leaf() {
 		b.leaves++
 		b.mostLeaves = max(b.mostLeaves, b.leaves)
@@ -344,6 +444,9 @@ func (b *gridTestBlocks) Fetch(ctx context.Context, r block.Ref) ([]byte, error)
 	}
 	if judges && len(p) > 0 {
 		b.given = append(b.given, gridTestGiven{ref: r, goroutine: f.goroutine, copy: weak.Make(&p[0]), level: level})
+	}
+	if b.splices && err == nil {
+		b.returned = append(b.returned, gridTestReturn{ref: r, p: p, want: slices.Clone(p)})
 	}
 	return p, err
 }
@@ -407,7 +510,8 @@ func gridTestGoroutine() int {
 type gridTestAction func(ctx context.Context, b *gridTestBlocks, r block.Ref) ([]byte, error)
 
 // gridTestScript holds the first k leaf fetches until all k are in progress.
-// Then each does its action. A later leaf fetch returns good bytes.
+// Then each does its action. A later leaf fetch returns good bytes. With nodes it
+// holds fetches of nodes in the same way.
 type gridTestScript struct {
 	k int
 
@@ -424,6 +528,11 @@ type gridTestScript struct {
 	// node is the action of the first fetch of a node.
 	node gridTestAction
 
+	// nodes makes the script hold the fetches of nodes after the first one, in
+	// place of those of leaves. begun is true after that first one.
+	nodes bool
+	begun bool
+
 	arrived int
 	others  int
 	release chan struct{}
@@ -436,9 +545,13 @@ func (b *gridTestBlocks) arrive(s *gridTestScript, f *gridTestFetch) (act gridTe
 	if s == nil {
 		return nil, false
 	}
-	if !f.leaf() {
+	if !f.leaf() && (!s.nodes || !s.begun) {
 		act, s.node = s.node, nil
+		s.begun = true
 		return act, false
+	}
+	if f.leaf() && s.nodes {
+		return nil, false
 	}
 	select {
 	case <-s.release:
@@ -475,7 +588,11 @@ func (s *gridTestScript) hold(t testing.TB, last bool) {
 	case <-s.release:
 	case <-time.After(gridTestPatience):
 		s.once.Do(func() {
-			t.Errorf("after %v there are not %d leaf fetches in progress at once (ADR 0064 §5)", gridTestPatience, s.k)
+			what := "leaf fetches in progress at once (ADR 0064 §5)"
+			if s.nodes {
+				what = "node fetches in progress at once (ADR 0064 §6)"
+			}
+			t.Errorf("after %v there are not %d %s", gridTestPatience, s.k, what)
 			close(s.release)
 		})
 	}
