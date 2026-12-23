@@ -23,7 +23,7 @@ const (
 // grid holds the numbers of ADR 0064 §2. They are values and not constants so
 // that a test can reach the edges of a node with a few slots (§13).
 type grid struct {
-	base     int // slots in the shortest range; the codec does not need it, and P3 reads it
+	base     int // slots in the shortest range; newTrees judges it, and Splice will use it
 	leafMax  int // entries in a node of level 0
 	upperMax int // entries in a node above level 0
 	depthMax int // levels of nodes
@@ -57,9 +57,10 @@ func (g grid) possible(level int, span uint64, child Shape) bool {
 // ErrInvalid, and MaxSize returns 0 (ADR 0064 §10).
 type Layout struct {
 	grid    grid
-	slot    uint64 // length of every leaf but the last; 0 only in the zero Layout
-	minSpan uint64 // least span of an entry that is not the last of its file
-	inline  bool   // a file of up to InlineSize bytes is in its inode
+	leaf    seal.Kind // the kind of every leaf, which no entry of a node says
+	slot    uint64    // length of every leaf but the last; 0 only in the zero Layout
+	minSpan uint64    // least span of an entry that is not the last of its file
+	inline  bool      // a file of up to InlineSize bytes is in its inode
 }
 
 // DataLayout is the layout of a regular file or a symlink target: leaves of
@@ -70,13 +71,24 @@ func DataLayout(maxChunk uint32) (Layout, error) {
 	if maxChunk < minChunk || maxChunk%chunkUnit != 0 {
 		return Layout{}, ErrInvalid
 	}
-	return Layout{grid: realGrid(), slot: uint64(maxChunk), minSpan: MinSpan, inline: true}, nil
+	return Layout{
+		grid:    realGrid(),
+		leaf:    seal.KindData,
+		slot:    uint64(maxChunk),
+		minSpan: MinSpan,
+		inline:  true,
+	}, nil
 }
 
 // InodeFileLayout is the layout of the inode file: leaves of 65,536 bytes, never
 // inline.
 func InodeFileLayout() Layout {
-	return Layout{grid: realGrid(), slot: inodeFileSlot, minSpan: inodeFileSlot}
+	return Layout{
+		grid:    realGrid(),
+		leaf:    seal.KindInodeFile,
+		slot:    inodeFileSlot,
+		minSpan: inodeFileSlot,
+	}
 }
 
 // MaxSize is the largest size of a file: 2^31 slots, and at most 2^62 bytes (ADR
