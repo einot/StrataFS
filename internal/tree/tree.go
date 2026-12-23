@@ -1,9 +1,9 @@
 // Package tree is the shape of a file in the bucket: a tree whose leaves are
 // the file's chunks and whose nodes are indirect blocks. It turns a node into
 // bytes and back, checks nodes and roots, reads the bytes of a file through its
-// tree, and walks a tree to name every block of it. It also checks a new tree
-// against the old one and the change, before anything of it is stored. Nothing
-// uses it yet.
+// tree, and walks a tree to name every block of it. It also changes trees: it
+// makes the new tree of a file from the old one and the change, and checks the
+// new one against both, before anything of it is stored. Nothing uses it yet.
 //
 // It reaches the bucket only through Blocks, and logs nothing. The caller has
 // the inode that a log record needs, and this package does not.
@@ -12,7 +12,7 @@
 // make any node and name it correctly, so the name proves nothing about the
 // content. A node is therefore checked in full before any of it is used.
 //
-// Spec: docs/adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md §1, §2, §5, §6, §8, §9, §10, §11, §12, §13
+// Spec: docs/adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md §1, §2, §5, §6, §7, §8, §9, §10, §11, §12, §13, §14
 package tree
 
 import (

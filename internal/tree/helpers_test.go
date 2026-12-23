@@ -35,9 +35,19 @@ package tree_test
 //
 //	check_test.go  tests 25 to 27, and the table of P5 in The test surface
 //
+// Those for P6, the splice for data and growth, are there too, with the same fake
+// and builder. They cover §6 up to The check before each save, §14, and what §8,
+// §10 and §12 say of Splice. Of the tests 28 to 41 they cover what the table What
+// P6 runs of these tests in §13 says:
+//
+//	splice_test.go          the call of Splice, tests 31 and 35 to 39, and the table of P6 in The test surface
+//	splice_model_test.go    tests 28 to 30, 32 to 34 and 40
+//	splice_workers_test.go  test 41
+//	splice_golden_test.go   the golden roots T1 to T11, and the depths of test 32
+//
 // No test of this package may call t.Parallel: TestDecodeNodeAllocates counts
-// the allocations of the whole process, and the tests of ReadAt, Walk and Check
-// count their goroutines.
+// the allocations of the whole process, and the tests of ReadAt, Walk, Check and
+// Splice count their goroutines.
 
 import (
 	"crypto/sha256"
