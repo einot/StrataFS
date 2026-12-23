@@ -8,6 +8,11 @@ recommendations that *Context* lists.
 what follows a small grid. Only `newTrees` judges a grid. §10, §13 and *The test surface* give the
 range of `Child.Entries` for `EncodeNode`. *The test surface* also says what `DecodeNode` can
 allocate, and which false shape only `RuleChild` finds. Assumption 26 is new.
+**Revised:** 2026-12-23 — makes `ReadAt` exact before P3. No decision of the owner changes.
+§5 gives the order of the fetches, the number of workers and when holes are written. §10 says which
+parts are valid. §12 says what stops a worker, which of two faults the caller gets, and which `Ref` a
+`*MalformedError` has. §13 says which grids `newTrees` accepts, what the canonical builder takes and
+returns, and how tests 13, 14, 16 and 17 judge. *The test surface* gains P3. Assumption 27 is new.
 **Issue:** #15 (phase 2), with #18, #111, #260 and #266
 
 ## Context
@@ -452,18 +457,22 @@ was cut. `Keep` is never above the size at the root, so it is the only limit.
 
 **The steps:**
 
-1. Check the root (§8). Give inline bytes and holes without a fetch.
-2. Find the leaves of all parts, from the top down, in the order of the file. Fetch one
-   node at a time. Take from it what is needed, and let go of it before the next fetch.
-3. Fetch the leaves, at most 8 at once. Each worker fetches one leaf, checks its length,
-   copies from it, and lets go of it before it takes the next.
+1. Check the root (§8), and then the parts (§10). Give inline bytes and holes without a fetch.
+2. Find the leaves of all parts, level by level from the top. Fetch every node of one level that the
+   parts need, in the order of the file. Then go to the level below. Fetch one node at a time. Take
+   from it what is needed, and let go of it before the next fetch.
+3. After the last node was accepted, fetch the leaves, at most 8 at once. Each worker fetches one leaf,
+   checks its length, copies from it, and lets go of it before it takes the next.
+
+**The first fault of a node in this order ends the call.** So a fault at a higher level is found before one at a
+lower level, wherever they are in the file. No leaf is fetched if a node has a fault.
 
 **The bounds**, for one contiguous range:
 
 | What | Bound |
 |---|---|
 | Blocks of a read of *n* bytes in a sound v0.3 tree | `n/S + 2` leaves, and at most 2 nodes for each level while *n* ≤ 1638·`S` |
-| Memory of a 1 MiB read, beside the reply | One node, or one leaf for each worker. The list of leaves is at most about 16 KiB |
+| Memory of a 1 MiB read, beside the reply | One node, or one leaf for each worker. The list of leaves is at most about 16 KiB. The list of the nodes of one level has at most 2 in a sound v0.3 tree, and is at most about 32 KiB in a hostile one |
 | Leaves fetched at once by one read | 8, a quarter of the block layer's 32 slots |
 
 - **Each node and each leaf is fetched once for each place that it has in the tree**, however
@@ -471,6 +480,13 @@ was cut. `Keep` is never above the size at the root, so it is the only limit.
   or serves from its cache. An empty part fetches nothing.
 - **The caller's goroutine is one of the workers.** So a read of one leaf starts no
   goroutine. At 1 MiB chunks, a 1 MiB read starts at most one.
+- **A read of *n* leaves that are not holes has exactly min(*n*, 8) workers.** So if no fetch returns, exactly that
+  many leaf fetches are in flight. The caller's goroutine fetches all nodes, and a single leaf. The other workers start
+  after the last node was accepted. Which worker takes which leaf is not promised, and a worker can find none left.
+- **Holes and inline bytes are written into `P` without waiting for the rest.** So `P` can already hold some of them when a
+  later check or fetch fails. After an error the bytes of every `P` are undefined, those of holes included.
+- **A tree can have more levels than its size needs.** An example is a root of depth 1 for a file of one slot. `CheckRoot`
+  accepts it (§1), and `ReadAt` reads it as any other tree.
 - **`ReadAt` holds no node while it waits**, so many reads cannot hold what others need.
 - **`ReadAt` does not compare the top node's `used` with the root's.** A false count in an inode does not
   change the bytes. Below the top, `DecodeNode` compares each node with its entry, for every caller.
@@ -1109,9 +1125,11 @@ type Part struct {
 	P   []byte
 }
 
-// ReadAt fills every part, or returns an error. The parts are in ascending order, do not
-// overlap, and end at or before r.Size. After an error the bytes of every P are undefined.
-// When ReadAt returns, nothing writes to any P.
+// ReadAt fills every part, or returns an error. Each part, an empty one too, has Off at or
+// after the end of the part before it, Off at most r.Size, and len(P) at most r.Size - Off.
+// If not, it returns ErrInvalid before any fetch, and before it writes to any P. No two P may
+// share memory, which it cannot check. Without parts it only checks r. After any other error
+// the bytes of every P are undefined. When ReadAt returns, nothing writes to any P.
 func (t *Trees) ReadAt(ctx context.Context, r Root, parts []Part) error
 
 // Chunk is the whole new content of one slot.
@@ -1164,7 +1182,8 @@ block layer joins equal fetches.
 
 - **State.** The state rule reaches state with named states (ADR 0018 §1). A depth, a level and a
   count are values. The first failure of a call (§12) is a local value that is written once and
-  ends with the call. It is not the field of a type, as the sticky error of E6 is.
+  ends with the call. It is not the field of a type, as the sticky error of E6 is. The same holds for the
+  first panic, and for the record that no more blocks are to be taken.
 - **Policy.** The checks of `Splice`, `Check` and `ReadAt` judge arguments and bytes, and not a caller. So
   they are validators (ADR 0014, Assumption 18).
 - **What ADR 0069 must look at.** E10 exempts the clamp of `Write` at `MaxFileSize`, in
@@ -1260,6 +1279,8 @@ type MalformedError struct {
 }
 ```
 
+- `ReadAt` gives the `*MalformedError` of a node or a leaf the `Ref` of that block. Only that of the root has the
+  zero `Ref`.
 - `Rule` is a `uint8` with the constants of §8, from 1 in the order of the tables: nodes,
   root, leaf. `Rule.String` returns the constant's name without `Rule`, such as `Magic`.
 - `MalformedError.Error` returns `malformed tree: rule <Rule>`. With a `Ref` it returns
@@ -1308,13 +1329,31 @@ After a fetch, `Splice` returns `ErrLayout` for a sound node that is not on the 
 first failure is recorded, and only then is that context cancelled. So the error of a cancelled
 fetch is never the one returned. The call waits for all workers before it returns.
 
+**A worker is stopped by the record, and not by a context.** To cancel is not enough, since `block.Layer` returns a cached
+block also after `ctx` has ended.
+
+- Before a worker takes a block, it looks at whether the call has recorded a failure, a panic or a `Goexit`. If so, it
+  takes none. The look and the take are one step under one lock, so nothing is taken after the record.
+- A block that was taken before the record can still be fetched.
+- `ReadAt` never looks at a context itself, neither before the call nor during it. A look at the shared context could end a
+  worker without a record, and the call would return nil with bytes that nobody filled.
+- So if every `Fetch` succeeds and every block is sound, `ReadAt` returns nil and every `P` is filled, also if `ctx`
+  has ended.
+
 **A panic, and `runtime.Goexit`:**
 
 | Where | What happens |
 |---|---|
 | A panic in a goroutine that the call started | It is recovered, since it would end strata. The call cancels, waits for the others, and panics with the same value in the caller's goroutine. This comes before any error |
 | `Goexit` in a goroutine that the call started | It is a failure. The call returns an error that matches none of the errors named here |
-| A panic or `Goexit` in the caller's own goroutine | A deferred function cancels and waits for the workers. Then it goes on to the caller, as in ADR 0063 §8 |
+| A panic or `Goexit` in the caller's own goroutine | A deferred function records it, cancels, and waits for the workers. Then it goes on to the caller, as in ADR 0063 §8 |
+
+**Two faults in one call**, from the strongest:
+
+1. A panic or a `Goexit` of the caller's own goroutine goes on unchanged, whatever a started goroutine did.
+2. If started goroutines panicked, the call panics with the value of the first of them in time. This comes before any error, and
+   before the `Goexit` of another started goroutine, also if those were earlier.
+3. Otherwise the first failure in time decides. The `Goexit` of a started goroutine is one of the failures.
 
 The RPC layer handles a panic in the caller's goroutine as any other. Bytes that were not copied
 are never returned as data.
@@ -1339,6 +1378,16 @@ sizes below are reached cheaply, since a hole costs no block.
 **The canonical builder.** The tests have a second way to make a tree: from the whole content, straight from the
 definitions of §2, from Ω down by halves. It is slow and simple. It is in a `_test.go` file. It shares only the encoder with
 `Splice`, `encodeNode` of the seam below, and nothing else with `Splice` or `Check`.
+
+- **It is written once, in P3**, for all the tests from 9 to 41. So it takes the content slot by slot from a function, since T11 has 8.8
+  GB. It takes the names from a `Blocks`, since T8 is encrypted.
+- **It returns** the root, every node with its level, place, span and shape, and the list of the blocks. The list has the children
+  first and each `Ref` once.
+- **It has exactly one result for each content**, on every grid that `newTrees` accepts and that has enough levels. For 256 slots, 8
+  levels are enough on each small grid, and they have 16. A range of `base` slots always fits in a
+  node of level 0, because `base` is at most `leafMax`. Above, a range that is one cell of the level below has one entry, so
+  it always fits. The levels end, because an `upperMax` of 2 or more makes a cell that is not Ω at least twice as long at each level.
+- **Its own tests** compare it with trees that were worked out by hand: the example of §2, cases of test 31, and T4, T5, T9 and T10.
 
 **The codec** (`pat(n)` and `seq(a, n)` as in ADR 0062 §14):
 
@@ -1365,12 +1414,26 @@ give 8192.
 | 10 | The same for trees with leaves of random lengths from 4,096 to `S`, made with `EncodeNode` | A reader that assumes the grid |
 | 11 | A hole overwrites what was in `P` | Old bytes given to a client |
 | 12 | A read makes exactly the fetches of §5, and none for a hole, an inline file or an empty part. Two parts in one leaf fetch it once | A walk of the whole file |
-| 13 | At most 8 leaf fetches at once, and exactly 8 when 9 leaves wait | No bound, or no parallel fetch |
+| 13 | At most 8 leaf fetches at once, and exactly 8 when 9 leaves wait. With fewer leaves, exactly as many as there are leaves | No bound, or no parallel fetch |
 | 14 | A worker lets go of its leaf before its next fetch, and `ReadAt` lets go of each node | Memory that grows with the range |
 | 15 | A leaf one byte shorter or longer than its span is refused | Silent zeros, or a wrong offset |
-| 16 | With one failing leaf among 9: that error, all workers ended, and no later write to `P`, under `-race` | A write into a reply that was sent |
-| 17 | `ctx` ends; the layer closes; a fetch panics, and a fetch calls `Goexit`, each once in a started goroutine and once in the caller's: each as §12 says | A server that dies or hangs |
+| 16 | With one failing leaf among 9: that error, all workers ended, and no later write to `P`, under `-race`. The same if the 7 others wait for their `ctx` and then return good bytes: the ninth leaf is never fetched | A write into a reply that was sent, and a worker that only a context stops |
+| 17 | `ctx` ends; the layer closes; a fetch panics, and a fetch calls `Goexit`, each once in a started goroutine and once in the caller's: each as §12 says. Also two faults in one call. With 9 leaves, if `ctx` has ended before the call or ends during a fetch, and every `Fetch` succeeds all the same: nil, and the right bytes | A server that dies or hangs, and nil for bytes that nobody filled |
 | 18 | The bounds of the hostile table of §8 for a read, for each row | A request that costs without limit |
+
+**How these tests judge without relying on time:**
+
+- **Held fetches (13, 16, 17).** The fake holds each leaf fetch until min(*n*, 8) are in flight. Then the test decides what each
+  one does. For test 13 it first waits a short time, in which one fetch too many would show itself.
+- **"Ended" (16, 17).** When `ReadAt` returns, no `Fetch` is in progress in the fake. This is checked at once. The number of
+  goroutines is asked again until it is back, for at most 5 s, because a goroutine ends a little after its last step.
+- **"Lets go" (14).** The fake returns a fresh copy at each `Fetch`. It keeps only a `weak.Pointer` to the copy, and the goroutine that
+  asked. At the start of each `Fetch` it runs `runtime.GC`. Then every block that the same goroutine got earlier must be gone, nodes
+  and leaves. The caller's goroutine fetches all nodes, and the held fetches make sure that it also fetches a leaf. So each node is
+  judged too.
+- **Blocks of other goroutines are not judged.** Such a goroutine can be stopped at any instruction, and Go then takes every word of
+  its frame for a pointer. An old word there can keep a block that nobody holds.
+- **No block of test 14 is shorter than 16 bytes**, since Go puts smaller ones together.
 
 **The walk:**
 
@@ -1452,8 +1515,9 @@ type grid struct {
 // does not look at g.base.
 func (g grid) encodeNode(level int, entries []Entry) ([]byte, error)
 
-// newTrees is New with a copy of l whose numbers are g. It returns ErrInvalid for a
-// g.leafMax below g.base, and for a g.upperMax below 2.
+// newTrees is New with a copy of l whose numbers are g. It returns ErrInvalid for what New
+// refuses, and unless 1 <= base <= leafMax <= 1638, 2 <= upperMax <= 1310 and
+// 1 <= depthMax <= 256.
 func newTrees(b Blocks, l Layout, g grid) (*Trees, error)
 ```
 
@@ -1461,6 +1525,8 @@ func newTrees(b Blocks, l Layout, g grid) (*Trees, error)
   method.
 - The small grids of the tests are {3, 3, 3, 16}, {4, 4, 3, 16} and {8, 8, 8, 16}. Only `newTrees` judges a grid, so P2 has
   no test of an impossible one.
+- The upper limits of `newTrees` come from the format. A node is at most 65,536 bytes on every grid, which is 1638 or 1310
+  entries. The level is one byte, so there are at most 256.
 - `CheckRoot` and `DecodeNode` of a layout follow its field `grid`. *The test surface* lists what follows it.
 - `MaxSize` does not follow it. It is the lesser of 2^31·`S` and 2^62 for every grid (§9). A small grid cannot hold that many
   slots, and the tests stay far below.
@@ -1690,6 +1756,9 @@ as in *Decision*.
 26. **What the codec promises beyond §8** (*The test surface*). `DecodeNode` allocates nothing for a node that it accepts. That
     makes "a view" something that a test can measure. A false pair of a number of entries and two ends has no rule of its own,
     since `RuleChild` always finds it. `MaxSize` ignores a small grid, since only tests have one.
+27. **What `ReadAt` promises beyond the steps of §5** (§5, §10, §12, *The test surface*). These are choices: nodes go level by
+    level; a call has exactly min(*n*, 8) workers; an empty part must be in order too; a panic comes before an earlier error; and
+    `ctx` alone never ends a call. The rule that no two `P` share memory is mine. The 5 s of tests 16 and 17 are *G*.
 
 ## Alternatives considered
 
@@ -1898,7 +1967,7 @@ needs a new format number. If ADR 0067 adds a field of required features, such a
 
 ## The test surface
 
-This is what the tests of P1 and P2 are written against. Every signature is in §10 and §12. A
+This is what the tests of P1, P2 and P3 are written against. Every signature is in §10 and §12. A
 test that needs anything else has found a gap in this ADR.
 
 **P1, in `internal/seal`.** No signature changes.
@@ -1959,3 +2028,30 @@ numbers in this table are those of the real grid. The second table has those of 
 | `MaxSize`, and so `RuleRootSize` | They do not follow it. They are those of the real grid |
 | `base` | Nothing of P2 looks at it |
 | Every other rule | It does not follow the grid. `RuleLength` stays 56 to 65,536 |
+
+**P3, in `internal/tree`.** Every signature is in §10, and `newTrees` is in §13. Its tests are in package `tree`:
+
+| Name | What a test may rely on |
+|---|---|
+| `New` | `ErrInvalid` and a nil `*Trees` for a nil `Blocks` and for the zero `Layout`. It uses the real grid |
+| `newTrees` | The same, and `ErrInvalid` unless 1 ≤ `base` ≤ `leafMax` ≤ 1638, 2 ≤ `upperMax` ≤ 1310 and 1 ≤ `depthMax` ≤ 256. It uses the grid that it is given, whatever the layout holds |
+| What `ReadAt` calls | Only `Fetch`, and never `Name` |
+| The `Ref` of a node | `{KindIndirect, name}` |
+| The `Ref` of a leaf | `{KindData, name}` with `DataLayout`, and `{KindInodeFile, name}` with `InodeFileLayout` |
+| The order of the checks | The rules of the root, then the parts, then the fetches. Nothing is written to a `P` before the parts were checked |
+| The parts | For each, an empty one too: `Off` is at or after the end of the part before it, `Off` is at most `Size`, and `len(P)` is at most `Size` − `Off`. If not, `ErrInvalid` |
+| No parts, or only empty ones | nil without a fetch, after both checks |
+| The fetches of nodes | Level by level from the top, and in the order of the file in each level. One at a time, in the caller's goroutine |
+| The fetches of leaves | They begin after the last node was accepted. min(*n*, 8) workers, for *n* leaves that are not holes. The caller's goroutine is one of them |
+| How often | Each node and each leaf once for each of its places that a part touches, also if two places have one name. None for a hole, an inline file and an empty part |
+| A root with a false `used` | It is not found, if `CheckRoot` accepts it. The bytes are right |
+| The error of a root | A `*MalformedError` with the zero `Ref` |
+| The error of a node or a leaf | A `*MalformedError` with the `Ref` of the block. A leaf has `RuleLeaf` |
+| The error of `Fetch` | That error itself, by `==` |
+| Several faults, panics and `Goexit` | As §12 says. The error for a `Goexit` matches no exported error of `tree` or `block` and no error of `context` |
+| The end of `ctx` | It ends the call only through an error of `Fetch` |
+| Two calls at once | They are safe on one `Trees`, if no two `P` share memory |
+
+**What P3 does not promise:** which worker takes which leaf; the order of the leaf fetches; when a hole or inline bytes are written;
+what is in a `P` after an error of a fetch or of a block; the text of the error for a `Goexit`; and that `New` finds a nil pointer
+inside a `Blocks` that is not nil.
