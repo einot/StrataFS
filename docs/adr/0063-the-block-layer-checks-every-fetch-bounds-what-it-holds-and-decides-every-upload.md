@@ -22,6 +22,14 @@ memory of an entry, which is now measured (§7); `Forget` after an overflow (§2
 Assumptions 4, 7, 8 and 9 follow, and Assumptions 26 to 30 are new. After the code of P4
 was built and measured, §6 also says what memory the cache keeps above its budget. The
 table of §7, its bounds, the format and the owner's decisions O1 to O5 did not move.
+**Revised:** 2026-12-23 — before the code of P5, which holds the flights and the scheduler.
+§19 is new and pins the names that P5's tests use. Corrected in place: the order in which a
+call is judged, the order of prefetches, what a promotion means, what wants a flight, and
+how a flight ends (§9); a panic and `runtime.Goexit` (§2, §10); what the counters count
+(§10); what `StopPrefetch` withdraws, and what `Close` does first (§12); and properties 24,
+25, 34, 45 and 46 (§15). The layer's table moves from P6 to P5 (§16). §8 has a note for P7.
+Assumptions 31 to 39 are new. The two tables of states, the defaults of §13, the format and
+O1 to O5 did not move.
 **Issue:** #15; with #106, #111, #201 and #228
 
 ## Context
@@ -165,11 +173,18 @@ above the kind's limit gives `ErrInvalid`.
    `ctx.Err()` and makes no request.
 5. A failure is not remembered. The next `Fetch` asks the store again.
 
-**`Prefetch`** asks for a block that nobody waits for (§9). It never blocks. It returns
-true if the block will be fetched, or is being fetched. It returns false if the block is
-cached, the `Ref` is invalid, the block is too large to prefetch (§9), the prefetch queue
-is full, or prefetch has stopped. A failure is seen only in the counters and the log. When
-`ctx` ends, the request is withdrawn.
+**`Prefetch`** asks for a block that nobody waits for (§9). It never waits for a fetch. It
+returns true if the block is queued to be fetched, or is being fetched. It returns false in
+these cases:
+
+- the block is cached, or the `Ref` is invalid;
+- `ctx` has ended, or prefetch has stopped;
+- a new flight is needed, and prefetch has no slot, the block is too large to prefetch, or
+  the prefetch queue is full (§9).
+
+True is no promise that the fetch happens. A queued prefetch can wait for as long as demand
+waits. A failure is seen only in the counters and the log. When `ctx` ends, the request is
+withdrawn.
 
 **`Store`** makes sure that the block is in the bucket:
 
@@ -255,6 +270,7 @@ itself, before it calls `Seal`. So any other failure of `Seal` is a fault in str
 | `Seal` failed for any other reason | the sealer's error, and none of the five above | no event |
 | The caller's own `ctx` ended | `ctx.Err()`, not inside an `Error` | no event |
 | The layer is closed | `ErrClosed` | no event |
+| The code of a flight panicked, or called `runtime.Goexit` (§9) | one constant error, and none of the five above | no event |
 
 - A store error can match `context.DeadlineExceeded` while the caller's context is alive
   (ADR 0050 §2). A caller that must know asks its own `ctx.Err()`.
@@ -577,6 +593,13 @@ its own for that reason.
 6. `PUT` the body. On success, fire `Stored`, give the layer's copy of the plaintext to
    the cache, and give the body to the tier.
 
+**The join of step 2 is `Store`'s own.** The scheduler gives an upload a slot and its
+memory, and knows no key (§9). Two rules keep a burst at one `PUT`:
+
+- A call that finds no other `Store` of the key becomes the leader. It then asks the
+  knowledge again. Another leader can have stored the block between step 1 and that moment.
+- The leader fires `Stored` before other calls can no longer join it.
+
 It runs in the caller's goroutine, so nothing reads `plaintext` after it returns. The
 copy that the cache gets is the layer's alone, and its capacity equals its length. In
 either mode the body shares no memory with that copy, by ADR 0062 §13's third invariant.
@@ -611,22 +634,53 @@ and name. There is at most one flight that can be joined for each `Ref`.
 
 **Single-flight.** A client that reads 1 MiB in `READ`s of 32 KiB sends 32 of them for
 each chunk. The first miss starts a flight, and the others join it. A flight puts its
-result in the cache before it can no longer be joined. So one burst makes one `GET`, as
-long as the block fits in the cache.
+result in the cache before it can no longer be joined, and a call looks in the cache in the
+same hold of the mutex in which it looks for a flight. So one burst makes one `GET`, as
+long as the block fits in the cache. Without that look, a call that missed just before the
+flight ended would make a second `GET`.
 
-**Two classes.** `Fetch` asks for demand, and `Prefetch` for prefetch:
+**The order in which a call is judged.** Each list is one hold of the scheduler's mutex, and
+the first rule that applies decides:
+
+| | `Fetch` | `Prefetch` |
+|---|---|---|
+| 1 | The layer is closed: `ErrClosed` | Prefetch has stopped, or the layer is closed: refused |
+| 2 | The block is cached: a hit, also if `ctx` has ended | The block is cached: false |
+| 3 | `ctx` has ended: `ctx.Err()`. It joins and promotes nothing | `ctx` has ended: false |
+| 4 | A flight can be joined: join it | A flight can be joined: join it, whatever the size of the block and of the queue |
+| 5 | Make a new demand flight | Refuse if prefetch has no slot, then if the block is too large, then if the queue is full |
+| 6 | | Make a new prefetch flight |
+
+**Two classes.** `Fetch` asks for demand, and `Prefetch` for prefetch. The class of a flight
+is its phase in the table below, and not who waits for it:
 
 1. A flight starts when it has a **slot** and its **memory**. It gets both in one step or
    neither.
-2. Demand flights start in the order in which they asked.
-3. A prefetch flight starts only if no demand flight waits. Flights that started as
-   prefetch, and that no demand has joined, hold at most half of the slots, rounded down,
-   and at most half of `FetchBytes`. With one slot, nothing is prefetched. `Prefetch`
-   refuses a block that needs more than half of `FetchBytes`.
+2. Demand flights start in the order in which they became demand. Prefetch flights start in
+   the order in which they were queued. A flight at the head of its queue that does not fit
+   is never passed, so the ones behind it wait too.
+3. A prefetch flight starts only if no demand flight waits. Flights in `RunningPrefetch` and
+   `LeavingPrefetch` hold at most half of the slots, rounded down, and at most half of
+   `FetchBytes`. With one slot, that is no slot, and `Prefetch` refuses every new flight. It
+   also refuses a new flight that needs more than half of `FetchBytes`.
 4. At most 256 prefetch flights wait. A further one is refused.
 
-Demand never stops a prefetch that runs. At least half of the slots and of the memory are
-open to demand alone.
+Demand never stops a prefetch that runs. At least half of the slots and of the memory stay
+free of flights in the two prefetch phases.
+
+**A promotion is permanent.** Demand can join a prefetch and leave it again. If a prefetch
+request still wants the flight, the flight goes on as demand. So flights that only
+prefetches want can hold more than half of the slots. That needs a caller that asks and gives
+up each time. It is accepted, because a way back would need more edges for a rare case.
+
+**What wants a flight.** Its demand waiters, and its prefetch requests: one for each call
+that started or joined it. A flight is abandoned when both are gone.
+
+**A flight keeps at most 4 prefetch requests.** `Prefetch` returns true to a further call,
+but does not keep it. Each kept request holds a registration on its `ctx` until the flight
+ends. Without a bound, a client that reads one block again and again while its fetch hangs
+would make the layer's memory grow. The cost is small. If the kept requests all end and no
+demand waits, the flight is abandoned although a further call wanted it.
 
 **The memory that a flight reserves** is twice the `MaxBody` of its kind: once for the
 body, and once for the plaintext. In a plain filesystem the plaintext is the flight's own
@@ -640,6 +694,18 @@ holds memory. Otherwise a filesystem with very large chunks could never read.
 returns (§8). `Seal`'s own copy is that body, since `Seal` encrypts in place (ADR 0062
 §4, case 5). An upload that needs more than all of `UploadBytes` starts alone, as a fetch
 does.
+
+**An upload has a slot and memory, and nothing else here.** `Store` runs in its caller's
+goroutine and joins by object key (§8), so the scheduler gives it no key, no join and no
+goroutine. `Store` acquires, works, and releases:
+
+- It waits in the demand queue of the upload pool, with one waiter.
+- It gets a context that comes from the caller's. `Close` cancels it with the cause
+  `ErrClosed`. The release ends it too, so `Store` cannot use it after the release.
+- An error means that the caller holds nothing. If the grant and the end of the caller's
+  `ctx` meet, the slot goes back.
+- A second release does nothing. A panic of `Store` is the caller's, so `Store` releases in
+  a `defer`.
 
 **A reservation is a limit, not an allocation.** The store's reader still takes memory only
 as the bytes arrive: `readWithin` in `internal/store/limit.go` reads with `io.ReadAll`,
@@ -671,12 +737,13 @@ and adds a budget. The budget is right here for three reasons:
 - `Store` has slots and memory of its own. A consistency point that fetches metadata while
   uploads fill their slots still moves on.
 
-So every flight that runs ends when the store answers or gives up, and every flight that
-waits starts in turn. One limit remains. The store gives up after 30 s without progress,
+So every flight that runs ends when the store answers or gives up, and every demand flight
+that waits starts in turn. A prefetch that waits has no such promise. Under steady demand it
+can wait until its `ctx` ends, which is what makes it prefetch. One limit remains. The store gives up after 30 s without progress,
 and has no limit in all (ADR 0054). An endpoint that sends one byte at a time can hold
 every slot. Whoever controls the endpoint can also refuse to answer.
 
-**Joining and leaving:**
+**Joining and leaving**, for fetches. §8's step 2 has the rules for uploads:
 
 | What happens | The result |
 |---|---|
@@ -687,13 +754,36 @@ every slot. Whoever controls the endpoint can also refuse to answer.
 | Every waiter has left, and no prefetch still wants it | The flight is abandoned. If it waits, it leaves the queue. If it runs, its `GET` is cancelled |
 | A caller asks for a block whose flight was abandoned | A new flight starts. Nobody gets another caller's cancellation |
 | The `GET` fails | Every waiter gets the same error. Nothing is cached, and the next `Fetch` starts a new flight |
-| The code of a flight panics | It is logged, and every waiter gets an error. No waiter hangs |
+| The code of a flight panics, or calls `runtime.Goexit` | It is logged, and every waiter gets one constant error. No waiter hangs |
 
-- An abandoned flight keeps its slot, its share and its memory until its `GET` has
-  returned. The limits then count what is really in flight.
+- An abandoned flight keeps its slot, its share and its memory until its code, the `GET`
+  included, has returned. The limits then count what is really in flight.
 - A `GET` that succeeds in spite of being cancelled is checked, cached and counted.
-- A request that began as prefetch counts as wanted until its own `ctx` ends, also after
-  demand joined it and left.
+- A request that began as prefetch counts as wanted until its own `ctx` ends or prefetch
+  stops (§12), also after demand joined it and left.
+- **The context of a flight** belongs to no caller. It carries no value, no deadline and no
+  cancellation of one. It ends when the flight is abandoned, when the layer closes, and
+  after the flight has ended.
+
+**How a flight ends.** The order matters:
+
+1. The flight's code returns. On success, the plaintext goes to the cache, with no lock held.
+2. In one hold of the mutex, `Settle` fires, and the result is fixed: the slice that the
+   cache returned, or the error. The flight can no longer be joined. Its slot, share and
+   memory return, other flights start, and the waiters wake.
+
+So when a waiter returns, its slot is free. An abandoned flight can no longer be joined from
+the moment when it is abandoned. A new flight of the same block can then run beside it, and
+the end of the old one does not touch the new one.
+
+**If a waiter's `ctx` ends as its flight ends**, the mutex decides once. If the flight has a
+result, the waiter gets it, and `ErrClosed` is a result too. If not, the waiter leaves and
+gets `ctx.Err()`.
+
+**A panic.** The record holds the key, the kind, the Go type of the panic's value, and the
+function, file and line of each frame. It never holds the value or the text of a traceback,
+since either can show plaintext. It is logged before the flight ends, with no lock held. If
+the logger panics too, the flight still ends.
 
 **The flight's table**, on `internal/fsm`, named `flightPhase`:
 
@@ -716,9 +806,15 @@ The slots in use are the flights in a `Running` or `Leaving` state. The prefetch
 those in `RunningPrefetch` or `LeavingPrefetch`. A `Store` that uploads uses the same
 table, always as demand, with the pools of `Uploads` and `UploadBytes`.
 
-**Locks.** One mutex guards the flights, the queues and the pools. The cache and the
-knowledge each have a leaf mutex. Only the cache's may be taken under the first. None is
-held across a call of the store, the sealer, the tier or the logger.
+**Two layers of code.** The rules of admission are plain data: a pool has no lock, goroutine,
+channel, context or key. It takes one event for each call, and returns the flights to start,
+the running flights to cancel, and the waiting flights that were dropped. The scheduler
+holds two pools, one for fetches and one for uploads, and does what they say.
+
+**Locks.** One mutex guards the flights, the queues, the pools and the layer's phase (§12).
+The cache and the knowledge each have a leaf mutex. Only the cache's may be taken under the
+first. None is held across a call of the store, the sealer, the tier or the logger, a wait,
+or the cancellation of a context.
 
 **Connections.** Go's HTTP transport keeps two idle connections for each host by default,
 and strata did not change that before this ADR. With 64 requests at once, most connections
@@ -795,8 +891,14 @@ type PrefixStats struct {
 - `Gets`, `Heads` and `Puts` count calls of the store. The store's own second tries are
   not visible here.
 - The byte counts are stored bytes of calls that succeeded.
-- `CacheHits` and `CacheMisses` count calls of `Fetch`. A call that joins a flight is a
-  miss and a join.
+- `CacheHits` and `CacheMisses` count calls of `Fetch`, once each. A hit on the second look
+  is a hit and no miss. A miss is a call that started or joined a flight. A call that ended
+  before that, with `ErrClosed` or `ctx.Err()`, is neither.
+- `FetchJoins` counts the calls of `Fetch` that joined a flight.
+- `Prefetches` counts the calls of `Prefetch` that returned true. `PrefetchRefused` counts
+  those refused because prefetch had stopped or had no slot, the block was too large, or the
+  queue was full. A block that was cached, a `ctx` that had ended and an invalid `Ref` count
+  in neither.
 - `GetErrors` and `PutErrors` count store failures. Missing and damaged blocks have
   counts of their own.
 
@@ -823,6 +925,7 @@ applies to each:
 | `block repaired` | `Info` | an upload removed a recorded `Suspect` entry (§7). After an overflow, an ordinary upload also goes from `Suspect` to `Known`, and is not logged |
 | `too many damaged blocks to remember` | `Error` | the first overflow of §7, once for each mount |
 | `local cache entry failed verification` | `Warn` | a body from the tier failed a check |
+| `block fetch panicked` | `Error` | the code of a flight panicked, or called `runtime.Goexit` (§9) |
 
 ### 11. What the v0.4 sweeper needs
 
@@ -854,14 +957,26 @@ yet.
 | `StopPrefetch` | `Quiet` | `Quiet` | `Closed` |
 | `Close` | `Closed` | `Closed` | `Closed` |
 
-- **`StopPrefetch`** withdraws every prefetch that no demand has joined, and refuses new
-  ones. `Fetch` and `Store` go on.
+- **`StopPrefetch`** withdraws every prefetch request, also one on a flight that demand
+  joined, and refuses new ones. A flight that no demand waiter wants is then abandoned. So a
+  fetch that nobody waits for holds no slot during the final consistency point for longer
+  than its cancellation takes. `StopPrefetch` does not wait for that. `Fetch` and `Store` go
+  on.
 - **`Close`** makes every later `Fetch` and `Store` return `ErrClosed`, a `Fetch` of a
-  cached block included, and every later `Prefetch` return false. Calls that wait for a
-  flight end with `ErrClosed`. It cancels the requests in flight, waits until each has
-  returned, and then returns. After it, the layer has no goroutine and sends no request. A
-  second `Close` waits for the first. `Name`, `Forget` and `Stats` still work, so the
-  mount can log the counters last.
+  cached block included, and every later `Prefetch` return false. It works in this order:
+  1. In one hold of the mutex, the phase becomes `Closed`. Every call that waits for a
+     flight or for an upload slot gets `ErrClosed` at once, and not when the request has
+     returned. Every flight is abandoned, and nothing starts again.
+  2. With no lock held, it cancels the requests in flight. It waits until each has returned,
+     each upload has released its slot, and no goroutine is left. Then it returns.
+
+  After it, the layer sends no request. A second `Close` waits for the same end. `Name`,
+  `Forget` and `Stats` still work, so the mount can log the counters last.
+
+**The scheduler holds this machine**, because its phase and its flights must change in one
+hold. If the phase were checked in another hold, a `GET` could start after `Close` had
+returned. It is an `fsm.Atomic`, and every `Fire` is made under the scheduler's mutex. So
+`Fetch` can refuse a cached block after `Close` without that mutex.
 
 **The order at a clean shutdown** is ADR 0068's. It keeps this rule: prefetch stops when
 the drain begins, and `Close` comes after the final consistency point. That point still
@@ -963,7 +1078,7 @@ comparable:
 |---|---|
 | Block knowledge | Yes, `blockKnowledge`, keyed, one machine for each `Fire` (ADR 0040 §4) |
 | A flight, for fetches and uploads | Yes, `flightPhase` |
-| The layer's life | Yes, `layerPhase` |
+| The layer's life | Yes, `layerPhase`, an `fsm.Atomic` that the scheduler holds (§12) |
 | The cache | No state. It may gain or lose any entry at any step (ADR 0018 §2) |
 | Slots, bytes, queue lengths, `SuspectUnrecorded` | Counts, not named states (ADR 0018 §2) |
 | The two `HEAD` settings | Values that never change after `New` |
@@ -1037,8 +1152,8 @@ property is shown with both sealers.
 | 22 | `Forget` makes a `Known` block upload again, and leaves a `Suspect` one `Suspect` | a hook that loses a repair |
 | **The scheduler** | | |
 | 23 | 32 `Fetch` calls of one block at once make one `GET`, and all get equal bytes | a read that costs 32 times as much |
-| 24 | Never more than `Fetches` `GET`s at once. Prefetch never holds more than half of the slots or of `FetchBytes`. The reserved bytes stay within `FetchBytes`, except for one block that is alone | a limit that does not hold |
-| 25 | Over every sequence of up to 6 events on 3 flights and 2 slots, the queues keep §9's rules, and some flight can always start or end | a rare order that strands a flight |
+| 24 | Never more than `Fetches` `GET`s at once. The flights in `RunningPrefetch` and `LeavingPrefetch` never hold more than half of the slots or of `FetchBytes`. The reserved bytes stay within `FetchBytes`, except for one block that is alone | a limit that does not hold |
+| 25 | Over every sequence of up to 6 events on 3 blocks and 2 slots, the queues keep §9's rules, and some flight can always start or end. §19 has the events, the sizes and the checks | a rare order that strands a flight |
 | 26 | No prefetch starts while demand waits | a prefetch that delays a reader |
 | 27 | Demand that joins a waiting prefetch overtakes the other prefetches. One that joins a running prefetch makes no second `GET` and frees its share | a reader that waits behind a prefetch |
 | 28 | One waiter that cancels returns at once, and the others get the block | one client that cancels another's read |
@@ -1047,7 +1162,7 @@ property is shown with both sealers.
 | 31 | With one slot, and with `FetchBytes` at one block, many walks that each hold a parent and fetch a child all end | hold and wait |
 | 32 | A block larger than `FetchBytes` is fetched, alone | a filesystem that cannot be read |
 | 33 | A `Fetch` succeeds while every upload slot is taken by a `PUT` that does not return | a consistency point that blocks its own fetches |
-| 34 | A sealer that panics gives every waiter an error, and the slot is free again | a panic that hangs a mount |
+| 34 | A sealer that panics, or calls `runtime.Goexit`, gives every waiter an error, and the slot is free again. The log does not hold the panic's value | a panic that hangs a mount, or shows plaintext |
 | **Uploads** | | |
 | 35 | Each cell of §8's table, by the requests that are made | a decision that is made somewhere else |
 | 36 | Two `Store`s of one block at once make one `PUT`. If the first caller cancels, the second still stores the block | a block that is reported as stored and is not |
@@ -1060,8 +1175,8 @@ property is shown with both sealers.
 | 42 | A damaged, cut or too long body from the tier is dropped and fetched from the store, and fires no event | a bad disk that damages a read or marks a good block `Suspect` |
 | 43 | In an encrypted filesystem, the tier is offered ciphertext only | plaintext on a local disk |
 | 44 | Each counter equals what the fake recorded, over a scripted run | a measurement that misleads |
-| 45 | `StopPrefetch` ends only prefetches, and `Store` and `Fetch` still work | a final commit that cannot read |
-| 46 | After `Close`, `Fetch` and `Store` give `ErrClosed`, `Stats` still answers, no goroutine is left, and the fake sees no more calls | a request that outlives the mount |
+| 45 | `StopPrefetch` abandons each flight that no demand waiter wants, and no other. `Store` and `Fetch` still work | a final commit that cannot read |
+| 46 | `Close` gives each waiting call `ErrClosed` at once, also when a request does not return. After `Close`, `Fetch` and `Store` give `ErrClosed`, `Stats` still answers, no goroutine is left, and the fake sees no more calls | a request that outlives the mount |
 | **ADR 0062's interface** | | |
 | 47 | Encrypted: G10 of ADR 0062 §14, stored under `P1`'s name as `data`, gives `ErrDamaged` and `seal.ErrCorrupt`, fires `VerifyFailed`, and is not cached | a fetch that trusts the tag alone |
 | 48 | A test sealer changes the caller's buffer while `Seal` runs. The `Store` succeeds, and the cached plaintext, the stored body and the name all belong to the bytes that `Store` read | cached bytes that differ from the bytes that were named |
@@ -1080,8 +1195,8 @@ that no lock is held across a call of the store.
 | P2 | `internal/seal`: kinds, names, the interface with `ErrNameMismatch`, the configuration object, `policy.OpenFilesystem`, and the plain sealer, with the golden vectors G3, G6 and G8 | nothing |
 | P3 | `internal/seal`: the key and its machine, and the encrypted sealer, with the golden vectors G1, G2, G4, G5, G7, G9 and G10, the published vectors of the primitives, and the `purego` run in CI | P2 |
 | P4 | `internal/block`: the cache and the knowledge | P2, for `Kind` and `Name` |
-| P5 | `internal/block`: the flights and the scheduler | P4 |
-| P6 | `internal/block`: `Layer` with `Name`, `Fetch`, `Prefetch`, the tier, and the end of the layer | P3, P5 |
+| P5 | `internal/block`: the flights, the scheduler, the layer's table and `ErrClosed` | P4 |
+| P6 | `internal/block`: `Layer` with `Name`, `Fetch`, `Prefetch`, the tier, `StopPrefetch` and `Close` | P3, P5 |
 | P7 | `internal/block`: `Store`, the upload decision, `Forget`, and every counter | P6 |
 
 No PR changes what a user sees, and `CHANGES` gains no line (ADR 0061 §12). The probes are
@@ -1127,6 +1242,22 @@ as "is `Suspect`".
 P6 and P7 show the properties of the last six rows again, through `Fetch` and `Store`, and
 with both sealers. P4 also has one concurrent test for the cache and one for the knowledge.
 Property 9 is all P6's, since it needs a fetch.
+
+**What P5 shows, and what it leaves.** P5 adds the pools, the scheduler, the two tables of
+§9 and §12, and `ErrClosed`, and exports nothing else. It knows no store, sealer or tier. A
+caller gives it the code of a fetch and the memory that it needs. Its tests use the names of
+§19, and a test's own code stands in for a `GET`:
+
+| Properties of §15 | What P5 shows |
+|---|---|
+| 25 | All of it, and the exact edges of `flightPhase` and `layerPhase` |
+| 23, 24, 26 to 32 | The number of runs, who waits and what each caller gets |
+| 33 | A fetch succeeds while every upload slot is held |
+| 34 | A run that panics, and one that calls `runtime.Goexit` |
+| 45, 46 | The scheduler's part: which flights end, what each call gets, and that no goroutine is left |
+
+P6 shows the properties of the last four rows again through the `Layer`, with both sealers,
+and P7 those that need `Store`. P5 returns `ErrClosed` bare. P6 puts it in an `Error`.
 
 **When each may be built.** ADR 0061 §9 says that each ADR is accepted before the code it
 governs is written. ADRs 0062 and 0063 are both Accepted, so each PR may start once the
@@ -1302,6 +1433,203 @@ func (k *knowledge) counts() (known, suspect int, unrecorded int64)
   `Ref.Key`.
 - **The fields, the lists and the key's type are not pinned.** A test does not use them.
 
+### 19. The test surface of P5
+
+These names are pinned as §18's are.
+
+**The tables:**
+
+```go
+type flightPhase uint8
+
+const (
+	flightQueuedPrefetch flightPhase = iota + 1 // String "QueuedPrefetch"
+	flightQueuedDemand                          // String "QueuedDemand"
+	flightRunningPrefetch                       // String "RunningPrefetch"
+	flightRunningDemand                         // String "RunningDemand"
+	flightLeavingPrefetch                       // String "LeavingPrefetch"
+	flightLeavingDemand                         // String "LeavingDemand"
+	flightDone                                  // String "Done"
+)
+
+type flightEvent uint8
+
+const (
+	flightPromote flightEvent = iota + 1 // String "Promote"
+	flightAdmit                          // String "Admit"
+	flightAbandon                        // String "Abandon"
+	flightSettle                         // String "Settle"
+)
+
+// flightPhases is the table of §9. Its name is "flightPhase", and it has 12 edges.
+var flightPhases *fsm.Table[flightPhase, flightEvent]
+
+type layerPhase uint32
+
+const (
+	layerServing layerPhase = iota + 1 // String "Serving"
+	layerQuiet                         // String "Quiet"
+	layerClosed                        // String "Closed"
+)
+
+type layerEvent uint8
+
+const (
+	layerStopPrefetch layerEvent = iota + 1 // String "StopPrefetch"
+	layerClose                              // String "Close"
+)
+
+// layerPhases is the table of §12. Its name is "layerPhase", and it has 6 edges.
+var layerPhases *fsm.Table[layerPhase, layerEvent]
+```
+
+A value with no name prints as `flightPhase(n)`, `flightEvent(n)`, `layerPhase(n)` or
+`layerEvent(n)`. The order of the edges is not pinned.
+
+**The pool:**
+
+```go
+// maxPrefetchRequests is how many prefetch requests one flight keeps (§9).
+const maxPrefetchRequests = 4
+
+// newPool returns an empty pool. slots, budget and every need are 1 or more. maxWaiting
+// is how many prefetch flights may wait.
+func newPool(slots int, budget int64, maxWaiting int) *pool
+
+func (f *flight) phase() flightPhase
+func (f *flight) wanted() (waiters, requests int) // both 0 once it is Leaving or Done
+
+// poolStep is what one event did beside its own flight. Start is in the order in which
+// the flights started. The order of the other two is not pinned.
+type poolStep struct {
+	Start  []*flight // now running: the caller starts their code
+	Cancel []*flight // were running, now abandoned: the caller cancels their code
+	Drop   []*flight // were waiting, now abandoned: their code never runs
+}
+
+func (p *pool) demand(need int64) (*flight, poolStep, error)                    // a new flight, with one waiter
+func (p *pool) prefetch(need int64) (*flight, prefetchOutcome, poolStep, error) // a new flight, with one request; nil if refused
+func (p *pool) joinDemand(f *flight) (poolStep, error)                          // one more waiter
+func (p *pool) joinPrefetch(f *flight) (kept bool, err error)                   // one more request, if there is room
+func (p *pool) leaveDemand(f *flight) (poolStep, error)                         // one waiter fewer
+func (p *pool) leavePrefetch(f *flight) (poolStep, error)                       // one request fewer
+func (p *pool) settle(f *flight) (poolStep, error)                              // its code has returned
+func (p *pool) withdrawPrefetches() (poolStep, error)                           // every request goes
+func (p *pool) withdrawAll() (poolStep, error)                                  // every waiter and request goes
+func (p *pool) counts() poolCounts
+
+type poolCounts struct {
+	Running, RunningPrefetch int   // flights in a Running or Leaving phase; those of prefetch
+	Bytes, PrefetchBytes     int64 // the memory that they reserve
+	WaitingDemand            int   // flights in QueuedDemand
+	WaitingPrefetch          int   // flights in QueuedPrefetch
+	Waiters, Requests        int   // of all flights
+}
+```
+
+- **A new flight can be in `Start` of the step that made it.**
+- **An event that is not legal** gives an error that wraps `fsm.ErrIllegal`, and changes
+  nothing: a join of a flight in a `Leaving` phase or `Done`, a leave with nobody to leave,
+  and a settle of a flight that does not run.
+- **The two withdrawals** abandon every flight that nothing wants any more, and only then
+  start others.
+- A pool does not know that prefetch has stopped or that the layer has closed. The
+  scheduler does.
+
+**The scheduler:**
+
+```go
+// schedulerConfig holds resolved values. No default is applied.
+type schedulerConfig struct {
+	Cache             *cache
+	Log               *slog.Logger // nil logs nothing
+	Fetches           int
+	FetchBytes        int64
+	WaitingPrefetches int
+	Uploads           int
+	UploadBytes       int64
+}
+
+func newScheduler(c schedulerConfig) *scheduler
+
+type fetchOutcome uint8
+
+const (
+	fetchNone    fetchOutcome = iota + 1 // closed, or ctx had ended: no flight
+	fetchHit                             // the cache had it
+	fetchJoined
+	fetchStarted
+)
+
+// fetch returns the plaintext of r. run is the code of a new flight. It runs in a
+// goroutine of its own, with no lock held, and must not call the scheduler.
+func (s *scheduler) fetch(ctx context.Context, r Ref, need int64, run func(context.Context) ([]byte, error)) ([]byte, fetchOutcome, error)
+
+type prefetchOutcome uint8
+
+const (
+	prefetchQueued    prefetchOutcome = iota + 1 // a new flight, which may already run
+	prefetchJoined                               // also if the request was not kept
+	prefetchCached
+	prefetchEnded     // ctx had ended
+	prefetchStopped   // stopPrefetch or close
+	prefetchNoShare   // half of the slots is 0
+	prefetchTooLarge
+	prefetchQueueFull
+)
+
+func (s *scheduler) prefetch(ctx context.Context, r Ref, need int64, run func(context.Context) ([]byte, error)) prefetchOutcome
+
+// acquire waits for an upload slot and need bytes. release is safe to call twice.
+func (s *scheduler) acquire(ctx context.Context, need int64) (uploadCtx context.Context, release func(), err error)
+
+func (s *scheduler) stopPrefetch()
+func (s *scheduler) close()
+func (s *scheduler) closed() bool                         // takes no lock
+func (s *scheduler) counts() (fetches, uploads poolCounts) // in one hold
+```
+
+- The outcome of a `fetch` says how the call began. A call that joined and whose `ctx` then
+  ended returns `fetchJoined` and `ctx.Err()`.
+- A look in the cache by `prefetch` is a use of the entry (§6).
+- `acquire` refuses a closed layer first, and then an ended `ctx`. With an error, the context
+  and `release` are nil. An upload that holds its slot counts as one waiter in `counts`.
+- A run that succeeds gives its slice away, as `put` asks (§6).
+
+**Property 25.** A test drives a pool through every sequence of these events, on three blocks
+with a need each:
+
+- a demand and a prefetch of a block. Each joins the flight of the block that can be joined,
+  and makes a new flight if there is none. So a block can have several flights;
+- for each flight: one waiter leaves, one request leaves, it settles;
+- `withdrawPrefetches`, after which no prefetch comes, and `withdrawAll`, after which only
+  settles come.
+
+| Slots | Budget | Needs | Events | What binds |
+|---|---|---|---|---|
+| 2 | 100 | 2, 2, 2 | 6 | the slots, and prefetch's one slot |
+| 2 | 2 | 2, 2, 2 | 6 | the memory. Every prefetch is too large |
+| 2 | 4 | 1, 2, 6 | 6 | one flight needs more than the whole budget |
+| 4 | 8 | 3, 2, 1 | 6 | prefetch's half of the memory |
+
+An event is tried only if it is legal, and a withdrawal only if something is left to
+withdraw. A prefetch that is refused changes nothing, so the sequence does not go on from it.
+Where the needs are equal, a new block is always the next one, since the others
+would only repeat it. After every event, the test checks:
+
+1. `counts` equals what the phases and the needs of the flights add up to.
+2. The limits of property 24 hold.
+3. Nothing is left to start: the head of the demand queue does not fit. If no demand waits,
+   the head of the prefetch queue does not fit.
+4. Each flight that started was the head of its queue, and no prefetch started while demand
+   waited.
+5. `Start`, `Cancel` and `Drop` name exactly the flights whose phase says so.
+6. If a flight waits, another one is in a `Running` or `Leaving` phase.
+7. A flight that nothing wants is in a `Leaving` phase or `Done`.
+
+At the end of a sequence, the test settles what runs until nothing does. Then every flight is
+`Done`, and every count is 0.
+
 ## Assumptions
 
 Each is my judgement. The owner's decisions are in *Context*.
@@ -1410,6 +1738,33 @@ Each is my judgement. The owner's decisions are in *Context*.
 29. **The error for an event that a caller may not fire** wraps `fsm.ErrIllegal` (§18). A
     text of its own is needed, since `Forgotten` from `Known` is an edge of the table.
 30. **The test surface of P4, and the split of the properties** (§16, §18).
+31. **The head of the prefetch queue is not passed either** (§9). Assumption 13 said it for
+    demand. One rule for both queues is simpler, and a prefetch that waits costs nothing.
+32. **The order in which a call is judged** (§9). In particular, a prefetch joins a flight
+    even if it is too large or the queue is full, since a join needs neither.
+33. **A promotion is permanent, and a prefetch can wait for ever under demand** (§9). Both
+    follow from the table and the rules. I accept both and state them.
+34. **4 prefetch requests for each flight** (§9). The number is mine. A prefetch is a hint, so
+    one kept request would nearly do. A few keep a flight alive when the first caller goes.
+    The alternative was to keep one request for each different `ctx`. A client with many
+    calls has many of those.
+35. **`StopPrefetch` withdraws every request** (§12). The first text named only a prefetch
+    that no demand has joined. A flight that demand joined and left would then hold a slot
+    while the final consistency point runs.
+36. **`Close` answers waiting calls before the requests have returned** (§12). A request can
+    take 30 s to give up (ADR 0054), and the calls have no use for its result.
+37. **What the record of a panic holds** (§9). A runtime error's text can quote an index or a
+    length, and a panic's value can be anything, so only its type is logged. The names of
+    functions and files are strata's own.
+38. **An illegal event of a pool is an error that wraps `fsm.ErrIllegal`** (§19), also where
+    no machine is asked, such as a leave with nobody to leave. The scheduler makes no such
+    call. If a `Fire` failed all the same, the scheduler logs it as ADR 0014 §9 says, after
+    the hold, and does the rest of the step.
+39. **The test surface of P5, and the sizes of property 25** (§16, §19). Each row runs 6
+    events. The session measured it on a laptop, under `-race`. The four rows make 89,126,
+    12,505, 270,781 and 566,617 sequences, and take a few seconds together. With 7, 7, 6 and
+    6 events there were 1.84 million, which passed in 7.8 s. I stop at 6, so that a CI
+    machine with few cores also ends in seconds. That machine was not measured.
 
 ## Alternatives considered
 
@@ -1466,8 +1821,8 @@ Each is my judgement. The owner's decisions are in *Context*.
   chunk of 1 MiB, that would be 4 GiB. So ADR 0064 must keep §6's rule that a read lets go
   of a block as soon as it has copied what it needs.
 - A restart forgets what is in the bucket. Content that is written again is uploaded again.
-- `docs/vocabulary.md` has the names of `blockKnowledge` in V10. It needs those of the other
-  two tables when their code lands.
+- `docs/vocabulary.md` has the names of `blockKnowledge` in V10, of `flightPhase` in V11 and
+  of `layerPhase` in V12.
 - ADRs 0004, 0040, 0048 and 0051 govern `internal/blobfs` until ADR 0069 removes it.
 - Hard to change later: the 64 KiB block, which is in the format. Everything else here is
   code.
@@ -1530,6 +1885,17 @@ For the revision of 2026-12-23, nothing was fetched. I read, at `8aad9f3`: `plai
 at `9482bcf`, `cache.go` and `knowledge.go` in `internal/block`. The memory of the cache and
 of an entry is the session's measurement (Assumptions 7 and 8), which I did not repeat. That
 a Go map does not shrink is the session's report too. I did not look it up.
+
+For the revision of 2026-12-23 before P5, I read `block.go` and `block_test.go` in
+`internal/block`, at `3af72f5`. Of `cache.go` and `knowledge.go` I only searched the
+declarations. I had read both at `9482bcf`, as above, and the session found no difference
+between the two commits. `fsm.go` I did not open again after the reading above. Of ADR 0014,
+a search gave me §3, §4 and §9, and the first 75 lines of §2. I fetched one page, through the
+same tool: the documentation of Go's `context`,
+<https://pkg.go.dev/context#AfterFunc>. `AfterFunc` runs its function in a goroutine of its
+own. "The stop function does not wait for f to complete before returning." It returns true
+if it stopped the function from being run. So `Close` waits for the functions that have begun
+(§12). That `recover` returns nil in a `runtime.Goexit` is ADR 0003 §4's record.
 
 In this repository, ADR 0062 as it was accepted, at `d0f5869`: all of it, on 2026-12-22.
 This ADR's text on `Seal`, `Open`, the key and the golden vectors follows that reading.
