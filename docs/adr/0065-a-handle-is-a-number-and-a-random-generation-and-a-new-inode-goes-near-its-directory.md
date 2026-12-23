@@ -17,7 +17,8 @@ after another. `BlocksError` now also names blocks that were not tried. §12 set
 rule of the format and no decision of the owner changes.
 **Revised:** 2026-12-23 — made exact before PR P3. §7 says that a forgotten block loses its roles, and
 settles the other points of the placer where two readings were possible. The session ran its model
-again with these points, and the tables of §7 have the new numbers. §11 and §12 follow. In §15,
+again with these points, and the tables of §7 have the new numbers. The memory of the placer is
+measured, and is less than 3 MB and not about 1 MB. §11 and §12 follow. In §15,
 tests 30 and 34 are exact, and test 36 gains the cases that the review of P2's code asked for. No rule
 of the format and no decision of the owner changes.
 **Issue:** #15 (phase 3) and #107
@@ -361,9 +362,10 @@ The rest of the rule:
 - **The placer knows no block at the start.** It never offers a number in a block that nobody
   has read.
 - **The limits of memory.** The placer knows at most 8,192 blocks and follows at most 4,096
-  directories, about 1 MB. It forgets the one that was used longest ago, but no current block
-  and not the shared one. For each directory it remembers the 8 newest blocks of step 3. The
-  current block of a directory that is forgotten is an ordinary known block again.
+  directories. At these limits it needs less than 3 MB, measured (Assumption 7). It forgets the one
+  that was used longest ago, but no current block and not the shared one. For each directory it
+  remembers the 8 newest blocks of step 3. The current block of a directory that is forgotten is an
+  ordinary known block again.
 - **A block that is forgotten loses its roles**, for memory or by `Forget`. It is no directory's
   current block, not the shared block, and in no list of step 3. If it is learned again, it is an
   ordinary known block. The counts of the directories do not change.
@@ -389,7 +391,8 @@ The rest of the rule:
   used again.
 - **The list of step 3** has each block once. A new `Give` makes the block the newest. The block stays
   in the list when it becomes a current block. It leaves only if 8 newer ones come, or if the block
-  or the directory is forgotten.
+  or the directory is forgotten. A `Give` of a number in *D*'s own block puts that block in the list
+  too.
 - **When the placer begins to follow *D*:** at the first `Take` that gives *D* a number outside its own
   block, or at a `Give` for *D* in a known block. A directory with room in its own block needs no
   memory. A directory that was forgotten begins again with a count of 0, no current block and an
@@ -401,7 +404,15 @@ The rest of the rule:
 - **When the placer forgets for memory:** only when it adds a block or a directory and has no room.
   It makes the room before it adds, so it never forgets what it adds. In a `Take`, it first chooses
   by the steps above, and then makes room, for the directory before the block.
-- **A `Take` that fails changes nothing.**
+- **Roles change last in a `Take`.** If it begins a block for a role while the memory is full, the old
+  block of that role still has the role while room is made. So the old block is not forgotten then,
+  also if it is full and was used longest ago.
+- **A `Give` first forgets *n* as a directory**, and only then makes room for *D*. If the placer
+  followed *n*, its place is free for *D*, and no other directory is forgotten.
+- **A `Give` or an `Undo` of a number that is already free** changes no free record. All else is as
+  for any other number. The block is used, a `Give` makes it the newest in the list of *D*, and an
+  `Undo` lowers the count.
+- **A `Take` that fails changes nothing**, and returns the number 0 with the error.
 - **An `Undo` takes back the number and the count, and no more.** A block that the `Take` began stays
   known and keeps its role, and the placer's end does not go back.
 - **If the object of an `Undo` was a directory**, the placer keeps what it knows of it. A later
@@ -820,7 +831,8 @@ func (p *Placer) Learn(block uint64, free Mask)
 
 // Take chooses a number for a new object in dir. It does not offer the number again
 // before an Undo or a Give, unless its block is forgotten and learned again. If no
-// block has room, the error is ErrFull, or ErrNoGrowth after NoGrowth.
+// block has room, the error is ErrFull. After a NoGrowth that had an effect it is
+// ErrNoGrowth, also if the end is that of the numbers. Beside an error the number is 0.
 func (p *Placer) Take(dir Number) (Number, error)
 
 // Undo takes a Take back, before any point has sealed the object. If n is outside the
@@ -1453,8 +1465,12 @@ Each is my judgement and comes from no source, except where it says otherwise.
 6. **`change` 0 is damage.** DESIGN.md §4 has every record written with one from the start.
 7. **The numbers of §7:** 32 numbers from the shared block, 32 free records for step 5, 8 free
    records for step 3, 8 blocks of step 3 for each directory, 8,192 blocks and 4,096
-   directories. The session modelled this one set of numbers and no other. The memory of about
-   1 MB is estimated.
+   directories. The session modelled this one set of numbers and no other. It measured the memory of
+   the code at these limits on 2026-12-23, with Go 1.27.4 on darwin/arm64. Go 1.24, the version of
+   `go.mod`, was not measured. The results:
+   - 2.4 MB with 8 listed blocks for each directory;
+   - 2.4 MB after 33.5 million `Give`s over the same blocks and directories;
+   - at most 2.0 MB, at six points, while 6 million new blocks and directories came one after another.
 8. **A time outside the range becomes the nearest end** (§2), and is not refused.
 9. **A total that leaves its range becomes the nearest end of it** (§3), since totals only
    inform.
@@ -1614,7 +1630,8 @@ parent, the totals, and the limit of 2^39. Form 1 of the handle is a promise to 
 | What | How |
 |---|---|
 | §7 as written, except for the end of the numbers and `NoGrowth` | *Done*, by the session's second model, which was run again with the details of §7 |
-| The bounds of tests 21 and 33 | *Done*, by the same model. Both held with room before the details were added. With them, the pattern of test 21 gives 1.00. That of test 33 gives 1.05 after 600,000 operations, where the test has 200,000 |
+| The bounds of tests 21 and 33 | *Done*, by the same model. Both held with room before the details were added. With them, the pattern of test 21 gives 1.00. That of test 33 gives 1.05 after 200,000 operations, with a point after every 50 |
+| The memory of the placer at its limits | *Done*, by a measurement of P3's code with Go 1.27.4 on darwin/arm64: at most 2.4 MB (Assumption 7). Go 1.24, the version of `go.mod`, was not measured |
 | The vectors R1 to R4 and F1, and both handles of §15 | *Done*, by a program that shares no code with strata |
 | 143,038, 274,110 and 208,574 bytes in §7, and 0.92 of all blocks still in use for 10^8 of 10^10 in §6 | *Done*, by the same program, as arithmetic |
 | 140 and 268 KiB for one `CREATE`, in a real filesystem | Count the bytes stored at the envelope, with ADR 0068's code |
