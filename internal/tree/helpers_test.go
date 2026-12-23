@@ -29,9 +29,15 @@ package tree_test
 //
 //	walk_test.go  tests 19 to 24, and the table of P4 in The test surface
 //
+// Those for P5, the check before each save, are there too, with the same fake and
+// builder. They cover §6 from The slot at Keep on, and what §8, §10 and §12 say of
+// Check:
+//
+//	check_test.go  tests 25 to 27, and the table of P5 in The test surface
+//
 // No test of this package may call t.Parallel: TestDecodeNodeAllocates counts
-// the allocations of the whole process, and the tests of ReadAt and Walk count
-// their goroutines.
+// the allocations of the whole process, and the tests of ReadAt, Walk and Check
+// count their goroutines.
 
 import (
 	"crypto/sha256"

@@ -23,6 +23,10 @@ state rule, and `docs/adr/exemptions.md` gains its row.
 no longer says that all nodes are sound if only the `used` of the root and the top differ. §12 says
 which `Ref` the errors of `Walk` have. §13 makes tests 19, 23 and 24 exact, and §14 the tests of P4.
 *The test surface* gains P4. Assumption 28 is new.
+**Revised:** 2026-12-23 — makes `Check` exact before P5. No decision of the owner changes. §6 now refuses a list
+that has one `Ref` twice, since such a list could lose a chunk. It says which slot is judged by which point, when
+a node is skipped, which node is judged first, where each node comes from, and what `Check` holds. §8, §10 and §12 follow. §13
+says how the tests make a list, and makes tests 25 to 27 exact. *The test surface* gains P5. Assumption 29 is new.
 **Revised:** 2026-12-23 — the 64 KiB metadata block is confirmed, and O4 no longer holds back
 P2 (*Context*, §9, §14). ADR 0063 §17, O4, has the record. No decision moved.
 **Issue:** #15 (phase 2), with #18, #111, #260 and #266
@@ -700,24 +704,48 @@ one of these does not hold:
    the place where it is reached.
 3. At each slot of `Chunks`, the new tree names a block of the list with exactly those bytes. If they are all
    zero, a hole is right too.
-4. The slot at `Keep`, if `Chunks` does not have it, holds the old bytes below `Keep` and then zeros.
-5. Every other slot at `Keep` or after it is a hole.
-6. Every other slot before `Keep` has the same leaf or hole as in the old tree.
-7. Each leaf of the new tree is in the list, or the old tree has it at the same place with the same span.
-8. Each node of the new tree is in the list, or the old tree has it with the same level, name, start, span and shape.
+4. The slot at `Keep`, if it is a **built slot** (below), holds the old bytes below `Keep` and then zeros. If all of these
+   are zero, a hole and a leaf are both right.
+5. Every other slot that begins at `Keep` or after it is a hole.
+6. Every other slot that begins before `Keep` has the same leaf, by name and span, or the same hole as in the old tree.
+7. Each leaf of the new tree is in the list, or the old tree has it at the same place with the same span, before `Keep`.
+8. Each node of the new tree is in the list, or the old tree has it with the same level, name, start, span and shape, and it
+   begins before `Keep`.
 9. Each entry describes its child, and `used` of the root is that of the top node.
 10. In every node of the new tree that `Check` opens, and for a root that is a leaf, each leaf begins at a slot and covers
     exactly one. Each hole at level 0 begins and ends at a slot. Only the end of the file can be inside a slot.
+
+**No `Ref` is in the list twice.** If one is, the result is `ErrMismatch` before any fetch, also if the bytes are equal, and also if
+no tree reaches it. `Splice` returns each `Ref` once, so this refuses no correct save. Without it, the ten points can hold while a
+chunk is lost:
+
+- Slot 0 gets the chunk *X*, and slot 1 gets *Y*. A faulty splice gives both the name *A*.
+- The list is {*A*, *X*}, {*A*, *Y*} and a node [*A*, *A*]. For each slot, a block with that name and those bytes is in the list.
+- `Store` uploads the first, and returns nil for the second, because it knows the name. Slot 1 then reads as *X*.
+
+**A built slot** is the slot at `Keep` under these conditions. They are those of *The slot at `Keep`* above, without the third one:
+
+- `Keep` is not a multiple of `S`;
+- `Chunks` does not have the slot;
+- `Keep` is below the old size, or the slot gets longer.
+
+The third condition there says when the old leaf must be fetched. If the old slot is a hole or inline, its bytes are known. If `Keep` is a
+multiple of `S`, the slot that begins there is judged by point 5. If `Keep` and `Size` are the old size, the last slot is judged by point
+6, also if it is short. So a write to slot 0 never fetches the last chunk.
+
+**The bytes of a leaf in a built slot** are those of the list, if its `Ref` is there. If not, the leaf must be the old one by point 7, and
+its bytes are those that were fetched.
 
 **Why point 10.** A last leaf that was not filled when the file grew still reads right, because a hole follows it. But the next
 splice would refuse the tree with `ErrLayout`, and the file could then only be cut to 0. The point needs `S` only. It refuses
 no correct splice: every node that `Check` opens is new, or `Splice` fetched it and judged it by the same rule (§8). A correct
 splice keeps a node that ended the file and no longer does only if its last slot was whole.
 
-For an inline root it compares the bytes.
+For an inline root it compares the bytes: with the chunk, with those of the built slot, or with zeros. If the old root is inline, the old
+bytes come from it.
 
 **An `Edit` that changes nothing** has a `Keep` above 0, no `Chunks`, and the old size as `Keep` and as `Size`. Then the new root
-must be the old root. If it is not, the result is `ErrMismatch`. `Check` fetches nothing in either case.
+must be the old root. If it is not, the result is `ErrMismatch`. `Check` fetches nothing in either case, and does not look at the list.
 
 **How it compares.** It goes through both trees side by side, in the order of the file. An old node or leaf that begins at `Keep`
 or after it counts as a hole.
@@ -725,15 +753,25 @@ or after it counts as a hole.
 - **It skips a subtree** if both trees have the same level, name, start, span and shape there, and both or neither reach the end
   of their file. There are two exceptions, because a change that the splice forgot would look like equal trees:
   - a slot of `Chunks` is under it;
-  - it reaches `Keep`, and `Keep` is below the old size.
+  - it ends after `Keep`, and `Keep` is below the old size. A node that ends exactly at `Keep` has lost nothing, so it is skipped.
+- **A top node is never skipped.** If the old top node has the same start and span as a node of the new tree, one of three things is
+  true. Only one of the two ends its file, or a chunk is under it, or it ends after `Keep`. The new top node is alike.
 - **If it cannot skip, it opens the node of the higher level first**, and compares again. A leaf and a hole are lower than every
   node. It opens both only if they have the same level. Otherwise it could open an old node that the splice did not need. A
   correct write next to a damaged node would then be refused.
-- **Before it opens a node of the new tree that is not in the list**, it looks for it in the old tree, by point 8. If it is not
-  there, the result is `ErrMismatch`, without a fetch. The splice named a node that nobody has stored for this place, and the
-  bucket is not to blame.
-- **The shape of a top node** is not in any entry. For the old top node it is that of the decoded node. For the new one only
-  `used` is compared, with that of the root.
+- **If both have the same level, the new node is judged first**, so that the bucket is not blamed for a fault of strata:
+  - If it is in the list, `DecodeNode` judges it, and then its name is computed. Only then is the old node fetched.
+  - If it is not in the list, it is compared with the old node there by point 8. If they differ, the result is `ErrMismatch`, and
+    neither is fetched. The splice named a node that nobody has stored for this place.
+- **A new node of a higher level than the old tree has there** must be in the list. The old tree cannot have it. If it is not in the
+  list, the result is `ErrMismatch`, and it is not fetched.
+- **The shape of a top node** is not in any entry. For the old top node it is that of the decoded node, so here a false shape is found
+  only after the fetch. For the new one only `used` is compared, with that of the root.
+- **Where a node comes from.** A node of the old tree always comes from the bucket, also if its `Ref` is in the list. A node of the new tree
+  comes from the list if its `Ref` is there. If not, it is the old node at that place. That one is fetched once, and decoded with
+  the `Expect` of the old tree and then with that of the new one. So each place of the old tree is fetched at most once.
+- **The old leaf of a built slot is the last fetch**, since no old block after it counts. What the list alone can refute is judged before
+  it: a wrong length, and a byte at `Keep` or after it that is not zero.
 - **An old node that ended the file and no longer does** is allowed by point 8, since a sound splice can keep a full one after
   growth. It is decoded with the `Expect` of the new tree too. If it is right as the old tree names it, and refused as the new tree
   does, the result is `ErrMismatch`.
@@ -743,7 +781,19 @@ or after it counts as a hole.
   because 100 is below the least span of 4,096 bytes. A longer last leaf, as almost every one is with chunks of 1 MiB, is found
   by point 10.
 - **A block of the list that it does not reach is not judged**, and is no mismatch. To store it changes no file. `Check` cannot
-  know why it is there, because it skips equal subtrees.
+  know why it is there, because it skips equal subtrees. The one exception is a `Ref` that is in the list twice.
+- **An old tree whose leaves are not on slots** cannot come here from a correct splice, which refuses it with `ErrLayout`. For such a tree
+  `Check` can return `ErrMismatch`. It never returns nil for a new tree with other bytes.
+
+**How it runs.** `Check` works in the caller's goroutine and starts no other. It makes one call of `Fetch` or `Name` at a time. `Fetch` is
+given the caller's `ctx` itself, and `Check` looks at `ctx` nowhere else. The first error of `Fetch` or `Name` ends the call. `Name` is called
+only for a node of the list that `DecodeNode` accepted, and never for a leaf. That order matters: `block.Layer` refuses to name a node that is
+too long, and that error would hide the `ErrMismatch`. A panic or a `Goexit` goes on to the caller. `Check` changes none of its arguments and
+keeps none of them, so two calls can share them.
+
+**Memory.** Of the blocks that it fetched, `Check` holds at the start of each `Fetch` only the nodes of the old tree above the block that it
+fetches. That is at most 3 nodes, 192 KiB, and then one leaf. A node of the new tree that came from the bucket is such an old node too. Beside
+them it holds an index of the list by `Ref`. The blocks of the list are the caller's.
 
 **How it stays cheap.** It takes new nodes from the list and others from the bucket. It fetches nothing that the splice did not
 fetch. For 256 changed chunks it looks at some hundreds of nodes, most of them in the cache. That is a few milliseconds (*G*).
@@ -761,7 +811,9 @@ fetch. For 256 changed chunks it looks at some hundreds of nodes, most of them i
 
 **How it stays independent:**
 
-- it is in a file of its own, and uses only `DecodeNode`, `CheckRoot`, `Name` and `Fetch`;
+- it is in a file of its own, and uses only `DecodeNode`, `CheckRoot`, `Name` and `Fetch`. For an old node it can use the function that
+  joins `Fetch` and `DecodeNode` for every reader, which decides nothing;
+- it judges the `Edit` itself, and shares no check of it with `Splice`;
 - it knows the length of a slot, and nothing of ranges, cells and capacities;
 - it is written from this section, in its own pull request, before `Splice` exists (§14);
 - its tests put faults into trees that the tests built.
@@ -776,6 +828,7 @@ fetch. For 256 changed chunks it looks at some hundreds of nodes, most of them i
 | A block that is missing from the list | A tree with the right bytes and the wrong shape: whole slots, but in nodes that §2 would cut in another way. The tests of §13 find that |
 | A node at a wrong level, and a last leaf that was not filled when the file grew | A block of the list that no root needs |
 | A false `used` or a false shape field | A chunk whose `Ref` is not the name of its bytes. `Store` finds that when it seals, but not if it already knows the name |
+| Two chunks of the list with one name | A false `used` in the old root that `CheckRoot` accepts |
 
 **What follows from `ErrMismatch`.** It is a fault of strata and not of the bucket. Nothing of the file is stored, and
 its old root stays. §12 says what is logged. The same splice would fail again, so the file cannot be saved until its
@@ -933,7 +986,7 @@ the numbers of §6 hold.
 | 1. No allocation from a number that was read | A node is a view | 6 |
 | 2. The decoded form is bounded | The same | 6 |
 | 3. The depth is bounded, and each step goes one lower | `RuleRootDepth`, `RuleLevel` | 7 |
-| 4. One block for each level | `ReadAt` holds one node, `Walk` one for each level, `Check` one for each level of each tree. **`Splice` departs from it**, see below | 14, 19, 37 |
+| 4. One block for each level | `ReadAt` holds one node, `Walk` one for each level, `Check` one for each level of the old tree. **`Splice` departs from it**, see below | 14, 19, 27, 37 |
 | 5. The same name many times | `Walk` lets the visitor refuse a subtree | 20 |
 
 Rule 6 does not apply, since there is no such cache. Rule 7 is test 6.
@@ -1178,7 +1231,8 @@ type Block struct {
 func (t *Trees) Splice(ctx context.Context, old Root, e Edit) (Root, []Block, error)
 
 // Check returns ErrMismatch unless next, with blocks, is the file old after e, by the list
-// of §6. It changes nothing. With e.Keep 0 it does not look at old.
+// of §6. It changes nothing, and keeps none of its arguments. With e.Keep 0 it does not look
+// at old. It returns ErrInvalid for an Edit that breaks the contract above.
 func (t *Trees) Check(ctx context.Context, old Root, e Edit, next Root, blocks []Block) error
 
 // Item is one thing that Walk meets.
@@ -1201,8 +1255,9 @@ block layer joins equal fetches.
 **No state machine and no policy, and one exemption.** This was checked against ADR 0014 and ADR 0018:
 
 - **State.** The state rule reaches state with named states (ADR 0018 §2). A depth, a level, a
-  count and the index of the next leaf are values. `Walk` runs in one goroutine, and has only local values of one call. So
-  it needs no machine, and E17 does not cover it.
+  count and the index of the next leaf are values. `Walk` and `Check` run in one goroutine, and have only local values of one
+  call. The place that `Check` has reached in each tree is an offset and a path, not a named state. So they need no machine, and E17 does
+  not cover them.
 - **Exemption E17, from the state rule: how a read stops.** The code is the fields `stopped`, `err`, `panicked` and
   `panicValue` of `crew`, in `internal/tree/read.go`. They record that no more blocks are to be taken, the first failure, and
   the first panic of a started goroutine (§12).
@@ -1353,7 +1408,7 @@ a malformed tree, with the inode, the key, the kind and the rule. It logs one fo
 | `Walk` | The `*MalformedError` of the root |
 | `Splice`, `Keep` above 0 | The `*MalformedError` of the root, `ErrTooLarge`, `ErrInvalid`, then `ErrLayout` for a depth that the size is too small for |
 | `Splice`, `Keep` 0 | `ErrTooLarge`, then `ErrInvalid`. The old root is not looked at |
-| `Check` | The `*MalformedError` of the old root if `Keep` is above 0, `ErrInvalid` for the `Edit`, then `ErrMismatch` for the new root, also for another root after an `Edit` that changes nothing. An `Edit.Size` above `MaxSize` is `ErrInvalid` here |
+| `Check` | The `*MalformedError` of the old root if `Keep` is above 0, `ErrInvalid` for the `Edit`, then `ErrMismatch` for the new root, also for another root after an `Edit` that changes nothing. An `Edit` that changes nothing ends here. For any other, then `ErrMismatch` for a `Ref` that is in the list twice. An `Edit.Size` above `MaxSize` is `ErrInvalid` here |
 
 After a fetch, `Splice` returns `ErrLayout` for a sound node that is not on the grid.
 
@@ -1362,7 +1417,7 @@ After a fetch, `Splice` returns `ErrLayout` for a sound node that is not on the 
 | The block | The error |
 |---|---|
 | A node of the list with a wrong name, or that `DecodeNode` refuses at that place | `ErrMismatch` |
-| A node of the new tree that is not in the list, and not in the old tree by point 8 of §6 | `ErrMismatch`, without a fetch |
+| A node of the new tree that is not in the list, and not in the old tree by point 8 of §6 | `ErrMismatch`. That node is never fetched. Nodes of a higher level, and those before it in the file, can have been fetched. The one exception is a false shape for the old top node, which is found after its fetch |
 | A node of the bucket that is right as the old tree names it, and refused as the new tree does | `ErrMismatch` |
 | A node of the new tree with a leaf or a hole at level 0 that breaks point 10 of §6, from the list or from the bucket | `ErrMismatch` |
 | Any other fault of a block of the bucket | What `Fetch` says, or the `*MalformedError` with its `Ref` |
@@ -1504,13 +1559,38 @@ give 8192.
 *X* again with `RuleChild`, *Y* and its leaves. The fetches are the top, *X*, *X* and *Y*. If the false place were the last, its key would
 differ by the end of the file too. The test would then not notice a key without `Child`.
 
-**The check before each save.** The trees come from the canonical builder:
+**The check before each save.** The trees come from the canonical builder.
+
+**The list of a test**, since no `Splice` exists yet, has these blocks. The children come first, and each `Ref` is there once:
+
+- each chunk of `Chunks` that is not all zero, unless the new file is inline;
+- the leaf of a built slot (§6), unless it is a hole or inline;
+- every node of the new tree, except those that the old tree has before `Keep` at the same place by point 8.
+
+This is the shortest list that is right. Two simpler lists are wrong. The `Ref`s that the old tree does not have leave out a chunk that is
+written again with the same bytes, and point 3 refuses that. All blocks of the new tree never use points 7 and 8. Test 25 runs with that list
+too. The fake holds only the old nodes that begin before `Keep`, and the old leaf of a built slot. So every other fetch fails.
+
 
 | # | Property | The defect it finds |
 |---|---|---|
-| 25 | `Check` returns nil for the built tree of every `Edit` of test 28's kind. It accepts another sound shape of the same bytes. It accepts a node that is built and listed although its parent was fetched and left out. An `Edit` that changes nothing gives nil for the old root, without a fetch | A check that stops a good save |
+| 25 | `Check` returns nil for the built tree of every `Edit` of test 28's kind. It accepts another sound shape of the same bytes: the same leaves and holes under other nodes. It accepts a node that is built and listed although its parent was fetched and left out (below). An `Edit` that changes nothing gives nil for the old root, without a fetch | A check that stops a good save |
 | 26 | One fault at a time gives `ErrMismatch`: a change that is left out, also when the new root is the old root; two leaves that change places; an old leaf in place of a new one; a wrong leaf before `Keep`; bytes at `Keep` or after it that came back; a wrong tail of the slot at `Keep`; a block that is missing from the list; a node with a wrong name; a false `used`, count or end, also for a child that is not in the list; a false `used` in the root; a wrong size; another root for an `Edit` that changes nothing. Also the cases below | A check that finds nothing, or that blames the bucket |
-| 27 | It never fetches an old block that begins at `Keep` or after it, and skips equal subtrees. With `Keep` 0 it fetches nothing. A write that adds a level is accepted while an old node that it does not touch is missing | A check that costs a walk, or that fails on damage that the splice did not need |
+| 27 | It never fetches an old block that begins at `Keep` or after it, and skips equal subtrees. With `Keep` 0 it fetches nothing. A write that adds a level is accepted while an old node that it does not touch is missing. What the bucket did wrong is not `ErrMismatch` (below). At each `Fetch` only the old nodes above are held, judged as in test 19 | A check that costs a walk, that fails on damage that the splice did not need, or that blames strata for the bucket |
+
+**The named case of test 25.** The grid has 3 for all numbers. The file has 6 different slots of data, so the top node is over two nodes. The
+`Edit` has `Keep` 3·`S` and `Size` 6·`S`, and slots 3 to 5 with their old bytes. The new root is the old root. The list has the three leaves and
+the second node. It does not have the top node, which the splice fetched. The result is nil. If the second node is not in the list, the result is
+`ErrMismatch`, and that node is not fetched. It begins at `Keep`, so the old tree does not count as having it.
+
+**The named cases of test 27:**
+
+- A write to slot 0, with the old top node missing, gives the `*block.Error` of `Fetch`, by `==`.
+- The same write with a damaged old node on the way gives its `*MalformedError`, with its `Ref`.
+- `S` is 4096, and the file has 12,388 bytes under one node. `Keep` and `Size` are the old size, and slot 0 gets a chunk. The last leaf is
+  missing. The result is nil, and only the old top node is fetched.
+- 9 slots of data under a top node [*X*, *Y*, *Z*], with the grid of 3s. `Keep` is 3·`S`, `Size` is 9·`S`, and *X* is missing. The new top node is
+  [*X*, a hole]. The result is nil, since *X* ends at `Keep`.
 
 **The named cases of test 26:**
 
@@ -1521,6 +1601,14 @@ differ by the end of the file too. The test would then not notice a key without 
   variants: `S` 4096 with a last leaf of 100 bytes, and `S` 8192 with a last leaf of 5,000 bytes. Only point 10 finds the second.
 - *The end is not filled, from depth 0.* `S` is 8192. The old root is one chunk of 5,000 bytes, and the file grows to 3 slots. The
   faulty new top node is that chunk with a span of 5,000, and a hole up to the end. The result is `ErrMismatch`, by point 10.
+- *One name for two chunks.* The example of §6 with *X* and *Y*. Also a correct result with one block twice, and one with a block twice that no
+  tree reaches. The result is `ErrMismatch` without a fetch.
+- *A wrong name that is used everywhere.* The new top node has the right bytes. Its `Block.Ref` and `next.Name` are both 32 bytes of `0x01`.
+  Only a `Check` that calls `Name` finds it.
+- *Another shape for no change.* The `Edit` changes nothing. `next` is another sound shape of the same bytes, with all its nodes in the
+  list. The result is `ErrMismatch` without a fetch.
+- *A missing block.* It is a chunk of `Chunks` that is no hole, or a node of the list. It is never the leaf of a built slot, which can be the
+  old leaf.
 
 **Writing:**
 
@@ -1685,7 +1773,7 @@ T9 has 4 different blocks, T10 has 4, and T11 has 6. T11 names 8.8 GB of chunks,
 | P2 | `internal/tree`: `Layout` with its grid, `Root`, the codec with `encodeNode`, the errors | Tests 1 to 6 and 8, and the `RuleLevel` part of 7 | No fetch yet |
 | P3 | `New`, `newTrees`, `ReadAt`, and the canonical builder in the tests | Tests 9 to 18, and the rest of 7 | Trees are built by the tests |
 | P4 | `Walk` | Tests 19 to 24, and each row of the P4 table of *The test surface* | Its users |
-| P5 | `Check` | Tests 25 to 27 | Its caller, to ADR 0068 |
+| P5 | `Check`, with `Edit`, `Chunk` and `Block` | Tests 25 to 27, and each row of the P5 table of *The test surface* | Its caller, to ADR 0068 |
 | P6 | `Splice` for data and growth: going down, collecting, splitting, the check of the old shape, the rise of the last cell to a longer Ω, and `Keep` 0 | Tests 28 to 37, 39 and 40 without zeros over data and without cuts. Test 41, and T1 to T11 | It refuses the two cases below |
 | P7 | `Splice` for zeros and truncates: joining with an old neighbour | Tests 28 to 41 whole | The consistency point |
 
@@ -1822,6 +1910,9 @@ as in *Decision*.
     call of `visit` and nowhere else; an ended `ctx` wins over damage that was just found, but not over an error that ends the walk by
     itself; the error for a false `used` in the root has the zero `Ref`; at a `Fetch` only the nodes above are held; `Off` and `Span` are
     not cut to `from`; and a `from` at or above the size is no error.
+29. **What `Check` promises beyond the first text of §6** (§6, §12, *The test surface*). These are choices: a `Ref` that is in the list twice
+    is always `ErrMismatch`; a node that ends at `Keep` is skipped; the new node is judged before the old one; a leaf in a built slot is judged
+    by the bytes of the list, if it is there; `Check` runs in one goroutine; and an old tree off the slots can give `ErrMismatch`.
 
 ## Alternatives considered
 
@@ -2030,7 +2121,7 @@ needs a new format number. If ADR 0067 adds a field of required features, such a
 
 ## The test surface
 
-This is what the tests of P1 to P4 are written against. Every signature is in §10 and §12. A
+This is what the tests of P1 to P5 are written against. Every signature is in §10 and §12. A
 test that needs anything else has found a gap in this ADR.
 
 **P1, in `internal/seal`.** No signature changes.
@@ -2143,3 +2234,30 @@ inside a `Blocks` that is not nil.
 | Two calls at once | They are safe on one `Trees` |
 
 **What P4 does not promise:** what a nil `visit` does.
+
+**P5, in `internal/tree`.** `Edit`, `Chunk`, `Block` and `Check` are in §10, and the rules are in §6. The tests are in package `tree`:
+
+| Name | What a test may rely on |
+|---|---|
+| The order | The old root if `Keep` is above 0, the `Edit`, the new root, the list, then the trees. The first three and the list need no fetch |
+| A malformed old root | Its `*MalformedError` with the zero `Ref`. With `Keep` 0 the old root is not looked at |
+| `ErrInvalid` | `Size` above `MaxSize`; `Keep` above `Size`; `Keep` above the old size; an `Index` not above the one before it; an `Index` not below the number of slots of `Size`; a `Data` that is not exactly as long as its slot. This holds for an inline `Size` too, whose one slot has `Size` bytes |
+| An `Index` near 2^64 | It is refused too. No product wraps: with `S` 4096, an `Index` of 2^52 is not slot 0 |
+| `Chunks`, and the list | nil and empty are the same |
+| The new root | `ErrMismatch` for a wrong `Size`, for each root that `CheckRoot` refuses, and for an inline root with one wrong byte. Never a `*MalformedError` |
+| An `Edit` that changes nothing | nil for the old root, and `ErrMismatch` for another one, without a fetch. The list is not looked at |
+| A `Ref` twice in the list | `ErrMismatch` without a fetch |
+| A block of the list that is not reached | nil, also with a wrong name or bad bytes |
+| An old node that breaks a rule of §8 | Its `*MalformedError` with its `Ref` |
+| An old leaf of a built slot with a wrong length | A `*MalformedError` with `RuleLeaf` and its `Ref` |
+| A false `used` of the old root | It is not found, if `CheckRoot` accepts it |
+| The fetches | Old blocks only, in the order of the file, a node before what is under it. Each place at most once. Nothing that begins at `Keep` or after it. A leaf only for a built slot, and as the last fetch |
+| `Name` | Once for each place of a node of the list that is opened, after `DecodeNode` accepted it. Never for a leaf |
+| An error of `Fetch` or `Name` | That error itself, by `==`, with no further call |
+| `ctx` | `Fetch` gets it as it is. `Check` does not look at it, so a call without a fetch succeeds after it has ended |
+| Goroutines | It starts none. `Fetch` and `Name` run in the caller's goroutine, one call at a time |
+| A panic or a `Goexit` of `Fetch` or `Name` | It goes on to the caller unchanged |
+| The arguments | They are not changed and not kept. Two calls at once can share them, on one `Trees` |
+
+**What P5 does not promise:** which error comes if there are faults at two places; and what an old tree with leaves that are not on slots
+gives, except that it is not nil for a new tree with other bytes.
