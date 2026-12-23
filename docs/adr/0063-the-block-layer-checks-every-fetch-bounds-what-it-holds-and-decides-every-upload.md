@@ -30,6 +30,15 @@ how a flight ends (§9); a panic and `runtime.Goexit` (§2, §10); what the coun
 25, 34, 45 and 46 (§15). The layer's table moves from P6 to P5 (§16). §8 has a note for P7.
 Assumptions 31 to 39 are new. The two tables of states, the defaults of §13, the format and
 O1 to O5 did not move.
+**Revised:** 2026-12-23 — before the code of P6, which holds the `Layer` without `Store`.
+§20 is new and pins the names that P6's tests use. Settled in place: the form of an error, the
+order of the refusals, and an `Open` that fails without `seal.ErrCorrupt` (§2); the steps of a
+flight, and what counts after it was abandoned (§4); which bodies a plain flight copies (§6);
+the contracts of `Objects` and `Tier`, which slice the tier is offered, the keys of a log
+record, a logger that panics, and two rules for the counters (§2, §10). Properties 5, 6 and 7
+are more exact, and 50 to 53 are new (§15). §16 says what P6 holds and shows. Assumptions 40
+to 51 are new. The tables of states, the defaults of §13, the format and O1 to O5 did not
+move.
 **Issue:** #15; with #106, #111, #201 and #228
 
 ## Context
@@ -106,6 +115,10 @@ package block
 
 // Objects is all that the layer may ask of a bucket. Every store.Store is one.
 // It has no Delete, so this layer cannot delete a block.
+//
+// Every method is safe for concurrent use, and returns soon after its ctx ends,
+// since Close waits for it. Get obeys store.WithMaxBytes, as store.Store does. No
+// method may call a method of the Layer.
 type Objects interface {
 	Get(ctx context.Context, key string) ([]byte, error)
 	Head(ctx context.Context, key string) (store.ObjectInfo, error)
@@ -155,16 +168,24 @@ func (l *Layer) Close()
 
 Every method is safe for concurrent use.
 
-**`New`** returns an error and no `Layer` if `Objects` or `Sealer` is nil, or if a number
-is negative. It makes no request.
+**`New`** returns an error and a nil `*Layer` if `Objects` or `Sealer` is nil, or if a number
+is negative. The error names the field. `New` makes no request.
 
 **`Name`** returns the `Ref` that `plaintext` has as kind `k`. It makes no request,
-changes nothing, and does not look at block knowledge. An invalid kind or a plaintext
-above the kind's limit gives `ErrInvalid`.
+changes nothing, and does not look at block knowledge. It works on a closed layer too:
+
+- An invalid kind or a plaintext above the kind's limit gives an error that matches
+  `ErrInvalid`. `Name` checks both itself, before it calls the sealer. The limit is
+  `Sealer.Config().MaxChunk` for `data`, and 65,536 for the other kinds (§3). It is not
+  `MaxBody`, which is 16 more in an encrypted filesystem.
+- Any other error of `Sealer.Name` is returned as it is.
+- With an error, the `Ref` is zero. The error is not an `*Error`, since there is no `Ref` to
+  put in one.
 
 **`Fetch`** returns the plaintext of the block:
 
-1. The bytes have passed every check of §4. An error comes with a nil slice.
+1. The bytes have passed every check of §4. An error comes with a nil slice. The slice of an
+   empty block can be nil too, so only the error says whether the call failed.
 2. The slice is shared with the cache and with other callers. Nobody may change it or
    append to it. Its capacity equals its length, so an append copies.
 3. A caller may keep it as long as it likes. What it keeps is the caller's memory to
@@ -183,8 +204,8 @@ these cases:
   the prefetch queue is full (§9).
 
 True is no promise that the fetch happens. A queued prefetch can wait for as long as demand
-waits. A failure is seen only in the counters and the log. When `ctx` ends, the request is
-withdrawn.
+waits. A failure is seen only in the counters, and in the log if the block was missing or
+damaged (§10). When `ctx` ends, the request is withdrawn.
 
 **`Store`** makes sure that the block is in the bucket:
 
@@ -231,13 +252,28 @@ var (
 	ErrClosed  = errors.New("the block layer is closed")
 )
 
-// Error is what Fetch and Store return, except when the caller's context ended.
+// Error is what Fetch and Store return, as a *Error, except when the caller's
+// context ended. Callers that waited for one flight share one *Error, so nobody
+// may change it.
 type Error struct {
 	Op  string // "fetch" or "store"
 	Ref Ref
 	Err error
 }
+
+func (e *Error) Error() string // holds the key, the kind's String and the text of Err
+func (e *Error) Unwrap() error // Err
 ```
+
+**Who makes the `*Error` of a `Fetch`.** A store error can match
+`context.DeadlineExceeded`, so `errors.Is` cannot tell it from the end of the caller's own
+`ctx`. The place where an error is made decides:
+
+- The code of the flight returns every failure as a finished `*Error` with `Op` `"fetch"`,
+  also in a flight that a `Prefetch` started. `Fetch` passes it on.
+- `Fetch` puts `ErrClosed` and the constant error of a panic in an `*Error` of its own. It
+  compares both with `==`.
+- Anything else is the caller's own `ctx.Err()`. `Fetch` returns it bare.
 
 This ADR adds one error to `internal/seal`, as ADR 0062 §13 allows:
 
@@ -263,19 +299,32 @@ itself, before it calls `Seal`. So any other failure of `Seal` is a fault in str
 | No object under the key | `ErrMissing` and `store.ErrNotFound` | `GetNotFound` |
 | The object is longer than the limit | `ErrDamaged` and `*store.TooLargeError` | `VerifyFailed` |
 | The body does not open, or does not have the name | `ErrDamaged` and `seal.ErrCorrupt` | `VerifyFailed` |
+| `Open` failed for any other reason | the sealer's error, and none of the five above | no event |
 | The store failed: no answer, a 5xx after its tries, a refused credential | the store's own error, and none of the five above | no event |
 | A `Store` on a read-only bucket | `store.ErrUnsupported` | no event |
 | A zero name, an invalid kind, or a plaintext above the limit | `ErrInvalid` | no event |
 | The name that `Seal` computed differs from `want` | `ErrChanged` and `seal.ErrNameMismatch` | no event |
 | `Seal` failed for any other reason | the sealer's error, and none of the five above | no event |
-| The caller's own `ctx` ended | `ctx.Err()`, not inside an `Error` | no event |
+| The caller's own `ctx` ended before the flight had a result | `ctx.Err()`, not inside an `Error` | no event |
 | The layer is closed | `ErrClosed` | no event |
 | The code of a flight panicked, or called `runtime.Goexit` (§9) | one constant error, and none of the five above | no event |
 
+- **Where a row names two errors**, the `Err` of the `*Error` matches both.
+- **The order of the refusals.** `Fetch` and `Store` look first whether the layer is closed,
+  and then whether an argument is invalid. After that, §9's list decides for `Fetch`, and §8's
+  steps for `Store`. So an invalid `Ref` gives `ErrClosed` on a closed layer, and `ErrInvalid`
+  if only `ctx` has ended. `Prefetch` returns false for an invalid `Ref` before it asks the
+  scheduler.
+- **An `Open` that fails without `seal.ErrCorrupt` is no damage.** It is a fault of this
+  process: Go refused to make a key or a cipher (ADR 0062 §13, invariant 16). Nothing is
+  logged, cached or offered to the tier.
 - A store error can match `context.DeadlineExceeded` while the caller's context is alive
-  (ADR 0050 §2). A caller that must know asks its own `ctx.Err()`.
+  (ADR 0050 §2). A caller that gets an `*Error` knows that its own context did not end the
+  call.
 - `Error`'s text holds the key, the kind and the cause. A name is not secret (ADR 0062
-  §11). No error holds plaintext or key material.
+  §11). No error that this layer or the sealer makes holds plaintext or key material. A store
+  error is passed on as it is, and can quote what a server sent. ADRs 0037 and 0053 govern its
+  text.
 
 ### 3. Kinds, keys and sizes
 
@@ -320,6 +369,33 @@ counted as a success.
 whole `GET`. ADR 0070's `verify` can call `Fetch` twice, since no failure is remembered.
 
 **A cache hit is not verified again** (§6). A hit in a local cache tier is (§10).
+
+**What a flight does, in order.** All of it runs in the flight's one goroutine, with no lock
+held. The layer starts no other goroutine for it:
+
+1. Ask the tier, if there is one, with the flight's `ctx`.
+2. If the tier had a body, open it. If it passes, end with the plaintext. No event fires, and
+   nothing is offered.
+3. If the tier's body is damaged, call `Drop`, log it, and go on. This happens whatever the
+   store then answers.
+4. Read the flight's `ctx`, once. If it has ended, end here, with no `GET`, event or record.
+5. `Get` the object from the store, under `store.WithMaxBytes` with `MaxBody` of the kind.
+6. Open the body.
+7. Fire the one event of §2's table, if the row has one.
+8. Log a failure that has a record (§10). If the event was the first overflow (§7), log that
+   next.
+9. If the block is good, offer the body to the tier.
+10. Return. The scheduler then caches the plaintext and wakes the waiters (§9).
+
+- **Damage is an error that wraps `seal.ErrCorrupt`**, and nothing else is. If `Open` fails for
+  another reason, the flight ends with that error, also for a body from the tier. Then there is
+  no `Drop`, no record and no `GET`. The store's body would meet the same fault.
+- **After step 4, the answer decides, and not the `ctx`.** A flight can be abandoned, or the
+  layer closed, while the `GET` runs. If a good, damaged, too long or absent object is
+  reported all the same, it has its normal event, record, offer and place in the cache. The
+  answer is true of the bucket, whoever still waits. Any other error fires nothing.
+- **Each step happens once for each flight**, and not for each waiter. All of them are done
+  before a waiter that stayed returns.
 
 ### 5. Bounds on what the bucket can make strata hold
 
@@ -415,7 +491,11 @@ The cache carries ADR 0004 over, with five revisions.
      no contract says that nobody else holds the reply of a `Get`. So in a plain
      filesystem the flight copies the body into an exact slice, and gives that copy to
      `Open`. The bytes that were checked are then the bytes that are cached. The rule is
-     the same for a body from the tier (§10), which may keep its own.
+     the same for a body from the tier (§10), which may keep its own. The flight knows the
+     mode from `Sealer.Config().Encrypted`.
+   - **A body above `MaxBody` is not copied.** It goes to `Open` as it is, which refuses it
+     with `seal.ErrCorrupt`. Only a tier, or a store that ignores the limit, can give one, and
+     its length is then somebody else's choice.
    - **What it saves.** An encrypted fetch and every `Store` save the copy that ADR 0004
      makes. A plain fetch still makes one. The SHA-256 of the same bytes costs more.
 5. **A budget of 0 caches nothing.** ADR 0004 §2 reads 0 or less as 256 MiB, and so does
@@ -580,8 +660,8 @@ its own for that reason.
 
 **What one `Store` does:**
 
-1. Refuse an invalid `want`, and a plaintext above the kind's limit. Skip if the block is
-   `Known`.
+1. Refuse if the layer is closed. Then refuse an invalid `want`, and a plaintext above the
+   kind's limit. Skip if the block is `Known`.
 2. If another `Store` of the same object key is running, wait for it. Its success is this
    call's success, and its failure is this call's failure. If it ended only because its
    own caller gave up, start again from step 1.
@@ -830,25 +910,37 @@ this, and states what it does not cover on HTTP/2.
 
 ```go
 // Tier is a local cache of stored bodies. The layer trusts nothing that it returns.
+//
+// Every method is safe for concurrent use, also for one Ref. The layer calls them
+// in the goroutine of the flight or of the Store, with no lock held, and none after
+// Close has returned. It adds no timeout. No method may call a method of the Layer.
 type Tier interface {
 	// Get returns the body stored for r, at most max bytes of it, and whether it
-	// has one.
+	// has one. It returns soon after ctx ends, since Close waits for it.
 	Get(ctx context.Context, r Ref, max int64) ([]byte, bool)
 
-	// Put offers a body. It returns soon, and may ignore the offer. It may keep
-	// body, and never changes it.
+	// Put offers a body. It returns soon, does not wait for slow I/O, and may
+	// ignore the offer. It may keep body, and never changes it.
 	Put(r Ref, body []byte)
 
-	// Drop removes the entry of r.
+	// Drop removes the entry of r. It returns soon, and does not wait for slow I/O.
 	Drop(r Ref)
 }
 ```
 
-- A flight asks the tier after the memory cache and before the store.
+- A flight asks the tier after the memory cache and before the store. §4 has the steps.
 - A body from the tier passes every check of §4, its length included. If one fails, the
   layer calls `Drop`, counts it, and fetches from the store. The caller does not notice.
 - The layer offers each body that a fetch from the store verified, and each that a `Store`
   uploaded.
+- **A fetch offers the very slice that `Objects.Get` returned**, and never the copy of §6. So
+  the tier and the memory cache share no memory, in either mode. A tier that broke its contract
+  could then change only its own entry, which the check of the next hit finds. Nothing would
+  find a change of a cache entry. The same holds for a store that changes its reply later.
+- **A tier that breaks these rules holds its flight's slot**, and `Close` waits for it. The
+  layer cannot stop a method that does not return.
+- **Neither the sealer nor the log handler may call a method of the `Layer`** either. A flight
+  that waited for another flight, or for `Close`, could wait for ever.
 - The bodies are the bucket's own bytes, so ciphertext in an encrypted filesystem. The
   tier keeps two filesystems apart by `id` (ADR 0062 §11). Its policies, files, sizes and
   write queue are ADR 0072's.
@@ -900,7 +992,12 @@ type PrefixStats struct {
   queue was full. A block that was cached, a `ctx` that had ended and an invalid `Ref` count
   in neither.
 - `GetErrors` and `PutErrors` count store failures. Missing and damaged blocks have
-  counts of their own.
+  counts of their own. A `GET` that returns an error after the flight's own `ctx` has ended
+  counts in `Gets` and not in `GetErrors`. If its error says that the object is absent or too
+  long, it counts in `Missing` or `Damaged` as always.
+- Each `Tier.Get` counts in at most one place. `TierHits` counts a body that passed every
+  check, `TierDamaged` one that failed a check, and `TierMisses` an answer of false. If `Open`
+  failed for another reason, none counts. Without a tier, all three stay 0.
 
 **How they are read.** There is no new flag and no listener. The mount calls `Stats` and
 logs one record, `block layer counters`:
@@ -926,6 +1023,15 @@ applies to each:
 | `too many damaged blocks to remember` | `Error` | the first overflow of §7, once for each mount |
 | `local cache entry failed verification` | `Warn` | a body from the tier failed a check |
 | `block fetch panicked` | `Error` | the code of a flight panicked, or called `runtime.Goexit` (§9) |
+
+- **The keys.** A record about a failed block has `key`, `kind` and `err`. The `err` is the
+  cause, as in the `Err` of an `*Error`. `block repaired` has `key` and `kind`.
+  `too many damaged blocks to remember` has none. §9 says what `block fetch panicked` holds.
+- **A store failure has no record here**, and nor has an `Open` that failed for another reason.
+  Their callers get the error. A store error can also quote what a server sent (§2).
+- **A logger that panics changes no result.** Every record of the package goes through one
+  function that drops such a panic. Otherwise, a handler could turn a good block into the
+  error of a panic.
 
 ### 11. What the v0.4 sweeper needs
 
@@ -1130,9 +1236,9 @@ property is shown with both sealers.
 | 3 | The stored key and body equal the golden vectors G4, G5 and G6 of ADR 0062 §14 | a layer that changes what the sealer made |
 | 4 | One byte over the limit, a zero name and an invalid kind give `ErrInvalid` with no request | a hole that is fetched, or a block that nothing can read back |
 | **Verification** | | |
-| 5 | A change of any one byte of a stored body gives `ErrDamaged`, never bytes, and is not cached | unverified data that is served |
-| 6 | A body that is cut or made longer gives `ErrDamaged`. One that is far too long is not read whole | a memory bound that is checked after the read |
-| 7 | Missing, damaged, too long and a store failure are told apart as §2's table says | a store that is down and is reported as lost data |
+| 5 | A change of any one byte of a stored body gives `ErrDamaged`, never bytes, and is not cached. Every byte is tried in bodies of at most 64 bytes. At the limit, the first, the middle and the last are | unverified data that is served |
+| 6 | A body that is cut or made longer gives `ErrDamaged`. One that is far too long is not read whole: each `Get` carries exactly `MaxBody` of the kind as its `store.MaxBytes`, for each kind | a memory bound that is checked after the read, or not given to the store at all |
+| 7 | Missing, damaged, too long and a store failure are told apart as §2's table says, by the error, the event and the record | a store that is down and is reported as lost data |
 | 8 | Encrypted: a block that is asked for as another kind is damaged, on a cold cache and after the right kind was read | a cache that is keyed by the name alone |
 | 9 | Plain: an `indirect` block that is asked for as a `dirent` is returned | a later change of §3's contract that nobody notices |
 | 10 | After a failed `Fetch`, the next one asks the store again and can succeed | a failure that is remembered |
@@ -1181,6 +1287,11 @@ property is shown with both sealers.
 | 47 | Encrypted: G10 of ADR 0062 §14, stored under `P1`'s name as `data`, gives `ErrDamaged` and `seal.ErrCorrupt`, fires `VerifyFailed`, and is not cached | a fetch that trusts the tag alone |
 | 48 | A test sealer changes the caller's buffer while `Seal` runs. The `Store` succeeds, and the cached plaintext, the stored body and the name all belong to the bytes that `Store` read | cached bytes that differ from the bytes that were named |
 | 49 | A `Seal` error that does not wrap `seal.ErrNameMismatch` is returned as it is, not as `ErrChanged`, with no request | a fault that looks like a changed buffer |
+| 50 | An `Open` error that does not wrap `seal.ErrCorrupt` is returned as §2's table says. It fires no event, and nothing is logged, cached or offered. For a body from the tier, there is also no `Drop` and no `GET` | a fault of the process that marks a sound block `Suspect` |
+| **The flight and `New`** | | |
+| 51 | A flight that is abandoned before its `GET` makes none. If it is abandoned while the `GET` runs, an answer still has its event, record, offer and place in the cache, and any other error fires nothing | a cancellation that is taken for damage, or damage that is forgotten |
+| 52 | A logger that panics on every record changes no result | a good block that is reported as a panic |
+| 53 | `New` refuses a nil `Objects`, a nil `Sealer` and each negative number. It gives each zero number the default of §13, and each number reaches what it bounds | a default of 0 that overflows at the first failure |
 
 **What only review can show:** that no other code reads or writes a block's key; that
 `Store` reads `plaintext` once, into its own copy, and gives `Seal` only that copy; that
@@ -1196,8 +1307,8 @@ that no lock is held across a call of the store.
 | P3 | `internal/seal`: the key and its machine, and the encrypted sealer, with the golden vectors G1, G2, G4, G5, G7, G9 and G10, the published vectors of the primitives, and the `purego` run in CI | P2 |
 | P4 | `internal/block`: the cache and the knowledge | P2, for `Kind` and `Name` |
 | P5 | `internal/block`: the flights, the scheduler, the layer's table and `ErrClosed` | P4 |
-| P6 | `internal/block`: `Layer` with `Name`, `Fetch`, `Prefetch`, the tier, `StopPrefetch` and `Close` | P3, P5 |
-| P7 | `internal/block`: `Store`, the upload decision, `Forget`, and every counter | P6 |
+| P6 | `internal/block`: `Objects`, `Tier`, the whole of `Options`, `New`, and `Layer` with `Name`, `Fetch`, `Prefetch`, `StopPrefetch` and `Close`. `Error`, `ErrMissing`, `ErrDamaged` and `ErrInvalid` | P3, P5 |
+| P7 | `internal/block`: `Store`, the upload decision, `ReadOnly`, `ErrChanged`, `Forget`, `Stats` and every counter | P6 |
 
 No PR changes what a user sees, and `CHANGES` gains no line (ADR 0061 §12). The probes are
 outside the releases, and `HEAD` has no flag (O2, O3).
@@ -1258,6 +1369,31 @@ caller gives it the code of a fetch and the memory that it needs. Its tests use 
 
 P6 shows the properties of the last four rows again through the `Layer`, with both sealers,
 and P7 those that need `Store`. P5 returns `ErrClosed` bare. P6 puts it in an `Error`.
+
+**What P6 shows, and what it leaves.** P6 joins the parts. It builds the cache, the knowledge
+and the scheduler. It fires `Verified`, `VerifyFailed` and `GetNotFound`, and writes every
+record of §10 but `block repaired`. `New` checks and resolves every number, those of uploads
+included. `HeadData` and `HeadMeta` have no effect before P7. P6 counts nothing, and has no
+stub of what P7 adds.
+
+P6 has no `Store`. A test fills the fake of `Objects` with bodies that `Sealer.Seal` made, and
+reads the knowledge through `lookup` (§18). There, "skipped" reads as "is `Known`", and
+"uploaded" as "is not `Known`". Its tests use the names of §20:
+
+| Properties of §15 | What P6 shows |
+|---|---|
+| 5, 6, 8, 9, 10, 23, 24, 26 to 32, 34, 42, 47, 50 to 53 | All of it |
+| 1, 2, 3 | A `Fetch` of a body that the sealer made, or of a golden one: the key that is asked for, and the plaintext |
+| 4 | `Name` above the limit, and `Fetch` and `Prefetch` of an invalid `Ref` |
+| 7 | The rows of §2's table that a `Fetch` can reach |
+| 11 | A later change of the store's reply, and of the tier's body |
+| 12, 15 | What a `Fetch` returns, and that it works with `CacheBytes` 0 |
+| 17 to 21 | The state after fetches |
+| 41, 43 | A tier hit makes no `GET` and leaves the block `Unknown`. A fetch offers the stored body only |
+| 45, 46 | What `Fetch` and `Prefetch` do, and that no call follows `Close` |
+
+Property 6 is the block layer's part of property 22 of ADR 0062 §14. P7 shows 22, 33, 35 to 40,
+44, 48 and 49, and the `Store` half of the others.
 
 **When each may be built.** ADR 0061 §9 says that each ADR is accepted before the code it
 governs is written. ADRs 0062 and 0063 are both Accepted, so each PR may start once the
@@ -1630,6 +1766,40 @@ would only repeat it. After every event, the test checks:
 At the end of a sequence, the test settles what runs until nothing does. Then every flight is
 `Done`, and every count is 0.
 
+### 20. The test surface of P6
+
+These names are pinned as §18's and §19's are. The exported names are §2's and §10's.
+
+```go
+// resolved returns o with every zero number but CacheBytes replaced by its default of
+// §13. It refuses a nil Objects, a nil Sealer and a negative number, with an error that
+// names the field and a zero Options.
+func (o Options) resolved() (Options, error)
+
+// These fields of Layer are pinned. A test uses them only through the methods of §18
+// and §19.
+type Layer struct {
+	cache     *cache
+	knowledge *knowledge
+	scheduler *scheduler
+	// other fields are not pinned
+}
+
+// errFetchPanicked is the constant error of §2's last row.
+var errFetchPanicked error
+```
+
+- **`New` uses only what `resolved` returned.** So a test of `resolved` sees every default, and
+  a test through the three fields sees that each number arrives.
+- **The 256 waiting prefetches are a constant**, and not an option (§13).
+- **The memory of a flight** is twice `Sealer.MaxBody` of the kind (§9). A test sees it in
+  `counts`.
+- **A sealer in a test can embed a real one** and change one method. So the layer asks the
+  sealer itself for `Config`, `MaxBody`, `Name` and `Open`, and looks at no concrete type.
+- **What a test compares.** The errors with `errors.Is` and `errors.As`, and the fields of the
+  `*Error`. Of a text, only that it holds what §2 says. No test compares two `*Error`s by
+  pointer.
+
 ## Assumptions
 
 Each is my judgement. The owner's decisions are in *Context*.
@@ -1765,6 +1935,34 @@ Each is my judgement. The owner's decisions are in *Context*.
     12,505, 270,781 and 566,617 sequences, and take a few seconds together. With 7, 7, 6 and
     6 events there were 1.84 million, which passed in 7.8 s. I stop at 6, so that a CI
     machine with few cores also ends in seconds. That machine was not measured.
+40. **What P6 declares, its test surface, and the split of the properties** (§16, §20). The
+    whole of `Options` comes at once, so that P7 changes no caller of `New`. Until then,
+    `HeadData` and `HeadMeta` are fields with no effect.
+41. **The steps of a flight, and one look at its `ctx`** (§4). A look after the `GET` would
+    throw away a true answer. A look before the tier would save little.
+42. **An `Open` that fails without `seal.ErrCorrupt` ends the flight**, also for a body from the
+    tier (§4). The alternative was to go on to the store. The same call would then fail again,
+    after a paid `GET`.
+43. **A closed layer is judged before an invalid argument** (§2). §12 says that every later
+    `Fetch` gives `ErrClosed`. Either order is harmless, since an invalid `Ref` is a fault in
+    strata.
+44. **Callers of one flight share one `*Error`** (§2). A copy for each would guard against a
+    caller that changes it, and no caller has a reason to.
+45. **`Name` checks the limit itself** (§2), so the number 65,536 stands in `internal/block` as
+    well as in `internal/seal`. ADR 0062's sealer exports no limit of a plaintext, and no error
+    for one that is too long. A test at the limit and one byte above it finds a difference.
+46. **A body above `MaxBody` is not copied** (§6).
+47. **The tier is offered the store's reply, and not the checked copy** (§10). §6 says that
+    nobody promises that the reply is unshared. For the cache, that is a reason to copy. For
+    the tier it is none, since its bodies are checked at each hit.
+48. **The contracts of `Tier` and `Objects`** (§2, §10), and that the layer adds no timeout. A
+    timeout could free the caller, but not the goroutine and the memory of the method that
+    hangs.
+49. **The keys of the records, and which failures have one** (§10). A handler that calls
+    `runtime.Goexit` is not covered: it ends the flight as a panic does (§9).
+50. **How a cancelled `GET` and a `Tier.Get` count** (§10).
+51. **Which bytes property 5 changes** (§15). 64 bytes cover a whole small body and its tag. To
+    try each byte at 1 MiB would hash a terabyte.
 
 ## Alternatives considered
 
@@ -1896,6 +2094,20 @@ same tool: the documentation of Go's `context`,
 own. "The stop function does not wait for f to complete before returning." It returns true
 if it stopped the function from being run. So `Close` waits for the functions that have begun
 (§12). That `recover` returns nil in a `runtime.Goexit` is ADR 0003 §4's record.
+
+For the revision of 2026-12-23 before P6, nothing was fetched. I read these at `f4d7087`:
+
+- in `internal/block`, all of `block.go`, `cache.go`, `knowledge.go` and `block_test.go`;
+  `scheduler.go` from its errors on; and the helpers of the other test files, with the tests of
+  a panic and of `Close` onwards in `scheduler_test.go`;
+- in `internal/seal`, all of `seal.go`, `plain.go`, `keyed.go`, `config.go` and
+  `helpers_test.go`. Of `key.go`, only what a search gave;
+- in `internal/store`, all of `limit.go` and `store.go`; the errors of a reply in `s3.go`; and
+  the lines on limits and contexts in `s3.go`, and the methods of `local.go`, by a search;
+- ADR 0062 §12 to §14.
+
+I did not read ADRs 0037 and 0053. That they govern the text of a store error is what the
+session says, and for ADR 0037 also a comment in `s3.go`.
 
 In this repository, ADR 0062 as it was accepted, at `d0f5869`: all of it, on 2026-12-22.
 This ADR's text on `Seal`, `Open`, the key and the golden vectors follows that reading.
