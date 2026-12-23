@@ -25,6 +25,11 @@ which says how an inode that is not a regular file can still be above the
 limit and tests that §6's record leaves it out. The limit, its checks, their
 order, the record and everything else are unchanged, and every test this
 ADR pins stands.
+**Revised:** 2026-12-23 — cross-reference only: ADR 0064 §9 sets the limit of bucket
+format 3, which is 2^31 chunks and at most 2^62 bytes. The limit of 2^20 chunks stays
+that of `internal/blobfs`. The rules on what each call does at the limit hold for both.
+*Alternatives considered* names rules 4 to 6 of `docs/DESIGN.md` §4. ADR 0064 §2 replaced
+those rules, and a hole of any length still costs no block.
 **Issue:** #55, #66
 
 ## Context

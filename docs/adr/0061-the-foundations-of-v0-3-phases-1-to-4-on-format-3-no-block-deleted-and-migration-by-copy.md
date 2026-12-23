@@ -19,6 +19,11 @@ release. §1 put them in `--check`, and §9 named "`--check`'s probes" in ADR 00
 row. §9 lets a later ADR move an item only to another ADR of its table, so the move
 needs this revision. §1 and §9 are corrected in place. The `Delete` of §3, on
 `--check`'s own probe keys, is a different probe and does not change.
+**Revised:** 2026-12-23 — cross-references only, for ADR 0064. The chunker interface that
+§1 and §9 name is one fixed layout there, and not a Go interface (its §3). *Alternatives
+considered* says that #18 "can land in any release". That holds only if ADR 0067 adds a
+field of required features. §2, decision 1, names the 40-byte reference of ADR 0001. A
+reference above level 0 is 50 bytes (its §1). No decision moved.
 **Issue:** #15; with #9, #14, #16, #17, #18, #54, #106, #111 and #153
 
 ## Context

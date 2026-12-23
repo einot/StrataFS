@@ -48,6 +48,11 @@ answer at once (§12, property 46). Settled in place: the steps and the errors o
 counter only (§4). Properties 1, 19, 35 to 37, 39, 40, 44 to 46 and 48 are more exact, and 54
 to 60 are new (§15). §16 says what P7 shows. Assumptions 52 to 63 are new. The tables of
 states, the table of §8, the defaults of §13, the format and O1 to O5 did not move.
+**Revised:** 2026-12-23 — cross-references only, for ADR 0064 and two rules of §5. `Splice`
+departs from rule 4, with the bound of its §8. In rule 5, "each name once" is once for each
+key of its §11. Above level 0, a block names one child at most 1,310 times. So three levels
+make about 2.8 × 10^9 leaves, and not 4.4 × 10^9. The cap that §16 asks for before the
+release is 16,777,216 (its §9). No decision moved.
 **Issue:** #15; with #106, #111, #201 and #228
 
 ## Context

@@ -14,6 +14,14 @@ and every other assumption, alternative and consequence are as first written.
 because `docs/DESIGN.md` section 4 took four bytes of the inline area for the
 link count, `nlink` (#14). The first size needing a chunk is therefore 149, not
 153. The same two restatements are corrected in place, and nothing else changed.
+**Revised:** 2026-12-23 — cross-reference only: ADR 0064 replaces parts of this
+decision. That entries carry spans stands. ADR 0064 §1 replaces that every entry is 40
+bytes, and that `root` is the zero hash exactly when the data is inline: an empty file
+and a file of holes have it too. Its §2 replaces that levels are packed, that holes are
+only at the leaf level, that all adjacent holes merge, and that a file of holes has
+depth 1. Its §3 replaces that the chunker is an interface and injectable, and that a
+later chunker is a swap of one policy with no other change. The text below stays as the
+record.
 **Issue:** #18, blocking phase 2 of #15
 
 ## Context

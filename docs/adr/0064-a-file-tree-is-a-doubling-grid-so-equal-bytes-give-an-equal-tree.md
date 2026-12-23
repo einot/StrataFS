@@ -1,6 +1,7 @@
 # 0064. A file tree is a doubling grid, so equal bytes give an equal tree
 
-**Status:** Proposed
+**Status:** Accepted on 2026-12-23. The owner chose the shape, and accepted the four
+recommendations that *Context* lists.
 **Date:** 2026-12-23
 **Issue:** #15 (phase 2), with #18, #111, #260 and #266
 
@@ -27,8 +28,8 @@ These decisions are taken and are not reopened here:
 - The rules for decoders of ADR 0063 §5, and its rule that a read lets go of each chunk
   after it has copied from it (§6).
 
-**One thing in the present text does not work well.** `docs/DESIGN.md` §4, from ADR
-0001, packs the leaf entries left to right, and a hole of any length is one entry. So
+**One thing in the text before this ADR does not work well.** `docs/DESIGN.md` §4, from ADR
+0001, packed the leaf entries left to right, and a hole of any length was one entry. In such a tree
 the place of an entry depends on how many holes are before it. A write that fills part
 of a hole adds an entry, and every later entry of the file moves:
 
@@ -44,6 +45,17 @@ sparse file all do this.
 fixed grid, nodes split on content, and the doubling grid. The owner chose the doubling grid,
 because it is more flexible and fits different workloads better. *Alternatives considered* has
 the comparison.
+
+**The owner's decisions of 2026-12-23**, as the session gave them. The session asked: "Do you accept
+all four recommendations for the file tree design?" The owner answered: "Accept all four".
+
+1. A slot of only zeros is stored as a hole (§2).
+2. A file has at most 2^31 slots, which is 2 PiB at 1 MiB chunks (§9).
+3. The `max-chunk` of an unencrypted filesystem is at most 16 MiB (§9).
+4. Entries above level 0 are 50 bytes (§1).
+
+The field of required features is not decided (§3). Every other number that nobody gave is my judgement, and
+*Assumptions* lists them.
 
 ## Decision
 
@@ -562,7 +574,7 @@ hold:
 
 Its bytes below `Keep` stay, and the rest of the new slot is zero. Then it is treated as a chunk
 that was given, with the look for zeros. So a chunk that is cut can become a hole. No splice
-fetches more than this one leaf. Its leaf is fetched in the caller's goroutine.
+fetches more than this one leaf. The leaf of the slot at `Keep` is fetched in the caller's goroutine.
 
 **It returns** the new root, and the blocks that the new tree needs:
 
@@ -1535,9 +1547,9 @@ T9 has 4 different blocks, T10 has 4, and T11 has 6. T11 names 8.8 GB of chunks,
 - P3 needs P2. P4 and P5 need P3. P6 needs P5, and P7 needs P6.
 - All of them are for `coder`: they parse bytes from the bucket, or decide what is written.
 
-### 15. Documents to change when this is accepted
+### 15. Documents changed with the acceptance
 
-`docs/DESIGN.md` is normative and stays as it is until the owner accepts this ADR. Then:
+`docs/DESIGN.md` is normative. These changes were made on 2026-12-23, together with the acceptance:
 
 | Where | Change |
 |---|---|
@@ -1557,18 +1569,19 @@ T9 has 4 different blocks, T10 has 4, and T11 has 6. T11 names 8.8 GB of chunks,
 | §4, "with variable-length leaves … `depth` cannot be recomputed" | It is true for fixed leaves too, since the depth depends on the holes |
 | §4, *Directories* | ADR 0066 decides the shape of a directory's tree |
 | §5, step 2 | "This pass is pure computation and touches no network" goes. The pass can fetch old nodes and one leaf for each file. So it can wait and fail, and holds no lock on the namespace. `Check` runs before the first `Store` |
+| §5, "Steps 3 and 4 hold no lock on the namespace" | It is steps 2 to 4 |
 | §7 | A tree is at most 3 levels deep. A read fetches at most 8 leaves at once |
 | §7, "Depth 3 at a fanout of 1638 covers about 4 PiB" | Depth 3 covers about 2.05 PiB of 1 MiB chunks. `MaxFileSize` is 2 PiB |
 | §8, "Shared subtrees are visited once" | The mark skips a subtree by the key of §11, and not by the hash alone. A mark that was given any `Err` deletes nothing |
 | §12 | "repacking a level when the number of leaves changes" goes |
-| §14, phase 2 | The test with a chunker of adversarial sizes is for the reader. The writer is tested on the grid |
+| §14, phase 2 | The test with a chunker of adversarial sizes is for the reader. The writer is tested on the grid, against a flat byte slice and not `os.File` |
 | §15, *Depth*, "about 2.6 TiB" and "about 4 PiB" | About 2.05 TiB and about 2.05 PiB. A sparse file can have a smaller depth |
 | §15, "The inode file's level-1 block", "about 9.4 KiB" | About 11.7 KiB: 16 + 239 × 50 is 11,966 bytes |
 | §15, *Which chunker?* | "and nothing else" goes. A later chunker also needs a writer, and a new format number or, if ADR 0067 adds that field, a required feature |
 | §15, *Should the inode file be sparse?* | A block of the inode file that is all zero is a hole, at no cost. ADR 0065 decides if freed records become zero |
-| §16 | The row of this ADR loses "Proposed" |
+| §16 | The row of this ADR loses "Proposed". The rows of ADRs 0001 and 0007 point here |
 
-Other documents gain a line that points here, and keep their decisions:
+Other documents gained a line that points here, and keep their decisions:
 
 - **ADR 0001**: a `Revised` line. Its decision that entries carry spans stays. This ADR replaces:
   - by §1, that every entry is 40 bytes, and that `root` is the zero hash exactly when the data is
@@ -1601,19 +1614,21 @@ Other documents gain a line that points here, and keep their decisions:
 Each is my judgement, and not a requirement that was given, unless it says otherwise. *M* is measured. *S*, *D* and *G* are
 as in *Decision*.
 
-1. **The shape** (§2) is the owner's choice. The numbers of it are mine: ranges that double, 1638 slots in the shortest, and
+1. **The shape** (§2) is the owner's choice of 2026-12-23. The numbers of it are mine: ranges that double, 1638 slots in the shortest, and
    the same rule at every level.
 2. **Every all-zero slot is a hole**, also if a client wrote the zeros (§2). Without this rule,
-   equal bytes could give two trees. The owner has not decided this.
+   equal bytes could give two trees. The owner decided this on 2026-12-23.
 3. **An all-hole file has depth 0** (§1). It needs no node and no second check.
 4. **An entry above level 0 has `used` and the shape field** (§1). 10 bytes are the least that answer both questions. The
    costs without them are *D*. The price is 1310 entries in a node and not 1638, so a file without holes gets its third level at
-   2.05 TiB and not at 2.56 TiB, with 1 MiB chunks. The owner has not decided this.
+   2.05 TiB and not at 2.56 TiB, with 1 MiB chunks. The owner decided the 50 bytes on 2026-12-23. The layout of the 10
+   bytes is mine.
 5. **A node with one entry is kept** (§2). To skip it would save 66 bytes, and break the rule that each step goes
    one level down.
-6. **`MaxFileSize` is 2^31 slots, clamped at 2^62** (§9). *D* from the entries. The owner has not decided this.
+6. **`MaxFileSize` is 2^31 slots, clamped at 2^62** (§9). *D* from the entries. The owner decided the 2^31 slots on
+   2026-12-23. The clamp is mine.
 7. **The cap is 16 MiB** (§9). The table is *D* from the provisional defaults of ADR 0063 §13.
-   The line of 100 Mbit/s is *G*, as an example of a slow one. The owner has not decided this.
+   The line of 100 Mbit/s is *G*, as an example of a slow one. The owner decided the cap on 2026-12-23.
 8. **8 leaves at once** (§5). *G*: a quarter of `Fetches`, so four readers can share the slots.
    At 4 KiB chunks, a cold read of 1 MiB takes 33 rounds.
 9. **`Splice` computes names one after another.** *D*: SHA-256 ran at about 3.3 GB/s on one core
@@ -1680,7 +1695,7 @@ doubling grid is 9, and that of the fixed grid is 3.
 
 **Why each of the others lost:**
 
-- **Packed**, the shape of today. It has the fewest nodes, and the text exists. It lost for the cost of filling a hole in a large file,
+- **Packed**, the shape of ADR 0001. It has the fewest nodes, and its text existed. It lost for the cost of filling a hole in a large file,
   and for the lost sharing (*Context*).
 - **A fixed grid**, where a node of level *L* always covers 1638^(*L*+1) slots. This was the shape of the first draft of this ADR.
   It needs less code: no splits, no joins, no neighbour, and at most 3 new nodes for any write. A study of the
@@ -1698,7 +1713,7 @@ doubling grid is 9, and that of the fixed grid is 3.
 
 **Within the doubling grid:**
 
-- **Put `used` and the shape field into each entry.** This is proposed. The draft with the fixed grid rejected `used` in the entry, since
+- **Put `used` and the shape field into each entry.** This was chosen. The draft with the fixed grid rejected `used` in the entry, since
   only a rare truncate gained from it and every node paid. That reason is gone. Here each split and each join
   above level 0 needs the numbers of children that are not fetched, so ordinary writes gain. Entries of level 0 do not pay.
 - **Keep `used` in the header, as that draft did.** A split of a node above level 0 would then fetch up to 819 children (*D*).

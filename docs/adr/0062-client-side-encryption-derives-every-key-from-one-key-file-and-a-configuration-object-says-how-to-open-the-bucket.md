@@ -22,6 +22,12 @@ says how the golden vectors are compared, and where the published vectors and th
 panic's traceback could not fail. So property 12 now asks for a walk by `reflect` in its
 place, and §8 says what a traceback prints, as measured. No byte of the format, no label,
 no golden vector and no decision of the owner changed.
+**Revised:** 2026-12-23 — cross-references only, for ADR 0064. It sets the cap that §6
+leaves open: the `max-chunk` of a plain object is at most 16,777,216 (its §9). §6 says that
+a chunker can change on an existing filesystem. That holds only if ADR 0067 adds a field of
+required features (its §3). §12 says that encryption does not change the fanout of 1638.
+That stands, but ADR 0064 §1 changes it: 1638 at level 0 and 1310 above. No label, no golden
+vector and no decision of the owner changed.
 **Issue:** #17 and #54; with #15
 
 ## Context

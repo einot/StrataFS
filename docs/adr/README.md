@@ -149,4 +149,4 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0061](0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md) | The foundations of v0.3: phases 1 to 4 on bucket format 3, no block deleted, and migration by copy | Accepted |
 | [0062](0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md) | Client-side encryption derives every key from one key file, and a configuration object says how to open the bucket | Accepted |
 | [0063](0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md) | The block layer checks every fetch, bounds what it holds, and decides every upload | Accepted |
-| [0064](0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) | A file tree is a doubling grid, so equal bytes give an equal tree | Proposed |
+| [0064](0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) | A file tree is a doubling grid, so equal bytes give an equal tree | Accepted |

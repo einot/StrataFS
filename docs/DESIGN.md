@@ -298,7 +298,7 @@ check <64 lowercase hex characters>
 |---|---|
 | `format` | The bucket format. Every later format keeps the first two lines, so that a release can name a format it does not know |
 | `encryption` | `aes-256-gcm` or `none` |
-| `max-chunk` | The largest plaintext of a `data` block in bytes, a multiple of 1,024 from 4,096 to 4,294,966,272. In a plain object it is also at most a cap, which ADR 0064 sets |
+| `max-chunk` | The largest plaintext of a `data` block in bytes, a multiple of 1,024 from 4,096 to 4,294,966,272. In a plain object it is at most 16,777,216, because no key protects the value there ([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) §9) |
 | `id` | 32 random bytes, in both modes |
 | `check` | Encrypted: HMAC-SHA-256(`checkKey`, `C`). Plain: SHA-256(`C`). `C` is every byte before this line |
 
@@ -381,24 +381,31 @@ fixed key. It is the only object in the bucket that is ever modified.
 
 | Parameter | Value | Reasoning |
 |---|---|---|
-| Metadata block | 64 KiB | One round trip fetches 1638 references or 256 inodes |
-| Reference | 40 B | The child's 32-byte name (section 3) plus the 8-byte span it covers |
-| Fanout | 1638 | `16 + 1638 × 40 = 65536`; ≈ 3 levels for a billion chunks |
+| Metadata block | 64 KiB | One round trip fetches 1638 references at level 0, 1310 above, or 256 inodes |
+| Reference | 40 B at level 0, 50 B above | The child's 32-byte name (section 3) plus the 8-byte span it covers. Above level 0, 10 more bytes describe the child |
+| Fanout | 1638 at level 0, 1310 above | `16 + 1638 × 40 = 65536` and `16 + 1310 × 50 = 65516`; 3 levels for a billion chunks |
 | Inode record | 256 B | Fits pointers, times, and small files inline |
-| Data chunk | fixed 1 MiB today | Amortizes request cost; where the boundaries fall is policy, not format |
+| Data chunk | one slot of `max-chunk` bytes, 1 MiB by default | Amortizes request cost |
 
 A data block and a chunk are the same object seen from two directions — the
 storage layer's kind and the file's leaf unit — and the words are used
 interchangeably below.
 
-How a file's bytes are divided into chunks is a **policy**. The chunker maps a
-byte stream to a sequence of chunks; the tree stores whatever it produces and
-cannot tell one chunker from another. Today it cuts every 1 MiB. Whether it
-should cut on content instead is issue #18, which [ADR 0001](adr/0001-file-trees-carry-chunk-spans.md)
-narrows to a question the tree no longer constrains. Any chunker must declare a
-minimum, an average and a maximum size, and the maximum is the one that matters:
-verifying a block's hash means fetching all of it, so the largest chunk is the
-read amplification of the smallest random read.
+In v0.3 a file is cut into **slots** of `max-chunk` bytes. Slot *i* holds the
+bytes from *i* × `max-chunk` to (*i* + 1) × `max-chunk`, and only the last slot of
+a file can be shorter. A chunk is the content of one slot. The inode file is cut
+in the same way, into slots of 65,536 bytes.
+
+Every reference carries its span, so every reader follows the spans and never the
+slots. A reader cannot tell one chunker from another. The writer can: it refuses to
+change a tree that is not on the grid described below, and that refusal is not
+damage. Whether to cut on content instead is issue #18. Such a chunker brings a
+writer of its own. It must declare a minimum, an average and a maximum size, and no
+span but the last of a file may be below 4,096 bytes
+([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md)
+§3). The maximum is the one that matters: verifying a block's hash means fetching
+all of it, so the largest chunk is the read amplification of the smallest random
+read.
 
 WAFL stores very small files in the inode itself in place of block pointers
 (§3.1). We keep that: up to 148 bytes of file data, or a symlink target, live
@@ -407,63 +414,96 @@ inline, so a small file costs zero extra objects.
 ### Indirect blocks
 
 A reference is not bare: it carries the number of file bytes its child's subtree
-covers. Position therefore does not imply offset, which is what makes the tree
-indifferent to the chunker. ADR 0001 records why, what it costs, and what it
-deliberately leaves open.
+covers. Position therefore does not imply offset, which is what makes every reader
+indifferent to the chunker.
+[ADR 0001](adr/0001-file-trees-carry-chunk-spans.md) records why, and
+[ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md)
+gives the shape below, its costs and its proofs.
 
-An indirect block is a 16-byte header followed by up to 1638 packed 40-byte
-entries. All integers are big-endian.
+An indirect block is a 16-byte header followed by packed entries: up to 1638 of 40
+bytes at level 0, and up to 1310 of 50 bytes above. All integers are big-endian.
 
 ```
 header  offset size field
         0      4    magic     ASCII "SIND"
         4      1    version   1
-        5      1    level     0 = children are chunks; n = children are indirect
+        5      1    level     0 = children are leaves; n = children are indirect
                               blocks of level n−1
-        6      2    count     entries present, 1..1638
+        6      2    count     entries present, 1..1638 at level 0, 1..1310 above
         8      8    reserved  zero
 
 entry   0      32   hash      the child's name (section 3), or 32 zero bytes: a hole
         32     8    span      file bytes covered by this child's subtree
+   above level 0 only:
+        40     8    used      bytes under the child that are not in holes; 0 for a hole
+        48     2    shape     about the child; 0 for a hole
+                              bit 15        its first entry is a hole
+                              bit 14        its last entry is a hole
+                              bits 13..11   zero
+                              bits 10..0    its number of entries
 ```
 
-The body is `16 + 40 × count` bytes. Blocks are not padded, so the last block of
-each level is short, and `count` must agree with the body's length.
+The body is `16 + 40 × count` bytes at level 0 and `16 + 50 × count` above. Blocks
+are not padded, so any block can be short, and `count` must agree with the body's
+length. With `used` and `shape`, the writer can decide whether two blocks fit in one
+before it fetches them. A reader refuses a block that is not what its entry says.
 
-Six rules make the shape canonical, so that one leaf sequence always yields one
-root hash and therefore always deduplicates:
+**The doubling grid.** An indirect block covers a range of the file that is as long
+as possible while its entries still fit. The lengths of ranges double, so a dense
+part of a file has short ranges and an empty part has long ones:
 
-1. **Levels are packed left to right.** Level 0 holds the leaf entries, 1638 per
-   block; each level above holds one entry per block of the level below, in
-   order. Only the last block of a level may be short.
-2. **`depth` is the least that fits.** For *n* leaf entries, `depth` is the
-   smallest *d* ≥ 1 with *n* ≤ 1638^*d*, and `root` names the single block of
-   level *d*−1 — unless rule 3 applies.
-3. **`depth` 0 is the small-file case.** Either the data is inline (`size` ≤
-   148) and `root` is the zero hash, or the file is exactly one stored chunk and
-   `root` is that chunk's hash. A file over 148 bytes that is entirely a hole is
-   depth 1 with a single hole entry.
-4. **Spans sum to `size`.** At every level the entries' spans sum to their
-   parent's span, and at the root to the inode's `size`. Extending a file by
-   truncation appends a hole entry rather than leaving the tree short.
-5. **Holes live only at level 0.** A hole's span is arbitrary, so a hole of any
-   length is one entry and upper-level holes would buy nothing.
-6. **Adjacent holes merge.** Two hole entries never sit side by side.
+- A **range** is the slots from *j* × 1638 × 2^*k* to (*j* + 1) × 1638 × 2^*k*, for
+  whole numbers *j* and *k* from 0. Every range but the shortest consists of two
+  halves, which are ranges too. The whole range of a file is the shortest one that
+  begins at slot 0 and holds the file. Only ranges inside it count.
+- **The entries of a range at level 0** are one for each slot with data, and one for
+  each longest run of holes. A run is cut at the edges of the range, and nothing
+  after the end of the file is an entry.
+- A **cell** of level 0 is a longest range with at most 1638 entries. Every slot is
+  in exactly one cell.
+- **Above level 0** the cells of the level below take the place of the slots. A cell
+  that holds data is one entry, and each longest run of cells without data is one
+  entry. A cell there is a longest range with at most 1310 entries.
+- **The levels end** at the first one where the whole range is a cell. Its block is
+  the top block.
+
+Seven rules make the shape canonical, so that in one filesystem equal bytes always
+yield one root hash, whatever the order of the writes, and therefore always
+deduplicate:
+
+1. **The chunks are slots.** Only the last chunk of a file can be shorter than the
+   others.
+2. **A slot whose bytes are all zero is a hole**, also if a client wrote the zeros.
+3. **Each cell that holds data is one indirect block**, and there is no other.
+4. **A cell of holes is not stored.** It is part of a hole entry of the level above.
+   A file without inline data that is entirely a hole has `depth` 0 and the zero hash
+   as `root`.
+5. **Adjacent holes in one block are one entry.** Holes in two blocks are never
+   joined.
+6. **A file of one slot has no indirect block.** `depth` is 0, and `root` is the
+   chunk's hash.
+7. **Spans, `used` and shapes add up.** At every level the entries' spans sum to
+   their parent's span, and at the top to the inode's `size`. Each entry above level 0
+   describes its child. Extending a file by truncation adds a hole at its end rather
+   than leaving the tree short.
 
 Locating the byte at offset *x*: start at `root` with *x*; at each level, sum
 entry spans until the running total exceeds *x*, then descend into that entry
 with *x* reduced by the total before it. A zero hash on the way down means the
-region was never written and reads as zeros. The walk costs `depth` metadata
+region holds only zeros, and it reads as zeros. The walk costs `depth` metadata
 fetches and one data fetch, and the metadata blocks are hot.
 
-An edit that leaves the number of leaf entries unchanged rewrites only the
-blocks holding the changed entries and their ancestors — the root-to-leaf path
-section 11 sells. An edit that changes how many entries cover a region repacks
-that level from the first changed entry onward, at 40 bytes of indirect block
-per megabyte of file beyond the edit.
+A write to one slot that has data rewrites its chunk and the indirect blocks above
+it, at most 3 — the root-to-leaf path section 11 sells. A write to one slot in a
+hole can split blocks, and makes at most 9 new ones. Growth can split blocks too, and
+makes at most 7. Zeros in one slot and a truncate can join blocks, and make at most 3.
+A split or a join moves entries only between those blocks. Every other block stays as
+it is.
 
-One structure carries every file, the inode file and the directories included,
-because in this design those *are* files (§3.2).
+Regular files and the inode file are on this grid. A directory is a file too (§3.2),
+but its blocks have different lengths. ADR 0066, which
+[ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md)
+§9 names and which is not yet written, decides the tree of a directory.
 
 ### Inode record (256 bytes)
 
@@ -503,13 +543,28 @@ the same value. ADR 0065, which [ADR
 
 `used` is in bytes rather than blocks because there is no fixed block to count
 once chunk sizes vary, and because it feeds NFSv3's `fattr3.used`, which RFC
-1813 defines in bytes. It is the sum of the spans of the non-hole leaves.
+1813 defines in bytes. It is the sum of the spans of the non-hole leaves. For a
+file whose data is inline it is `size`.
 
 `depth` makes the tree self-describing: a reader knows how many indirect levels
-to walk without consulting anything else, and a file grows a level by writing
-one new top block whose single entry is the old root. It is also *authoritative*
-rather than a cross-check — with variable-length leaves the number of leaves
-depends on the data, so `depth` cannot be recomputed from `size`.
+to walk without consulting anything else. It is at most 3. When the top block gets
+too full it splits, and a block of a new level holds the pieces. `depth` is also
+*authoritative* rather than a cross-check: the number of entries depends on where
+the holes are, so `depth` cannot be recomputed from `size`.
+
+`size`, `depth`, `root`, `used` and `inline` together have one of these forms in a
+regular file:
+
+| Form | `size` | `depth` | `root` | `used` | `inline` |
+|---|---|---|---|---|---|
+| Empty | 0 | 0 | zero | 0 | zeros, or the create verifier (below) |
+| Inline | 1 to 148 | 0 | zero | `size` | the data, then zeros |
+| Hole | above 148 | 0 | zero | 0 | zeros |
+| Chunk | 149 to `max-chunk` | 0 | the chunk's hash | `size` | zeros |
+| Tree | above `max-chunk` | 1 to 3 | the top block's hash | the sum over the top block | zeros |
+
+The inode file is never inline, so its Hole and Chunk forms begin at a `size` of 1,
+and its slot of 65,536 bytes takes the place of `max-chunk`.
 
 `change` is here for a protocol this server does not yet speak, and is far
 cheaper to allocate now than to add later. **Nothing reads it today** — NFSv3
@@ -615,7 +670,9 @@ entries packed into it and no longer. That works only because a reference
 carries its span: a layout where position implied offset would force every
 `dirent` block but the last to be padded to 64 KiB, and a directory's `size`
 would stop meaning anything. This is the reason the span layout would be right
-even if issue #18 were closed tomorrow with fixed chunking kept forever.
+even if issue #18 were closed tomorrow with fixed chunking kept forever. Blocks of
+different lengths do not fit the slots of the doubling grid, so ADR 0066 decides the
+shape of a directory's tree.
 
 This replaces the PoC's inline `map[string]uint64`, which forced the entire
 directory to be rewritten — and re-serialized into the global snapshot — on
@@ -651,9 +708,14 @@ A consistency point is:
    A namespace change is one write for this rule too: it changes directory
    entries and inode records together, link counts included, so a consistency
    point holds every entry and record the change touches or none of them.
-2. **Hash bottom-up.** Compute hashes leaves first, so each parent is hashed
-   only once its children's names are final. This pass is pure computation and
-   touches no network.
+2. **Hash bottom-up.** Make each changed file's new tree from its old one and the
+   change. Compute hashes leaves first, so each parent is hashed only once its
+   children's names are final. This pass uploads nothing, but it can fetch old
+   indirect blocks, and at most one leaf of each file. So it can wait, and it can
+   fail. A second piece of code then compares the new tree with the old tree and the
+   change, before the first block of that file is stored
+   ([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md)
+   §6).
 3. **Upload.** Store every new block. Order is irrelevant — they are immutable and
    nothing references them yet — so this is one wide parallel fan-out. The block
    layer alone decides which of them to upload and which to skip, by section 3's
@@ -682,10 +744,10 @@ took effect, nothing changed, or another mount wrote, before the mount
 writes `fsinfo` again
 ([ADR 0022](adr/0022-a-failed-root-swap-is-settled-by-one-read-of-the-root-pointer.md)).
 
-Steps 3 and 4 hold no lock on the namespace, which is what step 1 exists
-for: the tree a consistency point will write is fixed when it is sealed, and
-the uploads, the swap, and any read that settles a swap in doubt run while
-the server keeps answering. What the swap decides depends only on the
+Steps 2 to 4 hold no lock on the namespace, which is what step 1 exists
+for: the content a consistency point will write is fixed when it is sealed, and
+the fetches of step 2, the uploads, the swap, and any read that settles a swap in
+doubt run while the server keeps answering. What the swap decides depends only on the
 `fsinfo` ETag the point was sealed against, never on changes made since, so
 divergence detection is unchanged by them. A change made while a point is in
 flight is not in it: the mount stays dirty until a point that holds the
@@ -728,10 +790,13 @@ primitive and belong in the daemon, not the format.
 `GETATTR(ino)`: read `inode_file[ino × 256]` — one block fetch, usually cached.
 
 `READ(ino, offset, n)`: walk `depth` indirect levels from the inode's root hash,
-accumulating spans to choose a child at each level, then fetch the chunks. At
-depth 2 that is at most three fetches, and in practice the indirect blocks are
-hot. Depth 3 at a fanout of 1638 covers about 4 PiB of 1 MiB chunks, so nothing
-stored here needs a fourth level.
+accumulating spans to choose a child at each level, then fetch the chunks, at most
+8 at once. At depth 2 one chunk takes at most three fetches, and in practice the
+indirect blocks are hot. A tree has at most 3 levels, which always hold about 2.05
+PiB of 1 MiB chunks. A file has at most 2^31 slots, which is 2 PiB at that size, and
+never more than 2^62 bytes. So nothing stored here needs a fourth level
+([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md)
+§5, §9).
 
 Every fetched block is cacheable forever without invalidation, because its key
 is its hash. That is worth stating plainly: **a content-addressed cache has no
@@ -777,15 +842,21 @@ The equivalent question here is "may this object be deleted?", answered by
 
 Two properties make this cheap, and they come directly from content addressing:
 
-- **Shared subtrees are visited once.** If the mark phase has already seen hash
-  `H`, it never descends into it again — and two snapshots that share a subtree
+- **Shared subtrees are visited once.** If the mark phase has already seen a
+  subtree, it never descends into it again — and two snapshots that share a subtree
   necessarily name it with the *same* hash. Marking *n* snapshots therefore
-  costs the number of unique blocks, not *n* × blocks. WAFL got the analogous
-  saving from its bitmap; we get it from the Merkle structure.
+  costs about the number of unique blocks, not *n* × blocks. WAFL got the analogous
+  saving from its bitmap; we get it from the Merkle structure. The hash alone does
+  not decide that a subtree was seen, because a damaged tree can name a sound block
+  from a wrong place. The mark compares the hash together with the kind of tree, the
+  level, the span, what the entry says about the block, and whether the block ends
+  its file
+  ([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md)
+  §11).
 - **The mark set is exact**, not conservative. There is no ambiguity about
   whether a reference is live.
 
-Safety rules, both non-negotiable:
+Safety rules, all non-negotiable:
 
 1. **Never sweep an object created after the mark phase began.** A concurrent
    writer uploads blocks before the `fsinfo` that references them, so a
@@ -797,6 +868,9 @@ Safety rules, both non-negotiable:
    references are invisible to the mark phase and the sweeper will delete data
    that is still in use. Either keep such a bucket append-only, or require every
    consumer to register a root that the mark phase can see.
+3. **Never sweep after a mark that met damage.** A block that is missing or
+   malformed hides what is under it, so the mark is incomplete, and nothing may be
+   deleted on its word.
 
 ---
 
@@ -900,7 +974,7 @@ Worth stating plainly, because the PoC is better at some things:
   levels of indirection. The `depth` field means shallow trees stay shallow, but
   there is a floor.
 - **Implementation complexity is several times larger.** Indirect-block walking,
-  repacking a level when the number of leaves changes, `IN_CP` deferral and
+  splitting and joining indirect blocks, `IN_CP` deferral and
   sweeping are all real code with real edge cases. The PoC fits in a day; this
   does not.
 - **Sweeping is a background job that can go wrong.** A bug deletes live data.
@@ -962,10 +1036,12 @@ conformance suite tests both backends against the `vfs.FS` contract
 2. **File trees.** Indirect walking over the span-carrying format of section 4,
    read/write/truncate at arbitrary offsets, sparse holes, growing and shrinking
    `depth`.
-   Test: differential against `os.File` under random operation sequences, run
-   twice — once with the fixed chunker and once with a deterministic chunker
-   that emits adversarial sizes, since the tree must not be able to tell them
-   apart.
+   Test: the writer, against a flat byte slice under random operation sequences,
+   and each root against that of a second, simple builder, since equal bytes must
+   give equal roots; the reader, also over trees whose chunks have adversarial
+   sizes, since a reader must not be able to tell them apart.
+   [ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md)
+   §13 has the whole list.
 3. **Inode file and directories.** Inode file as a regular file, `dirent`
    blocks, binary-searched lookup.
    Test: a million-entry directory; verify block touch counts, not just results.
@@ -1055,9 +1131,9 @@ full 64 KiB metadata blocks. None is measured.
 | Indirect blocks of files and directories, *N* | about 0.66 × 10^6 if a few huge files hold the bytes; about 10^8 if most files are larger than one chunk | yes |
 | `dirent` blocks | at least one for each directory that has entries | no |
 
-- **Depth.** The inode file has depth 2. A file of up to 1,638 MiB has depth 1,
-  one of up to about 2.6 TiB has depth 2, and depth 3 covers about 4 PiB
-  (section 7).
+- **Depth.** The inode file has depth 2. A file of up to 1,638 MiB has depth 1 at
+  most, one of up to about 2.05 TiB has depth 2 at most, and depth 3 covers about
+  2.05 PiB (section 7). A sparse file can have a smaller depth.
 - **Memory.** The inode file is 25.6 GB, so it is never resident in memory. The
   metadata cache holds the working set.
 - **A full mark** makes about 0.4 × 10^6 + *N* GETs. A leaf's hash is read from
@@ -1088,7 +1164,7 @@ consistency point supersedes, when it holds one `CREATE` at the envelope:
 | The inode-file block that holds the new inode | 64 KiB |
 | The inode-file block that holds the parent's inode, if it is another block | 0 or 64 KiB |
 | The inode file's level-0 indirect blocks above them | 64 or 128 KiB |
-| The inode file's level-1 block | about 9.4 KiB |
+| The inode file's level-1 block | about 11.7 KiB |
 | The directory's `dirent` block | up to 64 KiB |
 | The directory's level-0 block, if it has more than one `dirent` block | up to 64 KiB |
 | **Total** | **about 0.2 to 0.4 MiB** |
@@ -1110,15 +1186,21 @@ has the field already, so nothing in the format depends on the rule.
 ### Still open
 
 - **Which chunker?** *Narrowed.* The layout question is settled: references
-  carry spans, so the tree is indifferent to where boundaries fall
+  carry spans, so every reader is indifferent to where boundaries fall
   ([ADR 0001](adr/0001-file-trees-carry-chunk-spans.md)), and phase 2 of section
   14 is no longer blocked. What remains open is whether to cut on content rather
   than by byte count — issue #18 — which is an optimization and is held to #18's
   own bar: measured dedup ratios over a documented corpus, at parameters derived
   for object storage rather than borrowed from backup tools. Adopting it later
-  replaces the chunker and the write path's re-chunking rule, and nothing else.
-  It does not gate v0.3 (ADR 0061 §1).
-- **Should the inode file be sparse?** Freed inodes leave holes. WAFL keeps an
+  replaces the chunker and the write path's re-chunking rule, and needs a writer of
+  its own for the tree. A release without that writer must not write to such a
+  bucket. So it also needs a new format number, or a required feature in `fsinfo` if
+  ADR 0067, which is not yet written, adds a field for one
+  ([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md)
+  §3). It does not gate v0.3 (ADR 0061 §1).
+- **Should the inode file be sparse?** Freed inodes leave holes. A block of the
+  inode file that is all zero is a hole and costs nothing (section 4). Whether the
+  record of a freed inode becomes zero is ADR 0065's to decide. WAFL keeps an
   inode-map file (§3.2). A free list in `fsinfo` is simpler and probably enough.
 - **Multi-writer.** Single-writer-with-detection is correct and limiting. Doing
   better means per-subtree leases or a real consensus layer, and is a much
@@ -1141,13 +1223,13 @@ those ADRs do. A long flag now takes two, so read `-bucket` there as `--bucket`.
 
 | ADR | Decision | Sections it constrains |
 |---|---|---|
-| [0001](adr/0001-file-trees-carry-chunk-spans.md) | File trees carry chunk spans; the chunker is a policy | 3, 4, 7, 14 |
+| [0001](adr/0001-file-trees-carry-chunk-spans.md) | File trees carry chunk spans; ADR 0064 replaces its packed shape and its chunker interface | 3, 4, 7, 14 |
 | [0002](adr/0002-duplicate-request-cache.md) | A duplicate request cache, keyed per connection instance, replays the reply to a retransmitted non-idempotent call | none — it constrains `internal/sunrpc` and `internal/nfs`, which section 14 carries over unchanged |
 | [0003](adr/0003-write-backpressure.md) | Buffered writes are bounded by a byte budget; a writer that has to wait performs the drain itself | 5, 9 |
 | [0004](adr/0004-chunk-cache-owns-its-bytes.md) | The chunk cache stores its own exact-length copy of each chunk, charges what it holds, and does not re-verify hits | 3 |
 | [0005](adr/0005-read-takes-one-view-under-the-file-lock.md) | A read takes its view of a file — size, chunk references and the dirty bytes it needs — at one instant under the file's lock, and fetches chunks holding no lock | 7 |
 | [0006](adr/0006-a-pending-trim-is-part-of-the-file.md) | A truncate that cannot shorten a stored chunk at once queues a trim that every read, write and flush honours and a later truncate can only lower; a flush applies it without buffering or charging it | none — it constrains `internal/blobfs`, which section 14 replaces |
-| [0007](adr/0007-maximum-file-size.md) | A regular file is at most 2^20 chunks long; `vfs.FS.MaxFileSize` declares the limit, FSINFO advertises it, and a size or write past it is refused before anything is touched | none — it constrains `internal/blobfs` and `internal/nfs`, and adds `MaxFileSize` to the `vfs.FS` contract, which the backend replacing `blobfs` (section 14) implements too |
+| [0007](adr/0007-maximum-file-size.md) | A regular file is at most 2^20 chunks long; `vfs.FS.MaxFileSize` declares the limit, FSINFO advertises it, and a size or write past it is refused before anything is touched; in bucket format 3 the limit is 2^31 chunks (ADR 0064) | none — it constrains `internal/blobfs` and `internal/nfs`, and adds `MaxFileSize` to the `vfs.FS` contract, which the backend replacing `blobfs` (section 14) implements too |
 | [0008](adr/0008-no-size-flag-wraps.md) | No size flag wraps: `cmd/strata` refuses a `-chunk-size` that a `uint32` cannot hold, and gives a `-cache` too large to express in bytes the largest bound there is | none — it constrains `cmd/strata` only |
 | [0009](adr/0009-a-negative-commit-interval-is-refused.md) | A negative commit interval is refused before anything starts: `blobfs.New` refuses a negative `Config.CommitInterval` before it touches the store, and `cmd/strata` a negative `-commit-interval` before it opens the store; zero still selects the default | none — it constrains `internal/blobfs` and `cmd/strata` only |
 | [0010](adr/0010-a-new-filesystem-is-never-owned-by-root-by-accident.md) | A new filesystem is never owned by root by accident: `cmd/strata` refuses a `-uid` or `-gid` that is neither −1 nor an id from 0 to 4294967294 before it opens the store, and −1 means the real uid or gid strata runs as, which it takes from `os.Getuid` and `os.Getgid` rather than the user database; no flag that `run` converts wraps | none — it constrains `cmd/strata` only |
@@ -1195,4 +1277,4 @@ those ADRs do. A long flag now takes two, so read `-bucket` there as `--bucket`.
 | [0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md) | v0.3 is phases 1 to 4 with client-side encryption, on bucket format 3; it deletes no block; it refuses a format-2 bucket by name, and users copy their files through two mounts; format 3 holds 16 retained roots, a window W of 24 hours, an empty snapshot table and the name `.snapshot` refused in the root directory, for v0.4; the owner's decisions of 2026-11-05 are recorded; the reclaim draft is harvested, and its open findings are the v0.4 sweeper's entry criteria | 11, 14, 15 — and, through the ADRs its §9 names, 3, 4, 5, 7, 9 and 13; 8 through the v0.4 sweeper ADR |
 | [0062](adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md) | A filesystem is plain or encrypted from its creation; every key comes from a 32-byte key file and the filesystem's random id through HKDF; each kind of block has its own name key, a block's name is the HMAC of its plaintext, and its body is AES-256-GCM with a zero nonce under a key derived from its kind and name; `fsinfo` is sealed under a key derived for each sealing from 32 random bytes, and bound to the configuration object; the create-only object `strata-config` holds the format, the mode, the largest chunk, the id and a check of the key; the operator's key decides the mode, never the bucket, through `policy.OpenFilesystem`; nothing is compressed or padded | 3, 13 — and 4, whose hashes are the names of section 3; ADRs 0063, 0064, 0066, 0067, 0070 and 0072 build on it |
 | [0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md) | `internal/block` is the one way to a block: it verifies every fetch, with no option to turn that off; it refuses a body above its kind's largest size, and a metadata block decodes into at most 8 times its plaintext plus 4 KiB; the cache is keyed by kind and name, and metadata has a share of it; block knowledge is bounded, and a damaged block is never forgotten; `Store` alone decides to upload or to skip, with an unconditional `PUT` by default; concurrent fetches of a block share one `GET`, demand goes before prefetch, and memory is reserved before a `GET`; a local cache is never evidence that a block is in the bucket | 3, 5, 7, 14 — ADRs 0064 to 0072 build on it |
-| [0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) | *Proposed; the sections above do not follow it yet.* A node of a file's tree covers the longest range whose entries fit in it, and the lengths of ranges double, so a sparse file has few nodes and a write to one chunk makes at most 9 new nodes, about 192 KiB; equal bytes give an equal tree; an all-zero chunk is a hole; an entry above level 0 also holds the `used`, the number of entries and the two ends of its child; a tree has at most 3 levels of nodes, and a file at most 2^31 chunks; each new tree is checked against the old tree and the change before it is stored; the `max-chunk` of a plain filesystem is at most 16 MiB; `internal/tree` reads, changes, checks and walks trees, holds no state and stores nothing | 3, 4, 5, 7, 8, 12, 14, 15 — ADRs 0065 to 0071 build on it |
+| [0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) | A node of a file's tree covers the longest range whose entries fit in it, and the lengths of ranges double, so a sparse file has few nodes and a write to one chunk makes at most 9 new nodes, about 192 KiB; equal bytes give an equal tree; an all-zero chunk is a hole; an entry above level 0 also holds the `used`, the number of entries and the two ends of its child; a tree has at most 3 levels of nodes, and a file at most 2^31 chunks; each new tree is checked against the old tree and the change before it is stored; the `max-chunk` of a plain filesystem is at most 16 MiB; `internal/tree` reads, changes, checks and walks trees, holds no state and stores nothing | 3, 4, 5, 7, 8, 12, 14, 15 — ADRs 0065 to 0071 build on it |
