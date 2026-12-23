@@ -18,6 +18,11 @@ code do not change, and no decision of the owner changes. §5 now gives the memo
 read allocate, and not only the size of their entries. §10 and Assumption 23 said that the first failure of a
 call is no state, because it is no field of a type. It is one, so §10 grants exemption E17 from the
 state rule, and `docs/adr/exemptions.md` gains its row.
+**Revised:** 2026-12-23 — makes `Walk` exact before P4. No decision of the owner changes. §11 says where
+`Walk` looks at `ctx`, which nodes it holds, what passes through it, and which walk is incomplete. It
+no longer says that all nodes are sound if only the `used` of the root and the top differ. §12 says
+which `Ref` the errors of `Walk` have. §13 makes tests 19, 23 and 24 exact, and §14 the tests of P4.
+*The test surface* gains P4. Assumption 28 is new.
 **Issue:** #15 (phase 2), with #18, #111, #260 and #266
 
 ## Context
@@ -1194,7 +1199,8 @@ block layer joins equal fetches.
 **No state machine and no policy, and one exemption.** This was checked against ADR 0014 and ADR 0018:
 
 - **State.** The state rule reaches state with named states (ADR 0018 §2). A depth, a level, a
-  count and the index of the next leaf are values.
+  count and the index of the next leaf are values. `Walk` runs in one goroutine, and has only local values of one call. So
+  it needs no machine, and E17 does not cover it.
 - **Exemption E17, from the state rule: how a read stops.** The code is the fields `stopped`, `err`, `panicked` and
   `panicValue` of `crew`, in `internal/tree/read.go`. They record that no more blocks are to be taken, the first failure, and
   the first panic of a started goroutine (§12).
@@ -1206,7 +1212,7 @@ block layer joins equal fetches.
     `crew` belongs to one call and ends with it. Tests 16 and 17 show that nothing is taken after a record, and that the first
     failure and the first panic are kept.
   - **What ends it.** A way to start a `crew` again, or a third thing that it can be, brings the fields under the rule.
-- **Policy.** The checks of `Splice`, `Check` and `ReadAt` judge arguments and bytes, and not a caller. So
+- **Policy.** The checks of `Splice`, `Check`, `ReadAt` and `Walk` judge arguments and bytes, and not a caller. So
   they are validators (ADR 0014, Assumption 18).
 - **What ADR 0069 must look at.** E10 exempts the clamp of `Write` at `MaxFileSize`, in
   `internal/blobfs`. The new backend needs its own answer.
@@ -1244,18 +1250,34 @@ files give no item. A file that is one chunk or one hole gives one item.
   entry hides the subtree. That is right, because `ReadAt` refuses the same node at the same place: no reader reaches what is
   under it. `verify` still reports the node, its place and its span, which is all that the user loses. Other damage under it
   is not reported.
-- **The top node is also compared with the root**, whenever it was read. If the two `used` differ,
-  its item comes again with `RuleRootUsed`, after its children. The nodes are sound then, so no child is hidden.
+- **The top node is also compared with the root**, whenever it was accepted, whatever was found below it. If the two
+  `used` differ, its item comes again with `RuleRootUsed`, after its children. This fault hides nothing by itself. A child can
+  still be hidden by a fault of its own.
 - **An error from `visit` ends the walk**, and `Walk` returns it unchanged. That is also how
-  a user stops early.
+  a user stops early. `descend` is then not looked at.
 - **The end of `ctx` and `block.ErrClosed` are never given to the visitor.** They end the
   walk. The type decides: a `*block.Error` goes to the visitor, unless it matches
   `block.ErrClosed`. Any other error of `Fetch` is the end of the caller's `ctx`. `errors.Is` with
   an error of `context` is never used for this, because a timeout of the store can match it (ADR
   0063 §2).
-- **`ctx` is looked at before each item**, so a walk over cached nodes can be stopped too.
-- **Memory:** one node for each level, at most 192 KiB. It fetches one node at a time.
-- **A panic of `visit`** passes through `Walk`, which has nothing to undo.
+- **`ctx` is looked at directly before each call of `visit`, and nowhere else.** This includes a call that gives an item
+  again. So a walk over cached nodes can be stopped too. If `ctx` has ended, `Walk` returns the bare `ctx.Err()` and does not call
+  `visit`. `Fetch` is given the caller's `ctx` itself. The list below says what follows.
+- **Memory:** one node for each level, at most 192 KiB. It fetches one node at a time. At the start of each `Fetch`, `Walk` holds no
+  node but those above the one that it fetches. It has let go of every other node, a refused one included.
+- **The stack** has at most one step for each level, whatever the bucket holds, since the level goes down by one at each step (§8).
+- **A panic or a `Goexit` of `visit` or of `Fetch`** passes through `Walk`, which has nothing to undo.
+
+**What follows from the rule for `ctx`:**
+
+- The root is checked first, so a malformed root wins over an ended `ctx`.
+- A walk that has no item to give returns nil, also with an ended `ctx`.
+- A `ctx` that ends in the last call of `visit` changes nothing.
+- An error that ends the walk by itself is returned without a look at `ctx`. That is an error of `visit`, and an error of `Fetch`
+  that is not for the visitor.
+- If `visit` ends `ctx` on a node and returns true, the node is fetched once. Unless that `Fetch` ends the walk by itself, the
+  call then returns `ctx.Err()`.
+- If `ctx` has ended when a node turns out to be damaged, the call returns `ctx.Err()`, and the damage is not given.
 
 **How a user skips what it has seen.** The same name can be given at another level, with another
 span, or with another shape. One of the two places can be malformed while the other is sound. So the name alone is not
@@ -1268,7 +1290,8 @@ enough to skip by. A user visits a name once for each key:
 
 Two places with equal keys are judged alike by every check of a node and of a leaf in §8, and by the comparison of the top node with the
 root. So a user that skips by the key misses no false count. A mark
-that was given any `Err` is incomplete, and nothing may be deleted on its word.
+that was given any `Err` is incomplete, and nothing may be deleted on its word. A walk that returned an error is incomplete too, also
+if no item had an `Err`.
 
 **`Walk` fetches as demand**, by `Fetch`. For a read-ahead that is against ADR 0063 §9, where
 demand goes before prefetch. The nodes are few beside the chunks, and mostly cached. ADR 0071 must
@@ -1303,6 +1326,10 @@ type MalformedError struct {
 
 - `ReadAt` gives the `*MalformedError` of a node or a leaf the `Ref` of that block. Only that of the root has the
   zero `Ref`.
+- In `Item.Err` of `Walk`, the `*MalformedError` of a node has the `Ref` of that node, which equals `Item.Ref`. The one with
+  `RuleRootUsed` has the zero `Ref`, as in `Splice`, since the root is what is wrong. `Item.Ref` still names the top node.
+- A `*block.Error` is in `Item.Err` as `Fetch` returned it, by `==`.
+- The `*MalformedError` that `Walk` returns for a root has the zero `Ref`.
 - `Rule` is a `uint8` with the constants of §8, from 1 in the order of the tables: nodes,
   root, leaf. `Rule.String` returns the constant's name without `Rule`, such as `Magic`.
 - `MalformedError.Error` returns `malformed tree: rule <Rule>`. With a `Ref` it returns
@@ -1342,9 +1369,9 @@ After a fetch, `Splice` returns `ErrLayout` for a sound node that is not on the 
 
 | What happens | The call returns |
 |---|---|
-| `Fetch` or `Name` fails | That error, unchanged. So `errors.Is` finds `block.ErrMissing`, `block.ErrDamaged` and `block.ErrClosed` |
+| `Fetch` or `Name` fails | That error, unchanged. So `errors.Is` finds `block.ErrMissing`, `block.ErrDamaged` and `block.ErrClosed`. `Walk` gives a `*block.Error` to the visitor instead, unless it matches `block.ErrClosed` (§11) |
 | The caller's `ctx` ends | What `Fetch` returns for it: the bare `ctx.Err()`. `Walk` returns it also from its own look at `ctx` |
-| `ctx` has ended before the call | `ReadAt`, `Splice` and `Check` look at it only through `Fetch`. A call that needs no block succeeds |
+| `ctx` has ended before the call | `ReadAt`, `Splice` and `Check` look at it only through `Fetch`. A call that needs no block succeeds. `Walk` returns `ctx.Err()` before its first item, and nil if it has no item to give (§11) |
 | Several fetches of one call fail | The one that failed first in time |
 
 **The first failure stops the rest.** The workers share a context made from the caller's. The
@@ -1456,17 +1483,24 @@ give 8192.
 - **Blocks of other goroutines are not judged.** Such a goroutine can be stopped at any instruction, and Go then takes every word of
   its frame for a pointer. An old word there can keep a block that nobody holds.
 - **No block of test 14 is shorter than 16 bytes**, since Go puts smaller ones together.
+- **What `Walk` holds (19)** is judged as in test 14, but the nodes above the one that is fetched are left out. These are the
+  nodes fetched last at each higher level. The test tells places apart, and not names, since one name can be at several places.
 
 **The walk:**
 
 | # | Property | The defect it finds |
 |---|---|---|
-| 19 | The items cover the file without gap or overlap. At most one node for each level is held | A name that the mark misses |
+| 19 | The leaves and holes cover the file without gap or overlap. At each `Fetch`, only the nodes above the one that is fetched are held | A name that the mark misses, and memory that grows with the file |
 | 20 | A top node and a node of level 1 that each name one child 1,310 times: a visitor that refuses what it has seen, by the key of §11, ends after 5 fetches. They are the top, and two for each of the two levels below it, since the last place in the file has a key of its own | A `verify` that never ends |
 | 21 | One damaged node among many: it comes once more with `Err`, and all items after it still come. The same for a `*block.Error` that wraps `context.DeadlineExceeded` | A `verify` that stops at the first fault |
 | 22 | `from` inside a leaf, a hole and a node, at the end, and past it | An error of one in `SeekData` |
-| 23 | One leaf name at two spans, and one node name with two shapes, the second one false: the visitor of test 20 still meets both | Damage that is skipped as seen |
-| 24 | A `used` that is false in the root alone: all items come, then the top with `RuleRootUsed`. In an entry: the child comes again with `RuleChild` | A false count that nothing finds |
+| 23 | One leaf name at two spans, and one node name with two shapes, the second one false: the visitor of test 20 still meets both. The false place is not the last of the file, as below | Damage that is skipped as seen |
+| 24 | A `used` that is false in the root alone: all items come, then the top with `RuleRootUsed`. In an entry of the top node, with `Root.Used` equal to the false sum: only the child comes again, with `RuleChild`. With `Root.Used` unchanged: the child comes again with `RuleChild`, and the top comes last with `RuleRootUsed` | A false count that nothing finds |
+
+**The nodes of test 23.** The top node is of level 1 and has three entries: *X* with its true shape, *X* with a false but possible
+`used`, and another sound node *Y* at the end. `Root.Used` is the sum of the three entries. The items are the top, *X*, its leaves, *X*,
+*X* again with `RuleChild`, *Y* and its leaves. The fetches are the top, *X*, *X* and *Y*. If the false place were the last, its key would
+differ by the end of the file too. The test would then not notice a key without `Child`.
 
 **The check before each save.** The trees come from the canonical builder:
 
@@ -1648,7 +1682,7 @@ T9 has 4 different blocks, T10 has 4, and T11 has 6. T11 names 8.8 GB of chunks,
 | P1 | #260: the cap in `checkMaxChunk` of `internal/seal/config.go` | 16 MiB is accepted and 16 MiB + 1 KiB is refused in plain mode, and accepted in encrypted mode | The flag and the README, to ADR 0069 |
 | P2 | `internal/tree`: `Layout` with its grid, `Root`, the codec with `encodeNode`, the errors | Tests 1 to 6 and 8, and the `RuleLevel` part of 7 | No fetch yet |
 | P3 | `New`, `newTrees`, `ReadAt`, and the canonical builder in the tests | Tests 9 to 18, and the rest of 7 | Trees are built by the tests |
-| P4 | `Walk` | Tests 19 to 24 | Its users |
+| P4 | `Walk` | Tests 19 to 24, and each row of the P4 table of *The test surface* | Its users |
 | P5 | `Check` | Tests 25 to 27 | Its caller, to ADR 0068 |
 | P6 | `Splice` for data and growth: going down, collecting, splitting, the check of the old shape, the rise of the last cell to a longer Ω, and `Keep` 0 | Tests 28 to 37, 39 and 40 without zeros over data and without cuts. Test 41, and T1 to T11 | It refuses the two cases below |
 | P7 | `Splice` for zeros and truncates: joining with an old neighbour | Tests 28 to 41 whole | The consistency point |
@@ -1781,6 +1815,10 @@ as in *Decision*.
 27. **What `ReadAt` promises beyond the steps of §5** (§5, §10, §12, *The test surface*). These are choices: nodes go level by
     level; a call has exactly min(*n*, 8) workers; an empty part must be in order too; a panic comes before an earlier error; and
     `ctx` alone never ends a call. The rule that no two `P` share memory is mine. The 5 s of tests 16 and 17 are *G*.
+28. **What `Walk` promises beyond the first text of §11** (§11, §12, *The test surface*). These are choices: `ctx` is looked at before each
+    call of `visit` and nowhere else; an ended `ctx` wins over damage that was just found, but not over an error that ends the walk by
+    itself; the error for a false `used` in the root has the zero `Ref`; at a `Fetch` only the nodes above are held; `Off` and `Span` are
+    not cut to `from`; and a `from` at or above the size is no error.
 
 ## Alternatives considered
 
@@ -1989,7 +2027,7 @@ needs a new format number. If ADR 0067 adds a field of required features, such a
 
 ## The test surface
 
-This is what the tests of P1, P2 and P3 are written against. Every signature is in §10 and §12. A
+This is what the tests of P1 to P4 are written against. Every signature is in §10 and §12. A
 test that needs anything else has found a gap in this ADR.
 
 **P1, in `internal/seal`.** No signature changes.
@@ -2077,3 +2115,28 @@ numbers in this table are those of the real grid. The second table has those of 
 **What P3 does not promise:** which worker takes which leaf; the order of the leaf fetches; when a hole or inline bytes are written;
 what is in a `P` after an error of a fetch or of a block; the text of the error for a `Goexit`; and that `New` finds a nil pointer
 inside a `Blocks` that is not nil.
+
+**P4, in `internal/tree`.** `Item` and `Walk` are in §10, and the rules are in §11. The tests are in package `tree`:
+
+| Name | What a test may rely on |
+|---|---|
+| The item of a node | `Node` true, its `Level`, `Ref` `{KindIndirect, name}`, and `Child` as its entry says |
+| The item of the top node | `Off` 0, `Span` = `Size`, `Level` = `Depth` − 1, and `Child` = `{Used: r.Used}`, with zeros in its other fields |
+| The item of a leaf | `Node` false, `Level` 0, the zero `Child`, and `Ref` `{KindData, name}` with `DataLayout` and `{KindInodeFile, name}` with `InodeFileLayout` |
+| The item of a hole | `Node` false, `Level` 0, the zero `Ref` and the zero `Child`. This holds for a hole at every level, and for a root that is a hole |
+| `Off` and `Span` | Those of the whole item. They are never cut to `from` |
+| An item that is given again | It differs from the first only in `Err` |
+| `Err` | nil for a leaf and a hole, and for the first item of a node. The errors are in §12 |
+| No item | nil without a fetch, after the check of the root: for an empty file, an inline file, and a `from` at or above `Size`. `from` is never `ErrInvalid` |
+| One item and no fetch | A root that is one chunk or one hole |
+| What `Walk` calls | `visit`, and `Fetch` for nodes only. Never `Name`. It starts no goroutine. Both run in the caller's goroutine, one call at a time |
+| When a node is fetched | After `visit` returned true and nil for it, with `Err` nil, and before the next call of `visit` |
+| How often | Once for each such place, also if two places have one name, and not again after a failure |
+| A node that ends at or before `from` | It is neither given nor fetched |
+| `ctx` | As §11 says |
+| Returned by `==`, with no further call of `visit` | An error of `visit`, also for an item with `Err`. A `*block.Error` that matches `block.ErrClosed`. An error of `Fetch` that is no `*block.Error` |
+| A panic or a `Goexit` of `visit` or of `Fetch` | It goes on to the caller unchanged, and is never an `Item.Err` |
+| What `visit` may do | It may call any method of the same `Trees`, and may keep an `Item` |
+| Two calls at once | They are safe on one `Trees` |
+
+**What P4 does not promise:** what a nil `visit` does.
