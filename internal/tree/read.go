@@ -209,23 +209,34 @@ func (t *Trees) findLeaves(ctx context.Context, r Root, ps pieces) ([]leafPlace,
 	return leaves, nil
 }
 
-// readNode fetches one node, clears its holes, and adds the children that ps
-// touch to below or to leaves. It is a function of its own so that the plaintext
-// is let go of before the next fetch: a read that waits holds no node (ADR 0064
-// §5). What it adds are copies.
-func (t *Trees) readNode(ctx context.Context, n nodePlace, ps pieces, below []nodePlace, leaves []leafPlace) ([]nodePlace, []leafPlace, error) {
-	ref := block.Ref{Kind: seal.KindIndirect, Name: n.name}
+// fetchNode fetches the node with the given name and checks it by want. An error
+// of Fetch is returned as it is, and a *MalformedError has the Ref of the node
+// (ADR 0064 §12). After an error nothing holds the plaintext.
+func (t *Trees) fetchNode(ctx context.Context, name seal.Name, want Expect) (Node, error) {
+	ref := block.Ref{Kind: seal.KindIndirect, Name: name}
 	plaintext, err := t.blocks.Fetch(ctx, ref)
 	if err != nil {
-		return nil, nil, err
+		return Node{}, err
 	}
-	node, err := t.layout.DecodeNode(plaintext, n.want)
+	node, err := t.layout.DecodeNode(plaintext, want)
 	if err != nil {
 		// DecodeNode made this error for this call alone, so it can be changed.
 		var m *MalformedError
 		if errors.As(err, &m) {
 			m.Ref = ref
 		}
+		return Node{}, err
+	}
+	return node, nil
+}
+
+// readNode fetches one node, clears its holes, and adds the children that ps
+// touch to below or to leaves. It is a function of its own so that the plaintext
+// is let go of before the next fetch: a read that waits holds no node (ADR 0064
+// §5). What it adds are copies.
+func (t *Trees) readNode(ctx context.Context, n nodePlace, ps pieces, below []nodePlace, leaves []leafPlace) ([]nodePlace, []leafPlace, error) {
+	node, err := t.fetchNode(ctx, n.name, n.want)
+	if err != nil {
 		return nil, nil, err
 	}
 
