@@ -713,7 +713,8 @@ its own for that reason.
 3. Wait for an upload slot and its memory (§9).
 4. Read `plaintext` once, into a copy of its own. Call `Seal` with that copy and
    `want.Name`. `Seal` copies it again, names that copy, and refuses a name that is not
-   `want.Name` (§2). An error of `Seal` ends the `Store`, as §2's table says.
+   `want.Name` (§2). An error of `Seal` ends the `Store`, as §2's table says. That error is the
+   result even if `ctx` has ended or the layer has closed by then.
 5. Ask with `HEAD` if the function says so. Then look at the knowledge again, and ask the
    function again.
 6. `PUT` the body. On success, do these in order: fire `Stored`, log `block repaired` if it
@@ -738,6 +739,10 @@ scheduler gave the upload (§9). If it has ended, `Store` makes no further reque
 
 After a `PUT` that failed, `Store` reads the upload's context once, before the release. The
 release ends that context too (§9), so a later look would say that every upload was cut.
+
+The cause `ErrClosed` is the layer's own, so a caller may not cancel its `ctx` with it. If a
+caller does, `Store` can return `ErrClosed` in an `*Error` although the layer is open. The
+result is still an error, and never a nil that nothing backs.
 
 **The join of step 2 is `Store`'s own.** The scheduler gives an upload a slot and its
 memory, and knows no key (§9). Two rules keep a burst at one `PUT`:
@@ -2450,12 +2455,20 @@ at `214ce7e`:
   and the end of §3; the invariants of ADR 0062 §13; V10 to V12 of `docs/vocabulary.md`;
 - `docs/DESIGN.md`, §3 on the prefixes and on keys, integrity and the cache; the end of §13;
   and the first items of §14;
+- all of `.claude/agents/test-author.md` and `.claude/agents/coder.md`;
 - by searches: the headings of ADRs 0014, 0018 and 0040; every line of a Markdown file in the
   repository that names ADR 0063 or `internal/block`, up to the first 150; and the lines on the
   block layer and its counters in `docs/DESIGN.md`, `docs/adr/README.md`,
-  `docs/adr/exemptions.md`, `docs/strata-measure.md` and ADRs 0055 and 0061.
+  `docs/adr/exemptions.md`, `docs/strata-measure.md` and ADRs 0055 and 0061;
+- by more searches: the lines on keyed machines and security in ADRs 0014 and 0018, on joins and
+  `HEAD` in ADR 0040, on `Seal` and the invariants in ADR 0062, and on contexts in ADR 0054; the
+  headings of `docs/DESIGN.md`; the Go version in `go.mod`; the guards in
+  `.claude/settings.json`; and three searches for file names only.
 
 I did not open ADR 0048 for this revision.
+
+After the code of P7 was written, I read all of its `store.go`, `stats.go`, `fetch.go`,
+`layer.go` and `block.go`, and searched its `scheduler.go` for the close of the layer.
 
 In this repository, ADR 0062 as it was accepted, at `d0f5869`: all of it, on 2026-12-22.
 This ADR's text on `Seal`, `Open`, the key and the golden vectors follows that reading.
