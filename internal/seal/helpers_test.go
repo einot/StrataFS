@@ -8,14 +8,14 @@
 //   - 1 to 7, 13, 15, 16 and 24, in both modes where both have them;
 //   - of 8, the refusals at UnlockPlain and UnlockKeyed;
 //   - 12, but for the logs;
-//   - 17, at UnlockPlain and UnlockKeyed.
+//   - 17, at UnlockPlain and UnlockKeyed, with the cap of ADR 0064 §9 on a plain
+//     max-chunk.
 //
 // What stays open after PR P3 of ADR 0063 §16:
 //   - 9 to 11, and 18 to 22, which need a bucket, a key file or a command;
 //   - 14, which needs a whole filesystem;
 //   - of 8, the recorded requests;
-//   - of 12, the logs at the debug level, since internal/seal logs nothing;
-//   - of 17, the cap on a plain max-chunk, which is ADR 0064's.
+//   - of 12, the logs at the debug level, since internal/seal logs nothing.
 //
 // Only review can show that Seal reads its plaintext once (property 15), and that
 // key material is not passed by value to the package's other functions, where a
