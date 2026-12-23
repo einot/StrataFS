@@ -9,6 +9,12 @@ gains the cases that `NewCodec` and `Relink` also refuse, and says when `Release
 Each case is a fault of strata. A client can ask to move a directory into itself, but the check of
 §9 refuses that before `Relink` is called. §11 names the helper `decode`. No rule of the format,
 no decision and no test of §15 changes.
+**Revised:** 2026-12-23 — made exact before PR P2. §12 says that `Edit` reads the old blocks in
+parallel, how it finds those that fail, and when it stops early. It did not say if the reads run one
+after another. `BlocksError` now also names blocks that were not tried. §12 settles what `FileRecord`,
+`Free`, `Read`, `ReadBlock` and `Edit` do where two readings were possible. §15 gains tests 35 and
+36, and more cases in tests 14 to 16, 18 and 26. The package now also imports `internal/block`. No
+rule of the format and no decision of the owner changes.
 **Issue:** #15 (phase 3) and #107
 
 ## Context
@@ -577,8 +583,9 @@ Two more things can then fail, because `Splice` must read such a block for them 
 
 ### 12. The package
 
-`internal/inode` imports `internal/tree`, `internal/fsm` and `internal/vfs`. It logs nothing and
-holds no lock.
+`internal/inode` imports `internal/block`, `internal/tree`, `internal/fsm` and `internal/vfs`. From
+`internal/block` it uses only `Ref`, `Error` and the error values. It logs nothing. It holds no lock,
+except one inside a call of `Edit` for the list of failed objects, and never during a fetch.
 
 ```go
 type Number uint64
@@ -687,8 +694,9 @@ type RecordError struct {
 	Err    error // of CheckRoot, for RuleTree and RuleFileTree only
 }
 
-// BlocksError says which blocks Edit could not read, in ascending order. Err is the
-// error of the first, and Unwrap returns it.
+// BlocksError says which blocks Edit did not get, in ascending order. Each could not be
+// read, or was not tried because Edit stopped early. The first was always tried. Err is
+// its error, and Unwrap returns it.
 type BlocksError struct {
 	Blocks []uint64
 	Err    error
@@ -714,15 +722,20 @@ type FileRecord struct {
 	Inodes, Bytes uint64
 }
 
+// DecodeFile returns the zero FileRecord and a *RecordError for a raw that breaks a rule
+// of §3.
 func DecodeFile(raw *Raw) (FileRecord, error)
 
-// Encode returns ErrInvalid for a record that DecodeFile would refuse.
+// Encode returns ErrInvalid and a zero Raw if DecodeFile of the result would not give r
+// back. So it refuses the zero FileRecord, a Tree.Inline that is not zero, and a value
+// that would be cut.
 func (r FileRecord) Encode() (Raw, error)
 
 // Block is one block of the inode file.
 type Block [PerBlock]Raw
 
-// Free has a 1 for each record that is all zero. In block 0, record 0 has a 0.
+// Free has a 1 for each record that is all zero. In block 0, record 0 has a 0. index is
+// used for nothing else, and every value is allowed.
 func (b *Block) Free(index uint64) Mask
 
 // File reads the inode file and prepares its changes. It is safe for concurrent
@@ -733,7 +746,8 @@ func NewFile(b tree.Blocks, c Codec) (*File, error)
 
 // Read and ReadBlock return zeros for what is past the end of the file, and fetch
 // nothing for it. For a number above MaxNumber, or a block above its block, they
-// return ErrInvalid.
+// return ErrInvalid. They judge no record, so a damaged one is returned as it is. After
+// an error the Raw is zero and the *Block is nil.
 func (f *File) Read(ctx context.Context, at FileRecord, n Number) (Raw, error)
 func (f *File) ReadBlock(ctx context.Context, at FileRecord, index uint64) (*Block, error)
 
@@ -743,7 +757,8 @@ type Changed struct {
 }
 
 // Edit turns changed records into a change of the file for tree.Splice, and returns
-// the new totals.
+// the new totals. The new FileRecord has them, and the Root that Splice returns. After
+// an error every result is zero. Edit changes and keeps none of its arguments.
 func (f *File) Edit(ctx context.Context, at FileRecord, changed []Changed) (e tree.Edit, inodes, bytes uint64, err error)
 
 // Placer chooses numbers (§7). It is not safe for concurrent use.
@@ -790,25 +805,124 @@ func (p *Placer) Forget(block uint64)
 func (p *Placer) NoGrowth(end Number)
 ```
 
+**`FileRecord`, `File` and the reads:**
+
+- **`DecodeFile` gives a `*RecordError` with `Number` 0** and the first rule of §3's table that is
+  broken. For `RuleFileTree`, `Err` is the error of `CheckRoot`. If `CheckRoot` accepts the root and
+  only `used` is 0, `Err` is nil.
+- **The argument `at`** of `Read`, `ReadBlock` and `Edit` is the zero `FileRecord`, or one that
+  `Encode` accepts. Any other is `ErrInvalid`, before any fetch.
+- **Number 0 can be read.** `Read` then returns record 0, and `ErrInvalid` only for a number above
+  `MaxNumber`.
+- **An error of `ReadAt` passes through `Read` and `ReadBlock` unchanged.** A read that needs no block
+  succeeds also after `ctx` has ended, as ADR 0064 §12 says.
+- **The caller owns the `*Block`** of `ReadBlock`. Nothing else holds that memory.
+- **`Free` says only what the bytes say.** So a free record 1 in block 0 has a 1, although it is
+  damage. The placer never offers it.
+
 **`Edit`:**
 
 - **The new size** is the larger of the old size and the end of the block that holds the highest
   number in `changed` whose `Raw` is not zero. So it is always whole blocks. A zero `Raw` past
   the old end is no change. `Keep` is the old size.
 - **It compares each old record with the new one**, and computes both totals from the
-  difference. So no caller counts. The totals stay in the range of §3 for the new size.
-- **It reads each old block that changes once**, and holds 64 KiB for each. If it cannot read
-  some, it tries all of them and returns a `*BlocksError`. If the caller's context ended, it
-  returns that error bare.
+  difference. So no caller counts. The exact difference over all records is taken first, in
+  arithmetic that cannot wrap. Then each total is put in the range of §3 for the new size, once.
+- **`Chunks` has one chunk for each block in which the bytes of a record change**, and no other. A
+  `Raw` that is equal to the stored one is no change. A chunk is the whole block, in memory that
+  only the result holds. If all its records are free, it is all zero, and `Splice` makes the hole.
+  A new block that lies between the old end and a changed block has no chunk, so it is a hole.
+- **An empty `changed`** gives an `Edit` that changes nothing, and the old totals. With the zero
+  `FileRecord` it is `ErrInvalid`, since record 1 is not in it.
+- **It does not judge the step from the old record to the new one.** A change can be the sum of
+  several steps, such as a removal and a later creation with the same number. The three methods of
+  `Codec` judged each of them.
 - **It returns `ErrInvalid`** in these cases, before any fetch:
   - `changed` does not ascend strictly;
   - a number is 0 or above `MaxNumber`;
   - `Judge` calls a new `Raw` damaged;
   - record 1 is changed to zero;
   - `at` is the zero `FileRecord`, and `changed` has no record 1.
-- **It returns a `*RecordError`** if a stored record that it must replace is damaged.
+- **It returns a `*RecordError`** if a stored record that it must replace is damaged. It is that of
+  the lowest such number. It is judged only after every block was read, so a `*BlocksError` comes
+  before it.
 - **It is the guard that `tree.Check` is not.** ADR 0064 §6 says that `Check` does not find a
-  wrong `Edit`. A record that is not in `changed` keeps its bytes.
+  wrong `Edit`. A record that is not in `changed` keeps its bytes, also if it is damaged.
+
+**How `Edit` reads the old blocks.** They are the blocks below the old end that hold a number of
+`changed`. Each has 64 KiB of its own, so no two parts of a read share memory.
+
+1. **Read all of them with one `ReadAt`**, with one part for each block, in ascending order. If it
+   succeeds, the reading is done.
+2. **If it fails, look at the error.** Two kinds of error end `Edit` at once, unchanged (below).
+3. **Otherwise read them again, in runs of 8 blocks**, in ascending order, with one `ReadAt` for each
+   run. If a run fails, read each block of that run alone, in ascending order. A run of one block is
+   already such a read, and is not repeated. **In this second pass, an object that failed is not asked
+   for again** (below).
+4. **If some blocks were not got, return a `*BlocksError`** with all of them. If all were got, go on. A
+   short failure of the store then costs nothing but time.
+
+- **Why one `ReadAt`.** It fetches each node once and up to 8 leaves at a time (ADR 0064 §5). For
+  1,000 blocks at 10 ms each, that is about 1.3 s in place of 10 s. Each point waits for it. The
+  numbers are derived and not measured. `internal/inode` starts no goroutine of its own.
+- **Why runs, and not each block alone.** The first failure stops a `ReadAt`, so most good blocks can
+  still be unread then. Block by block, one damaged block would cost each point the 10 s again.
+
+**What the second pass remembers.** If a fetch in it fails with a `*block.Error`, `Edit` remembers the
+`Ref` and the error. A later read of the same call that needs this object gets the same error at once,
+and the block layer is not asked.
+
+- **What it gives.** A bad node fails every block under it, up to 1,638 at level 0. Each of these
+  blocks is still tried alone and named, but the node costs one fetch and not one for each block. The
+  blocks under other nodes are read as usual.
+- **What it does not remember.** The end of `ctx` is not remembered. Nor is a failure of step 1, so an
+  object that failed there gets a second chance. A malformed node was fetched well, so it is asked for
+  again, and is then normally in the cache.
+- **What it costs.** An object that fails for the first time in a run is not asked for again when its
+  block is read alone. The store has already tried it up to four times (ADR 0050). The next point
+  asks for it again.
+- **How.** The second pass has a `tree.Blocks` of its own, which embeds that of the `File` and
+  replaces only `Fetch`. The list belongs to one call and only grows. It has no named states, so it
+  needs no machine. Up to 8 workers use it at once, so a mutex guards it.
+
+**The errors that end `Edit` at once**, in step 1 and in step 3:
+
+- **An error that is no `*block.Error` and no `*tree.MalformedError`.** The type decides, as in ADR
+  0064 §11. It is the bare error of the caller's `ctx`, or that of a goroutine that ended by `Goexit`.
+- **An error that matches `block.ErrClosed`.** Nothing can be read any more.
+
+Then `Edit` returns no `*BlocksError`, also if it had found bad blocks before. A panic of a fetch goes
+through `Edit`, which has nothing to undo.
+
+**The early stop.** An error that matches `block.ErrMissing`, `block.ErrDamaged` or
+`tree.ErrMalformed` says something about a block. Every other `*block.Error` is a *store failure*, and
+says nothing about a block. `Edit` counts the objects for which the read of a block alone ended with a
+store failure, each `Ref` once. **At the fifth such object, `Edit` tries no more.** Nothing lowers the
+count or sets it back. A failure of a run is not counted, since its blocks are then read alone.
+
+- **What the `*BlocksError` then says.** It has the blocks that failed and every block that was not
+  tried after them. It has no block that step 3 had already got.
+- **Why it counts objects and not blocks.** One bad node fails many blocks, but says no more about the
+  store than one bad leaf.
+- **Why a success does not set the count back.** A block from the cache and a hole are successes too,
+  and say nothing about the store. If each second block were cached, `Edit` would never stop.
+- **Why it is not an error of the whole call.** One object can fail for good with a status such as 500.
+  It must not stop every later point. So such a block is named like a damaged one, and the caller
+  saves the rest.
+- **What it costs if the store does not answer.** One fetch fails after about two minutes (ADR 0050).
+  While the nodes that `Edit` has read stay in the cache, it waits for at most seven failures one after
+  another, about 14 minutes: one in step 1, one of a run, and five of single blocks. If the top node
+  is not in the cache, it waits for that node twice and for nothing else, about 4 minutes. No point
+  could succeed in that time, because it must also upload.
+- **What it costs a store that works.** Up to four objects that fail for good with a store failure stop
+  nothing but the blocks that need them. With five or more among the objects that a point needs, the
+  blocks after the fifth are not saved. That stays so at every later point that needs five such
+  objects before them. Missing, damaged and malformed blocks are not counted, however many there are.
+- **A bucket that is gone** gives `block.ErrMissing` for each object. That is no early stop, but each
+  reply is fast, and nothing is tried again.
+
+**If 8 fetches at once are too few for a point**, the limit in ADR 0064 §5 must change, or `ReadAt`
+must take it from its caller. ADR 0068 or ADR 0071 decides that from a measurement.
 
 **Invalid arguments.** The error for a fault of an argument is always `inode.ErrInvalid`. That
 includes `NewFile` for a nil `Blocks` or the zero `Codec`. The cases that are not said above:
@@ -986,7 +1100,7 @@ object has the same number and the same generation. Then:
 |---|---|---|---|
 | P0 | `tree.InlineSize` is 108, with the tests and the vector T1 of ADR 0064 | The tests of `internal/tree` | |
 | P1 | `Raw`, `Record`, `Codec`, the machine, `Relink`, the times, the generation, the handle, `Mask`, and every `Rule` and error | Tests 1 to 13 | The rule `Directory`, to ADR 0066 |
-| P2 | `FileRecord`, `Block`, `File` | Tests 14 to 19 and 26 to 28 | Its caller, to ADR 0068 |
+| P2 | `FileRecord`, `Block`, `File` | Tests 14 to 19, 26 to 28, 35 and 36 | Its caller, to ADR 0068 |
 | P3 | `Placer` | Tests 20 to 25 and 29 to 34 | Its caller, to ADR 0068 |
 
 - P1 needs P0. P2 and P3 need P1. P3 does not need P2, but both are for the same agent, so they
@@ -1019,11 +1133,11 @@ package, except where the table says *inside*. The layout of regular files is th
 | 11 | The handle: the two vectors below. Each length from 0 to 64 but 17, and each form but 1, gives false. Number 0 and numbers above the limit decode |
 | 12 | *Inside:* `drawGeneration` with a source that gives eight zero bytes and then `01 02 03 04 05 06 07 08` returns 0x0102030405060708 |
 | 13 | Fuzz `Judge` and `DecodeHandle`: no panic. If `Judge` says used, `Change` with the same record gives the same bytes |
-| 14 | Vector F1 below, both ways. One case for each rule of §3, with each field of `FileZero`, and the order of two faults. `Encode` gives `ErrInvalid` for each fault that a `FileRecord` can hold. `Judge` refuses an encoded one, and `DecodeFile` refuses a sound record |
-| 15 | `Read` and `ReadBlock` past the end give zeros and fetch nothing. In a hole they give zeros and fetch no leaf |
-| 16 | `Read` above `MaxNumber`, and `ReadBlock` above its block, give `ErrInvalid` and fetch nothing |
+| 14 | Vector F1 below, both ways. One case for each rule of §3, with each field of `FileZero`, and the order of two faults. `Encode` gives `ErrInvalid` for each fault that a `FileRecord` can hold, for the zero `FileRecord`, for a `Tree.Inline` that is not zero and for a depth of 0x10001. A `used` of 0 in a hole gives `RuleFileTree` with a nil `Err`. `Judge` refuses an encoded one, and `DecodeFile` refuses a sound record |
+| 15 | `Read` and `ReadBlock` past the end give zeros and fetch nothing, also for the zero `FileRecord`. In a hole they give zeros and fetch no leaf. A damaged record, and a record 0 that is not zero, come back as they are. `Free` for block 0 and for another block, with a free record 0 and a free record 1 in each |
+| 16 | `Read` above `MaxNumber`, and `ReadBlock` above its block, give `ErrInvalid` and fetch nothing. So do both, and `Edit`, for an `at` that is not zero and that `Encode` refuses |
 | 17 | A model: random steps on a map of records, with `Edit`, `Splice` and `Check` after each batch, from the zero `FileRecord` on. Every record, the size and both totals equal the model's. A batch that frees a whole block makes it a hole. With wrong totals at the start, each new `FileRecord` still encodes |
-| 18 | A damaged record in a block keeps its bytes when another record of the block changes. An `Edit` that names it gives a `*RecordError` |
+| 18 | A damaged record in a block keeps its bytes when another record of the block changes. An `Edit` that names it gives a `*RecordError`. If it names two damaged records in different blocks, the error is that of the lower number. If it names a damaged record in block 0, and changes another block whose leaf is missing for good, it gives a `*BlocksError` with only that other block |
 | 19 | An `indirect` block of 65,536 bytes that has no hole, read as a block in a plain filesystem, has no record that is used or free. Fuzz `DecodeFile` |
 | 20 | One directory: after `Learn` of block 0, the first 254 objects in the root directory get 2 to 255, in this order |
 | 21 | 1,000 directories in the root directory first, then 10 files in each: at most 1.1 times the least number of blocks |
@@ -1031,7 +1145,7 @@ package, except where the table says *inside*. The layout of regular files is th
 | 23 | After `Give(n, D)` in a known block with at least 8 free records, a later `Take(D)` whose earlier steps have none gives a number of that block. That holds after *D*'s first 32 too, and for a *D* that the placer did not follow yet. After `Give(n, D)` in an unknown block and a `Learn` of it with 8 to 31 free records, a `Take(D)` after *D*'s first 32 does not choose that block |
 | 24 | After `NewPlacer(end)`, and with nothing learned, `Take` gives `end`. `NewPlacer` refuses 0, 2, 255, 257 and `MaxNumber` + 257 |
 | 25 | After `NewPlacer(MaxNumber + 1)`, `Take(1)` gives `ErrFull`. After `Learn` of block 5 with one free record, `Take(1)` gives that number, and then `ErrFull` again |
-| 26 | `Edit`: each `ErrInvalid` of §12, with no fetch. An empty `changed` gives the old size and the old totals. A zero record past the end does not make the file longer |
+| 26 | `Edit`: each `ErrInvalid` of §12, with no fetch. An empty `changed` gives the old size and the old totals. A zero record past the end does not make the file longer. A block whose records in `changed` are all equal to the stored ones has no chunk. `changed` is as it was, and a change of a returned chunk changes nothing that a later read gives |
 | 27 | `Edit` with two blocks that cannot be read, of three that change: a `*BlocksError` with exactly those two. Without the changes there, it succeeds |
 | 28 | A damaged last block does not stop growth: `Edit` and `Splice` that only add a block succeed, and never fetch the old last block |
 | 29 | The order of the six steps, one case for each. Two known blocks with equally many free records give the lower one |
@@ -1040,9 +1154,45 @@ package, except where the table says *inside*. The layout of regular files is th
 | 32 | `Learn` of a known block changes nothing. Bits 63 and 64 of a mask mean records 63 and 64 |
 | 33 | 200 directories with 1,000 files each. Then, 200,000 times, a random file is removed and one is made in a random directory, with the `Give`s after every 50. At most 1.25 times the least number of blocks |
 | 34 | After `NoGrowth(end)`, `Take` gives only numbers below `end`, also if the current block or the shared one was past it. It uses every free record of the known blocks, and then gives `ErrNoGrowth`. After a `Give` or a `Learn` below `end` it works again. A `Learn` at or past `end` changes nothing |
+| 35 | `Edit` of *n* old blocks that are not holes, in a sound tree: while no fetch of a leaf returns, exactly min(*n*, 8) of them are in flight, for *n* of 1, 7, 8 and 20. If all succeed, each node and each leaf is fetched once for each place that it has in the tree |
+| 36 | How `Edit` ends when reads fail, in trees of depth 1 and 2 with 20 blocks that change. The cases are below |
 
 The least number of blocks in tests 21 and 33 is that of the used records and record 0, 256 to a
 block.
+
+**The cases of test 36.** The blocks that change are counted from the 1st to the 20th, so the runs are
+1 to 8, 9 to 16 and 17 to 20. All leaves have different names. A *store failure* is a `*block.Error`
+that matches none of `block.ErrMissing`, `block.ErrDamaged` and `block.ErrClosed`. Each `*block.Error`
+has the `Ref` that was asked for. The fetches are those that reach the `tree.Blocks` of the test,
+which caches nothing.
+
+In a tree of depth 1. *Node* is how often the one node is fetched:
+
+| What the fetches do | What `Edit` returns | Node |
+|---|---|---|
+| One leaf gives a store failure once, and then succeeds | No error. The chunks and the totals are those of a call without a failure | 4 |
+| The 1st leaf is damaged for good | A `*BlocksError` with that block only. Its `Err` is what `Fetch` gave. That leaf is fetched exactly 2 times | 12 |
+| The leaves 1, 2, 4 and 5 give store failures for good | A `*BlocksError` with exactly these four | 12 |
+| The leaves 1, 2 and 4 give store failures and the 3rd is missing, for good | A `*BlocksError` with exactly these four | 12 |
+| The leaves 7, 8 and 17 give store failures for good | A `*BlocksError` with exactly these three | 16 |
+| The leaves 6 to 10 give store failures for good | A `*BlocksError` with the blocks 6 to 20, since the count goes on from run to run | 13 |
+| The leaves 1, 3, 5, 7 and 9 give store failures for good | A `*BlocksError` with 1, 3, 5, 7 and 9 to 20, since a success does not set the count back | 12 |
+| The node is read, and every leaf gives a store failure | A `*BlocksError` with all 20 | 7 |
+| Every fetch gives a store failure | A `*BlocksError` with all 20 | 2, and no leaf |
+| The node is missing for good | A `*BlocksError` with all 20 | 2, and no leaf |
+| The node is malformed | A `*BlocksError` with all 20 | 24, and no leaf |
+| Every fetch gives a `*block.Error` that matches `block.ErrClosed` | That error, unchanged | 1, and no leaf |
+| The 1st leaf is damaged, and `ctx` ends in the second pass | The bare `ctx.Err()`, from the next fetch that says so | Not pinned |
+
+In a tree of depth 2, with the blocks 1 to 12 under node *A* and 13 to 20 under node *B*:
+
+| What the fetches do | What `Edit` returns | *A* |
+|---|---|---|
+| *A* gives a store failure for good. All else is good | A `*BlocksError` with exactly the blocks 1 to 12 | 2 |
+| *A* is missing for good. All else is good | The same | 2 |
+| *A* and *B* give store failures for good | A `*BlocksError` with all 20. *B* is fetched exactly once | 2 |
+
+The text of a `*BlocksError` holds no byte of a record, and no test pins it.
 
 **The vectors.** Every byte that is not listed is zero.
 
@@ -1278,6 +1428,11 @@ Each is my judgement and comes from no source, except where it says otherwise.
 20. **`NoGrowth` lasts until the next mount** (§12), since v0.3 cannot repair an indirect block.
     The other way was a new placer at the end of the numbers. It would forget every directory
     that the placer follows, and `ErrFull` would then have two meanings.
+21. **Runs of 8 blocks, and a stop at the fifth object with a store failure** (§12). A run of 8 keeps
+    as many fetches at work as one `ReadAt` can have. Five objects are taken as a store that does not
+    answer. A larger number waits longer for such a store, two minutes for each. A smaller one gives
+    up sooner on a store with a few objects that always fail. In the second pass, one failure of an
+    object is taken as final for that call.
 
 ## Alternatives considered
 
