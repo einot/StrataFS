@@ -23,7 +23,7 @@ const (
 // grid holds the numbers of ADR 0064 §2. They are values and not constants so
 // that a test can reach the edges of a node with a few slots (§13).
 type grid struct {
-	base     int // slots in the shortest range; newTrees judges it, and Splice will use it
+	base     int // slots in the shortest range; newTrees judges it, and Splice uses it
 	leafMax  int // entries in a node of level 0
 	upperMax int // entries in a node above level 0
 	depthMax int // levels of nodes

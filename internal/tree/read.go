@@ -10,14 +10,15 @@ import (
 	"strata/internal/seal"
 )
 
-// leafWorkers is the most leaves that one read fetches at once. It is a quarter
-// of the block layer's slots, so one read leaves room for others (ADR 0064 §5).
+// leafWorkers is the most blocks that one call fetches at once: the leaves of a
+// read, or the nodes of one level of a splice. It is a quarter of the block
+// layer's slots, so one call leaves room for others (ADR 0064 §5, §6).
 const leafWorkers = 8
 
-// errGoexit is the failure of a read whose worker called runtime.Goexit. It is
+// errGoexit is the failure of a call whose worker called runtime.Goexit. It is
 // no fault of the bucket and not the end of a context, so it matches no other
 // error (ADR 0064 §12).
-var errGoexit = errors.New("a goroutine that read a leaf ended before its work")
+var errGoexit = errors.New("a goroutine that fetched a block ended before its work")
 
 // Blocks is what this package asks of the block layer. *block.Layer is one.
 // Fetch returns either a *block.Error or, if the caller's ctx ended, the bare
@@ -29,10 +30,10 @@ type Blocks interface {
 
 var _ Blocks = (*block.Layer)(nil)
 
-// Trees reads the trees of one layout. It holds no state, so all its methods can
-// run at the same time. No goroutine outlives the call that started it. Every
-// block of a Root that a method is given must be in the bucket, except for next
-// in Check (ADR 0064 §10).
+// Trees reads and changes the trees of one layout. It holds no state, so all its
+// methods can run at the same time. No goroutine outlives the call that started
+// it. Every block of a Root that a method is given must be in the bucket, except
+// for next in Check (ADR 0064 §10).
 type Trees struct {
 	blocks Blocks
 	layout Layout
@@ -282,26 +283,34 @@ func (t *Trees) readLeaf(ctx context.Context, l leafPlace, ps pieces) error {
 	return nil
 }
 
-// readLeaves reads the leaves with min(len(leaves), leafWorkers) workers. The
-// caller's goroutine is one of them, so a read of one leaf starts none. It
-// returns after every goroutine that it started has ended (ADR 0064 §5, §12).
+// readLeaves reads the leaves, at most leafWorkers at once.
 func (t *Trees) readLeaves(ctx context.Context, leaves []leafPlace, ps pieces) error {
-	switch len(leaves) {
+	return runCrew(ctx, len(leaves), func(ctx context.Context, i int) error {
+		return t.readLeaf(ctx, leaves[i], ps)
+	})
+}
+
+// runCrew calls do for each i from 0 to n-1, with min(n, leafWorkers) workers.
+// The caller's goroutine is one of them, so a call for one block starts none. It
+// returns after every goroutine that it started has ended. After a failure, not
+// every i was done (ADR 0064 §5, §12).
+func runCrew(ctx context.Context, n int, do func(ctx context.Context, i int) error) error {
+	switch n {
 	case 0:
 		return nil
 	case 1:
-		return t.readLeaf(ctx, leaves[0], ps)
+		return do(ctx, 0)
 	}
 
 	shared, cancel := context.WithCancel(ctx)
 	// This runs after the wait in work, so it cancels no fetch that is good.
 	defer cancel()
 	c := &crew{
-		count:  len(leaves),
-		read:   func(i int) error { return t.readLeaf(shared, leaves[i], ps) },
+		count:  n,
+		do:     func(i int) error { return do(shared, i) },
 		cancel: cancel,
 	}
-	for range min(len(leaves), leafWorkers) - 1 {
+	for range min(n, leafWorkers) - 1 {
 		c.wg.Add(1)
 		go c.workStarted()
 	}
@@ -315,23 +324,27 @@ func (t *Trees) readLeaves(ctx context.Context, leaves []leafPlace, ps pieces) e
 	return c.err
 }
 
-// crew is the workers of one read, and what they tell each other.
+// crew is the workers of one runCrew, and what they tell each other. It is never
+// started twice.
 type crew struct {
-	count  int             // the leaves
-	read   func(int) error // reads one leaf; called without mu
+	count  int             // the blocks
+	do     func(int) error // does one block; called without mu
 	cancel context.CancelFunc
 	wg     sync.WaitGroup // the started goroutines
 
 	// mu guards the fields below. It is held for no fetch, no copy and no
 	// cancel.
 	mu   sync.Mutex
-	next int // the leaf to take next
+	next int // the block to take next
 
-	// stopped says that no more leaves are to be taken. To cancel the context is
+	// stopped says that no more blocks are to be taken. To cancel the context is
 	// not enough, since the block layer returns a cached block also after that.
 	// To look at the context instead would be wrong: a worker could then end
-	// without a record, and the read would return nil with bytes that nobody
-	// filled (ADR 0064 §12).
+	// without a record, and the call would return nil for blocks that nobody
+	// fetched (ADR 0064 §12).
+	//
+	// It and the three fields below need no state machine, by exemption E17 (ADR
+	// 0064 §10): they are only ever set, so no event is illegal.
 	stopped bool
 
 	err        error // the first failure
@@ -339,7 +352,7 @@ type crew struct {
 	panicValue any   // the value of the first such panic
 }
 
-// take returns the next leaf, or false if there is none to take. The look at
+// take returns the next block, or false if there is none to take. The look at
 // stopped and the take are one step, so nothing is taken after a record.
 func (c *crew) take() (int, bool) {
 	c.mu.Lock()
@@ -385,14 +398,14 @@ func (c *crew) failPanic(v any) {
 	c.cancel()
 }
 
-// loop reads leaves until there is none to take, or one fails.
+// loop does blocks until there is none to take, or one fails.
 func (c *crew) loop() {
 	for {
 		i, ok := c.take()
 		if !ok {
 			return
 		}
-		if err := c.read(i); err != nil {
+		if err := c.do(i); err != nil {
 			c.fail(err)
 			return
 		}
@@ -401,7 +414,7 @@ func (c *crew) loop() {
 
 // workStarted is the worker of a started goroutine. A panic here would end
 // strata, so it is carried to the caller's goroutine. A Goexit would leave a
-// leaf unread without a word, so it becomes a failure (ADR 0064 §12).
+// block undone without a word, so it becomes a failure (ADR 0064 §12).
 func (c *crew) workStarted() {
 	// Deferred first, so it runs last: the caller reads the records after it.
 	defer c.wg.Done()
