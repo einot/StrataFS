@@ -249,24 +249,27 @@ enum data_content4 {
 `blobfs` already represents a hole as a chunk reference with an empty hash, and
 `inode.used()` already sums only non-holes. SEEK is a walk of the chunk list with
 no I/O whatsoever. Under the redesign it is a descent of the file tree skipping
-zero-hash entries — and `DESIGN.md` section 4's rules 5 and 6 (holes only at
-level 0, adjacent holes merged) are *exactly* the canonicalisation that lets SEEK
-answer in one unambiguous pass. **This is the best fit between v4.2 and this
+zero-hash entries. `DESIGN.md` section 4 gives each file one canonical tree. Holes can
+be at every level, and two holes from two blocks can be adjacent, so SEEK joins them as
+it goes (ADR 0064 §11). It still answers from indirect blocks alone, in one
+unambiguous pass. **This is the best fit between v4.2 and this
 design, and it was arrived at for unrelated reasons.**
 
 **READ_PLUS (68)** — return a hole segment where the chunk list says hole. Today
 `blobfs.Read` *materialises* zeros for holes and then ships them over the wire;
 READ_PLUS stops both. For a sparse file the win is the entire file. The caveat
 worth writing into the spec so nobody "fixes" it later: holes here are
-chunk-granular, and a chunk of explicitly-written zeros is not a hole. A server
-may always return data in place of a hole, so that is legal.
+chunk-granular. In the proof of concept, a chunk of explicitly-written zeros is not a
+hole. In bucket format 3 it is one (ADR 0064 §2). A server may always return data in
+place of a hole, so both are legal.
 
 **CLONE (71)** — copy chunk references from one file's range to another's. No
 data movement, no upload, and because the store is content-addressed the two
 files *genuinely* share storage rather than merely appearing to. `clone_blksize`
 (`FATTR4_CLONE_BLKSIZE = 77`, verbatim from RFC 7863) exists precisely so the
 server can demand alignment: advertise the chunk size and CLONE becomes a splice
-of whole entries with zero read-modify-write. This is the same operation as a
+of whole entries with zero read-modify-write. Under the redesign that holds for whole
+slots at the same alignment (ADR 0064). This is the same operation as a
 snapshot, one level down — the design is already built for it.
 
 **COPY (60), intra-server, synchronous** — CLONE without the alignment
@@ -584,7 +587,7 @@ Five arguments, in order of weight:
 1. **The ordering dependency is asymmetric, and that settles it.** `DESIGN.md`'s
    phases 1–6 replace `blobfs` wholesale and are unstarted. v4.2's best features
    are cheap *because of* the block tree the redesign introduces: CLONE is a
-   reference splice over canonical span entries, SEEK is a descent skipping zero
+   reference splice over whole slots of a canonical tree, SEEK is a descent skipping zero
    hashes, COPY is the snapshot mechanism one level down. On the proof of
    concept's flat chunk list they are approximations — chunk-granular holes, no
    snapshot sharing to build CLONE on. **Doing the redesign first makes v4
