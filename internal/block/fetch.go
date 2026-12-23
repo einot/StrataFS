@@ -1,0 +1,200 @@
+package block
+
+// The fetches: what a caller gets, and the code of a flight, which asks the tier
+// and then the store, and checks every body before anybody sees it.
+//
+// Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §2, §4, §6, §7, §10
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+
+	"strata/internal/fsm"
+	"strata/internal/seal"
+	"strata/internal/store"
+)
+
+// Fetch returns the plaintext of r, which has passed every check of the sealer.
+//
+// The slice is shared with the cache and with other callers, so nobody may change
+// it. The slice of an empty block can be nil, so only the error says whether the
+// call failed. A cached block is returned even if ctx has ended. If ctx ends
+// before there is a result, the error is ctx.Err() itself. Any other error is an
+// *Error. No failure is remembered.
+func (l *Layer) Fetch(ctx context.Context, r Ref) ([]byte, error) {
+	if l.scheduler.closed() {
+		return nil, fetchError(r, ErrClosed)
+	}
+	if !validRef(r) {
+		return nil, fetchError(r, ErrInvalid)
+	}
+	plaintext, _, err := l.scheduler.fetch(ctx, r, l.fetchNeed(r), l.fetchCode(r))
+	if err == nil {
+		return plaintext, nil
+	}
+	// The place where an error was made decides what it is. errors.Is would not
+	// do: a store error can match context.DeadlineExceeded while ctx is alive.
+	if _, ok := err.(*Error); ok {
+		return nil, err // made by the flight, and shared by all its waiters
+	}
+	if err == ErrClosed || err == errFetchPanicked {
+		return nil, fetchError(r, err)
+	}
+	return nil, err // the caller's own ctx.Err()
+}
+
+// Prefetch asks for r without waiting for it, and returns whether the block is
+// queued or being fetched. True is no promise that the fetch happens. The request
+// is withdrawn when ctx ends.
+func (l *Layer) Prefetch(ctx context.Context, r Ref) bool {
+	if !validRef(r) {
+		return false
+	}
+	switch l.scheduler.prefetch(ctx, r, l.fetchNeed(r), l.fetchCode(r)) {
+	case prefetchQueued, prefetchJoined:
+		return true
+	}
+	return false
+}
+
+// validRef reports whether r can name a block. The zero name stands for a hole.
+func validRef(r Ref) bool {
+	return r.Kind.Valid() && r.Name != (seal.Name{})
+}
+
+// fetchError returns an error and not an *Error, so that no nil pointer can
+// become an error that is not nil.
+func fetchError(r Ref, err error) error {
+	return &Error{Op: "fetch", Ref: r, Err: err}
+}
+
+// fetchNeed is the memory that a flight of r reserves: once for the body, and
+// once for the plaintext.
+func (l *Layer) fetchNeed(r Ref) int64 {
+	return 2 * l.sealer.MaxBody(r.Kind)
+}
+
+// fetchCode is the code of a flight of r, for the scheduler.
+func (l *Layer) fetchCode(r Ref) func(context.Context) ([]byte, error) {
+	return func(ctx context.Context) ([]byte, error) {
+		return l.fetchBlock(ctx, r)
+	}
+}
+
+// fetchBlock is one flight. It runs with no lock held, and every error that it
+// returns is an *Error. ctx is the flight's, and no caller's.
+func (l *Layer) fetchBlock(ctx context.Context, r Ref) ([]byte, error) {
+	limit := l.sealer.MaxBody(r.Kind)
+
+	if l.tier != nil {
+		if body, ok := l.tier.Get(ctx, r, limit); ok {
+			// A local cache is no evidence about the bucket, so nothing here fires
+			// an event.
+			plaintext, err := l.openBody(r, body)
+			if err == nil {
+				return plaintext, nil
+			}
+			if !errors.Is(err, seal.ErrCorrupt) {
+				// A fault of this process. The store's body would meet it too.
+				return nil, fetchError(r, err)
+			}
+			l.tier.Drop(r)
+			l.logBlock(slog.LevelWarn, "local cache entry failed verification", r, damagedBy(err))
+		}
+	}
+
+	// ctx is read only here. Once the store has answered, the answer is true of
+	// the bucket, whoever still waits for it.
+	if err := ctx.Err(); err != nil {
+		return nil, fetchError(r, err)
+	}
+
+	body, err := l.objects.Get(store.WithMaxBytes(ctx, limit), r.Key())
+	if err != nil {
+		var tooLarge *store.TooLargeError
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			err = fmt.Errorf("%w: %w", ErrMissing, err)
+			l.recordFailure(r, blockGetNotFound, "block missing", err)
+		case errors.As(err, &tooLarge):
+			err = damagedBy(err)
+			l.recordFailure(r, blockVerifyFailed, "block failed verification", err)
+		}
+		// Any other failure says nothing about the object. It is not logged, since
+		// its text can quote what a server sent.
+		return nil, fetchError(r, err)
+	}
+
+	plaintext, err := l.openBody(r, body)
+	if err != nil {
+		if errors.Is(err, seal.ErrCorrupt) {
+			err = damagedBy(err)
+			l.recordFailure(r, blockVerifyFailed, "block failed verification", err)
+		}
+		return nil, fetchError(r, err)
+	}
+	l.fireBlock(r, blockVerified)
+	if l.tier != nil {
+		// The store's own reply, and never the checked copy: a tier that changed
+		// that would change the cache, where nothing would find it.
+		l.tier.Put(r, body)
+	}
+	return plaintext, nil
+}
+
+// openBody returns the plaintext of a body from the store or the tier, in memory
+// that neither of them holds.
+//
+// A plain Open returns its argument, so there it gets a copy, and the bytes that
+// were checked are the bytes that are cached. A body above the limit is not
+// copied: its length is somebody else's choice, and Open refuses it.
+func (l *Layer) openBody(r Ref, body []byte) ([]byte, error) {
+	if !l.config.Encrypted && int64(len(body)) <= l.sealer.MaxBody(r.Kind) {
+		own := make([]byte, len(body))
+		copy(own, body)
+		body = own
+	}
+	return l.sealer.Open(r.Kind, r.Name, body)
+}
+
+// damagedBy is the error for a body that err shows to be damaged.
+func damagedBy(err error) error {
+	return fmt.Errorf("%w: %w", ErrDamaged, err)
+}
+
+// recordFailure fires ev for a block that the store does not have whole, and logs
+// it. The first failure that the knowledge has no room for is logged too.
+func (l *Layer) recordFailure(r Ref, ev blockEvent, msg string, err error) {
+	change := l.fireBlock(r, ev)
+	l.logBlock(slog.LevelError, msg, r, err)
+	if change.FirstOverflow {
+		writeRecord(l.log, slog.LevelError, "too many damaged blocks to remember")
+	}
+}
+
+// fireBlock tells the knowledge what the store answered. The table has every edge
+// that is fired here, so an error cannot happen. It would not change what the
+// answer was, so it is only logged.
+func (l *Layer) fireBlock(r Ref, ev blockEvent) blockChange {
+	change, err := l.knowledge.fire(r, ev)
+	if err == nil {
+		return change
+	}
+	var illegal *fsm.IllegalError[blockState, blockEvent]
+	if errors.As(err, &illegal) {
+		writeRecord(l.log, slog.LevelError, "illegal transition",
+			"machine", illegal.Machine, "from", illegal.From.String(), "event", illegal.On.String(), "err", err)
+		return change
+	}
+	// The knowledge refused the event itself, before it looked at a state.
+	writeRecord(l.log, slog.LevelError, "illegal transition",
+		"machine", blockStates.Name(), "event", ev.String(), "err", err)
+	return change
+}
+
+// logBlock writes the record of a block that failed.
+func (l *Layer) logBlock(level slog.Level, msg string, r Ref, err error) {
+	writeRecord(l.log, level, msg, "key", r.Key(), "kind", r.Kind.String(), "err", err)
+}
