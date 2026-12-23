@@ -570,7 +570,7 @@ func (s *scheduler) logPanic(r Ref, v any, pcs []uintptr) {
 			}
 		}
 	}
-	s.logError("block fetch panicked",
+	writeRecord(s.log, slog.LevelError, "block fetch panicked",
 		"key", r.Key(), "kind", r.Kind.String(), "panic", what, "frames", trace)
 }
 
@@ -579,25 +579,26 @@ func (s *scheduler) logPanic(r Ref, v any, pcs []uintptr) {
 func (s *scheduler) logIllegal(err error) {
 	var layer *fsm.IllegalError[layerPhase, layerEvent]
 	if errors.As(err, &layer) {
-		s.logError("illegal transition",
+		writeRecord(s.log, slog.LevelError, "illegal transition",
 			"machine", layer.Machine, "from", layer.From.String(), "event", layer.On.String(), "err", err)
 		return
 	}
 	var fl *fsm.IllegalError[flightPhase, flightEvent]
 	if errors.As(err, &fl) {
-		s.logError("illegal transition",
+		writeRecord(s.log, slog.LevelError, "illegal transition",
 			"machine", fl.Machine, "from", fl.From.String(), "event", fl.On.String(), "err", err)
 		return
 	}
-	s.logError("illegal transition", "machine", flightPhases.Name(), "err", err)
+	writeRecord(s.log, slog.LevelError, "illegal transition", "machine", flightPhases.Name(), "err", err)
 }
 
-// logError logs with no lock held. A logger that panics must not keep a flight
-// from ending, so its panic is dropped.
-func (s *scheduler) logError(msg string, args ...any) {
-	if s.log == nil {
+// writeRecord writes every record of the package, with no lock held. A nil log
+// logs nothing. A logger that panics must not keep a flight from ending, or turn
+// a good block into an error, so its panic is dropped.
+func writeRecord(log *slog.Logger, level slog.Level, msg string, args ...any) {
+	if log == nil {
 		return
 	}
 	defer func() { _ = recover() }()
-	s.log.Error(msg, args...)
+	log.Log(context.Background(), level, msg, args...)
 }
