@@ -15,6 +15,11 @@ after another. `BlocksError` now also names blocks that were not tried. §12 set
 `Free`, `Read`, `ReadBlock` and `Edit` do where two readings were possible. §15 gains tests 35 and
 36, and more cases in tests 14 to 16, 18 and 26. The package now also imports `internal/block`. No
 rule of the format and no decision of the owner changes.
+**Revised:** 2026-12-23 — made exact before PR P3. §7 says that a forgotten block loses its roles, and
+settles the other points of the placer where two readings were possible. The session ran its model
+again with these points, and the tables of §7 have the new numbers. §11 and §12 follow. In §15,
+tests 30 and 34 are exact, and test 36 gains the cases that the review of P2's code asked for. No rule
+of the format and no decision of the owner changes.
 **Issue:** #15 (phase 3) and #107
 
 ## Context
@@ -359,18 +364,54 @@ The rest of the rule:
   directories, about 1 MB. It forgets the one that was used longest ago, but no current block
   and not the shared one. For each directory it remembers the 8 newest blocks of step 3. The
   current block of a directory that is forgotten is an ordinary known block again.
+- **A block that is forgotten loses its roles**, for memory or by `Forget`. It is no directory's
+  current block, not the shared block, and in no list of step 3. If it is learned again, it is an
+  ordinary known block. The counts of the directories do not change.
 - **At the end of the numbers**, no new block can begin. The same holds if the caller said that
-  the file cannot grow (§10). Then the placer takes any known block with a free record, whoever
-  uses it. Only if there is none, `Take` fails.
+  the file cannot grow (§10). If a step then needs a new block, the placer takes the known block with
+  the most free records, whoever uses it. One free record is enough, and of two equal ones the
+  lower is taken. The block gets no new role and keeps those it has. Only if no known block has a
+  free record, `Take` fails.
 - **The first 32 numbers** go to the shared block to keep small directories dense. A block for
   each directory would cost 655 GB at 10^7 directories of 10 files. That happens when a tool
   makes all directories first and the files after.
 - **A hole is not looked for.** To reuse a hole saves no storage, since a hole costs nothing. It
   would save only numbers, and 2^39 numbers last for 170 years at 100 creations each second.
 
-**What the model showed.** The session modelled this rule exactly as it is written here, on
-2026-12-23. *Blocks in use* is a multiple of the least number. *To list* is the number of blocks
-that a listing with attributes of one directory reads.
+**The same rule in detail**, where two readings were possible:
+
+- **A free record** is here one that the placer can offer. So numbers 0 and 1 never count.
+- **The count of a directory** is the number of its `Take`s outside its own block, whichever step
+  gave them, less its `Undo`s of such numbers. It is never below 0. Step 4 is for a directory whose
+  count is below 32.
+- **A full block keeps its role.** It stays *D*'s current block until *D* gets another one, and the
+  shared block until step 4 chooses the next. If a record in it becomes free before that, it is
+  used again.
+- **The list of step 3** has each block once. A new `Give` makes the block the newest. The block stays
+  in the list when it becomes a current block. It leaves only if 8 newer ones come, or if the block
+  or the directory is forgotten.
+- **When the placer begins to follow *D*:** at the first `Take` that gives *D* a number outside its own
+  block, or at a `Give` for *D* in a known block. A directory with room in its own block needs no
+  memory. A directory that was forgotten begins again with a count of 0, no current block and an
+  empty list.
+- **What counts as used**, for the choice of what to forget. A directory is used by each `Take` that
+  gives it a number, and by each `Give` for it in a known block. A block is used when it is learned
+  or begun, and by each `Take`, `Undo` and `Give` of a number in it. `Knows`, and a `Learn` of a
+  known block, use nothing.
+- **When the placer forgets for memory:** only when it adds a block or a directory and has no room.
+  It makes the room before it adds, so it never forgets what it adds. In a `Take`, it first chooses
+  by the steps above, and then makes room, for the directory before the block.
+- **A `Take` that fails changes nothing.**
+- **An `Undo` takes back the number and the count, and no more.** A block that the `Take` began stays
+  known and keeps its role, and the placer's end does not go back.
+- **If the object of an `Undo` was a directory**, the placer keeps what it knows of it. A later
+  directory with that number can find an old count and an old list. These are only hints, so
+  no number that is used is offered.
+
+**What the model showed.** The session's second model follows this rule as it is written here, with the
+details. It has no end of the numbers and no `NoGrowth`, so what the placer does there is not
+modelled. The session ran it on 2026-12-23. *Blocks in use* is a multiple of the least number. *To
+list* is the number of blocks that a listing with attributes of one directory reads.
 
 The first pattern has 200,202 used records, in 200 directories of about 1,000 files that were
 filled in turn. Then, 600,000 times, a random file is removed and one is made in a random
@@ -380,16 +421,16 @@ directory. A point follows every operation:
 |---|---|---|---|
 | Blocks in use, no restart | 1.05 | 1.05 | 1.05 |
 | Blocks in use, a restart every 20,000 | 1.05 | 1.07 | 1.09 |
-| To list, no restart | 30.0 | 17.1 | 9.4 |
-| To list, a restart every 20,000 | 30.0 | 24.5 | 18.6 |
+| To list, no restart | 30.0 | 17.0 | 9.3 |
+| To list, a restart every 20,000 | 30.0 | 24.5 | 18.0 |
 
 After 600,000 operations, with fewer points:
 
 | A point every | Blocks in use | To list | Blocks in use, with restarts | To list, with restarts |
 |---|---|---|---|---|
-| 1 operation | 1.05 | 9.4 | 1.09 | 18.6 |
-| 50 operations | 1.05 | 9.3 | 1.09 | 19.8 |
-| 5,000 operations | 1.05 | 10.2 | 1.10 | 107.7 |
+| 1 operation | 1.05 | 9.3 | 1.09 | 18.0 |
+| 50 operations | 1.05 | 9.2 | 1.10 | 18.5 |
+| 5,000 operations | 1.05 | 10.1 | 1.10 | 107.1 |
 
 So the file stays dense in each case. If points are rare and restarts are frequent, the files of
 one directory scatter more.
@@ -579,7 +620,9 @@ Two more things can then fail, because `Splice` must read such a block for them 
   behaviour. E15 stays until ADR 0069 removes its code.
 - **To decode a handle and to compare a generation is no policy.** Both say what a request
   names, and not who may act (ADR 0018 §2). So does the comparison of a verifier (ADR 0041 §8).
-- **The placer has no named states.** Its lists are caches.
+- **The placer has no named states.** Its lists are caches. A role of §7 says to which block a
+  directory or the placer points, and no change of it is illegal. `NoGrowth` leaves two values: the
+  end that no block may pass, and the error that `Take` then returns.
 
 ### 12. The package
 
@@ -780,10 +823,10 @@ func (p *Placer) Learn(block uint64, free Mask)
 // block has room, the error is ErrFull, or ErrNoGrowth after NoGrowth.
 func (p *Placer) Take(dir Number) (Number, error)
 
-// Undo takes a Take back, before any point has sealed the object. It also takes the
-// number back from the first 32 of dir. It must not be called for a number that
-// Allocate refused because its record is used. It offers no number if the block of n
-// is not known.
+// Undo takes a Take back, before any point has sealed the object. If n is outside the
+// block of dir, it also lowers the count of dir by one (§7). It must not be called for a
+// number that Allocate refused because its record is used. If the block of n is not
+// known, it offers no number and only lowers the count. It never begins to follow dir.
 func (p *Placer) Undo(n, dir Number)
 
 // Give says that n, removed from dir, can be given out again, and that its block is
@@ -795,7 +838,9 @@ func (p *Placer) Undo(n, dir Number)
 func (p *Placer) Give(n, dir Number)
 
 // Forget says that a block can no longer be read. The placer offers nothing in it
-// until it is learned again.
+// until it is learned again. The block loses its roles, and a new Learn does not give
+// them back (§7). The placer's end does not change. Forget has no effect for a block
+// that is not known.
 func (p *Placer) Forget(block uint64)
 
 // NoGrowth says that no block can be added to the file, whose stored size divided by
@@ -942,7 +987,8 @@ includes `NewFile` for a nil `Blocks` or the zero `Codec`. The cases that are no
 - `Take` for directory 0 or above `MaxNumber`. If the directory's own block is not known, `Take`
   goes on with step 2;
 - `Learn`, `Give`, `Undo`, `Forget` and `NoGrowth` return nothing, and ignore what is out of
-  range. No call ever offers 0 or 1.
+  range. `Give` and `Undo` do nothing at all if *n* is below 2 or above `MaxNumber`, or if *dir* is 0
+  or above `MaxNumber`. `Learn` ignores the bits of 0 and 1 in block 0. No call ever offers 0 or 1.
 
 **Errors for the backend.** Those of `internal/tree` and `internal/block` pass through, and the
 backend maps them as ADR 0064 §12 says. The others:
@@ -960,9 +1006,9 @@ backend maps them as ADR 0064 §12 says. The others:
 
 - `newPlacer(end Number, l limits)`. `limits` has the fields `first` (32), `common` (32) and
   `freed` (8), which are the numbers of steps 4, 5 and 3. Its fields `blocks` (8,192), `dirs`
-  (4,096) and `perDir` (8) are the three limits of memory. `blocks` must be at least `dirs` + 2.
-  Then there is always a block to forget, since each directory has at most one current block and
-  there is one shared block.
+  (4,096) and `perDir` (8) are the three limits of memory. Each field must be at least 1, and
+  `blocks` at least `dirs` + 2. Then there is always a block to forget, since each directory has at
+  most one current block and there is one shared block.
 - `drawGeneration(fill func([]byte)) uint64`. It fills 8 bytes, reads them big-endian, and does
   so again for 0. `NewGeneration` gives it `crypto/rand.Read`.
 
@@ -1149,21 +1195,21 @@ package, except where the table says *inside*. The layout of regular files is th
 | 27 | `Edit` with two blocks that cannot be read, of three that change: a `*BlocksError` with exactly those two. Without the changes there, it succeeds |
 | 28 | A damaged last block does not stop growth: `Edit` and `Splice` that only add a block succeed, and never fetch the old last block |
 | 29 | The order of the six steps, one case for each. Two known blocks with equally many free records give the lower one |
-| 30 | After `Forget`, no number of the block is given out, also if it was a current block or the shared one. After a new `Learn` it is |
+| 30 | After `Forget`, no number of the block is given out, also if it was a current block or the shared one. After a new `Learn` with at least 32 free records, and with no other known block, it is. With fewer it is not, since the roles are gone. Three cases show that, each with `NewPlacer(1536)`, and each last `Take` gives 1536. *Shared:* `Learn` of block 5 with records 0 to 39 free, 30 times `Take(1)`, `Forget(5)`, `Learn` of it with 30 to 39 free, `Take(1)`. *Current:* `Learn` of block 5 with records 0 to 9 free, `Give(1290, 1)`, `Take(1)`, which gives 1280 by step 3, `Forget(5)`, `Learn` of it with 1 to 5 free, `Take(1)`. *Step 3:* `Learn` of block 5 with records 0 to 9 free, `Give(1290, 1)`, `Forget(5)`, `Learn` of it with 0 to 10 free, `Take(1)` |
 | 31 | `Undo` makes the number free at once, and *D* still gets 32 numbers from the shared block |
 | 32 | `Learn` of a known block changes nothing. Bits 63 and 64 of a mask mean records 63 and 64 |
 | 33 | 200 directories with 1,000 files each. Then, 200,000 times, a random file is removed and one is made in a random directory, with the `Give`s after every 50. At most 1.25 times the least number of blocks |
-| 34 | After `NoGrowth(end)`, `Take` gives only numbers below `end`, also if the current block or the shared one was past it. It uses every free record of the known blocks, and then gives `ErrNoGrowth`. After a `Give` or a `Learn` below `end` it works again. A `Learn` at or past `end` changes nothing |
+| 34 | After `NoGrowth(end)`, `Take` gives only numbers below `end`, also if the current block or the shared one was past it. It uses every free record of the known blocks, and then gives `ErrNoGrowth`. If the known blocks have 5, 9 and 9 free records and no role, a `Take` gives the lowest free number of the first block with 9. After a `Give` or a `Learn` below `end` it works again. A `Learn` at or past `end` changes nothing |
 | 35 | `Edit` of *n* old blocks that are not holes, in a sound tree: while no fetch of a leaf returns, exactly min(*n*, 8) of them are in flight, for *n* of 1, 7, 8 and 20. If all succeed, each node and each leaf is fetched once for each place that it has in the tree |
-| 36 | How `Edit` ends when reads fail, in trees of depth 1 and 2 with 20 blocks that change. The cases are below |
+| 36 | How `Edit` ends when reads fail, in trees of depth 1 and 2 with 20 blocks that change, and in some cases fewer. The cases are below |
 
 The least number of blocks in tests 21 and 33 is that of the used records and record 0, 256 to a
 block.
 
 **The cases of test 36.** The blocks that change are counted from the 1st to the 20th, so the runs are
-1 to 8, 9 to 16 and 17 to 20. All leaves have different names. A *store failure* is a `*block.Error`
-that matches none of `block.ErrMissing`, `block.ErrDamaged` and `block.ErrClosed`. Each `*block.Error`
-has the `Ref` that was asked for. The fetches are those that reach the `tree.Blocks` of the test,
+1 to 8, 9 to 16 and 17 to 20. A case with another number of blocks says so. All leaves have different
+names. A *store failure* is a `*block.Error` that matches none of `block.ErrMissing`,
+`block.ErrDamaged` and `block.ErrClosed`. Each `*block.Error` has the `Ref` that was asked for. The fetches are those that reach the `tree.Blocks` of the test,
 which caches nothing.
 
 In a tree of depth 1. *Node* is how often the one node is fetched:
@@ -1183,6 +1229,13 @@ In a tree of depth 1. *Node* is how often the one node is fetched:
 | The node is malformed | A `*BlocksError` with all 20 | 24, and no leaf |
 | Every fetch gives a `*block.Error` that matches `block.ErrClosed` | That error, unchanged | 1, and no leaf |
 | The 1st leaf is damaged, and `ctx` ends in the second pass | The bare `ctx.Err()`, from the next fetch that says so | Not pinned |
+| The leaves 1 to 10 are missing for good, or all ten are damaged | A `*BlocksError` with exactly these ten, since they are not counted | 20 |
+| One block changes, and its leaf is missing for good | A `*BlocksError` with that block. The leaf is fetched 2 times | 2 |
+| 17 blocks change, and the 17th leaf gives a store failure for good | A `*BlocksError` with only the 17th | 4 |
+| 17 blocks change, and the node is malformed | A `*BlocksError` with all 17 | 20, and no leaf |
+| The 1st leaf, or the leaves 6 to 10, give store failures for good that wrap `context.DeadlineExceeded` or `context.Canceled`. The caller's `ctx` has not ended | As for any store failure: the 1st block, or the blocks 6 to 20 | 12, or 13 |
+| The node gives a store failure once. In the first run, the 1st leaf is damaged while the 2nd is fetched, and that fetch ends with the bare error of its own `ctx` | A `*BlocksError` with only the 1st block. The 1st leaf is fetched once, and the 2nd 2 times | Not pinned |
+| The node gives a store failure once, and in the first run an error of another type | That error, unchanged | 2, and no leaf |
 
 In a tree of depth 2, with the blocks 1 to 12 under node *A* and 13 to 20 under node *B*:
 
@@ -1433,6 +1486,10 @@ Each is my judgement and comes from no source, except where it says otherwise.
     answer. A larger number waits longer for such a store, two minutes for each. A smaller one gives
     up sooner on a store with a few objects that always fail. In the second pass, one failure of an
     object is taken as final for that call.
+22. **The details of the placer** (§7, *The same rule in detail*, the lost roles, and the choice at
+    the end of the numbers). Each was one of several possible readings. The model has them, except
+    for the choice at the end of the numbers and after `NoGrowth`. A later release can change them,
+    since none of them is in the format.
 
 ## Alternatives considered
 
@@ -1556,7 +1613,8 @@ parent, the totals, and the limit of 2^39. Form 1 of the handle is a promise to 
 
 | What | How |
 |---|---|
-| §7 exactly as written, and tests 21 and 33 | *Done*, by the session's second model. Both tests hold with room |
+| §7 as written, except for the end of the numbers and `NoGrowth` | *Done*, by the session's second model, which was run again with the details of §7 |
+| The bounds of tests 21 and 33 | *Done*, by the same model. Both held with room before the details were added. With them, the pattern of test 21 gives 1.00. That of test 33 gives 1.05 after 600,000 operations, where the test has 200,000 |
 | The vectors R1 to R4 and F1, and both handles of §15 | *Done*, by a program that shares no code with strata |
 | 143,038, 274,110 and 208,574 bytes in §7, and 0.92 of all blocks still in use for 10^8 of 10^10 in §6 | *Done*, by the same program, as arithmetic |
 | 140 and 268 KiB for one `CREATE`, in a real filesystem | Count the bytes stored at the envelope, with ADR 0068's code |
