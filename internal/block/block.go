@@ -1,19 +1,20 @@
 // Package block is the layer between the filesystem and the object store that
-// deals in immutable, named blocks. Its Layer names blocks and fetches them. It
-// joins a memory cache of plaintexts, what this mount believes about the objects
-// in the bucket, and the scheduler that bounds and joins the requests. Nothing
-// uses it yet.
+// deals in immutable, named blocks. Its Layer names blocks, fetches them and
+// stores them. It joins a memory cache of plaintexts, what this mount believes
+// about the objects in the bucket, and the scheduler that bounds the requests.
+// Nothing uses it yet.
 //
 // It reaches the bucket only through Objects, and a local cache only through
-// Tier. Each fetch runs in one goroutine, which ends before Close returns. No
-// plaintext is returned or cached before the sealer has checked it.
+// Tier. Each fetch runs in one goroutine, which ends before Close returns. A
+// store runs in the goroutine of its caller. No plaintext is returned or cached
+// before the sealer has checked it or sealed it.
 //
-// It logs a block that is damaged or missing, a damaged entry of the local
-// cache, a fetch whose code panicked, and a state machine that refused an event.
-// It never logs a plaintext, nor the failure of a store, whose text can quote
-// what a server sent.
+// It logs a block that is damaged, missing or repaired, a damaged entry of the
+// local cache, a fetch whose code panicked, and a state machine that refused an
+// event. It never logs a plaintext, nor the failure of a store, whose text can
+// quote what a server sent.
 //
-// Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §2, §4, §6, §7, §9, §10, §12, §18, §19, §20
+// Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §2, §4, §6, §7, §8, §9, §10, §12, §18, §19, §20, §21
 package block
 
 import (
@@ -37,6 +38,11 @@ var (
 	// It is a fault of the caller, and says nothing about the bucket.
 	ErrInvalid = errors.New("invalid reference or plaintext")
 
+	// ErrChanged is wrapped, beside the sealer's error, by the error for a Store
+	// whose plaintext is not the block that it was asked to store. Nothing was
+	// uploaded.
+	ErrChanged = errors.New("the plaintext does not have the name it was given")
+
 	// ErrClosed is the result of every call that the closed layer refuses, and of
 	// every call that waited when it closed.
 	ErrClosed = errors.New("the block layer is closed")
@@ -44,8 +50,9 @@ var (
 
 // Error is how a block operation fails, except when the caller's own context
 // ended. So a caller that gets one knows that its context did not end the call,
-// even if Err matches context.DeadlineExceeded. Callers that waited for one
-// flight share one *Error, so nobody may change it.
+// even if Err matches context.DeadlineExceeded. Calls of Fetch that waited for
+// one flight share one *Error, so nobody may change it. Each call of Store makes
+// its own.
 type Error struct {
 	Op  string // "fetch" or "store"
 	Ref Ref

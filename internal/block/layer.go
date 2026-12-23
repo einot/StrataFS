@@ -1,9 +1,10 @@
 package block
 
 // The Layer: what it is made of, what it asks of a bucket and of a local cache,
-// and how it names a block. fetch.go has the fetches.
+// and how it names a block. fetch.go has the fetches, store.go the stores, and
+// stats.go the counters.
 //
-// Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §2, §10, §12, §13, §20
+// Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §2, §8, §10, §12, §13, §20
 
 import (
 	"context"
@@ -46,6 +47,30 @@ type Objects interface {
 
 var _ Objects = store.Store(nil)
 
+// ReadOnly makes Objects of a reader. Its Put returns store.ErrUnsupported, and
+// asks r nothing.
+func ReadOnly(r store.Reader) Objects {
+	return readOnlyObjects{reader: r}
+}
+
+// readOnlyObjects does not embed the reader, so that nothing but the methods of
+// Objects can be reached through it.
+type readOnlyObjects struct {
+	reader store.Reader
+}
+
+func (o readOnlyObjects) Get(ctx context.Context, key string) ([]byte, error) {
+	return o.reader.Get(ctx, key)
+}
+
+func (o readOnlyObjects) Head(ctx context.Context, key string) (store.ObjectInfo, error) {
+	return o.reader.Head(ctx, key)
+}
+
+func (o readOnlyObjects) Put(context.Context, string, []byte) error {
+	return store.ErrUnsupported
+}
+
 // Tier is a local cache of stored bodies. The layer trusts nothing that it
 // returns.
 //
@@ -79,8 +104,8 @@ type Options struct {
 	UploadBytes    int64        // memory reserved for stores at once
 	KnownEntries   int
 	SuspectEntries int
-	HeadData       bool // no effect yet
-	HeadMeta       bool // no effect yet
+	HeadData       bool // ask with HEAD before the PUT of a data block
+	HeadMeta       bool // the same for the other kinds
 	Tier           Tier // nil for none
 }
 
@@ -120,21 +145,26 @@ func resolveNumber[T int | int64](field string, n *T, byDefault T) error {
 	return nil
 }
 
-// Layer fetches the blocks of one filesystem. Every method is safe for concurrent
-// use.
+// Layer fetches and stores the blocks of one filesystem. Every method is safe for
+// concurrent use.
 //
-// It holds no lock and no state of its own: the cache, the knowledge and the
-// scheduler each guard theirs, and no other field changes after New.
+// It has no lock of its own: the cache, the knowledge, the scheduler and the
+// joins each guard theirs, the counters are atomic, and no other field changes
+// after New.
 type Layer struct {
 	cache     *cache
 	knowledge *knowledge
 	scheduler *scheduler
+	joins     *storeJoins
+	counters  layerCounters
 
-	objects Objects
-	sealer  seal.Sealer
-	config  seal.Config // the sealer's, read once
-	tier    Tier        // nil for none
-	log     *slog.Logger
+	objects  Objects
+	sealer   seal.Sealer
+	config   seal.Config // the sealer's, read once
+	headData bool
+	headMeta bool
+	tier     Tier // nil for none
+	log      *slog.Logger
 }
 
 // New returns a Layer that serves. It makes no request. The caller calls Close
@@ -157,11 +187,14 @@ func New(o Options) (*Layer, error) {
 			Uploads:           o.Uploads,
 			UploadBytes:       o.UploadBytes,
 		}),
-		objects: o.Objects,
-		sealer:  o.Sealer,
-		config:  o.Sealer.Config(),
-		tier:    o.Tier,
-		log:     o.Log,
+		joins:    newStoreJoins(),
+		objects:  o.Objects,
+		sealer:   o.Sealer,
+		config:   o.Sealer.Config(),
+		headData: o.HeadData,
+		headMeta: o.HeadMeta,
+		tier:     o.Tier,
+		log:      o.Log,
 	}, nil
 }
 
@@ -196,14 +229,16 @@ func (l *Layer) Name(k seal.Kind, plaintext []byte) (Ref, error) {
 
 // StopPrefetch withdraws every prefetch request, and refuses new ones. A fetch
 // that no caller of Fetch waits for is cancelled, and StopPrefetch does not wait
-// for its end. Fetch goes on as before.
+// for its end. Fetch and Store go on as before.
 func (l *Layer) StopPrefetch() {
 	l.scheduler.stopPrefetch()
 }
 
-// Close makes every waiting and every later Fetch return ErrClosed, and cancels
-// the requests in flight. It returns when each of them has returned. After that
-// the layer calls neither Objects nor Tier.
+// Close makes every waiting and every later Fetch and Store return ErrClosed,
+// and cancels the requests in flight. A Store whose own request runs does not
+// wait in this sense: it returns when that has returned. Close returns when every
+// request has. After that the layer calls neither Objects nor Tier. Name, Forget
+// and Stats still work.
 func (l *Layer) Close() {
 	l.scheduler.close()
 }
