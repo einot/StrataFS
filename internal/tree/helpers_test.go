@@ -14,8 +14,19 @@ package tree_test
 //	fuzz_test.go    test 6, and what DecodeNode allocates
 //	grid_test.go    the seam, in package tree itself
 //
+// The tests for P3, reading, are in package tree itself too. They cover §2, §5,
+// §8, §10 and §12, and of §13 the tests 7 and 9 to 18:
+//
+//	blocks_test.go        the fake Blocks, the held fetches, and the call of ReadAt
+//	builder_test.go       the content model, and the canonical builder with its tests
+//	read_test.go          New and newTrees, and tests 9 to 12
+//	read_faults_test.go   tests 7 and 15, the parts, and the order of the errors
+//	read_workers_test.go  tests 13, 14, 16 and 17, an early cancel, and two reads at once
+//	read_bounds_test.go   test 18, and the least span below the top node
+//
 // No test of this package may call t.Parallel: TestDecodeNodeAllocates counts
-// the allocations of the whole process.
+// the allocations of the whole process, and the tests of ReadAt count its
+// goroutines.
 
 import (
 	"crypto/sha256"
