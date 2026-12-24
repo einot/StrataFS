@@ -1558,8 +1558,12 @@ func (p *gridTestPool) kind(kind int, n uint64) []byte {
 	return tail
 }
 
-// gridTestSketch writes what each slot of f has.
+// gridTestSketch writes what each slot of f has. For a file with very many slots it gives
+// only their number.
 func gridTestSketch(f gridTestFile) string {
+	if n := f.slots(); n > 10000 {
+		return fmt.Sprintf("%d slots, not shown", n)
+	}
 	var words []string
 	for i := range f.slots() {
 		p := f.slot(i)

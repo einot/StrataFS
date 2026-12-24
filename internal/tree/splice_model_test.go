@@ -1,9 +1,9 @@
 package tree
 
-// The systematic tests of P6 of ADR 0064: of §13 the tests 28 to 30, 32 to 34 and
-// 40, as the table What P6 runs of these tests says. They call Splice directly, and
-// one judge compares each result with the canonical builder. No Edit here has a
-// Keep above 0 and below the old size, or zeros over a leaf.
+// The systematic tests of P6 and P7 of ADR 0064: of §13 the tests 28 to 30, 32 to 34,
+// 37 and 40, as the tables What P6 ran of these tests and What P7 adds to these tests
+// say. They call Splice directly, and one judge compares each result with the canonical
+// builder, and the fetches with The exact fetches.
 
 import (
 	"bytes"
@@ -33,10 +33,29 @@ const (
 	gridTestInodeSteps     = 15
 	gridTestInodeLimit     = 40
 
+	// gridTestRun is the longest run of data or zeros in one Edit of the model.
+	gridTestRun = 20
+
+	// The files of TestSpliceEveryPattern, in slots. All patterns of gridTestSingles
+	// slots get one change. Those of 1 to gridTestInsides slots get a cut inside a slot,
+	// those of 2 to gridTestDataPairs slots data in two slots, and those of 2 to
+	// gridTestPairs slots two changes of which one is zeros, and a cut with growth.
+	gridTestSingles   = 10
+	gridTestInsides   = 8
+	gridTestDataPairs = 7
+	gridTestPairs     = 6
+
 	// gridTestLongest is the largest file of TestSplicePastTheOldEnd, in slots, and
 	// gridTestPast is the number of slots after the old end that get a chunk.
 	gridTestLongest = 60
 	gridTestPast    = 24
+)
+
+var (
+	// gridTestGrown are the sizes, in slots, to which the files of gridTestSingles slots
+	// grow, and gridTestGrownBack those to which a file grows after a cut.
+	gridTestGrown     = []int{11, 13, 25}
+	gridTestGrownBack = []int{7, 13}
 )
 
 // gridTestSlice tells a leaf by its memory.
@@ -104,6 +123,14 @@ func (q *gridTestQuick) reset(tr gridTestTree) {
 	}
 }
 
+// has says whether the block ref is stored.
+func (q *gridTestQuick) has(ref block.Ref) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	_, ok := q.blocks[ref]
+	return ok
+}
+
 // store adds the blocks of a list, as a caller of Splice does.
 func (q *gridTestQuick) store(list []Block) {
 	q.mu.Lock()
@@ -134,9 +161,11 @@ func (j *gridTestJudge) build(t *testing.T, f gridTestFile) gridTestTree {
 }
 
 // judge calls Splice for one Edit of old, whose tree is before and is stored. It
-// checks the root, the list with its order and its bytes, and the fetches. Then
-// Check must give nil, with no fetch that Splice did not make. With the grid of
-// eights it checks the bounds of test 32. It ends the test at the first failure.
+// checks the root, the list with its order and its bytes, and the exact fetches: those
+// on the ways and of the old leaf first, and then those of a join, each after the node
+// with its entry. Then Check must give nil, with no fetch that Splice did not make.
+// With the grid of eights it checks the bounds of test 32. It ends the test at the first
+// failure.
 func (j *gridTestJudge) judge(t *testing.T, what string, old gridTestFile, before gridTestTree, e Edit) (*gridTestChecked, []Block) {
 	t.Helper()
 	ctx := context.Background()
@@ -158,10 +187,15 @@ func (j *gridTestJudge) judge(t *testing.T, what string, old gridTestFile, befor
 	if diff := gridTestDiff(list, want, given); diff != "" {
 		t.Fatalf("%s: %s (ADR 0064 §6, It returns, §13 test 33)\n%s", what, diff, k.text())
 	}
-	ways := k.ways(j.q.ref)
+	goes := k.ways(j.q.ref)
+	first := goes.first()
 	had := gridTestCounts(went)
-	if !maps.Equal(had, gridTestCounts(ways)) {
-		t.Fatalf("%s: the fetches are\n%v, want, in any order inside a level,\n%v (ADR 0064 §6)\n%s", what, went, ways, k.text())
+	if !gridTestParts(went, first, goes.joins) {
+		t.Fatalf("%s: the fetches are\n%v, want, in any order inside a level,\n%v, and then, in any order,\n%v (ADR 0064 §13, The exact "+
+			"fetches)\n%s", what, went, first, goes.joins, k.text())
+	}
+	if ref, early := k.early(went, len(first)); early {
+		t.Fatalf("%s: %v is fetched before the node that has its entry (ADR 0064, The test surface, P7)\n%s", what, ref, k.text())
 	}
 
 	if err := j.trees.Check(ctx, k.root, e, root, list); err != nil {
@@ -181,9 +215,24 @@ func (j *gridTestJudge) judge(t *testing.T, what string, old gridTestFile, befor
 				nodes++
 			}
 		}
-		if n := len(e.Chunks); fresh > 9*n+7 || nodes > 3*n+3 || root.Depth > 3 {
-			t.Fatalf("%s: with %d chunks there are %d new nodes, %d fetches of nodes and a depth of %d, want at most %d, %d and 3 (ADR 0064 "+
-				"§13, test 32)\n%s", what, n, fresh, nodes, root.Depth, 9*n+7, 3*n+3, k.text())
+		now := make(map[gridTestNodePlace]bool, len(k.after.nodes))
+		for _, m := range k.after.nodes {
+			now[m.place()] = true
+		}
+		gone := 0
+		for _, m := range before.nodes {
+			if m.off < e.Keep && !now[m.place()] {
+				gone++
+			}
+		}
+		n := len(e.Chunks)
+		mostFresh, mostNodes, mostGone := 9*n+7, 3*n+3, 9*n+13
+		if goes.looked {
+			mostFresh, mostNodes = 9*n+10, 10*n+13
+		}
+		if fresh > mostFresh || nodes > mostNodes || gone > mostGone || root.Depth > 3 {
+			t.Fatalf("%s: with %d chunks there are %d new nodes, %d fetches of nodes, %d old nodes that go and a depth of %d, want at most %d, %d, "+
+				"%d and 3 (ADR 0064 §13, test 32)\n%s", what, n, fresh, nodes, gone, root.Depth, mostFresh, mostNodes, mostGone, k.text())
 		}
 	}
 	return k, list
@@ -201,43 +250,88 @@ func gridTestPattern(c gridTestCut, pool *gridTestPool, n, pattern int) gridTest
 	return gridTestOf(c, uint64(n)*c.slot, slots)
 }
 
-// TestSpliceEveryPattern covers ADR 0064 §13, tests 29, 30, 32, 33 and 40: every
-// pattern of data and holes in 10 slots, with a write of data to each slot, and with
-// growth to 11, 13 and 25 slots, without a chunk and with one in the last slot. For
-// 2 to 7 slots, every pattern with data in every pair of slots.
+// TestSpliceEveryPattern covers ADR 0064 §13, tests 29, 30, 32, 33, 37 and 40: every
+// pattern of data and holes. The constants at the top of this file give the numbers of
+// slots.
+//   - One change: data in each slot, zeros in each slot that has data, a cut to the start
+//     of each slot, and growth without a chunk and with one in the last slot.
+//   - A cut to one byte before the end of each slot.
+//   - Two changes: data and zeros in every pair of slots, in all four ways.
+//   - A cut to the start of each slot and then growth, without a chunk and with one in the
+//     last slot.
 func TestSpliceEveryPattern(t *testing.T) {
 	const slot = 4096
 	pool := gridTestNewPool()
 
 	// The chunks of the Edits are other bytes than those of the old file.
 	chunk := func(i int) Chunk { return Chunk{Index: uint64(i), Data: pool.full[32+i]} }
+	zeros := func(i int) Chunk { return Chunk{Index: uint64(i), Data: pool.zeros} }
 	for _, g := range gridTestSmall {
 		t.Run(fmt.Sprintf("%+v", g), func(t *testing.T) {
 			j := gridTestNewJudge(t, gridTestDataCut(t, slot, g))
-			for pattern := range 1 << 10 {
-				old := gridTestPattern(j.c, pool, 10, pattern)
-				before := j.build(t, old)
-				j.q.reset(before)
-				for i := range 10 {
-					j.judge(t, "a write", old, before, Edit{old.size, old.size, []Chunk{chunk(i)}})
-				}
-				for _, n := range []int{11, 13, 25} {
-					size := uint64(n) * slot
-					j.judge(t, "growth", old, before, Edit{old.size, size, nil})
-					j.judge(t, "growth with data in the last slot", old, before, Edit{old.size, size, []Chunk{chunk(n - 1)}})
-				}
-			}
-			for n := 2; n <= 7; n++ {
+
+			// each runs f for every pattern of n slots.
+			each := func(n int, f func(pattern int, judge func(what string, e Edit))) {
 				for pattern := range 1 << n {
 					old := gridTestPattern(j.c, pool, n, pattern)
 					before := j.build(t, old)
 					j.q.reset(before)
-					for b := range n {
-						for a := range b {
-							j.judge(t, "a write of two slots", old, before, Edit{old.size, old.size, []Chunk{chunk(a), chunk(b)}})
-						}
+					f(pattern, func(what string, e Edit) {
+						t.Helper()
+						j.judge(t, what, old, before, e)
+					})
+				}
+			}
+			each(gridTestSingles, func(pattern int, judge func(what string, e Edit)) {
+				const size = gridTestSingles * slot
+				for i := range gridTestSingles {
+					judge("a write", Edit{size, size, []Chunk{chunk(i)}})
+					if pattern>>i&1 == 1 {
+						judge("zeros over data", Edit{size, size, []Chunk{zeros(i)}})
+					}
+					if i > 0 {
+						judge("a cut to the start of a slot", Edit{uint64(i) * slot, uint64(i) * slot, nil})
 					}
 				}
+				for _, n := range gridTestGrown {
+					judge("growth", Edit{size, uint64(n) * slot, nil})
+					judge("growth with data in the last slot", Edit{size, uint64(n) * slot, []Chunk{chunk(n - 1)}})
+				}
+			})
+			for n := 1; n <= gridTestInsides; n++ {
+				each(n, func(_ int, judge func(what string, e Edit)) {
+					for i := range n {
+						keep := uint64(i+1)*slot - 1
+						judge("a cut to one byte before the end of a slot", Edit{keep, keep, nil})
+					}
+				})
+			}
+			for n := 2; n <= max(gridTestDataPairs, gridTestPairs); n++ {
+				size := uint64(n) * slot
+				each(n, func(_ int, judge func(what string, e Edit)) {
+					for b := range n {
+						for a := range b {
+							if n <= gridTestDataPairs {
+								judge("data and data", Edit{size, size, []Chunk{chunk(a), chunk(b)}})
+							}
+							if n <= gridTestPairs {
+								judge("zeros and zeros", Edit{size, size, []Chunk{zeros(a), zeros(b)}})
+								judge("zeros and data", Edit{size, size, []Chunk{zeros(a), chunk(b)}})
+								judge("data and zeros", Edit{size, size, []Chunk{chunk(a), zeros(b)}})
+							}
+						}
+					}
+					if n > gridTestPairs {
+						return
+					}
+					for i := 1; i < n; i++ {
+						keep := uint64(i) * slot
+						for _, m := range gridTestGrownBack {
+							judge("a cut and growth", Edit{keep, uint64(m) * slot, nil})
+							judge("a cut and growth with data in the last slot", Edit{keep, uint64(m) * slot, []Chunk{chunk(m - 1)}})
+						}
+					}
+				})
 			}
 			t.Logf("%d results", j.cases)
 		})
@@ -292,20 +386,85 @@ type gridTestHistory struct {
 	file gridTestFile
 	tree gridTestTree
 	flat []byte
+
+	// behind is the number of Edits so far whose last slot before Keep is in a long hole,
+	// and that have a chunk after Keep.
+	behind int
 }
 
-// edit is the next Edit: Keep is the size, or 0 in one of 16. The file grows in one
-// half of the steps. The new end is at the end of a slot, one byte before it, or
-// anywhere inside the slot. There are up to 4 chunks: data, zeros but for the last
-// byte, and zeros where no leaf is.
+// cut is a Keep above 0 and below the size, which is above 1. In one of 8 it is at most
+// 148, and in one of 8 it is anywhere in the file. In the others it is in the last slots,
+// so that the file does not shrink away. It is at the start of a slot, one byte before
+// the end of one, or anywhere inside one.
+func (h *gridTestHistory) cut() uint64 {
+	slot, size := h.j.c.slot, h.file.size
+	n := int(h.file.slots())
+	low := max(0, n-h.most)
+	switch h.r.IntN(8) {
+	case 0:
+		return 1 + h.r.Uint64N(min(InlineSize, size-1))
+	case 1:
+		low = 0
+	}
+	keep := uint64(low+h.r.IntN(n-low)) * slot
+	switch h.r.IntN(3) {
+	case 0:
+		keep += slot - 1
+	case 1:
+		keep += h.r.Uint64N(slot)
+	}
+	return min(max(keep, 1), size-1)
+}
+
+// inHole is a Keep below the size whose last slot is in a long hole: a shortest range of the
+// grid that has no data. In one of 4 it is inside the slot, and else at its end. ok is false
+// if the file has no such hole before its last slot.
+func (h *gridTestHistory) inHole() (keep uint64, ok bool) {
+	slot, base := h.j.c.slot, uint64(h.j.c.grid.base)
+	data := func(i uint64) bool { return !gridTestZero(h.file.slot(i)) }
+	var holes []uint64
+	for first := uint64(0); first+base < h.file.slots(); first += base {
+		if !slices.ContainsFunc(gridTestFrom(first, first+base), data) {
+			holes = append(holes, first)
+		}
+	}
+	if len(holes) == 0 {
+		return 0, false
+	}
+	keep = (holes[h.r.IntN(len(holes))] + 1 + h.r.Uint64N(base)) * slot
+	if h.r.IntN(4) == 0 {
+		keep -= 1 + h.r.Uint64N(slot-1)
+	}
+	return keep, true
+}
+
+// edit is the next Edit. Keep is 0 in one of 16 steps, and a cut in five of 16. If not,
+// it is the size. The file grows in one half of the steps, and in three of four if it is
+// small. The new end is at the end of a slot, one byte before it, or anywhere inside the
+// slot. There are up to 4 chunks of data, of zeros but for the last byte, and of zeros,
+// and in one of 4 steps a run of data or of zeros too.
+//
+// About half of the cuts are in a long hole, if there is one. The file then nearly always
+// grows, and has one or two chunks after Keep and nothing else, but in one half of the cases
+// a run of zeros before Keep. The exception is a Keep inside a slot with a new end in the
+// same slot: no slot comes after Keep, and the chunks are those of any other step.
 func (h *gridTestHistory) edit() Edit {
 	slot := h.j.c.slot
 	e := Edit{Keep: h.file.size}
-	if h.r.IntN(16) == 0 {
+	hole := false
+	if n := h.r.IntN(16); n == 0 {
 		e.Keep = 0
+	} else if n < 6 && h.file.size > 1 {
+		e.Keep = h.cut()
+		if h.r.IntN(2) == 0 {
+			if keep, ok := h.inHole(); ok {
+				e.Keep, hole = keep, true
+			}
+		}
 	}
 	e.Size = e.Keep
-	if e.Size == 0 || h.r.IntN(2) == 0 {
+	grows := h.r.IntN(4)
+	if hole || e.Size == 0 || grows < 2 || grows < 3 && int(e.Keep/slot) < h.limit/4 {
 		end := uint64(min(h.limit, int(e.Keep/slot)+1+h.r.IntN(h.most))) * slot
 		switch h.r.IntN(3) {
 		case 0:
@@ -316,19 +475,34 @@ func (h *gridTestHistory) edit() Edit {
 		e.Size = max(e.Keep, end)
 	}
 
-	leaves := e.Keep > 0 && !h.j.c.inlined(h.file.size)
-	indexes := make([]int, h.r.IntN(5))
-	for i := range indexes {
-		indexes[i] = h.r.IntN(int((e.Size + slot - 1) / slot))
+	slots := int((e.Size + slot - 1) / slot)
+	kinds := make(map[int]int)
+	for range h.r.IntN(5) {
+		kinds[h.r.IntN(slots)] = h.r.IntN(3)
 	}
-	slices.Sort(indexes)
-	for _, index := range slices.Compact(indexes) {
+	if h.r.IntN(4) == 0 {
+		kind, first := h.r.IntN(2), h.r.IntN(slots)
+		for i := range min(1+h.r.IntN(gridTestRun), slots-first) {
+			kinds[first+i] = kind
+		}
+	}
+	if end := int((e.Keep + slot - 1) / slot); hole && end < slots {
+		h.behind++
+		clear(kinds)
+		for range 1 + h.r.IntN(2) {
+			kinds[end+h.r.IntN(slots-end)] = 1 + h.r.IntN(2)
+		}
+		if h.r.IntN(2) == 0 {
+			first := h.r.IntN(end)
+			for i := range min(1+h.r.IntN(gridTestRun), end-first) {
+				kinds[first+i] = 0
+			}
+		}
+	}
+	for _, index := range slices.Sorted(maps.Keys(kinds)) {
 		i := uint64(index)
 		n := min(slot, e.Size-i*slot)
-		p := h.pool.kind(h.r.IntN(3), n)
-		if p == nil && leaves && i < h.file.slots() && !gridTestZero(h.file.slot(i)) {
-			p = h.pool.data(n)
-		}
+		p := h.pool.kind(kinds[index], n)
 		if p == nil {
 			p = h.pool.zeros[:n]
 		}
@@ -338,7 +512,7 @@ func (h *gridTestHistory) edit() Edit {
 }
 
 // step does one Edit, stores only the list, and reads the whole file back. Then it
-// does the second Edit of test 34.
+// does the second Edit of test 34 in both forms. If Keep is 0, they are the same.
 func (h *gridTestHistory) step(t *testing.T, what string) {
 	t.Helper()
 	slot := h.j.c.slot
@@ -375,17 +549,29 @@ func (h *gridTestHistory) step(t *testing.T, what string) {
 		t.Fatalf("%s: the new file has other bytes than the model (ADR 0064 §13, test 28)\n%s", what, k.text())
 	}
 
-	again := e
-	if e.Keep > 0 {
-		again.Keep = e.Size
+	// again does a second Edit. It gives the same root and no new name. judge has compared
+	// the list.
+	again := func(form string, e Edit) (*gridTestChecked, []Block) {
+		t.Helper()
+		second, list := h.j.judge(t, what+", the same again, "+form, h.file, h.tree, e)
+		if second.after.root != root {
+			t.Fatalf("%s: the same again, %s, gives the root %+v, want %+v (ADR 0064 §13, test 34)\n%s", what, form, second.after.root, root,
+				second.text())
+		}
+		for _, l := range list {
+			if !h.j.q.has(l.Ref) {
+				t.Fatalf("%s: the list of the same again, %s, has the new name %v, want none (ADR 0064 §13, test 34)\n%s", what, form, l.Ref,
+					second.text())
+			}
+		}
+		return second, list
 	}
-	second, list2 := h.j.judge(t, what+", the same again", h.file, h.tree, again)
-	if second.after.root != root {
-		t.Fatalf("%s: the same again gives the root %+v, want %+v (ADR 0064 §13, test 34)\n%s", what, second.after.root, root, second.text())
-	}
+	again("literally", e)
 	if e.Keep == 0 {
 		return
 	}
+	e.Keep = e.Size
+	second, list2 := again("with the new size as Keep", e)
 	for _, l := range list2 {
 		if l.Ref.Kind == seal.KindIndirect {
 			t.Fatalf("%s: the list of the same again has the node %v, want only chunks (ADR 0064 §13, test 34)\n%s", what, l.Ref, second.text())
@@ -393,11 +579,12 @@ func (h *gridTestHistory) step(t *testing.T, what string) {
 	}
 }
 
-// gridTestHistories runs histories of steps each, from the empty file.
-func gridTestHistories(t *testing.T, c gridTestCut, pool *gridTestPool, stream uint64, histories, steps, limit, most int) {
+// gridTestHistories runs histories of steps each, from the empty file. It returns the number
+// of Edits with a cut in a long hole and a chunk after it.
+func gridTestHistories(t *testing.T, c gridTestCut, pool *gridTestPool, stream uint64, histories, steps, limit, most int) int {
 	t.Helper()
 	j := gridTestNewJudge(t, c)
-	largest := uint64(0)
+	largest, behind := uint64(0), 0
 	for i := range histories {
 		h := &gridTestHistory{j: j, r: rand.New(rand.NewPCG(gridTestSpliceSeed, stream+uint64(i))), pool: pool, limit: limit, most: most}
 		h.file = gridTestOf(c, 0, nil)
@@ -407,18 +594,24 @@ func gridTestHistories(t *testing.T, c gridTestCut, pool *gridTestPool, stream u
 			h.step(t, fmt.Sprintf("seed %d, stream %d, step %d", gridTestSpliceSeed, stream+uint64(i), step))
 			largest = max(largest, h.file.slots())
 		}
+		behind += h.behind
 	}
-	t.Logf("seed %d: %d results, and the largest file had %d slots", gridTestSpliceSeed, j.cases, largest)
+	t.Logf("seed %d: %d results, the largest file had %d slots, and %d Edits had a cut in a long hole and a chunk after it",
+		gridTestSpliceSeed, j.cases, largest, behind)
+	return behind
 }
 
-// TestSpliceModel covers ADR 0064 §13, tests 28, 29, 32 to 34 and 40, with a data
+// TestSpliceModel covers ADR 0064 §13, tests 28, 29, 32 to 34, 37 and 40, with a data
 // layout.
 func TestSpliceModel(t *testing.T) {
 	pool := gridTestNewPool()
 	for i, g := range gridTestSmall {
 		t.Run(fmt.Sprintf("%+v", g), func(t *testing.T) {
 			c := gridTestDataCut(t, 4096, g)
-			gridTestHistories(t, c, pool, uint64(1000*(i+1)), gridTestDataHistories, gridTestDataSteps, gridTestDataLimit, 24)
+			behind := gridTestHistories(t, c, pool, uint64(1000*(i+1)), gridTestDataHistories, gridTestDataSteps, gridTestDataLimit, 24)
+			if behind == 0 {
+				t.Errorf("no Edit has a cut in a long hole and a chunk after it, want some (ADR 0064 §6, Collect)")
+			}
 		})
 	}
 }

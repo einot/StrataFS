@@ -1,10 +1,9 @@
 package tree
 
-// Tests of P6 of ADR 0064, Splice for data and growth, by hand: of §13 the tests 31
-// and 35 to 39, the rules of §6 up to The check before each save, what P6 refuses
-// by §14, and the table of P6 in The test surface. Each runs in gridTestSplice,
-// which checks when and where Splice calls Fetch and Name. The right result comes
-// from the canonical builder.
+// Tests of P6 and P7 of ADR 0064, Splice, by hand: of §13 the tests 31 and 34 to 39,
+// the rules of §6 up to The check before each save, §7, and the tables of P6 and P7 in
+// The test surface. Each runs in gridTestSplice, which checks when and where Splice
+// calls Fetch and Name. The right result comes from the canonical builder.
 
 import (
 	"bytes"
@@ -12,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"runtime"
 	"slices"
 	"sync"
@@ -41,12 +41,13 @@ type gridTestSpliced struct {
 type gridTestCtxKey struct{}
 
 // gridTestSplice calls Splice in a new goroutine. It checks what ADR 0064 says of
-// every call: Name runs in the caller's goroutine, after the last fetch has ended;
-// the first fetch and that of a leaf are made there too, and a leaf is only the
-// last fetch; each fetch has a ctx that is made from the caller's, and that has not
-// ended if nothing failed and the caller's has not; after an error there is no root
-// and no block; neither the arguments nor the bytes of a fetch are changed; and
-// nothing is left behind.
+// every call: Name runs in the caller's goroutine, never during a fetch, and not
+// before the fetch of a leaf; the first fetch is made there too, and so is that of a
+// leaf, of which there is at most one, and each fetch after the leaf or after the
+// first name; each fetch has a ctx that is made from the caller's, and that has not
+// ended if the call succeeded and the caller's has not; after an error there is no
+// root and no block; neither the arguments nor the bytes of a fetch are changed; and
+// nothing is left behind. What holds only if no join is looked at is in splices.
 func gridTestSplice(t *testing.T, ctx context.Context, b *gridTestBlocks, trees *Trees, old Root, e Edit) gridTestSpliced {
 	t.Helper()
 	ctx = context.WithValue(ctx, gridTestCtxKey{}, true)
@@ -91,28 +92,45 @@ func gridTestSplice(t *testing.T, ctx context.Context, b *gridTestBlocks, trees 
 	caller := b.callerIs()
 	calls, returned, running := b.spliced()
 	o.log, o.most, o.started = b.fetches(), b.mostAtOnce(), max(running-before-1, 0)
+	leafAt := -1
+	for i, f := range o.log {
+		if !f.leaf() {
+			continue
+		}
+		if leafAt >= 0 {
+			t.Errorf("the fetches %d and %d are both of leaves, want at most one leaf (ADR 0064 §6, The slot at Keep)", leafAt, i)
+		}
+		leafAt = i
+	}
+
+	// alone is the first fetch that no worker may make.
+	alone := len(o.log)
+	if leafAt >= 0 {
+		alone = leafAt
+	}
 	for i, call := range calls {
+		alone = min(alone, call.fetches)
 		if call.goroutine != caller {
 			t.Errorf("Splice makes call %d of Name in goroutine %d, want the caller's, %d (ADR 0064 §6)", i, call.goroutine, caller)
 		}
-		if call.active != 0 || call.fetches != len(o.log) {
-			t.Errorf("at call %d of Name %d of %d fetches had begun, and %d were in progress, want all and 0 (ADR 0064, The test surface, "+
-				"P6)", i, call.fetches, len(o.log), call.active)
+		if call.active != 0 {
+			t.Errorf("at call %d of Name %d fetches were in progress, want 0 (ADR 0064, The test surface, P7)", i, call.active)
+		}
+		if call.fetches <= leafAt {
+			t.Errorf("call %d of Name comes after %d fetches, and fetch %d is of the old leaf, want the leaf first (ADR 0064, The test surface, "+
+				"P7)", i, call.fetches, leafAt)
 		}
 	}
 	for i, f := range o.log {
-		if (i == 0 || f.leaf()) && f.goroutine != caller {
-			t.Errorf("fetch %d, of %v, is made in goroutine %d, want the caller's, %d (ADR 0064 §6)", i, f.ref, f.goroutine, caller)
-		}
-		if f.leaf() && i != len(o.log)-1 {
-			t.Errorf("the leaf %v is fetch %d of %d, want a leaf only as the last one (ADR 0064 §6)", f.ref, i+1, len(o.log))
+		if (i == 0 || i >= alone) && f.goroutine != caller {
+			t.Errorf("fetch %d, of %v, is made in goroutine %d, want the caller's, %d (ADR 0064 §6, The test surface, P7)", i, f.ref,
+				f.goroutine, caller)
 		}
 		if f.ctx.Value(gridTestCtxKey{}) == nil {
 			t.Errorf("fetch %d, of %v, has a ctx that is not made from the caller's (ADR 0064 §12)", i, f.ref)
 		}
 	}
-	// errNotYet comes only after every fetch succeeded, or before the first one.
-	if o.end == gridTestReturned && (o.err == nil || o.err == errNotYet) && ctx.Err() == nil {
+	if o.end == gridTestReturned && o.err == nil && ctx.Err() == nil {
 		for i, f := range o.log {
 			if f.ended != nil {
 				t.Errorf("at the start of fetch %d, of %v, its ctx has ended with %v, want a live one: nothing failed (ADR 0064 §12)", i, f.ref,
@@ -161,16 +179,25 @@ func gridTestRefs(log []gridTestFetch) []block.Ref {
 	return refs
 }
 
+// gridTestParts says whether got has first the blocks of first and then those of
+// later, each as often as it is there. The order inside each part is not judged.
+func gridTestParts(got, first, later []block.Ref) bool {
+	n := min(len(first), len(got))
+	return maps.Equal(gridTestCounts(got[:n]), gridTestCounts(first)) && maps.Equal(gridTestCounts(got[n:]), gridTestCounts(later))
+}
+
 // gridTestWent checks that exactly these blocks were fetched, each as often as it
-// is in want, and that the levels go down. The order in one level is not judged.
-func gridTestWent(t *testing.T, what string, b *gridTestBlocks, log []gridTestFetch, want []block.Ref) {
+// is given. Those of want come first, and their levels go down. The order in one level
+// is not judged, nor that of later, which are the nodes that go by a join.
+func gridTestWent(t *testing.T, what string, b *gridTestBlocks, log []gridTestFetch, want []block.Ref, later ...block.Ref) {
 	t.Helper()
 	got := gridTestRefs(log)
-	if !maps.Equal(gridTestCounts(got), gridTestCounts(want)) {
-		t.Errorf("%s: the fetches are\n%v, want, in any order inside a level,\n%v (ADR 0064 §6, §13)", what, got, want)
+	if !gridTestParts(got, want, later) {
+		t.Errorf("%s: the fetches are\n%v, want, in any order inside a level,\n%v, and then, in any order,\n%v (ADR 0064 §6, §13, The exact "+
+			"fetches)", what, got, want, later)
 	}
 	last := 256
-	for i, ref := range got {
+	for i, ref := range got[:min(len(want), len(got))] {
 		level, ok := b.heightOf(ref)
 		if !ok {
 			continue
@@ -250,35 +277,99 @@ func (k *gridTestChecked) exact(name func(seal.Kind, []byte) block.Ref) (list []
 	return list, given, fresh
 }
 
-// ways are the blocks that Splice must fetch: each old node whose bytes hold the
-// start of a touched slot, and then the old leaf of a built slot (ADR 0064 §6,
-// steps 4 and 5). It is for an Edit whose Keep is 0 or the old size.
-func (k *gridTestChecked) ways(name func(seal.Kind, []byte) block.Ref) []block.Ref {
-	if k.e.Keep == 0 || k.e.Keep == k.e.Size && len(k.e.Chunks) == 0 {
-		return nil
+// gridTestGoes are the blocks that Splice must fetch, in the order of the three parts:
+// the nodes on the ways from the top level down, the old leaf of a built slot if it is
+// fetched, and the nodes that go by a join. looked says whether joins are looked at.
+type gridTestGoes struct {
+	ways   []block.Ref
+	leaf   []block.Ref
+	joins  []block.Ref
+	looked bool
+}
+
+// first are the fetches before any join.
+func (g gridTestGoes) first() []block.Ref {
+	return slices.Concat(g.ways, g.leaf)
+}
+
+// ways are the blocks that Splice must fetch, by The exact fetches of ADR 0064 §13. It
+// knows only the two trees, and no step of §6.
+func (k *gridTestChecked) ways(name func(seal.Kind, []byte) block.Ref) gridTestGoes {
+	var goes gridTestGoes
+	e, slot := k.e, k.cut.slot
+	if e.Keep == 0 || e.Keep == e.Size && e.Keep == k.old.size && len(e.Chunks) == 0 {
+		return goes
 	}
+	cut := e.Keep < k.old.size
+	keepEnd := (e.Keep + slot - 1) / slot
+	leaves := !k.cut.inlined(k.old.size)
+
+	// hole says whether slot i had data and is a hole now.
+	hole := func(i uint64) bool { return leaves && !gridTestZero(k.old.slot(i)) && gridTestZero(k.file.slot(i)) }
+	newHole := false
 	var touched []uint64
-	n := k.old.slots()
-	for _, ch := range k.e.Chunks {
-		if ch.Index < n {
-			touched = append(touched, ch.Index*k.cut.slot)
+	for _, ch := range e.Chunks {
+		if ch.Index < keepEnd {
+			touched = append(touched, ch.Index*slot)
+			newHole = newHole || hole(ch.Index)
 		}
 	}
-	if k.e.Size > k.e.Keep {
-		touched = append(touched, (n-1)*k.cut.slot)
+	if e.Size > e.Keep || cut {
+		touched = append(touched, (keepEnd-1)*slot)
 	}
-	var refs []block.Ref
+	if i, ok := gridTestBuilt(k.cut, k.old.size, e); ok && leaves {
+		newHole = newHole || hole(i)
+		if p := k.old.slot(i); !gridTestZero(p) {
+			goes.leaf = []block.Ref{name(k.cut.leaf, p)}
+		}
+	}
+
+	goes.looked = k.before.root.Depth > 1 && (cut || newHole)
+	top := int(k.before.root.Depth) - 1
 	for _, m := range k.before.nodes {
 		if slices.ContainsFunc(touched, func(at uint64) bool { return m.off <= at && at < m.off+m.span }) {
-			refs = append(refs, m.ref)
+			goes.ways = append(goes.ways, m.ref)
+			continue
+		}
+		if !goes.looked || m.off >= e.Keep || m.level >= top {
+			continue
+		}
+		longer := func(n gridTestMade) bool {
+			return n.level == m.level && n.off <= m.off && m.off+m.span <= n.off+n.span && (n.off != m.off || n.span != m.span)
+		}
+		if m.level >= int(k.after.root.Depth) || slices.ContainsFunc(k.after.nodes, longer) {
+			goes.joins = append(goes.joins, m.ref)
 		}
 	}
-	if slot, ok := gridTestBuilt(k.cut, k.old.size, k.e); ok && !k.cut.inlined(k.old.size) {
-		if p := k.old.slot(slot); !gridTestZero(p) {
-			refs = append(refs, name(k.cut.leaf, p))
+	return goes
+}
+
+// gridTestParent is the node of tr that has the entry of m. ok is false for the top.
+func gridTestParent(tr gridTestTree, m gridTestMade) (parent gridTestMade, ok bool) {
+	for _, p := range tr.nodes {
+		if p.level == m.level+1 && p.off <= m.off && m.off < p.off+p.span {
+			return p, true
 		}
 	}
-	return refs
+	return gridTestMade{}, false
+}
+
+// early finds a fetch after the first n that comes before that of the node with its
+// entry. ok is false if there is none.
+func (k *gridTestChecked) early(got []block.Ref, n int) (ref block.Ref, ok bool) {
+	for i := n; i < len(got); i++ {
+		inTurn := slices.ContainsFunc(k.before.nodes, func(m gridTestMade) bool {
+			if m.ref != got[i] {
+				return false
+			}
+			parent, ok := gridTestParent(k.before, m)
+			return ok && slices.Contains(got[:i], parent.ref)
+		})
+		if !inTurn {
+			return got[i], true
+		}
+	}
+	return block.Ref{}, false
 }
 
 // gridTestDiff says how got differs from want, or nothing if it does not. A chunk
@@ -318,13 +409,17 @@ func (k *gridTestChecked) splices(t *testing.T, what string, ctx context.Context
 	if diff := gridTestDiff(o.list, want, given); diff != "" {
 		t.Errorf("%s: %s (ADR 0064 §6, It returns, §13 test 33)\n%s", what, diff, k.text())
 	}
-	ways := k.ways(gridTestRef)
-	gridTestWent(t, what, k.blocks, o.log, ways)
+	goes := k.ways(gridTestRef)
+	first := goes.first()
+	gridTestWent(t, what, k.blocks, o.log, first, goes.joins...)
+	if ref, early := k.early(gridTestRefs(o.log), len(first)); early {
+		t.Errorf("%s: %v is fetched before the node that has its entry (ADR 0064, The test surface, P7)\n%s", what, ref, k.text())
+	}
 
 	// A level with one node starts no goroutine.
 	alone := true
 	last := -2
-	for _, ref := range ways {
+	for _, ref := range first {
 		level, _ := k.blocks.heightOf(ref)
 		alone = alone && level != last
 		last = level
@@ -336,6 +431,19 @@ func (k *gridTestChecked) splices(t *testing.T, what string, ctx context.Context
 	for _, call := range calls {
 		if call.kind != k.cut.leaf && call.kind != seal.KindIndirect {
 			t.Errorf("%s: Splice calls Name for the kind %v (ADR 0064, The test surface, P6)", what, call.kind)
+		}
+		if call.fetches < len(first) || !goes.looked && call.fetches != len(o.log) {
+			t.Errorf("%s: Splice calls Name after %d of %d fetches, want after the %d of the ways and the old leaf, and after all if no join is "+
+				"looked at, which is %v (ADR 0064, The test surface, P7)", what, call.fetches, len(o.log), len(first), !goes.looked)
+		}
+	}
+	if k.cut.inlined(k.file.size) && len(calls) != 0 {
+		t.Errorf("%s: Splice calls Name %d times for an inline new file, want never (ADR 0064 §6)", what, len(calls))
+	}
+	for i, f := range o.log {
+		if f.leaf() && !goes.looked && i != len(o.log)-1 {
+			t.Errorf("%s: the leaf %v is fetch %d of %d, and no join is looked at, want the leaf as the last one (ADR 0064 §6)", what, f.ref, i+1,
+				len(o.log))
 		}
 	}
 
@@ -353,33 +461,34 @@ func (k *gridTestChecked) splices(t *testing.T, what string, ctx context.Context
 }
 
 // gridTestStops checks that Splice returns the error want itself after exactly
-// these fetches.
-func gridTestStops(t *testing.T, what string, b *gridTestBlocks, trees *Trees, old Root, e Edit, want error, fetches []block.Ref) {
+// these fetches, and then those of later, as gridTestWent judges them.
+func gridTestStops(t *testing.T, what string, b *gridTestBlocks, trees *Trees, old Root, e Edit, want error, fetches []block.Ref,
+	later ...block.Ref) {
 	t.Helper()
 	o := gridTestSplice(t, context.Background(), b, trees, old, e)
 	if o.gridTestOutcome != (gridTestOutcome{end: gridTestReturned, err: want}) {
-		t.Errorf("%s: Splice %s with the error %v and the value %v, want it to return %v itself (ADR 0064 §8, §12, §14)", what, o.end, o.err,
+		t.Errorf("%s: Splice %s with the error %v and the value %v, want it to return %v itself (ADR 0064 §8, §12)", what, o.end, o.err,
 			o.value, want)
 	}
-	gridTestWent(t, what, b, o.log, fetches)
+	gridTestWent(t, what, b, o.log, fetches, later...)
 }
 
 // gridTestStopsMalformed is gridTestStops for a *MalformedError.
 func gridTestStopsMalformed(t *testing.T, what string, b *gridTestBlocks, trees *Trees, old Root, e Edit, ref block.Ref, rule Rule,
-	fetches []block.Ref) {
+	fetches []block.Ref, later ...block.Ref) {
 	t.Helper()
 	o := gridTestSplice(t, context.Background(), b, trees, old, e)
 	gridTestWantMalformed(t, what, o.err, ref, rule)
-	gridTestWent(t, what, b, o.log, fetches)
+	gridTestWent(t, what, b, o.log, fetches, later...)
 }
 
 // gridTestStopsMissing checks that Splice returns the *block.Error that Fetch gave
 // for the missing block ref, after exactly these fetches.
 func gridTestStopsMissing(t *testing.T, what string, b *gridTestBlocks, trees *Trees, old Root, e Edit, ref block.Ref,
-	fetches []block.Ref) {
+	fetches []block.Ref, later ...block.Ref) {
 	t.Helper()
 	o := gridTestSplice(t, context.Background(), b, trees, old, e)
-	gridTestWent(t, what, b, o.log, fetches)
+	gridTestWent(t, what, b, o.log, fetches, later...)
 	for _, f := range o.log {
 		if f.ref == ref {
 			if _, ok := f.err.(*block.Error); !ok || o.end != gridTestReturned || o.err != f.err {
@@ -392,10 +501,20 @@ func gridTestStopsMissing(t *testing.T, what string, b *gridTestBlocks, trees *T
 	t.Errorf("%s: Splice does not fetch %v, and returns %v (ADR 0064 §6)", what, ref, o.err)
 }
 
-// stops is gridTestStops for the old tree and the Edit of k.
-func (k *gridTestChecked) stops(t *testing.T, what string, want error, fetches []block.Ref) {
+// gridTestGivesHand checks that Splice gives this root and this list after exactly these
+// fetches, and that Check accepts them. It is for trees that the builder does not make.
+func gridTestGivesHand(t *testing.T, what string, b *gridTestBlocks, trees *Trees, old Root, e Edit, root Root, list []Block,
+	fetches []block.Ref) {
 	t.Helper()
-	gridTestStops(t, what, k.blocks, k.trees, k.root, k.e, want, fetches)
+	o := gridTestSplice(t, context.Background(), b, trees, old, e)
+	diff := gridTestDiff(o.list, list, make([]bool, len(list)))
+	if o.gridTestOutcome != gridTestAccept || o.root != root || diff != "" {
+		t.Errorf("%s: Splice %s with %v and the root %+v, want nil and %+v. %s (ADR 0064 §2, §6)", what, o.end, o.err, o.root, root, diff)
+	}
+	gridTestWent(t, what, b, o.log, fetches)
+	if err := trees.Check(context.Background(), old, e, root, list); err != nil {
+		t.Errorf("%s: Check of the right result = %v, want nil (ADR 0064 §13, test 40)", what, err)
+	}
 }
 
 // gridTestReads checks that a new fake with only these blocks reads every byte of
@@ -660,7 +779,7 @@ func TestSpliceShortLastChunk(t *testing.T) {
 			"under a node":          gridTestEdit(t, c, f.short, Edit{keep, 3 * slot, nil}),
 			"the root is one chunk": gridTestEdit(t, c, one, Edit{1000, 3 * slot, nil}),
 		} {
-			refs := k.ways(gridTestRef)
+			refs := k.ways(gridTestRef).first()
 			leaf := refs[len(refs)-1]
 			k.blocks.change(leaf, edit)
 			what := fmt.Sprintf("the old leaf is one byte too %s, %s", fault, name)
@@ -784,8 +903,8 @@ func TestSpliceInodeFileIsNeverInline(t *testing.T) {
 	}
 }
 
-// TestSpliceInline covers ADR 0064 §6, §14 and The test surface, P6: an inline file
-// grows without a fetch, also if its bytes or its chunks are zeros.
+// TestSpliceInline covers ADR 0064 §6, §7 and The test surface, P6 and P7: an inline
+// file grows and is cut without a fetch, also if its bytes or its chunks are zeros.
 func TestSpliceInline(t *testing.T) {
 	const slot = 4096
 	c := gridTestDataCut(t, slot, gridTestSmall[0])
@@ -811,6 +930,17 @@ func TestSpliceInline(t *testing.T) {
 				o := k.splices(t, fmt.Sprintf("inline bytes, %s, to %d, %s", name, size, what), context.Background())
 				if len(o.log) != 0 {
 					t.Errorf("inline bytes, %s, to %d, %s: there were %d fetches, want none (ADR 0064 §6)", name, size, what, len(o.log))
+				}
+			}
+		}
+		for _, keep := range []uint64{50, 1} {
+			for _, size := range []uint64{keep, 120, 149, 12288} {
+				for _, chunks := range [][]Chunk{nil, gridTestNew(c, size, 0)} {
+					what := fmt.Sprintf("inline bytes, %s, cut to %d and then to %d, with %d chunks", name, keep, size, len(chunks))
+					o := gridTestEdit(t, c, old, Edit{keep, size, chunks}).splices(t, what, context.Background())
+					if len(o.log) != 0 {
+						t.Errorf("%s: there were %d fetches, want none (ADR 0064, The test surface, P7)", what, len(o.log))
+					}
 				}
 			}
 		}
@@ -889,10 +1019,12 @@ func TestSpliceTwice(t *testing.T) {
 	}
 }
 
-// TestSpliceCtx covers ADR 0064 §12: Splice looks at ctx only through Fetch.
+// TestSpliceCtx covers ADR 0064 §12: Splice looks at ctx only through Fetch, also if it
+// joins nodes.
 func TestSpliceCtx(t *testing.T) {
 	const slot = 4096
 	f := gridTestFiles(t)
+	rows := gridTestJoins(f.c)
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
 	inline := gridTestSlots(f.c, 100, 0)
@@ -905,7 +1037,13 @@ func TestSpliceCtx(t *testing.T) {
 		k.blocks.heeds = true
 		k.splices(t, "an ended ctx and no fetch, "+name, ended)
 	}
-	for name, k := range map[string]*gridTestChecked{"a write": f.write0(t), "a built slot": f.grow(t)} {
+	for name, k := range map[string]*gridTestChecked{
+		"a write":              f.write0(t),
+		"a built slot":         f.grow(t),
+		"a cut with joins":     gridTestEdit(t, f.c, rows["c"].old, rows["c"].e),
+		"zeros with a join":    gridTestEdit(t, f.c, rows["d"].old, rows["d"].e),
+		"a join in the middle": gridTestEdit(t, f.c, rows["h"].old, rows["h"].e),
+	} {
 		k.splices(t, "an ended ctx that Fetch ignores, "+name, ended)
 		k.blocks.heeds = true
 		o := gridTestSplice(t, ended, k.blocks, k.trees, k.root, k.e)
@@ -913,6 +1051,16 @@ func TestSpliceCtx(t *testing.T) {
 			t.Errorf("an ended ctx, %s: Splice %s with %v, want context.Canceled as it is (ADR 0064 §12)", name, o.end, o.err)
 		}
 		gridTestWent(t, "an ended ctx, "+name, k.blocks, o.log, k.refs([]int{0}))
+	}
+
+	// The ctx ends in the fetch of a node that decides, and Fetch ignores it.
+	during, stop := context.WithCancel(context.Background())
+	defer stop()
+	decides := gridTestEdit(t, f.c, rows["c"].old, rows["c"].e)
+	decides.blocks.onFetch(decides.nodesAt(t, gridTestPlaced{2, 0})[0], gridTestCall(stop))
+	decides.splices(t, "the ctx ends in the fetch of a node that decides, and Fetch ignores it", during)
+	if during.Err() == nil {
+		t.Errorf("the ctx has not ended, so the node that decides was not fetched (ADR 0064 §13, The exact fetches)")
 	}
 
 	// The ctx ends when the old leaf is fetched.
@@ -928,7 +1076,7 @@ func TestSpliceCtx(t *testing.T) {
 		if o.end != gridTestReturned || o.err != context.Canceled {
 			t.Errorf("the ctx ends at the old leaf, %s: Splice %s with %v, want context.Canceled as it is (ADR 0064 §12)", name, o.end, o.err)
 		}
-		gridTestWent(t, "the ctx ends at the old leaf, "+name, k.blocks, o.log, k.ways(gridTestRef))
+		gridTestWent(t, "the ctx ends at the old leaf, "+name, k.blocks, o.log, k.ways(gridTestRef).first())
 	}
 }
 
@@ -969,7 +1117,7 @@ func TestSpliceInvalid(t *testing.T) {
 	}
 }
 
-// TestSpliceOrderOfTheErrors covers ADR 0064 §12, §14 and The test surface, P6: the
+// TestSpliceOrderOfTheErrors covers ADR 0064 §12 and The test surface, P7: the
 // errors before any fetch. Each case whose name begins with "then" has the faults of
 // those after it too.
 func TestSpliceOrderOfTheErrors(t *testing.T) {
@@ -996,23 +1144,25 @@ func TestSpliceOrderOfTheErrors(t *testing.T) {
 		{"then the other fields", deep, Edit{2 * slot, 2 * slot, wrong}, ErrInvalid},
 		{"then the depth", deep, Edit{2 * slot, 2 * slot, zeros}, ErrLayout},
 		{"the depth and no change", deep, Edit{3 * slot, 3 * slot, nil}, ErrLayout},
-		{"then a cut", s.root, Edit{2 * slot, 2 * slot, zeros}, errNotYet},
 		{"Keep 0, Size first", malformed, Edit{0, largest + 1, wrong}, ErrTooLarge},
 		{"Keep 0, then the other fields", malformed, Edit{0, 2 * slot, wrong}, ErrInvalid},
 	} {
 		gridTestStops(t, tc.name, s.blocks, s.trees, tc.old, tc.e, tc.want, nil)
 	}
-	if text := errNotYet.Error(); text != "not supported yet" {
-		t.Errorf("the text of errNotYet is %q, want %q (ADR 0064 §14)", text, "not supported yet")
-	}
 }
 
-// TestSpliceRefusesACut covers ADR 0064 §14, The cut: errNotYet before any fetch.
-func TestSpliceRefusesACut(t *testing.T) {
+// TestSpliceCuts covers ADR 0064 §6, §7 and The test surface, P7: a Keep above 0 and
+// below the old size, alone and with growth and a chunk.
+func TestSpliceCuts(t *testing.T) {
 	const slot = 4096
 	f := gridTestFiles(t)
 	inline := gridTestSlots(f.c, 100, 0)
 	hole := gridTestSlots(f.c, 2*slot)
+
+	// late has 1000 zeros at the start of slot 5, so a cut there leaves a hole.
+	late := gridTestBytes(5, slot)
+	clear(late[:1000])
+	behind := gridTestWith(f.d12, 5, late)
 	for _, tc := range []struct {
 		name string
 		old  gridTestFile
@@ -1027,44 +1177,69 @@ func TestSpliceRefusesACut(t *testing.T) {
 		{"an inline file, and growth", inline, Edit{50, 120, nil}},
 		{"a hole", hole, Edit{slot, slot, nil}},
 		{"a hole, and growth", hole, Edit{slot, 3 * slot, nil}},
+		{"the short last chunk", f.short, Edit{2*slot + 50, 2*slot + 50, nil}},
+		{"the short last chunk, and growth", f.short, Edit{2*slot + 50, 3 * slot, nil}},
+		{"one chunk, and growth", gridTestSlots(f.c, slot, 0), Edit{1000, 3 * slot, nil}},
+		{"one chunk to an inline size", gridTestSlots(f.c, slot, 0), Edit{100, 100, nil}},
+		{"D12 inside a slot whose start is zeros", behind, Edit{5*slot + 1000, 5*slot + 1000, nil}},
+		{"D12 inside a slot whose start is zeros, and growth", behind, Edit{5*slot + 1000, 12 * slot, nil}},
 	} {
-		gridTestEdit(t, f.c, tc.old, tc.e).stops(t, "a cut of "+tc.name, errNotYet, nil)
+		gridTestEdit(t, f.c, tc.old, tc.e).splices(t, "a cut of "+tc.name, context.Background())
+	}
+
+	inode := gridTestInodeCut(gridTestSmall[0])
+	old := gridTestSlots(inode, 5*65536, 0, 1, 2, 4)
+	for _, keep := range []uint64{1, 100, 65536, 2*65536 + 9, 4 * 65536} {
+		for _, size := range []uint64{keep, 6 * 65536} {
+			what := fmt.Sprintf("a cut of the inode file to %d, and then to %d", keep, size)
+			gridTestEdit(t, inode, old, Edit{keep, size, nil}).splices(t, what, context.Background())
+		}
 	}
 }
 
-// TestSpliceRefusesANewHole covers ADR 0064 §14, The hole: zeros over a leaf give
-// errNotYet after all fetches. Every error of a fetch comes first.
-func TestSpliceRefusesANewHole(t *testing.T) {
+// TestSpliceZeros covers ADR 0064 §2, rule 2, and §6: zeros over a leaf make a hole,
+// given or built, and zeros over a hole change nothing. An error of a fetch on the way
+// ends the call as for data.
+func TestSpliceZeros(t *testing.T) {
 	const slot = 4096
 	f := gridTestFiles(t)
 	c := f.c
 	const keep = 2*slot + 100
-	k := gridTestEdit(t, c, f.d12, Edit{12 * slot, 12 * slot, gridTestZeros(c, 12*slot, 0)})
-	k.stops(t, "D12, zeros in slot 0", errNotYet, k.refs([]int{0, 1, 3}))
-	k = gridTestEdit(t, c, f.short, Edit{keep, 3 * slot, gridTestZeros(c, 3*slot, 0)})
-	k.stops(t, "zeros in slot 0, and a built slot", errNotYet, k.refs([]int{0}, 2))
-	k = gridTestEdit(t, c, f.short, Edit{keep, 3 * slot, gridTestZeros(c, 3*slot, 2)})
-	k.stops(t, "zeros in the last slot, which gets longer", errNotYet, k.refs([]int{0}))
-	k = gridTestEdit(t, c, gridTestSlots(c, slot, 0), Edit{slot, slot, gridTestZeros(c, slot, 0)})
-	k.stops(t, "zeros in the only chunk", errNotYet, nil)
-	k = gridTestEdit(t, c, gridTestSlots(c, 1000, 0), Edit{1000, 3 * slot, gridTestZeros(c, 3*slot, 0)})
-	k.stops(t, "zeros in the only chunk, and growth", errNotYet, nil)
+	for _, tc := range []struct {
+		name string
+		old  gridTestFile
+		e    Edit
+	}{
+		{"in slot 0 of D12", f.d12, Edit{12 * slot, 12 * slot, gridTestZeros(c, 12*slot, 0)}},
+		{"in every slot of D12", f.d12, Edit{12 * slot, 12 * slot, gridTestZeros(c, 12*slot, gridTestFrom(0, 12)...)}},
+		{"in slot 0, and a built slot", f.short, Edit{keep, 3 * slot, gridTestZeros(c, 3*slot, 0)}},
+		{"in the last slot, which gets longer", f.short, Edit{keep, 3 * slot, gridTestZeros(c, 3*slot, 2)}},
+		{"in the only chunk", gridTestSlots(c, slot, 0), Edit{slot, slot, gridTestZeros(c, slot, 0)}},
+		{"in the only chunk, and growth", gridTestSlots(c, 1000, 0), Edit{1000, 3 * slot, gridTestZeros(c, 3*slot, 0)}},
+	} {
+		gridTestEdit(t, c, tc.old, tc.e).splices(t, "zeros "+tc.name, context.Background())
+	}
 
 	// A built slot of zeros. Splice makes no leaf of zeros, so these trees are made by
 	// hand.
 	h := &gridTestHand{t: t, c: c, b: gridTestNewBlocks(t)}
 	trees := gridTestTrees(t, c, h.b)
+	one, two := h.leaf(slot), h.leaf(slot)
 	zeros := gridTestLeaf(h.b, c.leaf, make([]byte, 100))
-	root := gridTestRoot(0, h.node(0, h.leaf(slot), h.leaf(slot), zeros))
-	gridTestStops(t, "a built slot of zeros under a node", h.b, trees, root, Edit{keep, 3 * slot, nil}, errNotYet,
+	root := gridTestRoot(0, h.node(0, one, two, zeros))
+	made := gridTestNewBlocks(t)
+	top := gridTestNode(t, c.grid, made, 0, one, two, Entry{Span: slot})
+	ref := gridTestNodeRef(top)
+	gridTestGivesHand(t, "a built slot of zeros under a node", h.b, trees, root, Edit{keep, 3 * slot, nil}, gridTestRoot(0, top),
+		[]Block{{Ref: ref, Plaintext: made.blocks[ref]}},
 		[]block.Ref{{Kind: seal.KindIndirect, Name: root.Name}, {Kind: c.leaf, Name: zeros.Name}})
 	zeros = gridTestLeaf(h.b, c.leaf, make([]byte, 1000))
 	root = Root{Size: 1000, Used: 1000, Name: zeros.Name}
-	gridTestStops(t, "a built slot of zeros, and the root is one chunk", h.b, trees, root, Edit{1000, 3 * slot, nil}, errNotYet,
-		[]block.Ref{{Kind: c.leaf, Name: zeros.Name}})
+	gridTestGivesHand(t, "a built slot of zeros, and the root is one chunk", h.b, trees, root, Edit{1000, 3 * slot, nil},
+		Root{Size: 3 * slot}, nil, []block.Ref{{Kind: c.leaf, Name: zeros.Name}})
 
-	// The faults that come before it.
-	k = gridTestEdit(t, c, f.d12, Edit{12 * slot, 12 * slot, append(gridTestZeros(c, 12*slot, 0), gridTestNew(c, 12*slot, 11)...)})
+	// A missing block on the way.
+	k := gridTestEdit(t, c, f.d12, Edit{12 * slot, 12 * slot, append(gridTestZeros(c, 12*slot, 0), gridTestNew(c, 12*slot, 11)...)})
 	missing := k.before.nodes[6].ref
 	k.blocks.remove(missing)
 	k.blocks.meet(k.refs([]int{3, 6})...)
@@ -1129,18 +1304,26 @@ func TestSpliceName(t *testing.T) {
 }
 
 // TestSpliceNameFailsAtEachCall covers ADR 0064 §12 and The test surface, P6: an error
-// of Name comes back as it is, whichever call gives it, and no call of Name follows.
-// The number of calls is taken from a run without a fault, since it is not promised.
+// of Name comes back as it is, whichever call gives it, and no call of Name and no fetch
+// follows. The number of calls is taken from a run without a fault, since it is not
+// promised. In at least one case the run without a fault makes more fetches than there
+// were at the failing call.
 func TestSpliceNameFailsAtEachCall(t *testing.T) {
 	const slot = 4096
 	const keep = 2*slot + 100
 	f := gridTestFiles(t)
+	rows := gridTestJoins(f.c)
+	saved := 0
 	for _, tc := range []struct {
 		name          string
 		old           gridTestFile
 		e             Edit
 		before, after uint32
 	}{
+		{"row a of test 31", rows["a"].old, rows["a"].e, 3, 3},
+		{"row b of test 31", rows["b"].old, rows["b"].e, 4, 4},
+		{"row d of test 31", rows["d"].old, rows["d"].e, 4, 1},
+		{"row f of test 31", rows["f"].old, rows["f"].e, 2, 1},
 		{"only a built slot", f.short, Edit{keep, 3 * slot, nil}, 1, 1},
 		{"a built slot and a chunk after it", f.short, Edit{keep, 4 * slot, gridTestNew(f.c, 4*slot, 3)}, 1, 2},
 		{"growth from one node to depth 3", gridTestSlots(f.c, 3*slot, 0, 1, 2),
@@ -1152,7 +1335,7 @@ func TestSpliceNameFailsAtEachCall(t *testing.T) {
 			t.Fatalf("%s: the depths are %d and %d, want %d and %d (ADR 0064 §2)", tc.name, k.root.Depth, k.after.root.Depth, tc.before, tc.after)
 		}
 		o := gridTestSplice(t, context.Background(), k.blocks, k.trees, k.root, k.e)
-		n := k.blocks.named()
+		n, all := k.blocks.named(), len(o.log)
 		if o.gridTestOutcome != gridTestAccept || o.root != k.after.root || n == 0 {
 			t.Fatalf("%s: Splice %s with %v, the root %+v and %d calls of Name, want nil, %+v and at least one (ADR 0064 §6)", tc.name, o.end,
 				o.err, o.root, n, k.after.root)
@@ -1160,10 +1343,11 @@ func TestSpliceNameFailsAtEachCall(t *testing.T) {
 		for bad := 1; bad <= n; bad++ {
 			fault := fmt.Errorf("the error of call %d", bad)
 			k := gridTestEdit(t, f.c, tc.old, tc.e)
-			calls := 0
+			calls, fetches := 0, 0
 			k.blocks.onName(func(kind seal.Kind, plaintext []byte) (block.Ref, error) {
 				calls++
 				if calls == bad {
+					fetches = k.blocks.count()
 					return block.Ref{}, fault
 				}
 				return gridTestRef(kind, plaintext), nil
@@ -1176,7 +1360,17 @@ func TestSpliceNameFailsAtEachCall(t *testing.T) {
 			if calls != bad {
 				t.Errorf("%s: call %d of %d of Name fails, and there are %d calls, want none after it (ADR 0064 §12)", tc.name, bad, n, calls)
 			}
+			if fetches != len(o.log) {
+				t.Errorf("%s: call %d of %d of Name fails after %d fetches, and there are %d, want none after it (ADR 0064 §12)", tc.name, bad, n,
+					fetches, len(o.log))
+			}
+			if fetches < all {
+				saved++
+			}
 		}
+	}
+	if saved == 0 {
+		t.Errorf("no call of Name comes before the last fetch, so no case can show a fetch after a failed one (ADR 0064, The test surface, P7)")
 	}
 }
 
@@ -1371,18 +1565,20 @@ func (h *gridTestHand) node(level int, entries ...Entry) Entry {
 	return gridTestNode(h.t, h.c.grid, h.b, level, entries...)
 }
 
-// gridTestWriteAndGrow are the two Edits of test 39 for an old tree of size bytes: a
-// write to slot 0, and growth by one slot.
+// gridTestWriteAndGrow are the three Edits of test 39 for an old tree of size bytes: a
+// write to slot 0, growth by one slot, and a cut to an inline size with slot 0 in
+// Chunks.
 func gridTestWriteAndGrow(c gridTestCut, size uint64) map[string]Edit {
 	return map[string]Edit{
 		"a write":  {size, size, gridTestNew(c, size, 0)},
 		"a growth": {size, size + c.slot, nil},
+		"a cut":    {100, 100, gridTestNew(c, 100, 0)},
 	}
 }
 
 // gridTestOffTheGrid checks an old tree of c whose top node, of level, is sound and not
-// on the grid. A write and a growth give ErrLayout after the fetch of the top node, and
-// RuleRootUsed if the used of the root is false too.
+// on the grid. A write, a growth and a cut give ErrLayout after the fetch of the top
+// node, and RuleRootUsed if the used of the root is false too.
 func gridTestOffTheGrid(t *testing.T, name string, c gridTestCut, level int, make func(h *gridTestHand) Entry) {
 	t.Helper()
 	h := &gridTestHand{t: t, c: c, b: gridTestNewBlocks(t)}
@@ -1515,6 +1711,8 @@ func TestSpliceOffTheGridInTheMiddle(t *testing.T) {
 			{"a write to slot 12", write(12), last},
 			{"a write to slot 23", write(23), last},
 			{"growth", Edit{24 * slot, 25 * slot, nil}, last},
+			{"a cut to an inline size", Edit{100, 100, gridTestNew(c, 100, 0)}, first},
+			{"a cut to 13 slots", Edit{13 * slot, 13 * slot, nil}, last},
 		} {
 			gridTestStops(t, tc.name+" at level 1, "+change.name, h.b, trees, root, change.e, ErrLayout,
 				[]block.Ref{{Kind: seal.KindIndirect, Name: root.Name}, gridTestNodeRef(change.node)})
@@ -1607,4 +1805,738 @@ func TestSpliceMissingLevel(t *testing.T) {
 		[]block.Ref{gridTestNodeRef(top)})
 	gridTestStops(t, "22 full slots, Keep 0", b, trees, root, Edit{0, 22 * slot, gridTestNew(c, 22*slot, gridTestFrom(0, 22)...)},
 		ErrLayout, nil)
+}
+
+// gridTestPlaced names a node of the old tree by its level and its first slot.
+type gridTestPlaced struct {
+	level int
+	slot  uint64
+}
+
+// nodesAt are the Refs of these nodes of the old tree.
+func (k *gridTestChecked) nodesAt(t *testing.T, places ...gridTestPlaced) []block.Ref {
+	t.Helper()
+	var refs []block.Ref
+	for _, at := range places {
+		refs = append(refs, k.before.nodes[k.placeOf(t, at)].ref)
+	}
+	return refs
+}
+
+// placeOf is the place of a node of the old tree in before.nodes.
+func (k *gridTestChecked) placeOf(t *testing.T, at gridTestPlaced) int {
+	t.Helper()
+	i := slices.IndexFunc(k.before.nodes, func(m gridTestMade) bool { return m.level == at.level && m.off == at.slot*k.cut.slot })
+	if i < 0 {
+		t.Fatalf("the old tree has no node of level %d that begins at slot %d (ADR 0064 §2)\n%s", at.level, at.slot, k.text())
+	}
+	return i
+}
+
+// gridTestJoin is the old file and the Edit of a named case of test 31.
+type gridTestJoin struct {
+	old gridTestFile
+	e   Edit
+}
+
+// gridTestJoins are the rows a to j of test 31, and with them the rows of its first
+// table that have a cut. c has the grid of threes.
+func gridTestJoins(c gridTestCut) map[string]gridTestJoin {
+	s := c.slot
+	from := gridTestFrom
+	file := func(n uint64, data ...[]uint64) gridTestFile { return gridTestSlots(c, n*s, slices.Concat(data...)...) }
+	cut := func(old gridTestFile, n uint64) gridTestJoin { return gridTestJoin{old, Edit{n * s, n * s, nil}} }
+	put := func(old gridTestFile, chunks ...[]Chunk) gridTestJoin {
+		return gridTestJoin{old, Edit{old.size, old.size, slices.Concat(chunks...)}}
+	}
+	b := file(48, from(0, 25), from(36, 48))
+	gap := file(27, []uint64{0}, from(2, 27))
+	return map[string]gridTestJoin{
+		"a": {file(19, []uint64{0}, from(13, 19)), Edit{13 * s, 48 * s, gridTestNew(c, 48*s, from(24, 30)...)}},
+		"b": cut(b, 37),
+		"c": cut(file(48, []uint64{0}, from(24, 48)), 25),
+		"d": put(file(48, from(0, 12), []uint64{23, 47}), gridTestZeros(c, 48*s, from(0, 12)...), gridTestZeros(c, 48*s, 23)),
+		"e": put(file(48, []uint64{0, 1, 2, 23, 24, 35}, from(36, 43), []uint64{47}), gridTestZeros(c, 48*s, 1, 2)),
+		"f": put(file(12, []uint64{0, 6, 7, 8}), gridTestNew(c, 12*s, 0), gridTestZeros(c, 12*s, 6, 7, 8)),
+		"g": put(file(24, []uint64{0, 6, 9, 12, 23}), gridTestZeros(c, 24*s, 6, 9)),
+		"h": put(file(24, []uint64{0, 6, 9, 23}), gridTestZeros(c, 24*s, 6, 9)),
+		"i": cut(file(9, from(0, 9)), 1),
+		"j": cut(b, 36),
+
+		"12 slots with data in 0, to 3":             cut(file(12, []uint64{0}), 3),
+		"9 slots with a hole in 1, to 3":            cut(file(9, []uint64{0}, from(2, 9)), 3),
+		"12 slots with data in 0 and 9 to 11, to 8": cut(file(12, []uint64{0}, from(9, 12)), 8),
+		"27 slots with a hole in 1, to 9":           cut(gap, 9),
+		"27 slots with a hole in 1, to 3":           cut(gap, 3),
+	}
+}
+
+// TestSpliceJoins covers ADR 0064 §2, §6 and §13, tests 29, 31, 33 and 37: the rows of
+// gridTestJoins, worked out by hand. nodes has each node of the new tree, from the top
+// level down. ways and joins are the fetches, and list is the number of blocks that are
+// returned.
+func TestSpliceJoins(t *testing.T) {
+	const slot = 4096
+	c := gridTestDataCut(t, slot, gridTestSmall[0])
+	rows := gridTestJoins(c)
+	d3 := func(n int) []string { return slices.Repeat([]string{"d3"}, n) }
+	two := func(n int) []string { return slices.Repeat([]string{"n(3,3,3,none) n(3,3,3,none)"}, n) }
+	twelve := []string{"n(6,6,2,none) n(6,6,2,none)", "n(6,6,2,none) n(6,6,2,none)"}
+	for _, tc := range []struct {
+		row   string
+		depth uint32
+		used  uint64
+		nodes [][]string
+		ways  []gridTestPlaced
+		joins []gridTestPlaced
+		list  int
+	}{
+		{"a", 3, 7, [][]string{
+			{"n(24,1,1,none) n(24,6,3,last)"},
+			{"n(24,1,2,last)", "n(3,3,3,none) n(3,3,3,none) h18"},
+			{"d1 h23", "d3", "d3"}},
+			[]gridTestPlaced{{2, 0}, {1, 12}, {0, 12}}, []gridTestPlaced{{1, 0}, {0, 0}}, 12},
+		{"b", 4, 26, [][]string{
+			{"n(12,12,2,none) n(12,12,2,none) n(13,2,1,none)"},
+			twelve, {"n(13,2,1,none)"},
+			two(4), {"n(13,2,3,none)"},
+			d3(8), {"d1 h11 d1"}},
+			[]gridTestPlaced{{3, 0}, {2, 24}, {1, 36}, {0, 36}}, []gridTestPlaced{{1, 24}, {0, 24}}, 4},
+		{"c", 1, 2, [][]string{{"d1 h23 d1"}},
+			[]gridTestPlaced{{3, 0}, {2, 24}, {1, 24}, {0, 24}}, []gridTestPlaced{{2, 0}, {1, 0}, {0, 0}}, 1},
+		{"d", 1, 1, [][]string{{"h47 d1"}},
+			[]gridTestPlaced{{3, 0}, {2, 0}, {1, 0}, {1, 6}, {1, 12}, {0, 0}, {0, 3}, {0, 6}, {0, 9}, {0, 12}},
+			[]gridTestPlaced{{2, 24}, {1, 24}, {0, 24}}, 1},
+		{"e", 3, 12, [][]string{
+			{"n(24,2,1,none) n(12,2,1,none) n(12,8,3,none)"},
+			{"n(24,2,3,none)", "n(12,2,3,none)", "n(3,3,3,none) n(3,3,3,none) n(6,2,3,none)"},
+			{"d1 h22 d1", "d1 h10 d1", "d3", "d3", "d1 h4 d1"}},
+			[]gridTestPlaced{{2, 0}, {1, 0}, {0, 0}}, []gridTestPlaced{{0, 12}}, 3},
+		{"f", 1, 1, [][]string{{"d1 h11"}},
+			[]gridTestPlaced{{1, 0}, {0, 0}, {0, 6}}, nil, 2},
+		{"g", 2, 3, [][]string{{"n(12,1,2,last) n(12,2,3,none)"}, {"d1 h11", "d1 h10 d1"}},
+			[]gridTestPlaced{{2, 0}, {1, 0}, {0, 6}, {0, 9}}, []gridTestPlaced{{0, 0}, {1, 12}}, 2},
+		{"h", 1, 2, [][]string{{"d1 h22 d1"}},
+			[]gridTestPlaced{{2, 0}, {1, 0}, {0, 6}, {0, 9}}, []gridTestPlaced{{0, 0}, {1, 12}, {0, 12}}, 1},
+		{"i", 0, 1, nil, []gridTestPlaced{{1, 0}, {0, 0}}, nil, 0},
+		{"j", 4, 25, [][]string{
+			{"n(12,12,2,none) n(12,12,2,none) n(12,1,1,none)"},
+			twelve, {"n(12,1,1,none)"},
+			two(4), {"n(12,1,2,last)"},
+			d3(8), {"d1 h11"}},
+			[]gridTestPlaced{{3, 0}, {2, 24}, {1, 24}, {0, 24}}, nil, 2},
+
+		{"12 slots with data in 0, to 3", 1, 1, [][]string{{"d1 h2"}}, []gridTestPlaced{{0, 0}}, nil, 1},
+		{"9 slots with a hole in 1, to 3", 1, 2, [][]string{{"d1 h1 d1"}}, []gridTestPlaced{{1, 0}, {0, 0}}, nil, 0},
+
+		// The last slot before Keep is in a hole of the top node.
+		{"12 slots with data in 0 and 9 to 11, to 8", 1, 1, [][]string{{"d1 h7"}}, []gridTestPlaced{{1, 0}}, []gridTestPlaced{{0, 0}}, 1},
+		{"27 slots with a hole in 1, to 9", 2, 8, [][]string{{"n(3,2,3,none) n(3,3,3,none) n(3,3,3,none)"}, {"d1 h1 d1", "d3", "d3"}},
+			[]gridTestPlaced{{3, 0}, {2, 0}, {1, 6}, {0, 6}}, []gridTestPlaced{{1, 0}}, 1},
+		{"27 slots with a hole in 1, to 3", 1, 2, [][]string{{"d1 h1 d1"}},
+			[]gridTestPlaced{{3, 0}, {2, 0}, {1, 0}, {0, 0}}, nil, 0},
+	} {
+		t.Run(tc.row, func(t *testing.T) {
+			k := gridTestEdit(t, c, rows[tc.row].old, rows[tc.row].e)
+			var nodes []string
+			for _, m := range k.after.nodes {
+				nodes = append(nodes, gridTestText(c, m))
+			}
+			if want := slices.Concat(tc.nodes...); !slices.Equal(nodes, want) {
+				t.Fatalf("the builder makes the nodes\n%q, want\n%q (ADR 0064 §2)", nodes, want)
+			}
+			o := k.splices(t, "row "+tc.row, context.Background())
+			if o.root.Depth != tc.depth || o.root.Used != tc.used*slot {
+				t.Errorf("the root has the depth %d and the used %d, want %d and %d (ADR 0064 §2, §13 test 31)", o.root.Depth, o.root.Used, tc.depth,
+					tc.used*slot)
+			}
+			gridTestWent(t, "row "+tc.row, k.blocks, o.log, k.nodesAt(t, tc.ways...), k.nodesAt(t, tc.joins...)...)
+			if len(o.list) != tc.list {
+				t.Errorf("the list has %d blocks, want %d (ADR 0064 §6, It returns)", len(o.list), tc.list)
+			}
+			if tc.row == "j" && len(o.list) == 2 {
+				if low, top := o.list[0].Plaintext[5], o.list[1].Plaintext[5]; low != 2 || top != 3 {
+					t.Errorf("the nodes of the list have the levels %d and %d, want 2 and 3 (ADR 0064 §13, test 31, row j)", low, top)
+				}
+			}
+		})
+	}
+}
+
+// TestSpliceCutInAHole covers ADR 0064 §6, Collect, and §13, tests 29 and 31, worked out by
+// hand: the last slot before Keep is in a hole of the node of level 1, and there is a chunk
+// after Keep. That slot gets a work range too, and the work ranges are made in the order of
+// the file. So the node over slots 0 to 5 is joined with the hole, and comes before the new
+// node at slot 12.
+func TestSpliceCutInAHole(t *testing.T) {
+	const slot = 4096
+	c := gridTestDataCut(t, slot, gridTestSmall[0])
+	for _, tc := range []struct {
+		name  string
+		old   gridTestFile
+		e     Edit
+		nodes []string
+	}{
+		{"14 slots, cut to 8 and grown to 14, with a chunk in slot 13", gridTestSlots(c, 14*slot, 0, 1, 9, 10),
+			Edit{8 * slot, 14 * slot, gridTestNew(c, 14*slot, 13)},
+			[]string{"n(12,2,3,last) n(2,1,2,first)", "d2 h10", "h1 d1"}},
+		{"13 slots, cut to 9 and grown to 16, with a chunk in slot 12", gridTestSlots(c, 13*slot, 0, 1, 9, 10, 11, 12),
+			Edit{9 * slot, 16 * slot, gridTestNew(c, 16*slot, 12)},
+			[]string{"n(12,2,3,last) n(4,1,2,last)", "d2 h10", "d1 h3"}},
+	} {
+		k := gridTestEdit(t, c, tc.old, tc.e)
+		var nodes []string
+		for _, m := range k.after.nodes {
+			nodes = append(nodes, gridTestText(c, m))
+		}
+		if !slices.Equal(nodes, tc.nodes) {
+			t.Fatalf("%s: the builder makes the nodes\n%q, want\n%q (ADR 0064 §2)", tc.name, nodes, tc.nodes)
+		}
+		o := k.splices(t, tc.name, context.Background())
+		ways := k.nodesAt(t, gridTestPlaced{2, 0}, gridTestPlaced{1, 0})
+		gridTestWent(t, tc.name, k.blocks, o.log, ways, k.nodesAt(t, gridTestPlaced{0, 0})...)
+		if len(o.list) != 4 {
+			t.Errorf("%s: the list has %d blocks, want the chunk and 3 nodes (ADR 0064 §6, It returns)", tc.name, len(o.list))
+		}
+	}
+}
+
+// TestSpliceJoinsOfTheRealGrid covers ADR 0064 §2, §6 and §13, tests 29, 31 and 37, on the
+// grid that every layout has: joins at the limits of 1638 entries at level 0 and of 1310
+// above, and an old tree whose offsets are above 4 GiB.
+func TestSpliceJoinsOfTheRealGrid(t *testing.T) {
+	const slot = 4096
+	c := gridTestDataCut(t, slot, gridTestReal)
+	splice := func(what string, old gridTestFile, before gridTestTree, e Edit, depth uint32, ways, joins []gridTestPlaced) *gridTestChecked {
+		t.Helper()
+		k := gridTestEditOf(t, c, old, before, e)
+		if k.after.root.Depth != depth {
+			t.Fatalf("%s: the builder makes a tree of depth %d, want %d (ADR 0064 §2)", what, k.after.root.Depth, depth)
+		}
+		o := k.splices(t, what, context.Background())
+		gridTestWent(t, what, k.blocks, o.log, k.nodesAt(t, ways...), k.nodesAt(t, joins...)...)
+		return k
+	}
+
+	// Each half of Ω is a node of 820 entries. The two holes between them are one, so
+	// together they have 1639, one too many.
+	halves := gridTestSame(c, 3276, func(i uint64) bool { return i < 819 || i >= 2457 })
+	before := gridTestBuild(t, c, gridTestNewBlocks(t), halves)
+	top, left, right := gridTestPlaced{1, 0}, gridTestPlaced{0, 0}, gridTestPlaced{0, 1638}
+	for _, tc := range []struct {
+		name  string
+		e     Edit
+		depth uint32
+		nodes []string
+		ways  []gridTestPlaced
+		joins []gridTestPlaced
+	}{
+		{"zeros in slot 818 give 1638 entries", Edit{halves.size, halves.size, gridTestZeros(c, halves.size, 818)}, 1,
+			[]string{"d818 h1639 d819"}, []gridTestPlaced{top, left}, []gridTestPlaced{right}},
+		{"zeros in slot 0 keep 1639 entries", Edit{halves.size, halves.size, gridTestZeros(c, halves.size, 0)}, 2,
+			[]string{"n(1638,818,820,both) n(1638,819,820,first)", "h1 d818 h819", "h819 d819"}, []gridTestPlaced{top, left}, nil},
+		{"a cut to 3275 slots gives 1638 entries", Edit{3275 * slot, 3275 * slot, nil}, 1,
+			[]string{"d819 h1638 d818"}, []gridTestPlaced{top, right}, []gridTestPlaced{left}},
+	} {
+		k := splice(tc.name, halves, before, tc.e, tc.depth, tc.ways, tc.joins)
+		var nodes []string
+		for _, m := range k.after.nodes {
+			nodes = append(nodes, gridTestText(c, m))
+		}
+		if !slices.Equal(nodes, tc.nodes) {
+			t.Errorf("%s: the builder makes the nodes\n%q, want\n%q (ADR 0064 §2)", tc.name, nodes, tc.nodes)
+		}
+	}
+
+	// The file of T11. Level 0 has 1310 full nodes and one of one slot. Level 1 has a node
+	// of 1024 entries and one of 287, one too many for one node.
+	const slots = 2145781
+	whole := gridTestSame(c, slots, func(uint64) bool { return true })
+	before = gridTestBuild(t, c, gridTestNewBlocks(t), whole)
+	if before.root.Depth != 3 || len(before.nodes) != 1314 {
+		t.Fatalf("the tree of T11 has the depth %d and %d nodes, want 3 and 1314 (ADR 0064 §2)", before.root.Depth, len(before.nodes))
+	}
+	upper := gridTestPlaced{1, 1024 * 1638}
+	for _, tc := range []struct {
+		name    string
+		e       Edit
+		depth   uint32
+		entries int
+		ways    []gridTestPlaced
+		joins   []gridTestPlaced
+	}{
+		{"T11 cut by one slot gives 1310 entries", Edit{(slots - 1) * slot, (slots - 1) * slot, nil}, 2, 1310,
+			[]gridTestPlaced{{2, 0}, upper, {0, 1309 * 1638}}, []gridTestPlaced{{1, 0}}},
+		{"T11 with zeros in the last slot keeps 1311 entries", Edit{slots * slot, slots * slot, gridTestZeros(c, slots*slot, slots-1)}, 3, 2,
+			[]gridTestPlaced{{2, 0}, upper, {0, 1310 * 1638}}, nil},
+	} {
+		k := splice(tc.name, whole, before, tc.e, tc.depth, tc.ways, tc.joins)
+		if n := len(k.after.nodes[0].entries); n != tc.entries {
+			t.Errorf("%s: the new top node has %d entries, want %d (ADR 0064 §2)", tc.name, n, tc.entries)
+		}
+	}
+}
+
+// TestSpliceCutToInline covers ADR 0064 §7, To 148 bytes or less, and §13, test 31, row
+// k: the nodes on the way to slot 0 are fetched, and then its leaf if it is not in
+// Chunks. The list is empty.
+func TestSpliceCutToInline(t *testing.T) {
+	const slot = 4096
+	c := gridTestDataCut(t, slot, gridTestSmall[0])
+	old := gridTestSlots(c, 9*slot, gridTestFrom(0, 9)...)
+	for _, size := range []uint64{100, 140} {
+		given := gridTestNew(c, size, 0)
+		kept := make([]byte, size)
+		copy(kept, old.slot(0)[:100])
+		for _, tc := range []struct {
+			name   string
+			chunks []Chunk
+			leaves []uint64
+			want   []byte
+		}{
+			{"with slot 0 in Chunks", given, nil, given[0].Data},
+			{"without a chunk", nil, []uint64{0}, kept},
+		} {
+			what := fmt.Sprintf("9 full slots, cut to 100 bytes, the size is %d, %s", size, tc.name)
+			k := gridTestEdit(t, c, old, Edit{100, size, tc.chunks})
+			o := k.splices(t, what, context.Background())
+			gridTestWent(t, what, k.blocks, o.log, k.refs([]int{0, 1}, tc.leaves...))
+			if !bytes.Equal(o.root.Inline[:size], tc.want) || o.root.Used != size || o.root.Depth != 0 || len(o.list) != 0 {
+				t.Errorf("%s: the root is %+v with a list of %d blocks, want these %d bytes inline and no block (ADR 0064 §7)", what, o.root,
+					len(o.list), size)
+			}
+		}
+	}
+}
+
+// TestSpliceFaultsOfANeighbour covers ADR 0064 §7, What must be readable, §12 and §13,
+// test 38, for a cut in row c and for zeros in row d: of the three nodes beside the work
+// range those of levels 2 and 1 are fetched to decide, and that of level 0 is joined.
+func TestSpliceFaultsOfANeighbour(t *testing.T) {
+	c := gridTestDataCut(t, 4096, gridTestSmall[0])
+	rows := gridTestJoins(c)
+	gridTestFaultsOf(t, c, "a cut, row c", rows["c"], 4,
+		[]gridTestPlaced{{3, 0}, {2, 24}, {1, 24}, {0, 24}, {2, 0}, {1, 0}, {0, 0}})
+	gridTestFaultsOf(t, c, "zeros, row d", rows["d"], 10,
+		[]gridTestPlaced{{3, 0}, {2, 0}, {1, 0}, {1, 6}, {1, 12}, {0, 0}, {0, 3}, {0, 6}, {0, 9}, {0, 12}, {2, 24}, {1, 24}, {0, 24}})
+}
+
+// gridTestFaultsOf puts each fault into each node of order after the first ones, of which
+// ways is the number. Those after them have one right order, since each has the entry of the
+// next. Each fault ends the call, and no fetch follows.
+func gridTestFaultsOf(t *testing.T, c gridTestCut, name string, row gridTestJoin, ways int, order []gridTestPlaced) {
+	t.Helper()
+	value := &struct{ name string }{"the value of the test"}
+	for i := ways; i < len(order); i++ {
+		t.Run(fmt.Sprintf("%s, the node of level %d", name, order[i].level), func(t *testing.T) {
+			k := gridTestEdit(t, c, row.old, row.e)
+			refs := k.nodesAt(t, order[:i+1]...)
+			ref, first, later := refs[i], refs[:ways], refs[ways:]
+			k.blocks.remove(ref)
+			gridTestStopsMissing(t, "it is missing", k.blocks, k.trees, k.root, k.e, ref, first, later...)
+
+			k = gridTestEdit(t, c, row.old, row.e)
+			k.blocks.change(ref, gridTestMagic)
+			gridTestStopsMalformed(t, "it is malformed", k.blocks, k.trees, k.root, k.e, ref, RuleMagic, first, later...)
+
+			for _, tc := range []struct {
+				name string
+				act  gridTestAction
+				want gridTestOutcome
+			}{
+				{"its Fetch panics", gridTestPanic(value), gridTestOutcome{end: gridTestPanicked, value: value}},
+				{"its Fetch calls Goexit", gridTestExit, gridTestOutcome{end: gridTestExited}},
+			} {
+				k := gridTestEdit(t, c, row.old, row.e)
+				k.blocks.onFetch(ref, tc.act)
+				o := gridTestSplice(t, context.Background(), k.blocks, k.trees, k.root, k.e)
+				if o.gridTestOutcome != tc.want {
+					t.Errorf("%s: Splice %s with the error %v and the value %v, want: %s, %v, %v (ADR 0064 §12)", tc.name, o.end, o.err, o.value,
+						tc.want.end, tc.want.err, tc.want.value)
+				}
+				gridTestWent(t, tc.name, k.blocks, o.log, first, later...)
+			}
+
+			k = gridTestEdit(t, c, row.old, row.e)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			k.blocks.heeds = true
+			k.blocks.onFetch(ref, gridTestCall(cancel))
+			o := gridTestSplice(t, ctx, k.blocks, k.trees, k.root, k.e)
+			if o.end != gridTestReturned || o.err != context.Canceled {
+				t.Errorf("the ctx ends in its Fetch: Splice %s with %v, want context.Canceled as it is (ADR 0064 §12)", o.end, o.err)
+			}
+			gridTestWent(t, "the ctx ends in its Fetch", k.blocks, o.log, first, later...)
+		})
+	}
+}
+
+// TestSpliceDamageThatIsNotNeeded covers ADR 0064 §7, What must be readable, and §13,
+// test 38: a node that is no part of a join, and one that begins at Keep or after it, is
+// not fetched, so its damage does no harm.
+func TestSpliceDamageThatIsNotNeeded(t *testing.T) {
+	const slot = 4096
+	f := gridTestFiles(t)
+	c := f.c
+
+	// In row e, L1 over 24 to 35 is only half of the sibling of 0 to 23.
+	row := gridTestJoins(c)["e"]
+	k := gridTestEdit(t, c, row.old, row.e)
+	for _, ref := range k.nodesAt(t, gridTestPlaced{1, 24}, gridTestPlaced{1, 36}) {
+		k.blocks.remove(ref)
+	}
+	k.splices(t, "row e, and L1 over 24 and over 36 are missing", context.Background())
+
+	for _, keep := range []uint64{3, 6, 9} {
+		k := gridTestEdit(t, c, f.d12, Edit{keep * slot, keep * slot, nil})
+		k.splices(t, fmt.Sprintf("D12 cut to %d slots, and what begins there is missing", keep), context.Background())
+		for _, m := range k.before.nodes {
+			if m.off >= keep*slot {
+				k.blocks.put(m.ref, gridTestMagic(slices.Clone(m.plaintext)))
+			}
+		}
+		k.splices(t, fmt.Sprintf("D12 cut to %d slots, and what begins there is malformed", keep), context.Background())
+	}
+
+	k = gridTestEdit(t, c, gridTestSlots(c, 27*slot, gridTestFrom(0, 27)...), Edit{3 * slot, 27 * slot, gridTestNew(c, 27*slot, 20)})
+	if ref := k.nodesAt(t, gridTestPlaced{0, 18})[0]; k.blocks.has(ref) {
+		t.Fatalf("the fake has the old node over slot 20, %v, want it missing (ADR 0064 §13, test 38)", ref)
+	}
+	k.splices(t, "27 slots cut to 3, growth back and a write to slot 20", context.Background())
+}
+
+// TestSpliceNeighbourOffTheGrid covers ADR 0064 §8 and §13, tests 38 and 39: a neighbour
+// that is sound and not on the grid. Zeros make a hole of the four slots beside it, so it
+// is joined. Data does not need it.
+func TestSpliceNeighbourOffTheGrid(t *testing.T) {
+	const slot = 8192
+	c := gridTestDataCut(t, slot, gridTestSmall[1])
+	h := &gridTestHand{t: t, c: c, b: gridTestNewBlocks(t)}
+	x := h.slots(4)
+	y := h.node(0, h.leaf(slot), h.leaf(4096), Entry{Span: 20480})
+	top := h.node(1, x, y)
+	root := gridTestRoot(1, top)
+	trees := gridTestTrees(t, c, h.b)
+	ways := []block.Ref{gridTestNodeRef(top), gridTestNodeRef(x)}
+
+	gridTestStops(t, "zeros beside a neighbour that is off the grid", h.b, trees, root,
+		Edit{8 * slot, 8 * slot, gridTestZeros(c, 8*slot, 0, 1, 2, 3)}, ErrLayout, ways, gridTestNodeRef(y))
+
+	o := gridTestSplice(t, context.Background(), h.b, trees, root, Edit{8 * slot, 8 * slot, gridTestNew(c, 8*slot, 0)})
+	if o.gridTestOutcome != gridTestAccept {
+		t.Errorf("data beside a neighbour that is off the grid: Splice %s with %v, want nil (ADR 0064 §7)", o.end, o.err)
+	}
+	gridTestWent(t, "data beside a neighbour that is off the grid", h.b, o.log, ways)
+}
+
+// falsify gives the node at place of the old tree a false entry. The nodes above it are
+// made again, so that only this entry is false. It returns the root of that tree, and the
+// new Ref of each node that was made again. The top node has no entry.
+func (k *gridTestChecked) falsify(t *testing.T, place int, edit func(e *Entry)) (Root, map[block.Ref]block.Ref) {
+	t.Helper()
+	swaps := make(map[block.Ref]block.Ref)
+	child := k.before.nodes[place]
+	change := edit
+	for {
+		parent, ok := gridTestParent(k.before, child)
+		if !ok {
+			t.Fatalf("the test makes a false entry for the top node")
+		}
+		entries := slices.Clone(parent.entries)
+		off := parent.off
+		for i := range entries {
+			if off == child.off {
+				change(&entries[i])
+				break
+			}
+			off += entries[i].Span
+		}
+		made := gridTestNode(t, k.cut.grid, k.blocks, parent.level, entries...)
+		swaps[parent.ref] = gridTestNodeRef(made)
+		if parent.level == k.before.nodes[0].level {
+			return gridTestRoot(parent.level, made), swaps
+		}
+		child = parent
+		change = func(e *Entry) { *e = made }
+	}
+}
+
+// TestSpliceFalseEntriesOfANeighbour covers ADR 0064 §8 and §13, test 37: false entries
+// for the nodes that decide and that are joined in the rows c and h. If the node is still
+// fetched, the result is RuleChild with its Ref. If the false entry says that it does not
+// fit, or that it is more than one cell, it is not fetched, and the result is nil. A count
+// of 2 for a node that would decide does not stop the join at its own level, where the
+// two entries and the one of the work range fit. The fetches of other neighbours before
+// that of the node are not judged, except that a node comes after the one with its entry.
+func TestSpliceFalseEntriesOfANeighbour(t *testing.T) {
+	c := gridTestDataCut(t, 4096, gridTestSmall[0])
+	rows := gridTestJoins(c)
+	count := func(n int) func(e *Entry) { return func(e *Entry) { e.Child.Entries = n } }
+	used := func(e *Entry) { e.Child.Used += c.slot }
+	first := func(e *Entry) { e.Child.HoleFirst = !e.Child.HoleFirst }
+	last := func(e *Entry) { e.Child.HoleLast = !e.Child.HoleLast }
+
+	// The fetches of the two rows. In joins, a node one level above another and at the same
+	// slot has its entry.
+	ways := map[string][]gridTestPlaced{"c": {{3, 0}, {2, 24}, {1, 24}, {0, 24}}, "h": {{2, 0}, {1, 0}, {0, 6}, {0, 9}}}
+	joins := map[string][]gridTestPlaced{"c": {{2, 0}, {1, 0}, {0, 0}}, "h": {{0, 0}, {1, 12}, {0, 12}}}
+	for _, tc := range []struct {
+		row string
+
+		// target is the place in joins of the node with the false entry.
+		target int
+		name   string
+		edit   func(e *Entry)
+
+		// fetched says whether that node is fetched.
+		fetched bool
+	}{
+		{"c", 0, "used", used, true},
+		{"c", 0, "count 2", count(2), true},
+		{"c", 0, "count 3", count(3), false},
+		{"c", 0, "first end", first, true},
+		{"c", 0, "last end", last, true},
+		{"c", 1, "used", used, true},
+		{"c", 1, "count 2", count(2), true},
+		{"c", 1, "count 3", count(3), false},
+		{"c", 1, "first end", first, true},
+		{"c", 1, "last end", last, true},
+		{"c", 2, "used", used, true},
+		{"c", 2, "count 1", count(1), true},
+		{"c", 2, "count 3", count(3), false},
+		{"c", 2, "first end", first, true},
+		{"c", 2, "last end", last, true},
+		{"h", 0, "used", used, true},
+		{"h", 0, "count 1", count(1), true},
+		{"h", 0, "count 3", count(3), true},
+		{"h", 0, "first end", first, true},
+		{"h", 0, "last end", last, true},
+		{"h", 1, "used", used, true},
+		{"h", 1, "count 2", count(2), true},
+		{"h", 1, "count 3", count(3), false},
+		{"h", 1, "first end", first, true},
+		{"h", 1, "last end", last, true},
+		{"h", 2, "used", used, true},
+		{"h", 2, "count 1", count(1), true},
+		{"h", 2, "count 3", count(3), false},
+		{"h", 2, "first end", first, false},
+		{"h", 2, "last end", last, true},
+	} {
+		after := joins[tc.row]
+		at := after[tc.target]
+		what := fmt.Sprintf("row %s, a false %s of the node of level %d at slot %d", tc.row, tc.name, at.level, at.slot)
+		k := gridTestEdit(t, c, rows[tc.row].old, rows[tc.row].e)
+		root, swaps := k.falsify(t, k.placeOf(t, at), tc.edit)
+		now := func(places []gridTestPlaced) []block.Ref {
+			refs := k.nodesAt(t, places...)
+			for i, ref := range refs {
+				if swap, ok := swaps[ref]; ok {
+					refs[i] = swap
+				}
+			}
+			return refs
+		}
+		o := gridTestSplice(t, context.Background(), k.blocks, k.trees, root, k.e)
+		if tc.fetched {
+			first, refs := now(ways[tc.row]), now(after)
+			gridTestWantMalformed(t, what, o.err, refs[tc.target], RuleChild)
+			n := min(len(first), len(o.log))
+			gridTestWent(t, what, k.blocks, o.log[:n], first)
+			later := gridTestRefs(o.log[n:])
+			if len(later) == 0 || later[len(later)-1] != refs[tc.target] {
+				t.Errorf("%s: the fetches after the ways are\n%v, want %v as the last one (ADR 0064, The test surface, P7)", what, later,
+					refs[tc.target])
+			}
+			for i, ref := range later {
+				p := slices.Index(refs, ref)
+				if p < 0 || slices.Contains(later[:i], ref) {
+					t.Errorf("%s: %v is fetched after the ways, want only the nodes that go by a join, each once (ADR 0064 §13, The exact fetches)",
+						what, ref)
+					continue
+				}
+				up := slices.Index(after, gridTestPlaced{after[p].level + 1, after[p].slot})
+				if up >= 0 && !slices.Contains(later[:i], refs[up]) {
+					t.Errorf("%s: %v is fetched before the node that has its entry (ADR 0064, The test surface, P7)", what, ref)
+				}
+			}
+			continue
+		}
+		if o.gridTestOutcome != gridTestAccept {
+			t.Errorf("%s: Splice %s with %v, want nil: the node is not fetched (ADR 0064 §8)", what, o.end, o.err)
+		}
+		gridTestWent(t, what, k.blocks, o.log, now(ways[tc.row]), now(after[:tc.target])...)
+	}
+}
+
+// gridTestBounded gives the node at place of the old tree a random false entry, and calls
+// Splice. For k chunks there are at most (k + 2) × (3 + 4 × steps) fetches of nodes, none of
+// them twice (ADR 0064 §8, What one splice can cost). It says whether more old nodes than
+// that begin before Keep, so that a Splice that fetches them all would fail.
+func gridTestBounded(t *testing.T, what string, r *rand.Rand, c gridTestCut, old gridTestFile, before gridTestTree, e Edit,
+	place int) bool {
+	t.Helper()
+	k := gridTestEditOf(t, c, old, before, e)
+	root, _ := k.falsify(t, place, func(e *Entry) {
+		limit := c.grid.leafMax
+		if before.nodes[place].level > 0 {
+			limit = c.grid.upperMax
+		}
+		switch r.IntN(4) {
+		case 0:
+			e.Child.Used = 1 + r.Uint64N(e.Span)
+		case 1:
+			e.Child.HoleFirst = !e.Child.HoleFirst
+		case 2:
+			e.Child.HoleLast = !e.Child.HoleLast
+		case 3:
+			e.Child.Entries = 1 + r.IntN(limit)
+		}
+	})
+	o := gridTestSplice(t, context.Background(), k.blocks, k.trees, root, e)
+	var m *MalformedError
+	if o.end != gridTestReturned || o.err != nil && o.err != ErrLayout && (!errors.As(o.err, &m) || m.Rule != RuleChild) {
+		t.Errorf("%s: Splice %s with %v, want nil, ErrLayout or RuleChild (ADR 0064 §8)\n%s", what, o.end, o.err, k.text())
+	}
+
+	steps := 0
+	for length := uint64(c.grid.base); length < max(old.slots(), k.file.slots()); length *= 2 {
+		steps++
+	}
+	nodes := 0
+	for ref, times := range gridTestCounts(gridTestRefs(o.log)) {
+		if ref.Kind == seal.KindIndirect {
+			nodes += times
+		}
+		if times > 1 {
+			t.Errorf("%s: %v is fetched %d times, want each place once (ADR 0064 §6)\n%s", what, ref, times, k.text())
+		}
+	}
+	most := (len(e.Chunks) + 2) * (3 + 4*steps)
+	if nodes > most {
+		t.Errorf("%s: %d nodes are fetched for %d chunks and %d steps, want at most %d (ADR 0064 §8)\n%s", what, nodes, len(e.Chunks),
+			steps, most, k.text())
+	}
+	kept := 0
+	for _, m := range before.nodes {
+		if m.off < e.Keep {
+			kept++
+		}
+	}
+	return kept > most
+}
+
+// TestSpliceFalseEntriesAreBounded covers ADR 0064 §8, What one splice can cost, and §13,
+// test 37: one random false entry in the old tree, whose depth is 2 or 3. Small files get a
+// random Edit with cuts, growth, data and zeros, which reaches many kinds of false entries.
+// Their trees have fewer nodes than the bound. A large file, of 73 nodes, is cut with at
+// most one chunk, and the false entry is near the cut.
+func TestSpliceFalseEntriesAreBounded(t *testing.T) {
+	const slot, seed, small, large = 4096, 64037, 150, 60
+	for i, g := range gridTestSmall {
+		r := rand.New(rand.NewPCG(seed, uint64(i)))
+		c := gridTestDataCut(t, slot, g)
+		for done := 0; done < small; {
+			n := uint64(4 + r.IntN(37))
+			var data []uint64
+			for i := range n {
+				if r.IntN(4) > 0 {
+					data = append(data, i)
+				}
+			}
+			old := gridTestSlots(c, n*slot, data...)
+			before := gridTestBuild(t, c, gridTestNewBlocks(t), old)
+			if before.root.Depth < 2 || before.root.Depth > 3 {
+				continue
+			}
+			done++
+
+			e := Edit{Keep: old.size}
+			if r.IntN(2) == 0 {
+				e.Keep = 1 + r.Uint64N(old.size-1)
+			}
+			e.Size = e.Keep
+			if r.IntN(2) == 0 {
+				e.Size += r.Uint64N(20 * slot)
+			}
+			for i := range (e.Size + slot - 1) / slot {
+				switch r.IntN(8) {
+				case 0:
+					e.Chunks = append(e.Chunks, gridTestNew(c, e.Size, i)...)
+				case 1, 2:
+					e.Chunks = append(e.Chunks, gridTestZeros(c, e.Size, i)...)
+				}
+			}
+
+			what := fmt.Sprintf("seed %d, grid %+v, case %d", seed, g, done)
+			gridTestBounded(t, what, r, c, old, before, e, 1+r.IntN(len(before.nodes)-1))
+		}
+	}
+
+	// 512 full slots with the grid of eights. The bound is 54 for a cut without a chunk, and
+	// 62 if the file then grows.
+	r := rand.New(rand.NewPCG(seed, uint64(len(gridTestSmall))))
+	c := gridTestDataCut(t, slot, gridTestSmall[2])
+	old := gridTestSlots(c, 512*slot, gridTestFrom(0, 512)...)
+	before := gridTestBuild(t, c, gridTestNewBlocks(t), old)
+	if before.root.Depth != 3 || len(before.nodes) != 73 {
+		t.Fatalf("512 full slots have the depth %d and %d nodes, want 3 and 73 (ADR 0064 §2)", before.root.Depth, len(before.nodes))
+	}
+	binds := 0
+	for i := range large {
+		e := Edit{Keep: 448*slot + r.Uint64N(64*slot)}
+		e.Size = e.Keep
+		if r.IntN(2) == 0 {
+			e.Size += r.Uint64N(80 * slot)
+		}
+		if r.IntN(4) == 0 {
+			e.Chunks = gridTestZeros(c, e.Size, r.Uint64N((e.Size+slot-1)/slot))
+		}
+		var near []int
+		for place, m := range before.nodes {
+			if m.level < 2 && m.off < e.Keep && m.off+m.span > e.Keep-64*slot {
+				near = append(near, place)
+			}
+		}
+		what := fmt.Sprintf("seed %d, 512 slots, case %d", seed, i)
+		if gridTestBounded(t, what, r, c, old, before, e, near[r.IntN(len(near))]) {
+			binds++
+		}
+	}
+	t.Logf("seed %d: in %d of %d cases of 512 slots the bound is below the number of old nodes", seed, binds, large)
+	if binds == 0 {
+		t.Errorf("no case has more old nodes than its bound, so none can show that it is kept (ADR 0064 §13, test 37)")
+	}
+}
+
+// TestSpliceTheSameAgain covers ADR 0064 §13, The second Edit of test 34: 3 slots of data
+// that grow to 6 with data. The same Edit once more cuts the new part off and writes it
+// again.
+func TestSpliceTheSameAgain(t *testing.T) {
+	const slot = 4096
+	c := gridTestDataCut(t, slot, gridTestSmall[0])
+	e := Edit{3 * slot, 6 * slot, gridTestNew(c, 6*slot, 3, 4, 5)}
+	k := gridTestEdit(t, c, gridTestSlots(c, 3*slot, 0, 1, 2), e)
+	root := k.splices(t, "the growth", context.Background()).root
+	var chunks []block.Ref
+	for _, ch := range e.Chunks {
+		chunks = append(chunks, gridTestRef(c.leaf, ch.Data))
+	}
+	for _, tc := range []struct {
+		name string
+		e    Edit
+		want []block.Ref
+	}{
+		{"literally", e, append(slices.Clone(chunks), k.after.nodes[2].ref)},
+		{"with the new size as Keep", Edit{6 * slot, 6 * slot, e.Chunks}, chunks},
+	} {
+		o := gridTestEdit(t, c, k.file, tc.e).splices(t, "the same again, "+tc.name, context.Background())
+		var got []block.Ref
+		for _, l := range o.list {
+			got = append(got, l.Ref)
+		}
+		if o.root != root || !slices.Equal(got, tc.want) {
+			t.Errorf("the same again, %s: the root is %+v and the list\n%v, want %+v and\n%v (ADR 0064 §13, test 34)", tc.name, o.root, got, root,
+				tc.want)
+		}
+	}
 }

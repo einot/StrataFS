@@ -35,13 +35,13 @@ package tree_test
 //
 //	check_test.go  tests 25 to 27, and the table of P5 in The test surface
 //
-// Those for P6, the splice for data and growth, are there too, with the same fake
-// and builder. They cover §6 up to The check before each save, §14, and what §8,
-// §10 and §12 say of Splice. Of the tests 28 to 41 they cover what the table What
-// P6 runs of these tests in §13 says:
+// Those for P6 and P7, the splice, are there too, with the same fake and builder.
+// They cover §6 up to The check before each save, §7, and what §8, §10 and §12 say of
+// Splice. They cover the tests 28 to 41 by the two tables What P6 ran of these tests
+// and What P7 adds to these tests in §13:
 //
-//	splice_test.go          the call of Splice, tests 31 and 35 to 39, and the table of P6 in The test surface
-//	splice_model_test.go    tests 28 to 30, 32 to 34 and 40
+//	splice_test.go          the call of Splice, tests 31 and 34 to 39, and the tables of P6 and P7 in The test surface
+//	splice_model_test.go    tests 28 to 30, 32 to 34, 37 and 40
 //	splice_workers_test.go  test 41
 //	splice_golden_test.go   the golden roots T1 to T11, and the depths of test 32
 //

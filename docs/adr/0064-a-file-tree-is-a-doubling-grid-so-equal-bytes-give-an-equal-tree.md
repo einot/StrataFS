@@ -33,6 +33,11 @@ order of the list, and what the lists of entries take. The check of the depth in
 is `ErrLayout`. E17 covers a splice too. §13 gains the values of T1 to T11, and says what P6 runs of tests 28 to 41. §14 gives the place of
 `errNotYet`. *The test surface* gains P6. Assumption 30 is new. A model of the session then confirmed the new steps of §6. It led to an example in
 §6 and to one more case of test 31, both for a new slot after the old end and inside the old Ω.
+**Revised:** 2026-12-23 — makes `Splice` exact for zeros and truncates before P7. No decision of the owner changes. §6 now says what a finished
+cell does that is longer than the old cells of the next level, when joins are looked at, how the old tree tells what a sibling is, which work ranges
+wait and how many, and where the way up ends. It also says that a node is left out by its first slot. §7 gives the fetches of a cut to an inline size,
+and §8 the costs on a small grid. §13 gains rows a to k of test 31, *The exact fetches*, both forms of test 34, and the results of the session's new
+model. `errNotYet` goes (§14). *The test surface* gains P7. Assumption 31 is new.
 **Revised:** 2026-12-23 — the 64 KiB metadata block is confirmed, and O4 no longer holds back
 P2 (*Context*, §9, §14). ADR 0063 §17, O4, has the record. No decision moved.
 **Issue:** #15 (phase 2), with #18, #111, #260 and #266
@@ -570,7 +575,8 @@ slot.
 **The fetches of step 4:**
 
 - **How often.** Each old node on a way is fetched once for each place that it has in the tree, however many changed slots are
-  under it. Two places with one name are two fetches, as in §5.
+  under it. Two places with one name are two fetches, as in §5. **One call fetches each place of the old tree at most once**, be it
+  for a way, to decide or to join. The last two are in step 3 of *The work of one level*.
 - **The workers.** A level with *n* nodes to fetch has exactly min(*n*, 8) workers, by the rules of §5 and §12. The caller's
   goroutine is one of them, so a level with one node starts no goroutine.
 - **The order.** The next level begins after every node of this one was accepted. Inside a level no order is promised.
@@ -590,11 +596,19 @@ fetches the top, *A* and *A*.
    - An old cell that begins at `Keep` or after it counts as a hole, at every level. It is not fetched.
    - If `Keep` is below the old size, or `Size` is above `Keep`, the last slot that begins before `Keep` counts as changed, also
      if its own entry stays.
-   - A changed slot inside the range of an old stored cell that begins before `Keep` belongs to that cell. The cell keeps its
-     range. So a stored cell that begins before `Keep` and reaches it is always a work range.
-   - Every other changed slot belongs to the longest range in the new Ω that holds it and has no stored cell that begins
+   - **A join can make a finished cell longer than the old cells of the next level.** So above level 0, an old stored cell that lies
+     whole inside one finished cell or one finished hole of the level below is gone. An equal range counts as inside. Such an old cell
+     is no work range.
+   - A change is a changed slot at level 0, and a finished cell or a finished hole of the level below above it. A change inside the
+     range of an old stored cell that begins before `Keep` and stays belongs to that cell. The cell keeps its range. So a stored cell
+     that begins before `Keep`, reaches it and stays is always a work range.
+   - A change that is in no old stored cell, and covers at least one that begins before `Keep`, has its own range as the work range. Its
+     list has the finished cell as the only entry, or only holes.
+   - Every other change belongs to the longest range in the new Ω that holds it and has no stored cell that begins
      before `Keep`. The entries above say how long that is. Space after the old end counts as free. This holds for the last
      slot before `Keep` too, if it is in a hole above level 0. After a cut, the stored cell before that hole can take it in.
+   - Where step 3 is done, each shorter range that holds the change gives the same cells and the same fetches (*D*). Step 3 goes on
+     from it. Up to the longest one it meets only holes and other changes, and neither needs a fetch.
    - A new slot after the old end can lie inside the old Ω and in no old stored cell. It gets a work range by the rule above. Its free
      space begins where the range of the last old stored cell ends. An example, with 3 for all numbers: 16 slots of data grow to 19, with
      a chunk in slot 18. The old cell of slot 15 has the range 15 to 17. So slot 18 gets the range 18 to 23.
@@ -602,31 +616,77 @@ fetches the top, *A* and *A*.
      entries are put in.
 2. **Split.** While a work range has too many entries, halve it. A hole over the middle is divided. A half
    with only holes is not stored.
-3. **Join**, the shortest work range first. This is needed only below the level of the old top node, and only if data became a
-   hole or a range was cut. Look at the sibling of the work range:
+3. **Join.** This step is done for the whole call, or not at all. It is done in two cases:
+   - `Keep` is above 0 and below the old size;
+   - a slot whose old entry is a leaf becomes a hole.
+
+   It is then done at each level below that of the old top node, and for every work range there, also for one that no such change
+   touches. In every other call no sibling is looked at.
+
+   The work ranges of a level are made in the order of the file. The parts of a work range that was split are final. For any other one, look
+   at its sibling. The first row that fits decides:
 
    | The sibling | What to do |
    |---|---|
-   | Is outside the file | Take the parent as the work range |
-   | Is another work range | Finish that one first |
-   | Is only holes | It counts as one entry, with a hole at both ends |
-   | Is one old cell | The number and the ends are in its entry |
-   | Is more than one cell of this level | Stop. The parent does not fit |
+   | Begins at the new end or after it | Take the parent as the work range |
+   | Is a later work range, or holds one | This one waits (below) |
+   | Is the work range that waited last | Its list gives the number and the ends |
+   | Holds a finished cell or a finished hole of this level | Stop. The parent does not fit |
+   | Is only holes in the old tree | It counts as one entry, with a hole at both ends |
+   | Is one old cell of this level | The number and the ends are in its entry |
+   | Is more than one old cell of this level | Stop. The parent does not fit |
 
-   The parent has the sum of the two numbers, less one if two holes meet. If it fits, join the two and go on with
-   the parent. If not, stop. **The neighbour itself is fetched only if it is joined.**
+   The parent has the sum of the two numbers, less one if two holes meet. A work range of only holes counts as one entry too. If the
+   parent fits, join the two and go on with the parent. If not, stop. Where this stops, the work range is final.
+   **The neighbour itself is fetched only if it is joined.**
 
-   One case needs a fetch to decide. The sibling can be under another node of the level above. If that node has one entry,
-   it is fetched, because it holds the entry of the sibling. If it has more, stop.
+   **What the old tree says of a sibling.** The last three rows need this. The sibling holds no changed slot then. So it lies whole before
+   the last slot that begins before `Keep`, and is as it was. Or it lies whole after that slot, and is only holes. If the file neither grows
+   nor is cut, it is as it was too. A sibling outside the range of the old top node is only holes. None can hold that whole range, since the
+   last slot before `Keep` is changed whenever the file grows (*D*). For every other sibling:
+   1. Begin at the lowest fetched node of a higher level that holds the sibling. A node that was fetched to decide counts too.
+   2. Look at its entries that begin before `Keep`. If none of them stores anything in the sibling, the sibling is only holes.
+   3. If exactly one stores something there, and its range is exactly the sibling, the entry decides:
+      - It is a cell of this level. That is the sibling.
+      - It is a node of a higher level with more than one entry. Stop, because the sibling is then more than one cell at each
+        level below that node.
+      - It is a node of a higher level with one entry. Fetch it, judge it as *Who judges* above says, and look at its entry in
+        the same way.
+   4. In every other case the sibling is more than one cell. Stop.
+
+   A node over only a part of the sibling is never fetched. A node with one entry is fetched also if the work range is already full. On
+   the real grid this is at most one such node for each step. It is kept until its own level is done, so a join there needs no second fetch.
+
+   **A work range waits** if it fits, is a left half, and has a later work range inside its sibling. Each one that waits lies inside the
+   sibling of the one that waited before it. If a later one becomes exactly the sibling, the two are judged. If a later cell is
+   final, or a later work range was split, all that wait are final too. They are encoded first, from the oldest. So the list stays in the
+   order of the file, and the result is that of joining the shortest first.
+
+   An example, with 3 for all numbers. A file of 12 slots has data in slots 0, 6, 7 and 8. Slot 0 gets new data, and slots 6 to 8 get
+   zeros. The first work range is 0 to 5, and waits for 6 to 8. That one becomes a hole and grows to 6 to 11. The two then join into one
+   node, [data, hole of 11 slots]. Without the wait the tree would have two nodes.
+
+   **Every node that is fetched to decide goes in the end** (*D*). At its own level at the latest, it has one entry and so has the work
+   range beside it. Two entries always fit, since `upperMax` is at least 2.
 
    **Data and growth alone need no join** (*D*). Let a finished cell at a level below that of the old top node be no half of a
    split. Its parent holds an old stored cell and is longer than it. So the parent did not fit in the old tree. Data in a
    hole, data over data and growth never lower the number of entries of a range, at any level. So the parent does not fit now.
-4. **Go to the next level.** The finished cells replace the old ones in the entries there. If they cover a
-   whole old node of that level, it goes without a fetch.
-5. **End.** Stop at the level where the work range is Ω and fits. **A work range that begins at slot 0 and is at least
-   as long as Ω is taken as Ω.** After a cut, the old cell at slot 0 can be longer than the new Ω. If Ω is only holes, the
-   root is the zero name. If the file has one slot, the root is the leaf.
+4. **Go to the next level.** The finished cells replace the old ones in the entries there. An old node of that level that lies
+   whole inside one of them goes. If it begins before `Keep`, this call has fetched it already, on a way or to decide (*D*). One that
+   begins at `Keep` or after it goes without a fetch.
+
+   An example, with 3 for all numbers. A file of 48 slots has data in slots 0 to 24 and 36 to 47, and is cut to 37 slots. At level 0,
+   the cell of slot 36 joins the one over 24 to 35. The new cell has the range 24 to 47 and is [data, hole of 11 slots, data]. It covers two
+   old cells of level 1. So level 1 gets one node over it, with one entry. The depth stays 4.
+5. **End.** This is judged for each work range at every level, also below the level of the old top node, after its joins and before
+   a node of it is encoded. **If a work range begins at slot 0, is at least as long as the new Ω, and fits, this is the last level.** After
+   a cut, the old cell at slot 0 can be longer than the new Ω. The root is then:
+   - the zero name, if the work range is only holes;
+   - the leaf, if the file has one slot. No node is named or listed;
+   - in every other case its node, and `depth` is this level plus 1.
+
+   The number of finished cells says nothing about the end. In the example of step 4, level 0 finishes one cell, and three levels follow.
 
    **If Ω does not fit at the last level that the grid has**, `Splice` returns `ErrLayout`, before it encodes a node of that
    level. On the real grid, only false entries of nodes that were not fetched can cause this. A sound file always fits (§9).
@@ -646,8 +706,8 @@ Its bytes below `Keep` stay, and the rest of the new slot is zero. Then it is tr
 that was given, with the look for zeros. So a chunk that is cut can become a hole. No splice
 fetches more than this one leaf.
 
-The old leaf is fetched last, after every node of step 4 was accepted, and in the caller's goroutine. If its length is not its
-span, the error is a `*MalformedError` with `RuleLeaf` and its `Ref`. The new slot is a new slice. `Splice` never writes into bytes
+The old leaf is fetched after every node of step 4 was accepted and before any node of step 6, in the caller's goroutine. If its length
+is not its span, the error is a `*MalformedError` with `RuleLeaf` and its `Ref`. The new slot is a new slice. `Splice` never writes into bytes
 that `Fetch` returned, because the cache can hold them.
 
 **It returns** the new root, and the blocks that the new tree needs:
@@ -655,16 +715,18 @@ that `Fetch` returned, because the cache can hold them.
 - **Every chunk that was given or built is returned**, unless it is a hole or is inline, also if
   its name did not change. So `Store` can repair a block that a fetch found damaged (ADR 0040).
   `Store` skips what the bucket is known to have.
-- **A node that was built is left out in one case only:** this call fetched the old node at the
-  same level and the same place, and the names are equal. Every other node that was built is returned,
+- **A node that was built is left out in one case only:** this call fetched the old node of the
+  same level that begins at the same slot, and the names are equal. The two ranges can differ, because a last cell can have a longer
+  one. It does not matter why the old node was fetched. Every other node that was built is returned,
   also if its name is an old one. With `Keep` 0 that is every node of the new tree.
 - **Each `Ref` is returned once**, also if two slots hold the same bytes.
 - **The order is children first**: the leaves by slot, with a built slot at its place, and then the nodes from level 0 up. Those of
   one level are in the order of the file. A repeated `Ref` stands at the first place that is returned. If the old slots are *A*, *B*
   and *C*, and slot 1 gets *D* and slot 2 gets *A*, the list has *D* and then *A*.
 
-**`Name` runs in the caller's goroutine**, one call at a time. It is called for each chunk that was given or built and is no hole, and for
-each node that was built. How often it is called is not promised.
+**`Name` runs in the caller's goroutine**, one call at a time, and never during a fetch. It is called for each chunk that was given or built
+and is no hole, and for each node that was built. If the new content is inline, it is not called. How often it is called is not promised.
+The chunks are named after the fetch of the old leaf. A neighbour can be fetched after some names are computed.
 
 **Why a node with an old name is returned.** A file with a missing node is cut to 0, and the same
 bytes are written again. The new nodes have the names of the old ones. If the splice left them
@@ -695,10 +757,10 @@ namespace, and ADR 0068 decides what a failure of one file does to the others (*
 
 - **The sum was not reached.** In the session's model, the fetches stayed at least 26 below it with the smaller grids. With the
   grid of 8s, where the sum is 10*k* + 13, they stayed at least 7 below (*S*).
-- **Zeros** fetch the nodes that go, at most 9. The last step at level 0 can also fetch a node with one entry, and then not
-  join.
+- **Zeros** fetch the nodes that go, at most 9. A step at level 0 can also fetch a node with one entry, and then join it only at the next
+  level. That node goes too, so it is one of the 9 (*D*). The table keeps the 10, which the session's model was compared with.
 - **A truncate** fetches the 3 nodes on the way, and what each of the 21 and 11 steps of §2 takes in. A node with one entry
-  that is fetched at level 0 is one that level 1 takes in, or the step was the last one and took in nothing.
+  that is fetched at level 0 is one that level 1 takes in.
 
 **What a repeated write wastes.** Between two points, writes to one chunk cost one block.
 Each point that holds a change of a chunk leaves the old chunk and the old nodes of §2's table in the
@@ -728,8 +790,10 @@ of the file. Each one is collected, split, encoded and named, and its list is le
 - **The length of a list** is at most that of the old node, two entries more for each change in the range, and one more for the new end. The one
   work range Ω of a new file with 65,536 changed chunks has at most 131,073 entries, which is about 9 MiB. While a list grows, its old
   array is held too.
-- **A join needs more.** A work range that waits for a later one, with which it can join, stays. §14 leaves joins to P7, which says how many can
-  wait.
+- **A join needs more.** The list of each work range that waits stays (*The work of one level*, step 3). Each one that waits is shorter than the one
+  before it, and the lengths double. So for 2^31 slots at most 21 wait at level 0, and 11 at level 1 (*D*). A list that waits has at most
+  1638 entries. 21 of them take about 2.4 MiB. The session's model never saw more than 6 wait (*S*).
+- **A neighbour that is joined** gives its entries to the list. Of the node itself only the name and the place are still needed.
 
 So **ADR 0068 must count nodes and these lists too**, and not only dirty bytes. It can end a point early or
 take fewer files at once.
@@ -888,7 +952,10 @@ A truncate has no code path of its own. It is an `Edit` with a lower `Keep`.
   its slot or the new end. The rest is a hole. This is what keeps rule 1 of §2.
 - **Down and up again before a point.** `Keep` is the lowest size between. So the bytes that
   were cut read as zeros. This is ADR 0006's rule, in one number.
-- **To 148 bytes or less.** The content goes inline. One chunk can be fetched for it, by §6.
+- **To 148 bytes or less.** The content goes inline. Step 4 of §6 is the same: the nodes on the way to slot 0 are fetched and judged, also
+  if slot 0 is in `Chunks`. The leaf is fetched only by *The slot at `Keep`*. Nothing is joined or named, and no block is
+  returned. An example, with 3 for all numbers: 9 full slots, and an `Edit` with `Keep` 100, `Size` 100 and slot 0 in `Chunks`. It makes exactly 2
+  fetches. `Check` opens the same nodes, so a rule that skipped them would let `Check` fetch what `Splice` did not.
 - **From inline to more.** The inline bytes below `Keep` become the start of slot 0.
 
 **Depth** follows from §2, up and down. An old root that is a chunk becomes the first entry of a work range. An old
@@ -922,7 +989,8 @@ A false entry for a child that was not fetched is taken over. The next reader of
 | Zeros | The nodes on the way, and each neighbour that is joined |
 | A truncate | The nodes on the way to the new end, the chunk there if it is cut inside, and each neighbour that is joined |
 
-Zeros and a truncate also need the node with one entry that §6 fetches to decide.
+Zeros and a truncate also need each node with one entry that §6 fetches to decide. Such a node is joined later in the same call, or is
+covered by a cell that was joined.
 
 - **Why it fails, and does not leave the neighbour alone.** A tree with two nodes that should be one depends on
   history. The splice would refuse it with `ErrLayout` later.
@@ -998,7 +1066,8 @@ Each `used` is at most its span, so the sum of them cannot wrap either.
 - A top node of level 1 or higher with one entry.
 - At level 0, a leaf that is not exactly one slot, or a hole that is not whole slots. Only the last can be shorter.
 - Above level 0, an entry that is not a hole and does not cover exactly one range. If it ends with the file, its range is
-  the one that §2 gives. A hole can cover any run of ranges.
+  the one that §2 gives. A hole can cover any run of ranges. The entries beside a hole decide where it begins and ends, so it needs no
+  check of its own.
 - Above level 0, two siblings that fit in one node, by their numbers and ends. A sibling of holes counts.
 
 **A new tree can need one level more than the grid has.** Then `Splice` returns `ErrLayout` too (§6, *The work of one level*, step 5). No single
@@ -1034,9 +1103,13 @@ least 4,096 bytes, and this is checked before its child is fetched:
 With the cap of §9, the last row is at most 128 MiB for one read in a plain filesystem.
 
 **What one splice can cost, whatever the bucket holds.** Each step of a join doubles the range, so a
-level has at most 21 steps. Each step fetches at most two nodes. There are at most two levels below the top. So one changed
-slot, the cut and the new end each cost at most 3 + 2 × 2 × 21 = 87 fetches of nodes (*D*). In a tree that `Splice` made,
+level has at most 21 steps. With a depth of at most 3, each step fetches at most two nodes, and there are at most two levels below the
+top. So one changed slot, the cut and the new end each cost at most 3 + 2 × 2 × 21 = 87 fetches of nodes (*D*). In a tree that `Splice` made,
 the numbers of §6 hold.
+
+**On a small grid a tree can be deeper.** Then one step can fetch one node for each level from its own up to the one below the old top node. Each
+place is still fetched at most once. Test 37 judges false entries with an old depth of at most 3. There the 21 becomes the number of times
+that `base` doubles until it reaches the longer Ω of the two files. Deeper trees without false entries are judged by their exact fetches (§13).
 
 **The decoder rules of ADR 0063 §5, and the test of §13 that shows each:**
 
@@ -1676,15 +1749,15 @@ the second node. It does not have the top node, which the splice fetched. The re
 |---|---|---|
 | 28 | **The model.** Random edits, points and truncates, against a flat byte slice, with the small grids below and up to 256 slots. It runs with a data layout and with `InodeFileLayout`. Truncates also end inside a chunk, and some chunks are zero but for their last byte. After each point every byte, `used` and the size agree | Everything about bytes |
 | 29 | **One tree.** Each root of tests 28 and 30, and the names of all its blocks, equal those of the canonical builder | A tree that depends on history |
-| 30 | Every pattern of data and holes in 10 slots, with each small grid. From each one: every write of data and of zeros to one slot, every truncate to a slot's start and to one byte before its end, and growth to three sizes. For up to 7 slots, also every pair of slots | A rare split or join |
+| 30 | Every pattern of data and holes in 10 slots, with each small grid. From each one: every write of data and of zeros to one slot, every truncate to a slot's start, and growth to three sizes. With fewer slots, also every truncate to one byte before a slot's end, every pair of slots, and truncates followed by growth. The two tables below give those numbers of slots | A rare split or join |
 | 31 | The named cases below | A gap that the session's model found, or a `used` of the wrong node |
 | 32 | The new nodes, the nodes that go and the fetches of tests 28 and 30 are within §2's and §6's bounds, for the grid of 8s and at most 256 slots. The depth is at most 3 there. A truncate makes at most 5 steps at level 0 and 2 at level 1, so 10 takes the place of 35. The nodes that go are then at most 9*k* + 13, without those after the cut, and the fetches of an `Edit` of *k* slots at most 10*k* + 13. Real grid: a file of 1,638, 1,639, 2,145,780 and 2,145,781 slots of one repeated chunk has depth 1, 2, 2 and 3 | A cost that this ADR excludes |
 | 33 | The list is complete, children first, and each `Ref` once: a fresh fake with only the blocks of all splices reads every byte. The `Ref`s of the list, as a set, are exactly those of *The list of a test* above. With `Keep` 0 they are every node of the new tree, and every chunk that was given and is no hole. The order is that of §6 | A swap that names an absent block, and a node too many |
 | 34 | The same edit twice gives the same root and no new name. A chunk is still returned. After a growth, see below | A repair that is lost |
 | 35 | `Keep` 0 makes no fetch, also with a malformed and with an off-grid old root. With equal bytes and a missing old node, a fresh fake reads the whole file from the list. A failed splice returns no blocks | A file that cannot be repaired |
 | 36 | Two splices from one stored root, the first of them never stored: the list of the second, with the blocks of the stored root, reads every byte | A point that failed, and blocks that nobody stores |
-| 37 | An `Edit` that changes nothing fetches nothing. A neighbour that is not joined is not fetched, except for the one case of §6. With false entries in the old tree, the fetches stay within §8's bound for a splice | Memory or time that the bucket decides |
-| 38 | Each case of the table "What must be readable" of §7: with a neighbour missing, a data write succeeds, and zeros or a truncate that join it fail. A truncate to the start of a damaged node succeeds. With 3 for all numbers and 27 slots of data: a cut to 3 slots, growth to 27 and a write to slot 20 succeed in one `Edit`, while the old node over slot 20 is missing | A damaged file that cannot be written or cut |
+| 37 | An `Edit` that changes nothing fetches nothing. The fetches are exactly those of *The exact fetches* below, so a neighbour that stays is not fetched. With false entries in the old tree, the fetches stay within §8's bound for a splice | Memory or time that the bucket decides |
+| 38 | Each case of the table "What must be readable" of §7: with a neighbour missing, a data write succeeds, and zeros or a truncate that join it fail. The same holds for a neighbour that is malformed, that is not on the grid, or whose `Fetch` panics, and for a node that is fetched to decide. A truncate to the start of a damaged node succeeds. With 3 for all numbers and 27 slots of data: a cut to 3 slots, growth to 27 and a write to slot 20 succeed in one `Edit`, while the old node over slot 20 is missing | A damaged file that cannot be written or cut |
 | 39 | Each `ErrLayout` case of §8, with an old tree made by hand. That includes the level that the grid does not have. With 3 for all numbers, a tree of 24 slots with data in slots 0, 1, 2 and 23 is accepted. Its hole covers three ranges. `RuleRootUsed` and `RuleChild` for false counts. No case returns blocks | A tree that is changed by rules that it does not follow |
 | 40 | `Check` returns nil for every result of tests 28 and 30, and makes no fetch that `Splice` did not make. The `Ref`s are compared with their counts, since two places can have one name | Two readings of this ADR |
 | 41 | Tests 13, 16 and 17 for `Splice`, on the real grid, with one changed slot under each of 9 nodes of level 0, under one top node. The fetch of the lone top node is the case of the caller's goroutine. The level with 9 nodes is the case of a started goroutine. At most 8 nodes are fetched at once. All goroutines have ended when it returns. An error gives the zero `Root` and no blocks. A panic, `Goexit`, the end of `ctx` and `ErrClosed` do what §12 says | A splice that hangs, or that leaves work behind |
@@ -1701,11 +1774,62 @@ the second node. It does not have the top node, which the splice fetched. The re
 | 27 slots, only slot 1 is a hole | Cut to 9 slots, and to 3 | `used` is 8·`S`, and 2·`S` | The spans give 9·`S` and 3·`S`. The old root gives 26·`S` |
 | 16 slots of data | Grows to 19 slots, with a chunk in slot 18 | The node of level 1 over slots 12 to 23 becomes [node 12–14, node 15–17, node 18]. Node 15–17 is [data, hole of 2 slots]. The fetches are the top, the old node over 12 to 23 and the old node over slot 15 | A new slot after the old end and inside the old Ω that gets no work range |
 
-**The second `Edit` of test 34.** After a growth, the same `Edit` again would cut the new part off. So in P6 the second `Edit` has the same `Size`
-and `Chunks`, and its `Keep` is the size of the new root. If the first `Keep` was 0, it is repeated as it is. With `Keep` above 0, the second
-list has only the chunks that are no holes. P7 also repeats an `Edit` with growth literally.
+**More named cases of test 31, for joins.** The grid is the same, with 16 levels. "L1 over 12–23" is a node of level 1 that begins at slot 12 and
+whose range ends at slot 23. The fetches are in one right order. All were worked out by hand from §2 and §6:
 
-**What P6 runs of these tests.** No case of P6 has a `Keep` above 0 and below the old size, or zeros over a leaf:
+| | Old file | Change | Result | Fetches | What it finds |
+|---|---|---|---|---|---|
+| a | 19 slots, data in 0 and 13 to 18 | `Keep` 13 slots, `Size` 48 slots, chunks in 24 to 29 | Level 0 is [data, hole of 23 slots], and one node over 24–26 and one over 27–29. Level 1 is one node over 0–23 with one entry, and one over 24–47 with 3 entries. The top has 2 entries, and the depth is 3 | 5: the top, L1 over 12–23, L0 over 12–14, L1 over 0–11, L0 over 0–11 | A finished cell that is longer than the old cells of the next level |
+| b | 48 slots, data in 0 to 24 and 36 to 47 | Cut to 37 slots | L0 over 24–47 is [data, hole of 11 slots, data]. Level 1 and level 2 each have one node over it with one entry. The top has 3 entries, and the depth is 4 | 6: the top, L2 over 24–47, L1 over 36–41, L0 over 36–38, L1 over 24–35, L0 over 24–35 | One finished cell that covers two old cells, and an end that is taken for reached because a level finished one cell |
+| c | 48 slots, data in 0 and 24 to 47 | Cut to 25 slots | One node, [data, hole of 23 slots, data], depth 1 | 7: the top, L2 over 24–35, L1 over 24–29, L0 over 24–26, then the nodes over 0–23 of levels 2, 1 and 0 | A sibling whose entry is more than one node away |
+| d | 48 slots, data in 0 to 11, 23 and 47 | Zeros in 0 to 11 and 23 | One node, [hole of 47 slots, data], depth 1 | 13: 10 on the ways, then the nodes over 24–47 of levels 2, 1 and 0 | The same on the right side, and work ranges of only holes that wait |
+| e | 48 slots, data in 0, 1, 2, 23, 24, 35, 36 to 42 and 47 | Zeros in 1 and 2 | L0 over 0–23 is [data, hole of 22 slots, data]. The depth stays 3 | 4: the top, L1 over 0–23, L0 over 0–2, L0 over 12–23 | A fetch of L1 over 24–35, which is only half of the sibling |
+| f | 12 slots, data in 0, 6, 7 and 8 | New data in 0, and zeros in 6, 7 and 8 | One node, [data, hole of 11 slots], depth 1 | 3: the top, L0 over 0–5, L0 over 6–8 | A work range that does not wait. It gives two nodes |
+| g | 24 slots, data in 0, 6, 9, 12 and 23 | Zeros in 6 and 9 | L0 over 0–11 is [data, hole of 11 slots]. The top is of level 1 and has 2 entries, and the depth is 2 | 6: the top, L1 over 0–11, L0 over 6–8, L0 over 9–11, L0 over 0–5, L1 over 12–23. Never L0 over 12–23 | A node that is fetched once to decide and once more to join |
+| h | 24 slots, data in 0, 6, 9 and 23 | Zeros in 6 and 9 | One node, [data, hole of 22 slots, data], depth 1 | 7: the first 5 of g, L1 over 12–23, L0 over 12–23 | A node that is fetched to decide, and whose child is then joined at once |
+| i | 9 slots of data | Cut to 1 slot | The root is the leaf, and the list is empty | 2: the top, L0 over 0–2 | A node over one leaf that is named or listed |
+| j | The file of b | Cut to 36 slots | L0 and L1 over 24–47 have the bytes of the old nodes over 24–35. The list has only the new node of level 2 and the new top. The depth stays 4 | 4: the top, L2 over 24–47, L1 over 24–35, L0 over 24–35 | A node that is listed because only its range is another one |
+| k | 9 full slots | `Keep` 100, `Size` 100, slot 0 in `Chunks` | An inline root, and an empty list | 2: the top, L0 over 0–2 | A way that is left out for an inline size |
+
+**The exact fetches.** The two trees show which nodes `Splice` fetches, so a test needs no copy of the steps of §6 (*D*, by the last paragraphs of
+step 3 there, and for the nodes also *S*, by the session's model below):
+
+1. **The ways.** Each old node that begins before `Keep` and whose range holds a changed slot that begins before `Keep`. The last slot before
+   `Keep` counts as §6 says.
+2. **The nodes that go by a join.** Only if step 3 of §6 is done, and only for levels below that of the old top node: each other old node that begins
+   before `Keep`, if one of these holds:
+   - its range lies inside a longer cell of the same level of the new tree, stored or not. At the level of the new top node, that cell is Ω;
+   - the new tree does not have its level. A root without a node has no level.
+3. **The old leaf** of a built slot, by *The slot at `Keep`*.
+
+With `Keep` 0, or if nothing changed, there are none. The order is that of the P7 table of *The test surface*.
+
+**The second `Edit` of test 34.** There are two forms, and both give the same root and no new name:
+
+- **With the new size as `Keep`.** The second `Edit` has the same `Size` and `Chunks`, and its `Keep` is the size of the new root. The second list
+  has only the chunks that are no holes.
+- **Literally.** The same `Edit` once more. After a growth this cuts the new part off and writes it again. The list is that of *The list of a test*
+  above, which can have nodes. An example, with 3 for all numbers: 3 slots of data, and twice an `Edit` with `Keep` 3 slots, `Size` 6 slots and
+  chunks in 3, 4 and 5. The second list has the three chunks and the node over slots 3 to 5, which begins at `Keep`. The top node is not in it.
+
+If the first `Keep` was 0, both forms are the same, and the list is that of every splice with `Keep` 0.
+
+**What P7 adds to these tests.** With it, tests 28 to 41 are whole. The table after it says what P6 had, and is past:
+
+| # | P7 adds |
+|---|---|
+| 28 | Truncates, also inside a chunk and to an inline size, and zeros over data. An `Edit` can have a cut, growth, data and zeros at once |
+| 29, 33, 40 | The new cases. The fetches of `Check` are among those of `Splice`, with their counts |
+| 30 | From every pattern of 10 slots: zeros in each slot with data, and a cut to the start of each slot. From every pattern of up to 8 slots: a cut to one byte before the end of each slot. From every pattern of up to 6 slots: zeros and zeros, zeros and data, and data and zeros in each pair of slots, and each cut followed by growth to two sizes, with and without a chunk in the last slot. The session's model ran larger ones |
+| 31 | The other rows of the first table, and rows a to k |
+| 32 | The bounds that its row gives, for every `Edit`. The new nodes of an `Edit` of *k* slots are at most 9*k* + 10 (§2). Where step 3 of §6 is not done, those of P6 still hold: 9*k* + 7 new nodes and 3*k* + 3 fetches |
+| 34 | The literal form, and zeros and cuts in both forms |
+| 37 | *The exact fetches* for every case. For false entries, the bound of §8 |
+| 38 | The rows for zeros and a truncate, with each fault for a neighbour that is joined and for a node that is fetched to decide |
+| 39 | A neighbour that is not on the grid, and an off-grid node on the way of a cut to an inline size |
+| 35, 36, 41 | Nothing new. Test 41 is about the nodes on the ways, and a join starts no goroutine |
+
+**What P6 ran of these tests.** No case of P6 has a `Keep` above 0 and below the old size, or zeros over a leaf:
 
 | # | In P6 |
 |---|---|
@@ -1716,14 +1840,15 @@ list has only the chunks that are no holes. P7 also repeats an `Edit` with growt
 | 32 | The new nodes of an `Edit` of *k* slots are at most 9*k* + 7, and its fetches of nodes at most 3*k* + 3. The four files of the real grid are made from the zero `Root` |
 | 33 | Whole, for the cases that P6 has |
 | 34 | As above |
-| 35, 36, 37 | Whole. The one case of §6 where a neighbour is fetched and not joined waits for P7 |
+| 35, 36, 37 | Whole. The nodes that §6 fetches to decide wait for P7 |
 | 38 | The rows for data and for growth |
 | 39 | Whole, and the same trees with growth and with data |
 | 40 | Whole, for the cases that P6 has |
 | 41 | Whole |
 
 Tests 28 and 30 run in a fixed number of steps in the merge bar, with a printed seed. All tests of a
-pull request together stay under about a minute. The new tests of P6 together aim at about 10 s under `-race` (*G*).
+pull request together stay under about a minute. The new tests of P6 together aim at about 10 s under `-race` (*G*). With P7, all tests of
+`Splice` together aim at 20 s or less under `-race` (*G*).
 
 **The seam.** `Layout` holds the numbers of the grid in one unexported field, `grid grid`, and both constructors set it. The
 seam is unexported too. So every test with a small grid or with the builder is in package `tree` itself, tests 25 and 40
@@ -1787,6 +1912,21 @@ followed the rules of §2 and §6, and compared each result with a tree built fr
 - The rule "join only if a number of entries falls" fails too.
 - With the real numbers: the four depths of test 32, and fills of a full node for ranges from 2^1 to 2^20. Those made at most 3
   new nodes and 2 fetches.
+- The rules of §6 for zeros, truncates and joins were checked in a new model on 2026-12-23. It compares the root, the depth and the list with a
+  builder of §2. It refuses a second fetch of one place, and a list that is out of order. It found no difference:
+  - 4,710,454 systematic cases, with the grids (3,3,3), (4,4,3) and (5,5,4) and every pattern of up to 12, 11 and 11 slots. The changes were
+    data and zeros in one slot; zeros and zeros, zeros and data, and data and zeros in each pair of slots; every cut; a cut with data or
+    zeros in the last slot; and every cut followed by growth to four sizes, with and without a chunk in the last slot.
+  - 5,215,232 random cases, with up to 200 old and 400 new slots, runs of zeros and data of up to 60 slots, and six grids. These were the
+    three above, (3,4,3), (1,8,2) and (8,8,6). At most 6 work ranges waited.
+  - With the grid (8,8,8), an old depth of at most 3 and up to 256 slots, 2,583,542 cases stayed at least 7 below 10*k* + 13 fetches, and at least
+    5 below 9*k* + 10 new nodes.
+  - Three controls each failed within seconds in random cases. They left out the chain of fetches to decide, the wait, and the work
+    range for a last slot in a hole.
+  - *The exact fetches* above were then added to this model, as the text has them. It compared the set of fetched places in each case, in both
+    directions, and found no difference in 7,581,149 cases. These were the 4,710,454 systematic cases and 2,870,695 new random ones with the
+    same six grids. The trees and results of the new cases agreed too, and at most 6 work ranges waited.
+  - This model did not run the real grid.
 
 It did not cover bytes inside a slot, inline files, damage, false entries, or the check of the old tree's shape. Tests 28 to 41
 do. §6 says what the model of `Check` covered.
@@ -1916,12 +2056,14 @@ T11.block.5 indirect 1c3dc3bafbcbac73cca518ac08aa724504cd051319faffd358499b9b6d5
 | P3 | `New`, `newTrees`, `ReadAt`, and the canonical builder in the tests | Tests 9 to 18, and the rest of 7 | Trees are built by the tests |
 | P4 | `Walk` | Tests 19 to 24, and each row of the P4 table of *The test surface* | Its users |
 | P5 | `Check`, with `Edit`, `Chunk` and `Block` | Tests 25 to 27, and each row of the P5 table of *The test surface* | Its caller, to ADR 0068 |
-| P6 | `Splice` for data and growth: going down, collecting, splitting, the check of the old shape, the rise to a longer Ω, and `Keep` 0 | Tests 28 to 41 as far as the table *What P6 runs of these tests* in §13 says, T1 to T11, and each row of the P6 table of *The test surface* | It refuses the two cases below |
-| P7 | `Splice` for zeros and truncates: joining | Tests 28 to 41 whole | The consistency point |
+| P6 | `Splice` for data and growth: going down, collecting, splitting, the check of the old shape, the rise to a longer Ω, and `Keep` 0 | Tests 28 to 41 as far as the table *What P6 ran of these tests* in §13 says, T1 to T11, and each row of the P6 table of *The test surface* | It refuses the two cases below |
+| P7 | `Splice` for zeros and truncates: the cut, joining, the end below the level of the old top node, and a cut to an inline size. `errNotYet` is gone | Tests 28 to 41 whole, as the table *What P7 adds to these tests* in §13 says, and each row of the P7 table of *The test surface* | The consistency point |
 
-- **What P6 refuses:** a `Keep` above 0 and below the old size, and a slot that turns from data into a hole. It returns
-  the unexported error `errNotYet`, with the text `not supported yet`, and no blocks. P7 removes that error. No release can
-  meet it, because nothing imports the package before the cutover.
+- **P7 changes tests of P6**, because the two cases below succeed now. The tests of `errNotYet` go. The checks that every test of `Splice` makes follow
+  the P7 table: a node can be fetched after the old leaf and after a call of `Name`, and the levels go up again there.
+- **What P6 refused:** a `Keep` above 0 and below the old size, and a slot that turns from data into a hole. It returned
+  the unexported error `errNotYet`, with the text `not supported yet`, and no blocks. P7 removes that error, so the next bullets are past. No
+  release could meet it, because nothing imports the package before the cutover.
   - **The cut.** A `Keep` above 0 and below the old size gives `errNotYet` directly after the checks of §12 that need no fetch, the depth
     included, and before any fetch. This holds for an old root that is inline or a hole too.
   - **The hole.** A slot whose old entry is a leaf, and whose given or built content is all zero, gives `errNotYet` after steps 4 and 5
@@ -2065,10 +2207,23 @@ as in *Decision*.
     by the bytes of the list, if it is there; `Check` runs in one goroutine; and an old tree off the slots can give `ErrMismatch`.
 30. **What `Splice` promises beyond the first text of §6** (§6, §8, §12, §14, *The test surface*). These are choices: Ω is the one work range
     from the level of the old top node up, so data and growth join nothing; a level has exactly min(*n*, 8) workers; the old leaf is
-    fetched last; work ranges are made one after another; the check of the depth follows the grid; a level that the grid does not have is
+    fetched after every node on a way; work ranges are made one after another; the check of the depth follows the grid; a level that the grid does not have is
     `ErrLayout`; the order of the list; and the place of `errNotYet`. That data and growth need no join is *D*. The session's model then ran in
     this form, with 1,968,269 cases and no difference (*S*, §13). The 72 bytes of an entry in a list are *D*, for the fields that the entry
     must have.
+31. **What `Splice` promises for zeros, truncates and joins beyond the first text of §6** (§6, §7, §8, §13, *The test surface*). These are choices:
+    - joins are looked at for the whole call or not at all, also for a cut that takes away no whole slot. By *The exact fetches*, a rule for
+      each work range would give the same tree and the same fetches (*D*). It would be one more thing to get right;
+    - a node with one entry is fetched also if the work range is already full, and its fault ends the call;
+    - work ranges are made in the order of the file, and wait;
+    - the neighbours are fetched one at a time, after the old leaf;
+    - a cut to an inline size fetches the nodes on the way to slot 0, also if slot 0 is in `Chunks`;
+    - a node is left out by its first slot and its name, and not by its range.
+
+    The rest is *D*: at most 21 and 11 work ranges wait; every node that is fetched to decide goes in the end; and the two trees show the
+    exact fetches. So `Check` needs no change: each old node that it opens is on a way, or lies in a longer cell of the new tree. A list of work ranges
+    that wait is a local value of one call, and no state with names. So E17 does not change. The numbers of slots for the patterns in *What P7
+    adds to these tests*, and the 20 s, are *G*.
 
 ## Alternatives considered
 
@@ -2277,7 +2432,7 @@ needs a new format number. If ADR 0067 adds a field of required features, such a
 
 ## The test surface
 
-This is what the tests of P1 to P6 are written against. Every signature is in §10 and §12. A
+This is what the tests of P1 to P7 are written against. Every signature is in §10 and §12. A
 test that needs anything else has found a gap in this ADR.
 
 **P1, in `internal/seal`.** No signature changes.
@@ -2419,7 +2574,7 @@ inside a `Blocks` that is not nil.
 gives, except that it is not nil for a new tree with other bytes.
 
 **P6, in `internal/tree`.** `Splice` is in §10, and the rules are in §6, §8, §12 and §14. The tests are in package `tree`. They can use the
-unexported `newTrees` and `errNotYet`:
+unexported `newTrees`. The P7 table below replaces some rows of this one, and names them:
 
 | Name | What a test may rely on |
 |---|---|
@@ -2447,3 +2602,26 @@ unexported `newTrees` and `errNotYet`:
 
 **What P6 does not promise:** the order of the fetches in one level; how often `Name` is called; which error comes if two nodes of one level
 have a fault; and whether nodes were named before an `ErrLayout` for a level that the grid does not have.
+
+**P7, in `internal/tree`.** No signature changes. Every row of the P6 table stays, but for those that the last column names. **Joins are looked at**
+means that step 3 of *The work of one level* in §6 is done:
+
+| Name | What a test may rely on | Replaces in P6 |
+|---|---|---|
+| The order of the errors, all before a fetch | With `Keep` above 0, the `*MalformedError` of the old root. Then `ErrTooLarge`. Then `ErrInvalid`. Then, with `Keep` above 0, `ErrLayout` for the depth. Nothing more | The order of the errors |
+| `errNotYet` | It does not exist | `errNotYet` for a hole |
+| `Keep` 0 | Nothing of the old root is looked at, and there is no fetch | `Keep` 0 |
+| Which blocks are fetched | Exactly those of *The exact fetches* in §13, each place once | The fetches |
+| The order of the fetches | First the nodes on the ways, level by level from the top, with min(*n*, 8) workers for each level. Then the old leaf of a built slot. Then the nodes that decide and the neighbours that are joined | The fetches |
+| The fetches after the old leaf | One at a time, in the caller's goroutine, with the caller's `ctx` or one made from it. A node comes after the node that has its entry | |
+| Who judges such a node | As for a node on a way: `DecodeNode` with the `Expect` of its entry, then the grid. So the errors are a `*MalformedError` with its `Ref`, or `ErrLayout` | |
+| A fault of such a node | It ends the call, also for a node that was fetched only to decide. No fetch follows | |
+| A panic or a `Goexit` of its `Fetch` | It goes on to the caller unchanged | |
+| `Name` | In the caller's goroutine, one call at a time, and never during a fetch. The first call comes after the nodes on the ways and the old leaf. It can come before the fetch of a neighbour. Not at all for an inline new content | `Name` |
+| A call that looks at no joins | Every row of P6 holds, but for those about `errNotYet`. No neighbour is fetched, and `Name` comes after the last fetch | |
+| An inline file | No fetch, also if it is cut | The growth of an inline file |
+| A cut to an inline size | The nodes on the way to slot 0, then the old leaf by *The slot at `Keep`*. An empty list. The bytes are those below `Keep`, and then zeros, or those of the chunk | |
+| A level that the grid does not have | `ErrLayout` after all fetches, as in P6 | |
+
+**What P7 does not promise:** which error comes if two of the nodes that are fetched after the old leaf have a fault; and the order of those
+fetches, but for what the table says.
