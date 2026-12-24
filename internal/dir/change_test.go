@@ -71,8 +71,8 @@ func TestChangeShrinksAndGrows(t *testing.T) {
 	}
 }
 
-// changeRanges is ranges of each length that test 28 names, at both ends of Ω and
-// inside it.
+// changeRanges is ranges of 0, 1, 55 and 56 bits, at both ends of Ω and, for the
+// short ones, inside it. The lengths are the choice of this test.
 func changeRanges() []Range {
 	return []Range{
 		{Start: 0, Bits: 0},
