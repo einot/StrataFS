@@ -58,6 +58,9 @@ O4). The 64 KiB metadata block is confirmed, and §13 says so. The rule itself d
 **Revised:** 2026-12-23 — cross-reference only, for ADR 0065. Its §2 replaces the
 sentence of §3 that every decoder checks its own magic and version, for inode-file blocks only. They have
 neither, and the rules for each record take their place. §3 and Assumption 5 each point there.
+**Revised:** 2026-12-24 — for ADR 0067. §5 gives the largest size of `fsinfo`. §2 says that an `Open`
+which fails without `seal.ErrCorrupt` can also have met a body in a form that this release does not
+know. The behaviour of the layer, the tables of states and the defaults did not change.
 **Issue:** #15; with #106, #111, #201 and #228
 
 ## Context
@@ -351,8 +354,10 @@ itself, before it calls `Seal`. So any other failure of `Seal` is a fault in str
   if only `ctx` has ended. `Prefetch` returns false for an invalid `Ref` before it asks the
   scheduler.
 - **An `Open` that fails without `seal.ErrCorrupt` is no damage.** It is a fault of this
-  process: Go refused to make a key or a cipher (ADR 0062 §13, invariant 16). Nothing is
-  logged, cached or offered to the tier.
+  process, or, if it matches `seal.ErrNewer`, a body in a form that this release does not know
+  (ADR 0067 §3). The layer logs neither. ADR 0069 logs the second. A fault of this process means
+  that Go refused to make a key or a cipher (ADR 0062 §13, invariant 16). Nothing is cached or
+  offered to the tier.
 - A store error can match `context.DeadlineExceeded` while the caller's context is alive
   (ADR 0050 §2). A caller that gets an `*Error` knows that its own context did not end the
   call.
@@ -469,7 +474,7 @@ shows it:
 6. **A cache of decoded blocks counts their decoded size** in a budget of its own.
 7. **Every decoder has a fuzz test**: no input makes it panic or pass rule 2.
 
-`fsinfo` is not a block. ADR 0067 sets its largest size and keeps rules 1 and 2 for it.
+`fsinfo` is not a block. It is at most 65,536 bytes, and ADR 0067 §4 keeps rules 1 and 2 for it.
 
 **Why this closes #228.** Its cause is one object that decodes into the whole namespace.
 In format 3 the largest thing that is decoded at once is one metadata block. #228 itself

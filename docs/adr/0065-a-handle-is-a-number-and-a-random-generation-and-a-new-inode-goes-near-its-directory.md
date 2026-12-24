@@ -30,6 +30,12 @@ direction for a version in `flags`, and changes no layout.
 `Directory` judges `used` before the root. It no longer says that the fields of ADR 0066 are zero in
 every directory, since the code of ADR 0066 is there now. §12 names the import of `internal/dir`, and
 when `RecordError.Err` is nil. No rule of the format and no decision of the owner changes.
+**Revised:** 2026-12-24, third — for ADR 0067. The upper 4 bits of the two bytes at 60 are now the version
+of the record, as the owner accepted (§13, O1), and `flags` has the other 12. The version is 0, so no byte
+that v0.3 writes changes. Corrected in place: *Context*, §2, §3, §5, §6, §12, three places of §13, test 4 of
+§15, the duty of ADR 0067 in §16, Assumption 17, and a bullet of *Consequences*. The four points that §13,
+O1, left open are settled. The quotations of the owner and the layout that the owner accepted stay as they
+were.
 **Issue:** #15 (phase 3) and #107
 
 ## Context
@@ -61,8 +67,8 @@ say these things:
   point can store some changes and leave others for later.
 - **The envelope** is 10^8 files (ADR 0061 §2). The inode file is then 25.6 GB, and is never
   resident in memory.
-- **Any change of what a bucket holds is a new format** (ADR 0045 §2). Whether `fsinfo` gets
-  a field of required features is ADR 0067's question. Nothing here assumes it.
+- **Any change of what a bucket holds is a new format** (ADR 0045 §2). ADR 0067 §1 adds
+  another way, a new level. Nothing here assumes it.
 - **The input is hostile** (ADR 0063 §5). A client chooses the number in a handle. In a plain
   filesystem, whoever can write the bucket chooses every byte of a record.
 
@@ -126,7 +132,7 @@ difference is about 8 MiB in all, once.
 | 20 | 8 | `size` | Of the content |
 | 28 | 8 | `used` | As ADR 0064 says |
 | 36 | 24 | `atime`, `mtime`, `ctime` | Nanoseconds since 1970 |
-| 60 | 2 | `flags` | Reserved: 0 |
+| 60 | 2 | `version`, `flags` | `version`, the upper 4 bits: 0. `flags`, the other 12 bits, reserved: 0 |
 | 62 | 2 | `depth` | 0 to 3 |
 | 64 | 32 | `root` | The top block, or zero |
 | 96 | 8 | `change` | 1 to 2^63 − 1 |
@@ -138,7 +144,11 @@ difference is about 8 MiB in all, once.
 All integers are big-endian. `btime`, `attrs` and `flags` are new. `depth` had four bytes, and
 its first two were always zero, so no byte of it moves. §13 gives the reasons for this layout.
 
-**A free record is 256 zero bytes.** Every other content is a used record or a damaged one.
+**A free record is 256 zero bytes.** Every other content is a used record, a damaged one, or one of a
+version that strata does not know.
+
+A record that is not all zero is first judged by its version (ADR 0067 §3). Only version 0 comes to
+the rules below.
 
 **A used record must pass these rules.** They are judged in this order:
 
@@ -185,7 +195,8 @@ two totals of §3 take 16.
 checks its own. This ADR replaces that sentence for inode-file blocks:
 
 - A header would move the records. *n* × 256 and 256 records in each block would both go.
-- The version is that of the bucket, in `strata-config` and `fsinfo`.
+- The version is that of the bucket, in `strata-config` and `fsinfo`, and each record has one of its
+  own (ADR 0067 §3).
 - In an encrypted filesystem the kind is in the block's name. A block of another kind does not
   open.
 - In a plain filesystem an `indirect` block can be given as an inode-file block. Bytes 8 to 15
@@ -203,7 +214,7 @@ rules are judged in this order:
 | Rule | Field | Value |
 |---|---|---|
 | `FileType` | `type` | 0x0100. No record of §2 has it |
-| `FileZero` | `generation`, `mode`, `uid`, `gid`, the four times, `flags`, `change`, `nlink`, `attrs`, `inline` 16 to 107 | Zero |
+| `FileZero` | `generation`, `mode`, `uid`, `gid`, the four times, the 12 bits of `flags`, `change`, `nlink`, `attrs`, `inline` 16 to 107 | Zero. The version is judged first (ADR 0067 §3) |
 | `FileSize` | `size` | A multiple of 65,536, from 65,536 to 2^47 |
 | `FileTree` | `used`, `depth`, `root` | As `CheckRoot` asks for the inode-file layout. `used` is not 0, since record 1 is always used |
 | `FileInodes` | `inline` 0 to 7 | *inodes*: the number of used records. From 1 to `size` / 256 − 1 |
@@ -269,7 +280,7 @@ offset size field
 | Number 0, above 2^39 − 1, or at or past the end of the inode file | `vfs.ErrStale` |
 | Its record is free | `vfs.ErrStale` |
 | Its record is used and has another generation | `vfs.ErrStale` |
-| Its record is damaged, or its block cannot be fetched | `vfs.ErrIO` |
+| Its record is damaged, or of a version that strata does not know, or its block cannot be fetched | `vfs.ErrIO` |
 | Number 1, and the record is free | `vfs.ErrIO`, since the root directory always exists |
 
 - **A failure is never `vfs.ErrStale`.** A client that gets a stale handle drops the object. A
@@ -293,8 +304,8 @@ A record moves between named states, so it follows the state rule (ADR 0018 §1)
 
 - **The state is not stored beside the record.** It is what §2 says of the bytes. A machine is
   built for each step, as for block knowledge (ADR 0063 §7).
-- **`Damaged` is the third state, and has no edge.** So no call overwrites or frees a damaged
-  record.
+- **`Damaged` and `Newer` have no edge.** So no call overwrites or frees a damaged record, or one of a
+  version that strata does not know.
 - **An illegal step is an error, and changes nothing.** `Allocate` of a used record would
   destroy a file. The table refuses it, also if the code that chooses numbers is wrong.
 - **`Change` keeps the generation, the type and `btime`, and never adds or alters a verifier.**
@@ -651,6 +662,11 @@ Two more things can then fail, because `Splice` must read such a block for them 
 `InlineSize`. From `internal/block` it uses only `Ref`, `Error` and the error values. It logs nothing. It holds no lock,
 except one inside a call of `Edit` for the list of failed objects, and never during a fetch.
 
+ADR 0067 §12 adds `StateNewer`, which prints `Newer`, and `*VersionError`. Where this section says that
+`Judge`, a step, `DecodeFile` or `Edit` reports a damaged record with a `*RecordError`, a record of a
+version that strata does not know gives a `*VersionError` in the same place. `Edit` returns the error of
+the lowest such number of either sort.
+
 ```go
 type Number uint64
 
@@ -914,7 +930,7 @@ func (p *Placer) NoGrowth(end Number)
 - **It returns `ErrInvalid`** in these cases, before any fetch:
   - `changed` does not ascend strictly;
   - a number is 0 or above `MaxNumber`;
-  - `Judge` calls a new `Raw` damaged;
+  - `Judge` calls a new `Raw` damaged or newer;
   - record 1 is changed to zero;
   - `at` is the zero `FileRecord`, and `changed` has no record 1.
 - **It returns a `*RecordError`** if a stored record that it must replace is damaged. It is that of
@@ -968,8 +984,8 @@ and the block layer is not asked.
 Then `Edit` returns no `*BlocksError`, also if it had found bad blocks before. A panic of a fetch goes
 through `Edit`, which has nothing to undo.
 
-**The early stop.** An error that matches `block.ErrMissing`, `block.ErrDamaged` or
-`tree.ErrMalformed` says something about a block. Every other `*block.Error` is a *store failure*, and
+**The early stop.** An error that matches `block.ErrMissing`, `block.ErrDamaged`,
+`tree.ErrMalformed` or `seal.ErrNewer` says something about a block. Every other `*block.Error` is a *store failure*, and
 says nothing about a block. `Edit` counts the objects for which the read of a block alone ended with a
 store failure, each `Ref` once. **At the fifth such object, `Edit` tries no more.** Nothing lowers the
 count or sets it back. A failure of a run is not counted, since its blocks are then read alone.
@@ -1025,11 +1041,12 @@ backend maps them as ADR 0064 §12 says. The others:
 | Error | Status | What it blames |
 |---|---|---|
 | `*RecordError` | `vfs.ErrIO` | The bucket |
+| `*VersionError` | `vfs.ErrIO` | The bucket |
 | `*BlocksError` | `vfs.ErrIO` | What its `Err` blames |
 | `ErrFull` | `vfs.ErrNoSpc` | Nothing: a limit is reached |
 | `ErrNoGrowth` | `vfs.ErrIO` | The bucket: a damaged block stops growth (§10) |
 | `ErrTooMany` | `vfs.ErrMLink` | Nothing: a limit is reached |
-| `ErrInvalid`, and `fsm.ErrIllegal` without `ErrDamaged` | `vfs.ErrIO`, logged as a fault of strata | strata |
+| `ErrInvalid`, and `fsm.ErrIllegal` without `ErrDamaged` or a `*VersionError` | `vfs.ErrIO`, logged as a fault of strata | strata |
 
 **Seams for tests**, not exported:
 
@@ -1140,14 +1157,18 @@ written.
     times, file ids and handles are not kept;
   - keep the old bucket until the copy is trusted.
 
+ADR 0067 §1 to §3 settle the four points. A level that gives `attrs` or `flags` a meaning defines a new
+version of the record. Every record that a point stores after the raise has that version.
+
 **`btime` does not depend on ADR 0067.** Its value is there from the first release (§8). A later
 release can show it with no change of the format.
 
 **The other unused bits.** `type` and `mode` keep bits that no valid value has. Their rules refuse
-them, so a later release could use them in the same way as `flags`.
+them. A later release can use them in a new version of the record.
 
 **A version in `flags`.** The owner accepted as a direction that ADR 0067 makes the upper 4 bits of
-`flags` a version of the record (ADR 0066 §13, O4), and until then §2 holds unchanged.
+`flags` a version of the record (ADR 0066 §13, O4), and until then §2 holds unchanged. ADR 0067 §3 does
+so, and §2 has the field.
 
 #### O2. "Never" is a chance: accepted
 
@@ -1201,7 +1222,7 @@ package, except where the table says *inside*. The layout of regular files is th
 | 1 | Vectors R1 to R4 below: `Allocate` over zeros gives these bytes, and `Judge` gives the record back |
 | 2 | 256 zero bytes are `StateFree` for numbers 0, 1, 2 and `MaxNumber` |
 | 3 | One case for each rule of §2: a sound record with that one fault gives `StateDamaged` and that `Rule`. A record with two faults gives the first rule of the table |
-| 4 | Every single bit of `type`, `mode` and `depth` that no valid value has makes a sound record damaged. So does every single bit of `flags` and `attrs`, in a file, a directory and a symlink, with `RuleReserved` |
+| 4 | Every single bit of `type`, `mode` and `depth` that no valid value has makes a sound record damaged. So does every single bit of `flags` and `attrs`, in a file, a directory and a symlink, with `RuleReserved`. The upper 4 bits of byte 60 give a `*VersionError` |
 | 5 | `uid` and `gid` 0 and 4294967295, and the least and largest value of each of the four times, survive a round trip |
 | 6 | The verifier: all zeros with `Exclusive` differs from none. After `ClearVerifier` the bytes are those of a file that never had one |
 | 7 | Every pair of state and step: the table of §6 holds, and an illegal step returns an error that matches `fsm.ErrIllegal` and a zero `Raw`. On a damaged record it matches `ErrDamaged` too |
@@ -1375,7 +1396,7 @@ The handle of R1 is `01 00 00 00 00 00 00 00 01 01 02 03 04 05 06 07 08`. That o
 | ADR | Duty |
 |---|---|
 | 0066 | Say what a directory holds in bytes 8 to 107 of `inline`, which are 100 bytes, add its field to `Record`, and give the rule `Directory`. `flags`, `btime` and `attrs` of a directory are those of §2. Decide what a call answers for an entry whose number has no used record, or a record of another type. That is damage only if entry and record were read in one hold, or from one stored root. An entry needs no generation: `LOOKUP` reads the record anyway. *Done* in ADR 0066 §2 and §9 |
-| 0067 | Hold the inode file's own record for the active and each retained root (§3). Hold the counter of `change`, and never let it fall. Create record 1, with its `btime`. Decide the fsid. I suggest the first 8 bytes of SHA-256 over `strata/3/fsid` and the filesystem's `id`, with 0 replaced by 1. A promoted replica then keeps it. Settle the four points of §13, O1: whether a later release keeps v0.3 away by a new format number in `fsinfo` alone, by a field of required features, or not at all. The use of `attrs` and `flags` rests on that |
+| 0067 | Hold the inode file's own record for the active and each retained root (§3). Hold the counter of `change`, and never let it fall. Create record 1, with its `btime`. Decide the fsid. I suggest the first 8 bytes of SHA-256 over `strata/3/fsid` and the filesystem's `id`, with 0 replaced by 1. A promoted replica then keeps it. Settle the four points of §13, O1: whether a later release keeps v0.3 away by a new format number in `fsinfo` alone, by a field of required features, or not at all. The use of `attrs` and `flags` rests on that. *Done* in ADR 0067 §1 to §4, §6 and §7 |
 | 0068 | See below |
 | 0069 | Map and log the errors of §12. Answer `FSSTAT` with `TotalFiles` − `FreeFiles` equal to the number of inodes (ADR 0017 §4). Say in the README that a client must mount again after the move from format 2 |
 | 0070 | Judge every record. Count both totals and every `nlink` again. Find loops of parents, records that no name reaches (#123), and a record 0 that is not zero. After a rewind, keep the counter of `change` |
@@ -1508,7 +1529,8 @@ Each is my judgement and comes from no source, except where it says otherwise.
     1.05.
 16. **32 bytes for `attrs`, and not the 52 that the owner was first told of** (§13, O1). The
     owner has since accepted the 32.
-17. **16 flags are enough**, and no meaning is given to any of them (§2).
+17. **12 flags are enough**, and no meaning is given to any of them (§2). They were 16 until ADR 0067 §3
+    took the upper 4 bits for the version.
 18. **`btime` is the server's time at creation, and no call of v0.3 changes it** (§8). The session
     suggested that it is written from the first release. The rest is mine.
 19. **A file's attributes fit in what one block can hold or name** (§13, O1). Linux limits one
@@ -1608,7 +1630,8 @@ Each is my judgement and comes from no source, except where it says otherwise.
 - A fault in the choice of a number cannot overwrite a file.
 - A damaged inode-file block stops only the calls that need it.
 - Every object has its creation time from the first release.
-- Every record has a place for attributes, if ADR 0067 lets a later release use it.
+- Every record has a place for attributes, which a later release can use with a new level (ADR 0067 §1,
+  §2).
 
 **Worse:**
 

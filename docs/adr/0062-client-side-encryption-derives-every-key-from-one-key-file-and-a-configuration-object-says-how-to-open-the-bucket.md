@@ -32,6 +32,15 @@ vector and no decision of the owner changed.
 `strata/3/dir-order`, as it allows a later ADR to add one, and §13 the method `DirHash`. §8 names
 `orderKey` among the keys that a sealer keeps. §14 says that G1 does not hold it, and property 12
 covers it too. No other label, no golden vector and no decision of the owner changed.
+**Revised:** 2026-12-24, second — for ADR 0067. The note of 2026-12-23 says that a chunker
+can change on an existing filesystem only if ADR 0067 adds a field of required features. That
+holds, with a new level (ADR 0067 §1). Corrected in place: §5, the upper limit of `fsinfo`;
+§6, the bullet on a later chunker; §7, the row of a fork; §8, step 3 of `--generate-key`; §9,
+two rows of the table of steps 5 and 6, a sentence below the table of `strata create`, and the
+errors of the command line; §11, the rollback and the fork; §12, the payload of `fsinfo`; and
+one bullet of *What this does not decide*. An `fsinfo` whose epoch is below the one of a
+writable mount now leaves that mount in doubt, and does not make it diverge. No byte of the
+envelope, no label, no golden vector and no decision of the owner changed.
 **Issue:** #17 and #54; with #15
 
 ## Context
@@ -375,7 +384,7 @@ The first part that fails decides the error of `OpenFsinfo` (§13):
 
 So an object below the least length is damaged, whatever format it names. Nothing is
 verified before step 4, so an `fsinfo` that names another format may have been altered
-too. Until ADR 0067 sets the upper limit, `OpenFsinfo` checks the least length only.
+too. The upper limit is 65,536 bytes (ADR 0067 §4).
 
 ### 6. The configuration object
 
@@ -450,7 +459,8 @@ every read of a `data` block. These stay elsewhere:
 - W and K, which ADR 0061 §7 puts in `fsinfo`;
 - the owner of the root directory, which is in its inode;
 - a later chunker's other parameters, which are policy (ADR 0001). A chunker may
-  change on an existing filesystem if no chunk exceeds `max-chunk`.
+  change on an existing filesystem if no chunk exceeds `max-chunk`, with a new level
+  (ADR 0067 §2).
 
 **It must not be lost.** Without `id`, the key file opens nothing. The `fsinfo` header
 repeats `id` in the clear for that reason, so that a later tool could rebuild the
@@ -481,7 +491,7 @@ for `strata create` only, by the owner's decision R6.
 | Puts the `strata-config` of another filesystem into an empty bucket, before `strata create` | `strata create` refuses, and says that the object may have been copied (§9). An operator who gives `--resume` accepts it |
 | Moves a body to another name, or from one kind to another | The key and the associated data differ, so the tag fails |
 | Puts back an earlier `fsinfo` of this filesystem | A running mount refuses it, since its epoch is lower (§11). **Nothing** stops a new mount. That is rollback |
-| Puts in the `fsinfo` and blocks of a copy of this bucket that was mounted and written apart, a fork | **Nothing** stops a new mount. A running mount refuses it only if its epoch is lower. A writable one diverges at its next swap (§11) |
+| Puts in the `fsinfo` and blocks of a copy of this bucket that was mounted and written apart, a fork | **Nothing** stops a new mount. A running mount refuses it if its epoch is lower, and a writable one then stays in doubt and writes nothing. Otherwise a writable one diverges at its next swap (§11; ADR 0067 §8) |
 
 `fsinfo` binds the configuration object in three ways: its keys are derived from `id`,
 its header holds the object's digest, and the header is part of its associated data.
@@ -539,7 +549,8 @@ make this check.
   2. It creates `F` with one `open` that has `O_CREAT`, `O_EXCL` and mode 0600. That
      open fails if anything exists at `F`, a symbolic link included, whatever the link
      points to. strata never checks for `F` first and creates it after.
-  3. It writes 32 bytes from `crypto/rand`, and syncs the file and its directory.
+  3. It writes 32 bytes from `crypto/rand`, and syncs the file and its directory. If the
+     write or the sync returns an error, strata removes the file that it made.
   4. Only then does it write `strata-config` with `PutIfMatch` (§6). So no filesystem
      exists whose key is not on disk. If that write fails, the key file stays, and a
      second run uses it without `--generate-key`.
@@ -659,11 +670,11 @@ Steps 5 and 6, when step 4 lets the mount go on. Both modes are alike:
 | The bucket holds, beside `strata-config` | Result |
 |---|---|
 | `root`, whatever else it holds | refused: format 2 |
-| no `root`, and an `fsinfo` that passes §5 | **mounts** |
+| no `root`, and an `fsinfo` that passes §5 | **mounts**, if it also passes ADR 0067 §7, steps 7 to 9 |
 | no `root`, and an `fsinfo` that fails §5 | refused: `fsinfo` is damaged, has another format, which is named, or belongs to another configuration object. The first step of §5 that fails gives the reason |
 | no `root` and no `fsinfo`, but a block | refused: `fsinfo` is missing, so creation did not finish or `fsinfo` was lost |
 | only foreign objects | refused: `fsinfo` is missing, and the bucket holds an object that is not strata's, which is named |
-| nothing | refused: creation did not finish, run `strata create --resume` |
+| nothing | refused: the creation was interrupted, and `strata create --resume` finishes it, or the object was copied from another filesystem (ADR 0067 §7) |
 
 **A wrong key and an altered object look the same**, because the check is one value.
 The error gives both reasons.
@@ -691,11 +702,14 @@ were made with one key file (§2).
 *Agrees* means that §6 accepts the object, and that its mode is the option's. With
 `--key-file`, the key's `check` must match too.
 
+ADR 0067 §6 adds rows for a bucket that also holds start blocks, and pins the texts.
+
 These are errors of the command line (status 2), found before the bucket is opened:
 
 - neither `--key-file F` nor `--no-encryption`, or both;
 - `--generate-key` without `--key-file`, or together with `--resume`. A creation that
-  is resumed already has its key file.
+  is resumed already has its key file;
+- a `--key-file` inside the directory of a local bucket (ADR 0067 §6).
 
 `strata create` judges the bucket before it makes a key file, and makes the key file
 before it writes `strata-config` (§8).
@@ -883,13 +897,14 @@ these tests gives each group of users its own filesystem.
   writable, refuses an `fsinfo` whose epoch is below the one it holds, by the owner's
   decision R4. ADR 0067 builds the check. On a store with conditional writes, a running
   writable mount also notices at its next swap. The ETag differs, so the store refuses
-  the swap. One read then shows neither the mount's attempt nor the state that it
-  descends from, and the mount diverges (ADR 0022 §3). A new mount does not notice a
-  rollback, as the owner ruled before.
+  the swap. One read then shows an epoch below its own. The mount stays in doubt and
+  writes nothing (ADR 0067 §8). A new mount does not notice a rollback, as the owner
+  ruled before.
 - **Put in a fork.** W can put in the `fsinfo` and the blocks of a copy of this bucket
   that was mounted and written apart. That is not an earlier state, so it is not a
   rollback, and its epoch can be higher. A new mount accepts it. A running writable
-  mount diverges at its next swap.
+  mount diverges at its next swap. If the epoch of the fork is below its own, it stays
+  in doubt and writes nothing (ADR 0067 §8).
 - **Probe which blocks are live.** W can delete or damage a block, and watch for its
   fetch, or for the upload that repairs it (ADR 0040). So W learns which blocks are in
   use.
@@ -928,7 +943,7 @@ file bytes, as before.
 |---|---|---|---|
 | A `data` block | `max-chunk`, 1 MiB by default | 1,048,576 | 1,048,592 |
 | A metadata block | 65,536 | 65,536 | 65,552 |
-| `fsinfo`, payload of *n* bytes | ADR 0067 | *n* + 104 | *n* + 120 |
+| `fsinfo`, payload of *n* bytes | *n* is at most 18,052 at level 1, and at most 65,416 at a later one (ADR 0067 §4) | *n* + 104 | *n* + 120 |
 
 The stored size at most is the read limit that a fetch passes to `store.WithMaxBytes`.
 
@@ -1634,7 +1649,7 @@ the owner, and each of them says how and when the owner settled it. None is stil
   bucket that holds `strata-config` and blocks but no `fsinfo`. ADR 0067.
 - **What `strata create` does on a store without conditional writes.** ADR 0067. The
   configuration object is never written over.
-- **The payload of `fsinfo`**, its size limit, and whether it has required features. ADR
+- **The payload of `fsinfo`**, its size limit, and how a later release adds to it. ADR
   0067. The envelope does not depend on the answer.
 - **Versioned buckets**, refused or advised against. ADR 0063 and the owner.
 - **The package, and the block layer around the sealer.** ADR 0063.

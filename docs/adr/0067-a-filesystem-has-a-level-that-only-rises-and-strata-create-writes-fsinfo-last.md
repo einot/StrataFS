@@ -1,0 +1,1680 @@
+# 0067. A filesystem has a level that only rises, and `strata create` writes `fsinfo` last
+
+**Status:** Accepted on 2026-12-24, on the owner's answer of that day (*The owner's decisions*). That section also says
+what the owner did not name.
+**Date:** 2026-12-24
+**Issue:** #15 (phase 3), #141, #196 and #189. #247, #266, #268, #279 and #281 set what must stay possible
+
+## Context
+
+**What forced a decision now.** `fsinfo` is the one object that strata writes more than once. Each
+consistency point writes it whole. ADR 0062 §5 fixed its envelope and left the payload open. ADR
+0061 §9 gives this ADR the payload, `strata create`, the mount and the load. No code of format 3
+can store a filesystem before that is settled.
+
+**Why the payload matters more than its size.** Format 3 is not released. After the release, ADR
+0045 §2 makes each new field a new format, and v0.3 has no converter. So each later addition would
+make each user copy all data. The owner expects most users to "use encryption and store large files,
+like videos or other big data files." At 1 PiB a copy is not a small request. So the main question
+is what v0.3 must write and refuse, so that later releases can go on without a copy.
+
+**What binds this ADR.** The owner decided these, and they are not reopened here:
+
+- Format 2 is refused by name. Migration is by copy. v0.3 deletes no block (ADR 0061 §3, §5, §6).
+- K is 16 retained roots and W is 24 hours. Readers refresh within W/2 (ADR 0061 §7).
+- `strata create` needs `--key-file` or `--no-encryption`. `--generate-key` and `--resume` are flags
+  of their own. strata never deletes an unfinished `strata-config` (ADR 0062 §8, §9).
+- A running mount refuses an `fsinfo` whose epoch is below its own. A new mount does not detect a
+  rollback (ADR 0062, R4).
+- Two versions of the format can be in one filesystem, as a direction (ADR 0066 §13, O4). The owner
+  accepted with it 4 bits for the version of an inode record. They also accepted a field of required
+  features in `fsinfo`. Their rules of §1 now put a level in its place.
+- One security style for each filesystem, chosen at creation, never mixed.
+- S3 Object Lock in compliance mode comes with the v0.4 cleanup, as a setting of the filesystem.
+- Rollback is in v0.4, and is a new commit at a higher epoch.
+- A replica in another bucket holds its own snapshot table, with the same id and key.
+- Compression uses deflate. It is on by default only in a plain filesystem. The text of the warning at
+  creation is decided too.
+- The rules on levels in §1, and the answers under *The owner's decisions*.
+
+**What this ADR assumes and nobody has decided.** Compression is a line of `strata-config`. ADR 0073
+proposes that place, and it is not accepted yet. Only what §6 says of `--compression` rests on it. §3
+rests on another part of ADR 0073: the first byte of a body names its form.
+
+**What this constrains.** ADRs 0068 to 0073 and the v0.4 ADRs. The normative text is in
+`docs/DESIGN.md` §3 to §6.
+
+**Terms.** A *release* is a build of strata. A *point* is a consistency point. An *attempt* is one
+try to write `fsinfo`. The *base* of a mount is the `fsinfo` that its tree descends from. *Newer* means
+of a level or a version that a release does not know. In the tables, *derived* means computed from the
+layout, and *assumed* means my judgement. Nothing in this ADR was measured.
+
+## Decision
+
+### 1. The level
+
+**`fsinfo` holds the level of the filesystem**, a whole number from 1. A level says which formats the
+filesystem can hold inside bucket format 3. Each release knows every level up to a highest one.
+v0.3 writes level 1, and knows only level 1. Level 0 is damage.
+
+**The owner's rules**, of 2026-12-24, verbatim:
+
+> 1. Older version may try to read but only in read only mode. It must be clear that there might be some data that older version cannot read properly.
+> 2. There must be atomic, monotonic way to raise the filesystem level. Once the level has been raised, it cannot be lowered. When it's raised, older clients MUST access it read only. Compatible clients MUST write new data in the new format. Newer clients MUST support older formats.
+
+**What a release does**, by the level that it finds:
+
+| The level | A writable mount | A read-only mount, `info` and `verify` |
+|---|---|---|
+| One that it knows | Works, and writes the formats of that level | Work |
+| A higher one | Refused at the start | Work, with a warning. What is newer gives an error (§3). If that leads to record 1, a read-only mount is refused too (§7) |
+| 0 | Refused as damage | Refused as damage |
+
+**The level is judged first**, directly after the envelope opened. So a release never calls a
+filesystem damaged that it only does not know.
+
+**The refusal of a writable mount**, where 2 is the level that was found and 1 the highest known:
+
+```text
+the filesystem has level 2, and this release of strata knows levels up to 1; use a release that knows level 2, or mount with --read-only
+```
+
+**The warning**, for everything that reads such a filesystem:
+
+```text
+the filesystem has level 2, and this release of strata knows levels up to 1; some data may be unreadable with this release, and gives an I/O error; a release that knows level 2 can read all of it
+```
+
+- **Both begin with the name of the store**, as `B: `.
+- **A read-only mount logs the warning at `Warn`**, before it serves the first call. The log goes to
+  standard error, so the operator sees it at the start.
+- **`info` and `verify` show it on standard error** too. ADR 0070 has the details.
+
+**Raising the level.** One swap of `fsinfo` raises it, by the same compare-and-swap as every point
+(§8). So every reader sees the old level or the new one, and nothing between.
+
+- **It is a point like any other.** It has a new epoch, attempt and time, and the root of the base
+  becomes a retained one. It also writes the bytes that the new level adds to the payload (§4).
+- **Only a command of the operator raises it.** A mount never does it on its own. The session added
+  this to the owner's rules (*The owner's decisions*).
+- **A new release mounts a filesystem of an older level writable**, and writes that level's formats
+  until the level is raised. This is the session's reading too.
+- **v0.3 has no such command**, since it knows one level. The first release that knows two brings it.
+- **The command says what it does:** older releases can then only read, and it cannot be undone.
+
+**Why the level can never fall:**
+
+| Where | What keeps it |
+|---|---|
+| A new point | `Next` copies the level of the base. `Encode` refuses a level that the release does not know |
+| An attempt that was made before the raise, and lands late | It carries the ETag of the old `fsinfo`, so the store refuses it |
+| A settling read, or the idle read of a writable mount | A higher level is `Theirs`, and the mount writes no more (§8). The base changes only to an `fsinfo` of this mount, and each of those has the level of its base or a higher one |
+| A refresh of a read-only mount | It does not move to a lower level (§9) |
+| A rewind to a retained root | The level belongs to the filesystem and not to a root. The new point copies it from the base |
+| A rollback (#247) | It is a new point too. It takes the root of a snapshot, and the level of the current `fsinfo` |
+
+**What stays open:**
+
+- **Somebody puts an old `fsinfo` back.** Then the level falls with everything else, and a new mount
+  does not see it. The owner accepted that a new mount does not detect a rollback (ADR 0062, R4). The
+  old `fsinfo` names only roots from before the raise. So an older release that then mounts it still finds
+  nothing newer.
+- **A store without conditional writes, and a local directory that two processes use.** There a swap
+  is not atomic (ADR 0013, Assumption 5; ADR 0021). A later release must not raise the level there
+  unless the operator promises that no mount runs. On a store without conditional writes, that promise is not
+  enough. A write of a mount that has ended can still land late and replace the new `fsinfo`. Then the level falls,
+  although the promise was kept. The command that raises the level must say so there.
+
+**What a later release must do about mounts that run while the level is raised:**
+
+- **It tells the operator to unmount every writable mount first.** It cannot find them. It can show
+  the `label` and the `time` of the last `fsinfo`.
+- **If one runs all the same, nothing that was reported as durable is lost.** Its next swap fails. One
+  read shows another writer, and the mount diverges. That holds for a mount of a newer release too. An
+  idle one finds out within W/4 (§9).
+- **Between the raise and that moment**, an older mount can still store blocks. No root names them.
+- **A read-only mount goes on** (§9).
+- **The raise itself can be in doubt.** Its swap can get no reply, and the read after it can show the old `fsinfo`.
+  The raise can still take effect later. The command must say that. It must not say that the level stays as it was.
+
+**"New data in the new format".** The owner's words are taken literally. New data is every block and every
+record that a point stores after the raise:
+
+- **If a level defines a new version of a structure, every such structure that a point stores after the raise has
+  that version**, also one that needs nothing of it. So a file without an ACL gets the new version too when its
+  record is written.
+- **A structure for which the level defines no new version stays as it is.**
+- **A new form of a body is not a new version in this sense.** The ADR of that level says which bodies get it.
+- **Old blocks stay as they are.** They change when something writes them again. Retained roots and
+  snapshots never change.
+- **A record is written alone.** The other 255 of its block keep their bytes, and so their version (§3).
+- **A file's tree and a directory are canonical as a whole** (ADR 0066 §13). If a level changes the shape of
+  one, that level's ADR says when such a tree changes as a whole. The simplest rule is at its first change.
+- **A background job that changes the rest stays possible** (ADR 0066 §13). It is not designed here. The rules
+  need none, with one exception.
+- **The exception is a level that changes what stored records mean**, such as access rules from a parent or from a
+  setting (§3, *Access rules from somewhere else*). Each record that the new rule reaches must be stored in the new
+  version before the rule applies to it, or in the same point. Otherwise that rule can only be chosen at creation.
+
+**What follows for an older release.** An older release can mount the filesystem read-only only as long as it can read
+all that leads to record 1. A new version of any of these ends that:
+
+- **The inode file's own record.** Every point stores it, so the raise itself ends the read-only mount.
+- **A `SIND` node.** If the inode file has more than one block, the first point after the raise that changes the inode
+  file ends it.
+- **The inode record.** The first change in `/` after the raise writes record 1 in the new version, and ends it (§7,
+  step 9).
+- **The form of a body**, if inode-file blocks or the indirect blocks of the inode file get the new form.
+
+The owner's rule 1 says that an older version "may try to read". The review of this ADR found this consequence. **The ADR
+of the first such level must put it to the owner.** It binds nothing in v0.3.
+
+**"Newer clients MUST support older formats".** This is a promise for every later release:
+
+- It reads every level from 1 on, also if data of several levels is in one filesystem.
+- It writes at the level that the filesystem has, so it keeps the code that writes each level.
+- **The code for an old format is never dropped.** ADR 0066 §13 allowed that once no old record is left.
+  The owner's rule does not.
+- **I read "older formats" to hold from format 3 on.** So a release with a later format number must
+  still read format 3. Format 2 stays refused, by the owner's earlier decision (ADR 0061 §5).
+
+**The rules for the ADR of every later level:**
+
+1. **A level keeps its meaning for good.** What it adds is fixed when the first release writes it.
+2. **The level is raised before the first thing that needs it is stored, or in the same point.**
+3. **A change that an older reader would misread carries a new version**, in the smallest structure that
+   holds it (§3). If an older reader reads it correctly, it needs none.
+4. **Whatever is new about the filesystem itself** goes into the bytes that a level adds to the payload
+   (§4), and never into `strata-config`.
+5. **At an older level, a release writes nothing that the level does not define.**
+
+**What a level cannot do.** Some changes cannot meet rule 3, because an older release has no place where it
+would see a version:
+
+- a change of the envelope, of the place of the level, or of the fixed part of the payload (§4);
+- a new line or a new value in `strata-config`, which every release judges before `fsinfo`. A plain
+  `max-chunk` above 16 MiB is one (ADR 0064 §9);
+- another way to derive the key of `fsinfo`, or other keys of the objects `fsinfo` and `strata-config`.
+
+For these a new format number stays the last way. It means a copy of all data, or a decision on what
+else to do. The owner decides that when the case comes.
+
+**What this revises.** ADR 0045 §2 said that each new field is a change of format. From format 3 on,
+a new level serves too. ADR 0045 §1 promised nothing about later releases. *Revisions* has the texts. The
+number in `fsinfo` and in `strata-config` stays 3 at every level, so ADR 0062 §6 holds as it is: both
+numbers are the same.
+
+### 2. What later releases do with it
+
+"Now" is what v0.3 writes. No row has a field that waits for it. Each is a field or a version that a
+later level defines. The last column is what a v0.3 release can still do after the raise, always
+read-only:
+
+| What | Now | Later | v0.3 |
+|---|---|---|---|
+| ACLs and other attributes, `attrs` and `flags` (ADR 0065 §13) | Zeros | A new version of the inode record | Reads the objects whose record was not written since the raise. The others give an error. Once record 1 was written, it cannot mount the filesystem (§1) |
+| A new layout of the inode record (ADR 0066 §13, O4) | Version 0 (§3) | A new version of the inode record | The same |
+| Content-defined chunks (#18, ADR 0064 §3) | Nothing | A level, whose writer cuts so. No new version, since every reader follows spans | Reads everything |
+| Another compression method (ADR 0073) | Nothing | A new form of a body | Reads the chunks in the old forms. If inode-file or indirect blocks get the new form too, it can lose the mount (§1) |
+| Folded names (ADR 0066 §7) | Nothing | A level at creation, a field with the version of the folding table, and a new version of each directory's record | Cannot mount it |
+| The security style | Nothing. A filesystem without the field is Unix | A level at creation, a field, and a new version of every record in a Windows filesystem | Cannot mount a Windows one |
+| The Object Lock setting | Nothing | A field of `fsinfo` | Reads everything |
+| The replica marker (#266) | Nothing | A field of `fsinfo` | Reads the replica |
+| `restoredFrom` (#247) | Nothing | A field of `fsinfo` | Reads everything |
+| A snapshot schedule | Nothing | A field of `fsinfo` | Reads everything |
+| The v0.4 sweeper | Nothing | A level, if a v0.3 writer must stay away before the first delete (#111) | Reads everything |
+
+- **Object Lock, the replica and the sweeper** need one thing of an older release: that it does not
+  write. A v0.3 writer would store blocks without a lock, or fork the replica. The level stops it with no
+  rule of its own.
+- **Folded names and the Windows style.** The root directory's record is then newer, so v0.3 cannot
+  even start a read-only mount (§7, step 9). It says that the record has another version, and not that
+  it is damaged. ADR 0066 §7 asks for that refusal.
+- **Both are chosen at creation.** An existing filesystem of v0.3 is Unix, and stays so unless the
+  user copies it, since Windows names need another order of names.
+- **Why the lock setting is not in `strata-config`.** That object never changes. A retention time can.
+- **The level of a replica is its own**, and is at least that of its source. #266 has the details.
+- **A creation at a higher level** can be cut short, and v0.3 must not finish it at level 1. v0.3 refuses to
+  resume if the bucket holds any object that is no start block (§6). So the later release stores such an
+  object directly after `strata-config`. A first block whose record 1 is newer is one. A cut between the two leaves
+  `strata-config` alone. v0.3 can finish that as a filesystem of its own.
+
+**What is lost against a list of features.** The earlier text of this ADR had a list in which each
+entry said who must know it. With one level, every older release loses its write access at each raise. That is also so for a function
+that it could have ignored, such as `restoredFrom`. The owner chose that.
+
+**This answers the four points of ADR 0065 §13:** a later release raises the level, and does not take a
+new number. ADR 0045 is revised, and ADR 0062 §6 is not. An existing filesystem can get attributes,
+and the operator asks for it. Rule 2 of §1 stores the level in time, and it stays after a rewind.
+
+### 3. What is newer is an error, and never wrong data
+
+**The rule.** An older release must recognise everything that it does not understand. It then answers
+with an error, `vfs.ErrIO`, and logs a line that names the version. It never returns bytes that it
+misread. It never serves an object whose access rules it does not know. And it never calls it damage.
+This is the session's reading of "cannot read properly" in the owner's rule 1 (*The owner's decisions*).
+
+**One error says it everywhere.** `seal.ErrNewer` is wrapped by every error for a version that
+strata does not know. An error that matches it matches none of the errors for damage.
+
+**Each structure**, as v0.3 judges it:
+
+| Structure | Where its version is | Before this ADR | What changes |
+|---|---|---|---|
+| The envelope of `fsinfo` | The format number | `*seal.UnknownFormatError`, which is not damage | Nothing |
+| `strata-config` | The format number | The same. A new line or value is damage | Nothing. Rule 4 of §1 keeps new things out of it |
+| The payload of `fsinfo` | The level | Not built | The level is judged first, and added bytes are skipped (§4) |
+| An inode record | The upper 4 bits of byte 60 | Damage, by rule `Reserved` or an earlier one | `StateNewer` and `*VersionError`, below |
+| The inode file's own record | The same bits | Damage, by rule `FileZero` or an earlier one | `*VersionError` |
+| A block of the inode file | None. Each record is judged alone | | Nothing. If the layout of the file changes, its own record gets a new version |
+| A node of a file's tree, `SIND` | Byte 4 | `RuleVersion`, which matches `ErrMalformed`, so it is damage | It matches `seal.ErrNewer`, below |
+| A leaf and a node of a directory, `SDIR` and `SDIX` | Byte 4 | The same | The same |
+| The entries in a directory's record | The version of the record | Damage | As the record |
+| The body of a block | Its first byte (ADR 0073) | Not built | ADR 0073 makes an unknown form match `seal.ErrNewer`, and not `seal.ErrCorrupt`. A later form keeps the byte in its place and the limit on the length, below |
+| The order of names | None in the blocks | Not seen: a lookup would find no such name | Rule 3 of §1 puts the version into the directory's record |
+| Spans | None | Read correctly, whatever the chunker | Nothing |
+| `type`, `mode`, `flags` and `attrs` of a record | The version of the record | An unknown value is damage | It stays damage in version 0. A new value needs a new version |
+| `type` in a directory entry | The version of its leaf | The same | The same |
+| Limits, such as the largest `size` or `depth` | The version of the record | Damage, by a rule of the root | The same |
+| The snapshot table | None that v0.3 reads | | v0.3 does not judge the reference (§5) |
+
+**The version of an inode record.** The upper 4 bits of byte 60 of a record are its `version`. The other
+12 bits of bytes 60 and 61 stay `flags`, and must be 0 in version 0. v0.3 writes version 0. No byte of a
+sound record of today changes.
+
+**The version is judged first, for every record that is not all zero**, before `Zero` and `Type`:
+
+- 256 zero bytes are a free record, as before.
+- Version 0 goes on to the rules of ADR 0065 §2.
+- Versions 1 to 15 give `StateNewer` and a `*VersionError`.
+- 15 is kept free. A later release can use it to say that the version is somewhere else. So 14 are left. A
+  later version can also say how its own unknown flags are judged, so not each addition takes one.
+
+**The inode file's own record has the same 4 bits**, and `DecodeFile` judges them first too.
+
+**`StateNewer` has no edge in the machine of ADR 0065 §6.** So no call changes, overwrites or frees
+such a record. A new version of its block carries its bytes as they are, as for a damaged one. The error
+says:
+
+```text
+inode record 700 has version 1, which this release of strata does not know
+```
+
+For the inode file's own record it says `the record of the inode file has version 1, …`.
+
+**The version of a block of a tree.** The smallest change is this:
+
+- **`RuleVersion` stays a rule**, and its error stays a `*MalformedError`, in `internal/tree` and in
+  `internal/dir`. So every place that decides by the type goes on as it is.
+- **That error wraps `seal.ErrNewer` and not `ErrMalformed`.** It gains the field `Version`. All other
+  rules stay as they are.
+- **Its text** is `m/ab…/… (indirect) has version 2, which this release of strata does not know`, with the key
+  and the kind of the block. Without a `Ref` it begins with `the block`.
+- **The order of the rules stays.** `RuleLength` and `RuleMagic` come before `RuleVersion`. So they hold for every
+  version. A later version keeps the magic, the place of the version byte, and the least length of its
+  structure: 56 bytes for `SIND`, 35 for `SDIR` and 68 for `SDIX`.
+- **A writer treats such a block as a lost one** (ADR 0066 §8): `Splice` of a directory gives a `*LostError`. A
+  writer meets one only after a fault, since a raised level stops an older writer.
+
+**The form of a body.** Every later form obeys two rules:
+
+- It keeps the form byte in its place, the first of the body.
+- Its stored body is never longer than the `MaxBody` that level 1 has for that kind. An older release checks the
+  length before the name and the form, in `internal/block` and in `internal/seal`. It would call a longer body
+  damaged.
+
+**At a level that the release knows**, nothing newer can be there after a correct raise. If v0.3 finds
+such a thing at level 1, it is a changed bit in a plain filesystem, or a fault in a later release. The error is the same, and
+`verify` reports it apart from damage.
+
+**The hard cases**, each on a v0.3 release that reads a filesystem of a higher level:
+
+- **A file with an ACL.** Its record has a new version. So `LOOKUP`, `GETATTR`, `ACCESS` and `READ` of it give
+  `vfs.ErrIO`. A listing shows its name without attributes (ADR 0066 §9). v0.3 never falls back to
+  its mode bits, so the file is not open to those whom the ACL refuses.
+- **A file without an ACL**, in the same filesystem. If its record was written since the raise, it gives the same errors
+  (§1). If not, v0.3 reads it.
+- **A directory with a newer record.** The same holds for it, and so no path leads to what is below it. If it is the
+  root directory, v0.3 cannot mount the filesystem.
+- **Access rules from somewhere else.** A later level can take the rules of a file from its parent or from a
+  setting of the filesystem. Then that file's record needs the new version too, though nothing in it is
+  new, and also if it was not written since the raise. A client can hold a handle of the file, and v0.3 would judge it by its mode bits alone.
+- **The Windows style.** For that reason every record of such a filesystem has a new version. v0.3 cannot mount
+  it.
+- **Folded names.** v0.3 would look for `README` in another place than the one where it is, and find a gap. It would
+  answer `vfs.ErrNoEnt`. The nodes on the way can be sound, so no version of a leaf helps. The smallest
+  structure that holds the order is the directory's record. With a new version there, every lookup
+  gives `vfs.ErrIO`.
+- **Content-defined chunks.** v0.3 reads them by their spans, and correctly. They need no new version, as long as each
+  chunk is at most `max-chunk` and each span but the last at least 4,096 bytes (ADR 0064 §3). v0.3 cannot change
+  such a tree, and the level keeps it from trying.
+- **A new compression method.** If only chunks get the new form, only those are unreadable. A `READ` that needs one gives
+  `vfs.ErrIO`. The rest of the file, and every older file, can be read. ADR 0062 §12 names the bytes after
+  compression. So the name is checked before the form is judged, and an unknown form is no changed bit.
+- **A lost place in a directory.** If one leaf is newer, names in its range give `vfs.ErrIO`, never `vfs.ErrNoEnt`. A
+  listing gives the entries before it, and then `vfs.ErrIO`.
+
+**What the client sees.** `vfs.ErrIO` is `NFS3ERR_IO`, and a user sees "Input/output error". NFSv3 has no
+status that says "newer". The log and the warning of §1 say it.
+
+### 4. The payload of `fsinfo`
+
+All integers are big-endian. The payload is a fixed part, the retained roots, and what a later level adds.
+
+**The fixed part:**
+
+| Offset | Size | Field | Value |
+|---|---|---|---|
+| 0 | 4 | `level` | 1 to 2^32 − 1. v0.3 writes 1 |
+| 4 | 8 | `epoch` | 1 to 2^63 − 1 |
+| 12 | 8 | `time` | When the attempt was made. Signed nanoseconds since 1970 |
+| 20 | 8 | `change` | The counter of ADR 0065 §8, 1 to 2^63 − 1 |
+| 28 | 4 | `window` | W in seconds. At least 3,600. v0.3 creates 86,400 |
+| 32 | 1 | `keep` | K, 1 to 64. v0.3 creates 16 |
+| 33 | 1 | `retained` | How many retained roots follow, 0 to `keep` |
+| 34 | 1 | `labelLen` | 0 to 64 |
+| 35 | 1 | reserved | 0 at level 1 |
+| 36 | 16 | `writer` | 16 random bytes, drawn for each mount and each creation. Not all zero |
+| 52 | 16 | `attempt` | 16 random bytes, drawn for each attempt. Not all zero |
+| 68 | 64 | `label` | Host and process id of the writer, for a log. Bytes 0x20 to 0x7e, then zeros |
+| 132 | 256 | `active` | The inode file's own record of the active root (ADR 0065 §3) |
+| 388 | 256 | `snapshots` | The reference to the snapshot table. All zero is an empty table (§5) |
+
+**The retained roots** begin at 644. Each has 272 bytes: `epoch` (8), `time` (8), and the
+inode file's own record of that root (256). The newest is first. The epochs descend strictly, and
+all are below `epoch`.
+
+**What is the same at every level.** Every field above keeps its place, its meaning and its bounds, and so do the
+retained roots. An older release relies on that. It needs `epoch`, `writer`, `attempt`, `window` and the roots to
+read at all.
+
+**What a later level may add:**
+
+- **Bytes after the last retained root.** Level 1 has none.
+- **A meaning for the reserved byte.**
+- **A new version of a record**, in `active` or in a retained root (§3).
+
+**What a release does with that:**
+
+| | At a level that it knows | At a higher level |
+|---|---|---|
+| Bytes after the retained roots | Exactly those that the level defines. At level 1 any is damage | Skipped, and not judged |
+| The reserved byte | As the level says. At level 1 it is 0 | Skipped, and not judged |
+| `active` is newer | `*VersionError` | The root cannot be read. A mount fails with the `*VersionError`. A running read-only mount keeps its root (§9) |
+| A retained root is newer | `*VersionError` | That root alone cannot be read. The epoch and the time of it are known |
+| Every other rule | Holds | Holds |
+
+An older release never writes the payload of a higher level. So it can never drop what it skipped.
+
+**The sizes**, derived:
+
+| | Payload | Object, plain | Object, encrypted |
+|---|---|---|---|
+| A new filesystem | 644 | 748 | 764 |
+| 16 retained roots | 4,996 | 5,100 | 5,116 |
+| The most at level 1, with 64 retained roots | 18,052 | 18,156 | 18,172 |
+
+**The object is at most 65,536 bytes, at every level.** The read has that limit (ADR 0051 §2), and
+`OpenFsinfo` checks it again (ADR 0062 §5, step 1). A longer object is damage. So one hostile `fsinfo` costs 64 KiB.
+
+**So a later level can add at most 47,364 bytes.** That is what is left in an encrypted object with 64
+retained roots: 65,536 − 120 − 18,052 (derived). More than that belongs in a block, and `fsinfo` holds a
+reference.
+
+**How it is decoded:**
+
+1. The level: at least 4 bytes, and not 0.
+2. The length of the rest: at least 644, and at least 644 + 272 × `retained`. At level 1 it is exactly that.
+3. The fields in their order, then `active`, then each retained root.
+
+- **No count is used before it is compared with the bytes that are left** (ADR 0063 §5, rule 1). The
+  decoded form is less than 8 times the payload plus 4 KiB (rule 2).
+- **One content has one encoding.** No field can be written in two ways.
+- **W fits in 64 bits of nanoseconds** for every value of its 4 bytes.
+- **No rule compares two times.** A wrong clock must not stop a mount.
+- **v0.3 obeys `window` and `keep` as it finds them**, and copies them. So a later release can change
+  them in a filesystem that v0.3 still writes. ADR 0061 §8 says what a lower W must wait for.
+
+**What the retained roots are.** They are the 16 roots before the active one. When a point is stored,
+the root that was active becomes the first of them, and the last one leaves. So a new filesystem has
+none.
+
+**This changes ADR 0061 §7.** There, `fsinfo` holds the 16 most recent committed roots, and every
+point adds its own. So the active root is one of the 16, and 15 are left to go back to. Here
+`fsinfo` holds 17 roots in all: the active one, and 16 to go back to. That costs 272 bytes in each
+`fsinfo`.
+
+**What is not a field.** There is no next inode number: the size in each root says it (ADR 0065 §1).
+There are no totals: they are in each root's record.
+
+**`change` never falls.** A new `fsinfo` holds at least the value of its base. A rewind takes an old
+root and keeps this counter.
+
+**A content of `fsinfo` never repeats**, since each attempt draws `attempt`. So a store whose ETag is
+a digest of the content never gives one ETag to two versions, also in a plain filesystem.
+
+### 5. The snapshot table is outside `fsinfo`
+
+**`fsinfo` holds one reference of 256 bytes, and not the table.** 256 bytes are enough for an inode
+record, so the table can be a tree of any size. v0.4 defines what the bytes mean and what the table
+holds. In v0.3 all of them are zero.
+
+**What v0.3 does with a reference that is not zero.** It copies the 256 bytes unchanged into each new
+`fsinfo`. It does not judge them. At level 1 it may write, and it logs once at `Info` that the
+filesystem has snapshots that this release does not show.
+
+- **This is safe because v0.3 deletes no block.** Whatever the table names stays.
+- **Whether the snapshots of v0.4 need a new level** is v0.4's to decide.
+- `info` and `verify` say that the table is there and was not checked.
+
+**Why not in `fsinfo`.** Each `fsync` waits for a point, and each point writes `fsinfo` whole. An
+entry in it would take about 340 bytes: a record, a name and a time (*assumed*). Derived:
+
+| Snapshots | `fsinfo` with the table inside | With a reference |
+|---|---|---|
+| 0 | 5 KB | 5 KB |
+| 255 | 92 KB | 5 KB |
+| 1,024 | 353 KB | 5 KB |
+
+At 100 Mbit/s, 92 KB take 7 ms and 353 KB take 28 ms, for each point. In a versioned bucket, a
+million points would leave 92 GB of old versions with 255 snapshots, and 5 GB with a reference.
+
+**What the reference costs.** Making or deleting a snapshot stores at least one more block. That
+happens rarely, and the point that carries it stores blocks anyway.
+
+**No new block kind now.** v0.3 never fetches a block of the table. So a later kind, with a label of
+its own (ADR 0062 §2), changes nothing that v0.3 reads or writes. It is not a new format.
+
+**What this asks of v0.4:** the sweeper marks the blocks of the table and of every root in it. If it
+cannot read the table whole, it deletes nothing.
+
+### 6. `strata create`
+
+**The flags:**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-b`, `--bucket` | required | As for a mount |
+| `--endpoint`, `--region`, `--path-style` | as for a mount | As for a mount |
+| `--key-file PATH` | none | Encrypt with this key. This flag or `--no-encryption` is required |
+| `--generate-key` | off | Make the key file first (ADR 0062 §8) |
+| `--no-encryption` | off | Make a plain filesystem |
+| `--chunk-size KIB` | 1024; 0 means the default | `max-chunk` |
+| `--compression none\|deflate` | `deflate` for a plain filesystem, `none` for an encrypted one | ADR 0073 |
+| `--uid`, `--gid` | −1, the id that strata runs as | The owner of the root directory (ADR 0010) |
+| `--resume` | off | Finish a creation that was interrupted |
+| `--allow-unconditional-root` | off | As below |
+| `-h`, `--help` | | |
+
+**The largest `--chunk-size`** is 16,384 KiB for a plain filesystem, which is the cap of the format,
+and 32,768 KiB for an encrypted one. The second limit is a rule of this command and not of the
+format. The format allows almost 4 GiB, and a mount accepts what it finds.
+
+The reason is the memory for fetches, `FetchBytes`, which is 256 MiB. A flight reserves twice the
+largest body, and prefetches hold at most half of that memory (ADR 0063 §9). An encrypted body is 16
+bytes longer than its chunk (ADR 0064 §9). Derived:
+
+| `max-chunk`, encrypted | One flight of a chunk reserves | Such flights at once | Prefetches among them |
+|---|---|---|---|
+| 32 MiB | 67,108,896 bytes | 3 | at most 1 |
+| 64 MiB | 134,217,760 bytes | 1 | 0 |
+
+At 64 MiB, a flight needs 32 bytes more than half of `FetchBytes`. So every prefetch of data would be
+refused. The owner's users store large encrypted files and read them in sequence, so they need
+prefetch. A user with larger blocks in mind gets 32 MiB, which is 32,768 chunks for each TiB of a file
+(derived). A later release can raise the limit with no change of format.
+
+**A key file inside the bucket is refused.** If the bucket is a local directory, the parent directory
+of `--key-file` must not be that directory or below it. Else the key would lie beside the data that it
+protects. After a cut, `--resume` would also refuse it as a foreign object. strata resolves the symbolic
+links of the parent directory. It then compares that directory, and each one above it, with the bucket's
+by `os.SameFile`. This happens before anything is written, and is an error of the command line:
+
+```text
+--key-file "PATH" is inside the directory of the bucket, so whoever can read the bucket would have the key; choose another place
+```
+
+**No question is asked.** Creation reads nothing from the terminal, so scripts can use it. An
+encrypted filesystem with `--compression deflate` needs the explicit flag, and that is the consent.
+The warning of ADR 0073 goes to standard error before anything is written.
+
+**The order of steps:**
+
+1. Judge the flags. Read the key file, unless `--generate-key` is given.
+2. Judge the bucket (below). This only reads.
+3. Print the warning of ADR 0073, if one is due.
+4. With `--generate-key`, make the key file. If its write or its sync returns an error, remove the file
+   that this run made, and stop.
+5. If the bucket is a directory that does not exist, make it.
+6. Write `strata-config`, only if it does not exist. Read it back, and compare the bytes.
+7. Store the first block of the inode file. It holds record 1 and nothing else.
+8. Write `fsinfo`, only if it does not exist, and settle a doubt as §8 says.
+9. Print the result.
+
+With `--resume`, step 6 takes the `strata-config` that is there, and writes nothing. The run does not
+know the `--uid` and `--gid` of the interrupted one. It uses its own, so the operator gives them again.
+Step 9 prints the owner of the root directory.
+
+**What the first `fsinfo` holds.** Level 1, epoch 1, `change` 1, `window` 86,400, `keep` 16, no
+retained root, an empty snapshot table. In `active`, `size` and `used` are 65,536, `depth` is 0, and `root` is the
+name of the first block. It counts one inode and 0 bytes, since an empty directory has a `used` of 0. V6 of §13
+shows it.
+
+**Record 1** is an empty directory: mode 0755, the owner of `--uid` and `--gid`, `nlink` 2, `change`
+1, its own parent, and a random generation. `atime`, `mtime`, `ctime` and `btime` come from one
+reading of the clock.
+
+**How step 2 judges the bucket.** It reads `strata-config`, looks for `root` and `fsinfo` by their
+keys, and lists the first 18 keys of the bucket. So a bucket of any size costs four small requests.
+With start blocks, it costs at most 16 more. The first row that fits decides:
+
+| The bucket holds | Without `--resume` | With `--resume` |
+|---|---|---|
+| nothing, or the directory does not exist | creates | refused: there is no creation to resume |
+| `root` | refused: format 2 | refused: format 2 |
+| `fsinfo` | refused: a filesystem is there | refused: the creation finished, so mount it |
+| `strata-config` that is damaged, of another format, or does not agree | refused. With `--generate-key`, a sound and encrypted one gets text 5 | refused |
+| `strata-config` that agrees, alone | refused, with text 1 | finishes the creation |
+| `strata-config` that agrees, and only *start blocks*, at most 16 | refused, with text 2 | finishes the creation |
+| `strata-config` that agrees, and more than 16 blocks, of which the first 16 are start blocks | refused, with text 3 | refused, with text 3 |
+| anything else | refused, and one key is named. For a block beside a `strata-config` that agrees, with text 4 | the same |
+
+*Agrees* is ADR 0062 §9's. With `--generate-key` there is no key yet, so no `strata-config` agrees. A
+`--chunk-size` or `--compression` that is given and differs from `strata-config` is refused with
+`--resume`.
+
+The texts, where *B* is the name of the store. *C* is `a strata-config that was made with this key`, or
+with `--no-encryption`, `a strata-config of a filesystem that is not encrypted`:
+
+| # | Text |
+|---|---|
+| 1 | `B holds C, and no other object; if a creation was interrupted here, finish it with "strata create --resume", or delete strata-config with a tool of the store and start again; if none was, strata-config was copied from another filesystem` |
+| 2 | `B holds C, and blocks of an interrupted creation, but no fsinfo; if a creation was interrupted here, finish it with "strata create --resume"; if none was, these objects were copied from another filesystem` |
+| 3 | `B holds the blocks of more than 16 interrupted creations; use another bucket` |
+| 4 | `B holds strata-config and the block "KEY", which no interrupted creation leaves, but no fsinfo; it may be a filesystem that lost its fsinfo, so strata create does not write to it` |
+| 5 | `B already holds a strata-config, so no key file was made; if a creation was interrupted here, finish it with "strata create --resume" and its key file, without --generate-key; if none was, strata-config was copied from another filesystem` |
+
+Text 1 keeps the owner's rule R2 and both ways on of ADR 0062 §9. Text 2 does not advise a deletion,
+since the bucket holds more than one object.
+
+**A start block** is what step 7 stores: a block under `m/` that opens as an inode-file block, whose
+record 1 is a sound, empty directory with `change` 1, and whose other 255 records are zero. Each
+interrupted creation leaves at most one. They differ, since each has its own generation.
+
+- **Why the blocks are read.** A filesystem that lost its `fsinfo` also holds `strata-config` and
+  blocks. To create over it would hide its data for good. In a filesystem that somebody used, at
+  least one block is no start block: a file, a directory or a change of the root directory makes
+  one, and v0.3 deletes none. Such a bucket is refused.
+- **Why 16.** It bounds the work. More than 16 interrupted creations are not an accident. But a used
+  filesystem that holds only directories, symbolic links and empty files, and that lost its `fsinfo`,
+  also has more than 16 blocks under `m/`. So strata reads the first 16 before it words the refusal. If
+  one is no start block, text 4 applies. No text says to empty the bucket.
+- **The blocks stay.** The new root does not use them. They are 64 KiB each, and v0.4 removes them.
+
+**This closes #196.** A creation can be cut at any step, and there is a way on:
+
+| Cut | What is there | The way on |
+|---|---|---|
+| in 4 | A key file of the wrong length, an empty bucket | Delete that file, and run the same command again |
+| after 4 or 5 | A key file, an empty bucket | The same command without `--generate-key` |
+| after 6 or 7 | `strata-config`, and perhaps a start block | `strata create --resume` |
+| after 8 | A whole filesystem | Mount it |
+
+**Two creations at once.** This holds for a store whose conditional write is atomic. In a local
+directory it is atomic only within one process (ADR 0013, Assumption 5). So two creations in one local
+directory must not run at once, and `strata create --help` says so. On an S3 store, only one can write
+`strata-config`. The other reads it back, finds other bytes, and is refused. Two runs with `--resume`
+can both reach step 8. Only one writes `fsinfo`. The other reads an `fsinfo` of another writer, and says
+that another run finished the creation.
+
+**A store without conditional writes** answers step 6 with 501. Then nothing was written, and creation
+stops. The error names `--check` and `--allow-unconditional-root`. It says that the bucket was not
+written. If this run made a key file, it says to use that file without `--generate-key`.
+
+With `--allow-unconditional-root`, steps 6 and 8 each read first, write only if nothing is there, and
+read back. The operator then promises that nobody else writes the bucket (ADR 0021).
+
+**What it prints** on standard output, in the style of `strata info`:
+
+```text
+created bucket="s3://b" format=3 id=<64 hex characters>
+encryption=aes-256-gcm max-chunk=1048576 compression=none root-uid=501 root-gid=20
+key-file="/path/key"
+Keep a copy of the key file and of strata-config. Without both, nobody can read the data.
+```
+
+For a plain filesystem the third line is missing, and the last is `Keep a copy of strata-config.
+Without it, strata does not open the filesystem.` The status is 0 if the filesystem was created, 1
+if it was refused or failed, and 2 for an error of the command line.
+
+**`--bucket` refuses a wrong scheme** (#189), for every command. Today `S3://b`, `s3:/b` and `gs://b`
+are taken as paths of a directory, and a mistyped creation would make a filesystem on the local
+disk. A value that begins with a letter, then letters, digits, `+`, `-` or `.`, then `:/`, is
+refused, unless it begins with exactly `s3://` or `file://`. It is an error of the command line:
+
+```text
+--bucket "S3://b" begins like a URL, and strata knows only s3:// and file://; for a directory with such a name, give ./S3://b
+```
+
+### 7. Mount and load
+
+**A mount creates nothing.** A writable mount no longer makes a filesystem or a directory. A missing
+local directory is refused.
+
+**The order**, for a mount and for every command that reads the filesystem. It is ADR 0062 §9's, with
+step 6 in detail:
+
+1. Judge the flags, and read the key file.
+2. Read `strata-config`, at most 1,024 bytes. If it is missing, find out what is there, and refuse.
+3. Judge it and the key.
+4. Look for `root`. If it is there, refuse.
+5. Read `fsinfo` and its ETag from one response (ADR 0020), at most 65,536 bytes.
+6. Open the envelope: length, magic, format, configuration object, tag or digest.
+7. Judge the level (§1). For a writable mount, refuse one that is not known. Look at nothing after it.
+8. Judge the rest of the payload (§4). For a level that is not known, log the warning of §1.
+9. Read record 1. It must be a sound directory.
+
+`cmd/strata` destroys the key as soon as `Open`, which takes steps 2 to 8, returns, also with an error
+(§12).
+
+Nothing is written before the first point. An `fsinfo` without an ETag is refused, also for a
+read-only mount (ADR 0020 §2).
+
+**What each refusal says.** *B* is the name of the store. Each is one line of ASCII, and no refusal
+writes anything:
+
+| Case | Text |
+|---|---|
+| Nothing is there | `B holds no filesystem; make one with "strata create"` |
+| `root` is there | `B holds a strata filesystem of bucket format 2, and this release reads format 3; make a new filesystem in another, empty bucket with "strata create", and copy the files into it as the README says` |
+| Data without `strata-config` | `B holds strata data but no strata-config; restore strata-config from your copy` |
+| Only foreign objects | `B holds no strata filesystem, but it holds "KEY", which strata did not write` |
+| `strata-config` is damaged | `B: strata-config is damaged; restore it from your copy` |
+| No key, a needless key or a wrong key | The text of `policy.OpenFilesystem` |
+| `strata-config` alone | `B holds strata-config and nothing else; if its creation was interrupted, "strata create --resume" finishes it; if not, strata-config was copied from another filesystem` |
+| `strata-config` and a block | `B holds strata-config and blocks but no fsinfo; if its creation was interrupted, "strata create --resume" finishes it; if not, fsinfo was lost` |
+| `strata-config` and a foreign object | `B holds strata-config but no fsinfo, and it holds "KEY", which strata did not write` |
+| `strata-config` or `fsinfo` of another format | The text of `UnknownFormatError`, after the name of the object |
+| `fsinfo` is damaged or of another filesystem | `B: ` and the error of `OpenFsinfo` or of the payload |
+| A higher level, for a writable mount | `B: ` and the text of `LevelError` (§1) |
+| The active root is newer | `B: ` and the text of the `*VersionError` (§3) |
+| No ETag | `B returned no ETag for fsinfo, so strata cannot tell one version of it from another` |
+| Record 1, also if it is newer | `B: the root directory cannot be read: ` and the reason |
+
+The table of ADR 0061 §5 stays true, with one limit. An `fsinfo` of version 3 is mounted or read only
+if it passes steps 6 to 9. `strata create` uses the first five rows of the texts where they fit.
+
+**The filesystem id for clients**, `Attr.FSID`, is the first 8 bytes of SHA-256 over `strata/3/fsid`
+and the 32 bytes of `id`, as a big-endian number. 0 becomes 1. A replica that is promoted keeps it.
+
+### 8. The swap
+
+**An attempt** takes the base and makes the next `fsinfo` from it:
+
+- `epoch` is one above the highest that this mount has used or read. So no mount uses one twice, and
+  gaps are normal.
+- `attempt` and `time` are new. `writer` and `label` are the mount's.
+- `active` is the new root. The root of the base becomes the first retained one, and those beyond
+  `keep` leave.
+- `change` is the higher of the mount's counter and the base's.
+- `level`, `window`, `keep` and `snapshots` are copied.
+
+It is written with `PutIfMatch` and the ETag of the base. Every block is stored before that (ADR
+0068). A reply with an ETag means that the attempt is stored, and it becomes the base.
+
+**Every other reply leaves the mount in doubt**, a 412 included. One read of `fsinfo` with its ETag
+settles it, as ADR 0022 decided for format 2. The first row that fits decides:
+
+| What the read gives | Verdict | What the mount does |
+|---|---|---|
+| No object, and the mount has a base | `Theirs` | It diverges |
+| No object, and there is no base, which is a creation | `Unchanged` | The write was not stored when the read ran. The creation fails, and names `strata create --resume` |
+| An error, no ETag, another format, bytes that do not open, or a level of 0 | none | Stays in doubt |
+| A level that this release does not know | `Theirs` | It diverges, and logs both levels. This mount never writes such a level |
+| A rest of the payload that does not decode | none | Stays in doubt |
+| `writer` and `attempt` of this attempt | `Ours` | The point is stored. This is the base, with the read's ETag |
+| `writer` and `attempt` of the base | `Unchanged` | Takes the ETag. The point was not stored |
+| An `epoch` below the base's | `Older` | Stays in doubt, and logs both epochs at `Error` |
+| This mount's `writer`, and an `epoch` above the base's | `Earlier` | Takes it as the base. The point was not stored |
+| Anything else | `Theirs` | It diverges, and logs the writer's label and epoch |
+
+- **The read runs at once**, and again before the next attempt if the mount is still in doubt. No
+  attempt is sent in doubt.
+- **`Older` is the owner's rule R4.** Somebody put an old `fsinfo` back, or the store answered with an
+  old copy, as geo-replication can. Neither shows a second writer. So the points fail until a read
+  shows something else, and no old state is written over.
+- **A higher level takes nothing from `Older`.** The level never falls, so an old copy has at most the
+  level of the base, which this release knows.
+- **What happens to changes that are not stored** when a mount diverges. No later point stores them,
+  and they are lost when strata ends. No `Commit` that covers one returned nil, so nothing that a client was told is
+  durable is lost. The mount refuses new changes, and goes on answering reads. ADR 0068 has the mode and its statuses.
+  For a higher level the log says to start a release that knows it, or to mount with `--read-only`.
+- **A creation that fails after `Unchanged`** may still have a write under way. If that lands later,
+  `strata create --resume` finds `fsinfo` and says to mount it.
+- **A creation whose read decides nothing** fails with `ErrInDoubt`, and the status is 1. The error
+  says that it is not known whether `fsinfo` was stored. It names `strata create --resume`, which
+  finishes the creation or says to mount the filesystem.
+
+**`Earlier` settles #141 within one mount.** An attempt *a* times out. The read shows the base. Then *a*
+lands late. The next attempt *b* gets a 412, and the read shows *a*. ADR 0022 took that for a second
+writer. The `writer` is random and drawn for each mount, so now it is known to be this mount's own.
+
+- **It needs no list of attempts.** Only this mount writes its `writer`.
+- **Why it is safe to go on.** *a* was made from the same base, and its blocks were stored before it
+  was sent. The next attempt is made from the state in memory, which began at that base and holds
+  every change that *a* had. So nothing that *a* stored is lost by it.
+- **The point *b* is repeated**, on the new base. No call is answered because of *a*.
+- **A change that *a* held can be missing from the next point**, if a block that it needs was lost in
+  between (ADR 0065 §10). It waits in memory, and its call has no answer yet. So no promise breaks.
+
+**What stays open of #141:**
+
+- **After a restart.** The new mount has another `writer`. If the old mount's attempt lands before the
+  new one loads, that is an ordinary load. If it lands after, the new mount diverges, and a remount
+  loads it. Nothing is lost that was answered.
+- **On a store without conditional writes.** There, a late write can replace a newer `fsinfo`. The mount
+  sees it as `Older`. A mount that starts then takes the older state. This is what
+  `--allow-unconditional-root` risks.
+
+**That flag, in format 3.** Only after a 501, strata reads `fsinfo`. Only after `Unchanged` it writes
+the attempt with `Put`, and reads again. The point is stored only if that read gives `Ours`. After
+`Earlier` it does not send this attempt. It was made from the old base, so it would replace the earlier
+root and leave it out of the retained roots. The point is made again on the new base.
+
+### 9. What a running mount reads again
+
+**A read-only mount** reads `fsinfo` every 60 s, or every W/2 if that is less. It moves to the root it
+finds only if the epoch is higher than its own.
+
+| What it finds | What it does |
+|---|---|
+| A higher epoch, and a level that is not below its own | Moves to that root. If this release does not know the level, it logs the warning of §1, once for each level |
+| The same `writer` and `attempt` | Nothing |
+| A lower epoch, an equal one of another attempt, or a lower level | Keeps its root, and logs at `Error` |
+| No object, an error, damage, another format, or an active root that is newer | Keeps its root, and logs at `Error` |
+| A higher epoch, and record 1 of its root is newer, damaged or cannot be read | Keeps its old root, logs at `Error`, and tries again at the next refresh |
+
+- **Why the last row.** After such a move every path would fail, although the old root was served whole. The caller of
+  `Refresh` makes this check, since `Refresh` has no `inode.File` (§12). It is a duty of ADR 0068.
+- **It keeps serving what it has.** Its blocks are checked by their names, so it can never show wrong
+  data. If v0.4 has deleted one after W, the read fails with `vfs.ErrIO`, and never as a missing file.
+- **After a raise**, an object whose record or blocks a newer release writes can become unreadable for this mount
+  (§3). If it is a directory, everything below it is hidden too. If it is the root directory, the mount stays at its
+  old root.
+- **What it costs:** 1,440 `GET`s of 5 KB a day, derived.
+
+**A writable mount** is a reader too. If it has neither read nor written `fsinfo` for W/4, it reads it
+once and takes the verdict of §8, without an attempt unless one is open (§10). W/4 leaves time to try
+again within W/2. So an idle mount learns of a second writer, or of a raised level, within 6 hours by default.
+The read must not run beside an attempt.
+
+**A mount that diverged** reads `fsinfo` no more. Its files can fail with `vfs.ErrIO` after W, once v0.4
+deletes blocks.
+
+**`info`** reads `fsinfo` once and ends long before W/2, so it need not read again. **`verify`** can run
+longer. It reads `fsinfo` again at least every W/2. It may call a missing block damage only if the
+newest `fsinfo` still holds the root under which it looked for the block. ADR 0070 has the details.
+
+### 10. State machines and policies
+
+**The knowledge of `fsinfo` is a machine**, in `internal/volume`, with the table `fsinfoStates`, named
+`"fsinfoKnowledge"`. The field of `Volume` that holds it is `fsinfoKnowledge`, as ADR 0014 §3 asks. It
+succeeds V2 of the vocabulary:
+
+| From | Event | To |
+|---|---|---|
+| `Known` | `SwapOK` | `Known` |
+| `Known` | `SwapUnknown` | `InDoubt` |
+| `InDoubt` | `ProbeOurs` | `Known` |
+| `InDoubt` | `ProbeUnchanged` | `Known` |
+| `InDoubt` | `ProbeEarlier` | `Known` |
+
+- `Older` and a read that decides nothing fire no event. `Theirs` moves the mount mode, which is
+  ADR 0068's machine, and leaves this one in doubt.
+- For an idle read of a writable mount that starts in `Known`, `Unchanged` fires nothing, and nor does
+  a read that decides nothing. For any other verdict the mount fires `SwapUnknown` first. What that
+  event means is then wider: the mount no longer knows `fsinfo`.
+- An idle read that starts in `InDoubt` is a settling read (§8). It judges with the attempt, if one is
+  open. It fires the `Probe` events as such, and never `SwapUnknown`, which has no edge from there.
+- It is not security-relevant (ADR 0018 §5), for the reasons of ADR 0022: it stops the mount's own
+  writes, and changes what no caller may do.
+
+**The level needs no machine in v0.3.** No code of v0.3 moves it: a point copies it. The release that
+brings the raise adds the first code that does. Its ADR decides how the state rule holds there.
+
+**Creation is exempt from the state rule**, as E19. It has steps that depend on what came before. But
+its state is in the bucket and not in memory. Each run judges it anew, by one pure function over the
+table of §6. A machine in memory would hold a second copy that can be wrong. The run itself is a
+straight line, which is E9's reason (ADR 0014 §1, item 9). Each write in it is conditional, or follows
+a read under `--allow-unconditional-root`.
+
+**Nothing here is a policy.** The judgement of the bucket, of the formats and of the level gives every
+operator the same answer, and turns on what the bucket holds. ADR 0062 §10 says the same of its
+checks. The key gate stays `policy.OpenFilesystem`.
+
+### 11. The TLA+ specification
+
+**A new module, `docs/tla/FsinfoSwap.tla`, comes before the code of the swap** (part P5). ADR 0061 §9
+names only the two modules of ADR 0068. `ConsistencyPoint.tla` can then take a swap as one step
+that has the properties below, and does not have to model lost replies again.
+
+- **Who is in it:** two creations, one of them with `--resume`; two writable mounts; one read-only
+  mount. One writable mount is of an older release, which knows level 1. The other knows level 2, and can raise the
+  level. The read-only mount is of the older release.
+- **What can go wrong:** a lost reply, a write that lands after the settling read, a crash and a
+  restart, a read that gives an older version, a restored old `fsinfo`, one that somebody removed, and a
+  failed read.
+- **What it leaves out:** blocks, what a root holds, and a store without conditional writes.
+- **Where it goes further than ADR 0013 §4.** There, a call in flight at a crash took effect or never
+  does, and `CommitProtocol.tla` leaves out a request that takes effect after its call returned. #141 is
+  such a request. So here a write that has no reply stays pending, and can land at any later step, also
+  after the crash of its sender.
+- **All properties are invariants**, since a configuration can hold nothing else (`docs/tla/README.md`).
+  So what a mount served, replaced or reported is kept in ghost variables.
+
+| Property | What it says |
+|---|---|
+| `OneCreation` | At most one creation reports success, unless `fsinfo` was removed, and no `fsinfo` is replaced by a creation |
+| `EpochRises` | Each `fsinfo` that a swap stores has a higher epoch than the one it replaces |
+| `NoLostPoint` | A point that was reported as stored is the active root or an ancestor of it, unless an old `fsinfo` was restored, or `fsinfo` was removed |
+| `NoSelfDivergence` | A mount diverges only if, after its base was stored, another writer stored an `fsinfo`, or somebody restored or removed one |
+| `ReaderNeverBack` | The epoch that one run of the read-only mount serves never falls |
+| `InDoubtWritesNothing` | No attempt is sent in doubt |
+| `LevelNeverFalls` | The level of `fsinfo` never falls, unless an old `fsinfo` was restored, or `fsinfo` was removed |
+| `OlderNeverWrites` | No release stores an `fsinfo` of a level above those that it knows |
+
+- **`NoSelfDivergence` counts from when the base was stored**, and not from when the mount loaded it. A
+  mount can load an old copy, and then the other writer stored its `fsinfo` before that load.
+- **A mount that was restarted has a new `writer`.** So its earlier run counts as another writer.
+
+**The controls**, which must fail. I found each route by hand, and TLC has not run:
+
+| Without | Violated | The route |
+|---|---|---|
+| `Earlier` | `NoSelfDivergence` | One mount. Attempt *a* gets no reply, the read shows the base, and *a* lands. *b* fails, and the read shows *a* |
+| The check of the epoch | `ReaderNeverBack` | The read-only mount serves epoch 2, and a read gives epoch 1 |
+| The condition of a swap | `NoLostPoint` | Two mounts load one base. The first reports its point, and the second writes over it |
+| The condition of a creation's `fsinfo` | `OneCreation` | Two creations find no `fsinfo`, and both write one |
+| The copy of the level | `LevelNeverFalls` | The newer mount raises the level to 2. Its next point writes level 1 |
+| The refusal of a higher level at the load | `OlderNeverWrites` | The newer mount raises the level to 2. The older mount loads that `fsinfo`, and its point copies the level |
+
+The first route needs no other writer after the base, and nobody who restores or removes `fsinfo`. So
+the property does not allow it.
+
+### 12. The interface
+
+**In `internal/seal`:**
+
+```go
+// FsinfoObjectKey is the key of fsinfo, and MaxFsinfoObject its largest length in
+// bytes (ADR 0067 §4). OpenFsinfo refuses a longer object with ErrCorrupt, before
+// it looks at any byte. SealFsinfo refuses a payload that would give one, as a
+// fault of the caller.
+const (
+	FsinfoObjectKey = "fsinfo"
+	MaxFsinfoObject = 65536
+)
+
+// FilesystemID is what clients see as the id of the filesystem (ADR 0067 §7).
+func (c Config) FilesystemID() uint64
+
+// ErrNewer is wrapped by every error for a version of a stored structure that this
+// release does not know. It is not damage: no such error matches ErrCorrupt, or an
+// error for damage of another package (ADR 0067 §3).
+var ErrNewer = errors.New("a version that this release of strata does not know")
+```
+
+**In `internal/tree` and `internal/dir`**, the same change in both:
+
+```go
+// MalformedError says which rule a block or a root breaks.
+type MalformedError struct {
+	Ref     block.Ref
+	Rule    Rule
+	Version uint8 // what the block says, for RuleVersion. Else 0
+}
+
+// Unwrap returns seal.ErrNewer for RuleVersion, and ErrMalformed for every other rule.
+func (e *MalformedError) Unwrap() error
+```
+
+- Every version but 1 breaks `RuleVersion`, 0 included, as today.
+- `Splice` of `internal/dir` counts a block whose error matches `seal.ErrNewer` as lost.
+- In `internal/inode`, `Edit` counts such an error as one that says something about the block, and not
+  as a failure of the store (ADR 0065 §12, *The early stop*).
+
+**In `internal/inode`:**
+
+```go
+// StateNewer is a record of a version that this release does not know. It is not
+// damage, and no step leaves it (ADR 0067 §3). It follows StateDamaged.
+const StateNewer State = 4
+
+// VersionError is the error for such a record. It wraps seal.ErrNewer, and does not
+// match ErrDamaged.
+type VersionError struct {
+	Number  Number
+	File    bool  // the inode file's own record; Number is then 0
+	Version uint8 // 1 to 15
+}
+
+func (e *VersionError) Error() string
+func (e *VersionError) Unwrap() error // seal.ErrNewer
+```
+
+- `Codec.Judge` returns `StateNewer`, the zero `Record` and a `*VersionError`. `DecodeFile` returns the
+  zero `FileRecord` and a `*VersionError`.
+- The three steps of ADR 0065 §6 return an error that matches `fsm.ErrIllegal` and holds the
+  `*VersionError`. `Edit` returns the `*VersionError` where it returns a `*RecordError` today, for the
+  lowest such number of either sort. A new `Raw` that is newer is `ErrInvalid`, as a damaged one is.
+- `Record` gains no field.
+
+**The package `internal/fsinfo`** is the payload. It does no I/O, holds no state and logs nothing. It
+imports `internal/inode`.
+
+```go
+// KnownLevel is the highest level that this release knows (ADR 0067 §1).
+const KnownLevel uint32 = 1
+
+// PayloadLevel returns the level of a payload, and looks at nothing after it. The
+// error wraps ErrDamaged for fewer than 4 bytes and for level 0.
+func PayloadLevel(payload []byte) (uint32, error)
+
+// LevelError refuses a writable mount of a filesystem whose level is above
+// KnownLevel.
+type LevelError struct{ Level uint32 }
+
+func (e *LevelError) Error() string
+
+// LevelWarning is the text for whoever reads such a filesystem (ADR 0067 §1).
+func LevelWarning(level uint32) string
+
+// Root is a retained root. If its record is newer, Version is that of the record,
+// and File is zero. Decode gives that only for a level above KnownLevel.
+type Root struct {
+	Epoch   uint64
+	Time    int64
+	File    inode.FileRecord
+	Version uint8
+}
+
+// ID is a writer or an attempt. The zero ID is neither.
+type ID [16]byte
+
+// NewID draws one from crypto/rand.
+func NewID() ID
+
+// Info is what a payload says.
+type Info struct {
+	Level           uint32
+	Epoch           uint64
+	Time            int64
+	Change          uint64
+	Window          uint32 // seconds
+	Keep            int
+	Writer, Attempt ID
+	Label           string
+	Active          inode.FileRecord
+	ActiveVersion   uint8 // as Root.Version, for Active
+	Snapshots       [256]byte
+	Retained        []Root // the newest first
+}
+
+// ErrDamaged is wrapped by the error of Decode for a payload that breaks a rule.
+var ErrDamaged = errors.New("the payload of fsinfo is damaged")
+
+// Decode reads a payload of any level. Above KnownLevel it does not judge the
+// reserved byte and what follows the retained roots, and an Info says nothing of
+// them. At a level that is known, a newer record gives its *inode.VersionError.
+func Decode(payload []byte) (*Info, error)
+
+// Encode returns ErrInvalid for an Info that Decode would not give back, and for a
+// level above KnownLevel. So no release writes a level that it does not know.
+func (i *Info) Encode() ([]byte, error)
+
+// Point is what a new fsinfo gets from the mount.
+type Point struct {
+	LastEpoch       uint64 // the highest that this mount has used or read
+	Time            int64
+	Change          uint64
+	Writer, Attempt ID
+	Label           string // cut and cleaned to what the format allows
+	Active          inode.FileRecord
+}
+
+// Next makes the fsinfo that follows base, with the level of base (ADR 0067 §8). It
+// returns ErrInvalid for a base above KnownLevel. First makes that of a new
+// filesystem, of level 1, and ignores LastEpoch.
+func (base *Info) Next(p Point) (*Info, error)
+func First(p Point) (*Info, error)
+
+type Verdict uint8
+
+const (
+	Ours Verdict = iota + 1
+	Unchanged
+	Earlier
+	Older
+	Theirs
+)
+
+// Judge gives the verdict of the table in ADR 0067 §8, for a writable mount or a
+// creation. got is what a read gave, and nil means that the read found no object. A
+// read that failed or did not decode gives no verdict, so the caller does not call
+// Judge. The caller asks PayloadLevel before Decode: a level above KnownLevel is
+// Theirs, also if the rest does not decode. Judge gives the same for such a got,
+// before it looks at anything else. attempt is nil if none is open, and base is nil
+// for a creation. writer is this mount's.
+func Judge(got, base, attempt *Info, writer ID) Verdict
+
+var ErrInvalid = errors.New("invalid argument")
+```
+
+**The package `internal/volume`** is the filesystem as objects in a bucket: creation, opening, the
+swap and the refresh. It imports `store`, `seal`, `block`, `tree`, `inode`, `fsinfo` and `fsm`.
+
+```go
+// Objects is all that this package may ask of a bucket. Every store.Store is one.
+// It has no Delete, so nothing here can delete an object.
+type Objects interface {
+	store.Reader
+	GetWithETag(ctx context.Context, key string) ([]byte, string, error)
+	Put(ctx context.Context, key string, data []byte) error
+	PutIfMatch(ctx context.Context, key string, data []byte, etag string) (string, error)
+	Name() string
+}
+
+type Options struct {
+	Objects            Objects
+	Encrypted          bool      // --key-file was given
+	Key                *seal.Key // the caller destroys it once Open returned, also with an error
+	ReadOnly           bool
+	AllowUnconditional bool
+	Label              string
+	Log                *slog.Logger
+	Now                func() time.Time // nil for time.Now
+}
+
+// Open does steps 2 to 8 of §7. The mode comes from Encrypted, and never from a nil
+// key (ADR 0062 §10). If Encrypted is true, it calls seal.UnlockKeyed, and a nil Key
+// gives seal.ErrNoKey. If it is false, it calls seal.UnlockPlain, and a Key that is
+// not nil gives ErrInvalid. Both errors come before the first request.
+//
+// For a level above fsinfo.KnownLevel, it returns a *fsinfo.LevelError unless
+// ReadOnly is true. With ReadOnly it logs fsinfo.LevelWarning once at Warn. An active
+// root whose record is newer gives an *inode.VersionError in both modes.
+func Open(ctx context.Context, o Options) (*Volume, error)
+
+// RootDirectory is step 9. It returns record 1 of at, or an error if that is not a
+// sound directory.
+func RootDirectory(ctx context.Context, f *inode.File, c inode.Codec, at inode.FileRecord) (inode.Record, error)
+
+// Volume holds the base of one mount. Its methods are safe for concurrent use, but
+// only one of Swap, Settle and Refresh may run at a time.
+type Volume struct{ /* unexported */ }
+
+func (v *Volume) Sealer() seal.Sealer
+func (v *Volume) Info() *fsinfo.Info // the base. Nobody may change it
+
+// Swap makes one attempt. nil means that the point is stored. In doubt, it settles
+// first, and writes nothing if that fails.
+func (v *Volume) Swap(ctx context.Context, active inode.FileRecord, change uint64) error
+
+// Settle ends a doubt, or returns ErrInDoubt or ErrDiverged. Without a doubt it
+// does nothing.
+func (v *Volume) Settle(ctx context.Context) error
+
+// Refresh reads fsinfo again (§9). It reports whether the base moved to a new root.
+// It does not look at record 1. The caller does, with RootDirectory, before it
+// serves the new root.
+func (v *Volume) Refresh(ctx context.Context) (bool, error)
+
+// RefreshEvery is how often §9 asks for a Refresh.
+func (v *Volume) RefreshEvery() time.Duration
+
+var (
+	ErrNotStored = errors.New("the point was not stored")              // try again
+	ErrInDoubt   = errors.New("it is not known what fsinfo holds")      // try again
+	ErrDiverged  = errors.New("another writer has written this bucket") // for good; beside a *fsinfo.LevelError if the level is too high
+	ErrOlder     = errors.New("fsinfo is older than the one this mount holds") // beside ErrInDoubt
+	ErrInvalid   = errors.New("invalid argument")                      // a fault of the caller
+)
+
+type CreateOptions struct {
+	Objects            Objects
+	Encrypted          bool
+	Resume             bool
+	MaxChunk           uint32 // 0 is the default, or what strata-config says with Resume
+	UID, GID           uint32
+	AllowUnconditional bool
+	Label              string
+	Now                func() time.Time
+}
+
+// JudgeCreation does step 2 of §6, and writes nothing. If Encrypted is false, a key
+// that is not nil gives ErrInvalid. If it is true, a nil key means that the key is not
+// made yet. A creation that is resumed has its key, so with Resume a nil key gives
+// seal.ErrNoKey. Both errors come before the first request.
+func JudgeCreation(ctx context.Context, o CreateOptions, key *seal.Key) (*Creation, error)
+
+// Run does steps 6 to 8. It judges key as JudgeCreation does, but if Encrypted is
+// true, a nil key always gives seal.ErrNoKey.
+func (c *Creation) Run(ctx context.Context, key *seal.Key) (seal.Config, error)
+```
+
+- ADR 0073 adds the compression to `CreateOptions` and to `seal.Config`.
+- A missing local directory has no `Objects`. `cmd/strata` handles that case itself: without
+  `--resume` it makes the directory after step 4, and then calls `JudgeCreation`.
+- `Swap` sends an attempt only while the machine of §10 is `Known`. It asks nothing about the mount
+  mode, which its caller holds.
+- `Swap`, `Settle` and `Refresh` never return the `*fsinfo.LevelError` alone. It is always beside
+  `ErrDiverged`, and only on a writable mount.
+
+### 13. How the design is verified
+
+*Finds* names the defect that the test would show.
+
+**How v0.3 tests a level that it does not know.** A test makes an `fsinfo` of level 2 by hand. A helper
+takes the bytes of `Encode`, writes 2 into bytes 0 to 3, and adds bytes at the end. `SealFsinfo` seals any
+payload. In the same way a helper writes a version into byte 60 of a record, or into byte 4 of a block, and
+stores the block under its right name. No code of v0.3 outside the tests can make these.
+
+**The record version**, in `internal/inode`:
+
+| # | Test | Finds |
+|---|---|---|
+| 1 | Versions 1 to 15 in a sound file, directory, symlink and record 0, and in the inode file's own record, give `StateNewer` or a `*VersionError`. It matches `seal.ErrNewer` and not `ErrDamaged` | A new record that is called damaged |
+| 2 | A record of version 1 that breaks every other rule gives the `*VersionError` | A version that is not judged first |
+| 3 | Each of the 12 bits of `flags` gives `RuleReserved`, or `FileZero` | A bit that both or neither rule takes |
+| 4 | Each step on such a record is illegal, and `Edit` keeps its bytes when another record of the block changes | An older release that destroys a newer record |
+
+**The version of a block**, in `internal/tree` and `internal/dir`:
+
+| # | Test | Finds |
+|---|---|---|
+| 34 | A sound `SIND`, `SDIR` and `SDIX` block with the version 0, 2 or 255: a `*MalformedError` with `RuleVersion` and that `Version`. It matches `seal.ErrNewer` and not `ErrMalformed`. The error of every other rule matches `ErrMalformed` and not `seal.ErrNewer`. The texts, with and without a `Ref` | A newer block that is called damaged |
+| 35 | `ReadAt`, `Walk`, `Group` and `After` over a tree in which one block has version 2. `Group` for a name in its range gives the error, and never an empty group. `After` gives the error, and never a short page. Names and bytes elsewhere are read | A name that is there and is not found |
+| 36 | `Splice` of a directory gives a `*LostError` for such a block on the way to a change. `Edit` of the inode file goes on past such a block, as past a damaged one | A point that one newer block stops |
+
+**The payload**, in `internal/fsinfo`:
+
+| # | Test | Finds |
+|---|---|---|
+| 5 | The vector V1 both ways, and V2 through `Decode` | Another layout |
+| 6 | One case for each rule of §4 at level 1, with the least and the largest valid value beside each bound | A bound that is off by one |
+| 7 | `PayloadLevel` for the levels 1, 2 and 2^32 − 1, each followed by random bytes: the level. For 0 to 3 bytes, and for level 0: `ErrDamaged` | A payload that is read before the level |
+| 8 | At level 2: any reserved byte, 0 to 1,000 added bytes, a newer `active` and a newer retained root are accepted, and every other rule holds. `Encode` and `Next` give `ErrInvalid`. At level 1, an added byte and a reserved byte that is not 0 give `ErrDamaged`, and a newer record gives its `*VersionError` | A v0.3 release that calls a newer payload damaged, or writes one |
+| 9 | The level, and `Snapshots` of random bytes, are the same after 20 calls of `Next` | A level or a reference that is dropped or altered |
+| 10 | `Next` over 40 points: the epochs, the order and the number of the retained roots for `keep` 1, 16 and 64, and `change` that never falls | A lost or doubled root |
+| 11 | `Judge` over every combination of equal and other `writer`, `attempt` and epoch, with and without a base, and with a nil `got`. With a `got` of level 2 it is `Theirs` in each of them | A verdict in the wrong order |
+| 12 | Fuzz `Decode`: no panic, and the memory bound of ADR 0063 §5. At level 1, `Encode` gives the same bytes back | A second encoding, or a hostile count |
+| 13 | The texts of `LevelError` and `LevelWarning`, for the levels 2 and 2^32 − 1 | A text that names the wrong level |
+
+**The envelope and the id**, in `internal/seal`:
+
+| # | Test | Finds |
+|---|---|---|
+| 14 | Objects of 65,536 and 65,537 bytes, in both modes | A missing upper limit |
+| 15 | The vectors V3 to V5 | Another construction |
+
+**Creation, opening and the swap**, in `internal/volume`, against a store in memory that can lose a
+reply, delay a write, answer 501, 412, 409 or no ETag, and give an old version:
+
+| # | Test | Finds |
+|---|---|---|
+| 16 | Each cell of the table in §6, with the texts 1 to 5, and that a refusal writes nothing. A sound, encrypted `strata-config` without `root` and `fsinfo`, and `JudgeCreation` with `Encrypted`, a nil key and no `Resume`, as for `--generate-key`: text 5. `JudgeCreation` with `Encrypted`, `Resume` and a nil key gives `seal.ErrNoKey`, and `Run` with `Encrypted` and a nil key too. Neither sends a request. Without `Encrypted`, a key gives `ErrInvalid`, also without a request | A creation over data, or a plain filesystem from a lost key |
+| 17 | A creation that is cut before and after each write. Each result has the way on that §6 gives, and the finished filesystem opens. The vector V6: the test calls the function that builds the first block and `active` in step 7, with R1 as the record | #196, or another first block |
+| 18 | `--resume` with 16 and with 17 start blocks; with one that has a second record, `change` 2, a newer record 1, or another kind; with a `b/` block. 17 blocks of directories that were used, and no `fsinfo`: text 4, and not text 3 | A lost filesystem that is hidden, or one that its operator is told to empty |
+| 19 | Two creations at once, at each interleaving of their writes | Two filesystems in one bucket |
+| 20 | A lost reply for each write of a creation, and a store that answers 501, with and without the flag. The write of `fsinfo` gets no reply, and the read finds no object: creation fails and names `--resume`. The write then lands, and `--resume` says to mount the filesystem. The write gets no reply, and the read fails: creation fails with `ErrInDoubt` and names `--resume`. That finishes the creation if `fsinfo` was not stored, and says to mount the filesystem if it was | A creation that fails after it succeeded, or that has no way on |
+| 21 | Each refusal of §7, with its text, for both kinds of mount. The requests are counted: one read of `fsinfo`. At level 2, a writable `Open` gives a `*fsinfo.LevelError`, also if the rest of the payload does not decode, and a read-only one succeeds and logs the warning once. A newer active root is refused read-only too. With `Encrypted` and a nil key, `Open` gives `seal.ErrNoKey` on a plain bucket too. Without `Encrypted`, a key gives `ErrInvalid`. Neither of these two sends a request | A wrong order, a body and an ETag from two reads, a planted plain bucket that opens because a key was lost, or an older release that writes |
+| 22 | Each row of §8's table. An `fsinfo` of level 2 comes between the load and a swap, and in an idle read, with a higher and with a lower epoch, and with a rest that does not decode: the mount diverges, the error matches `ErrDiverged` and holds the `*fsinfo.LevelError`, and no later call writes | A verdict that does the wrong thing, or a level that falls |
+| 23 | #141: a write that lands after the settling read. The mount does not diverge, and the next point holds every change. The same on a store that answers 501, with the flag: after `Earlier` no `Put` is sent for that attempt, and the next `fsinfo` has the earlier root among its retained ones | A mount that takes itself for another writer, or a retained root that is lost |
+| 24 | The same after a restart: the new mount diverges, and a third one loads the state | A late write that is lost without notice |
+| 25 | An older `fsinfo` for a writable and a read-only mount: nothing is written, and the served epoch does not fall | A rollback that is accepted |
+| 26 | Each row of the first table of §9 but the last, which ADR 0068 tests, and the idle read of a writable mount. A read-only mount that finds level 2 in three reads, each with a higher epoch, moves three times and logs the warning once. A second idle read after `Older`: with `Older` again the mount stays in doubt, and with `Unchanged` the doubt ends. No transition is illegal | A reader that stops, or goes back, or an idle read that fires `SwapUnknown` in doubt |
+| 27 | A `store.Store` whose `Delete` fails the test, under every test above | A `Delete` |
+| 28 | `RootDirectory` for a free, damaged, newer and missing record 1, and for a file | A mount without a root |
+
+**The command**, in `cmd/strata`:
+
+| # | Test | Finds |
+|---|---|---|
+| 29 | Every error of the command line in ADR 0062 §9 and here has status 2, and opens no bucket. A `--key-file` in the bucket's directory, in a directory below it, and in one that reaches it through a symbolic link: refused, and no file is made. In a directory beside it: accepted | A late refusal, or a key beside its data |
+| 30 | `--chunk-size` 16384 and 16385 for a plain, 32768 and 32769 for an encrypted filesystem | A filesystem that nobody can mount |
+| 31 | The output of §6 for both modes, with the owner of the root directory, and no byte of the key in it. After a failed write of the key file, that file is gone | A key on the terminal, or a short key file |
+| 32 | `S3://b`, `s3:/b`, `gs://b`, `http://h/b` and `FILE:///d` are refused by each command. `./s3:/b`, `/a:/b`, `a b:/c` and `file:///d` are paths | #189 |
+| 33 | ADR 0062 §14, properties 9, 10 and 18 to 21 | |
+
+**The vectors.** `seq(a, n)` is ADR 0062 §14's.
+
+V1 is a payload of 916 bytes: level 1, epoch 5, time 0x0102030405060708, `change` 9, W 86,400, K 16,
+the label `host/1`, one retained root of epoch 4 and time 3. Both roots are F1 of ADR 0065 §15. I
+wrote it by hand, and the session's programs confirm it. Every byte that is not listed is zero:
+
+| Offset | Bytes in hex |
+|---|---|
+| 0 | `00 00 00 01` |
+| 4 | `00 00 00 00 00 00 00 05` |
+| 12 | `01 02 03 04 05 06 07 08` |
+| 20 | `00 00 00 00 00 00 00 09` |
+| 28 | `00 01 51 80` |
+| 32 | `10 01 06 00` |
+| 36 | `d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 da db dc dd de df` |
+| 52 | `e0 e1 e2 e3 e4 e5 e6 e7 e8 e9 ea eb ec ed ee ef` |
+| 68 | `68 6f 73 74 2f 31` |
+| 132 | the 256 bytes of F1 |
+| 388 | 256 zero bytes |
+| 644 | `00 00 00 00 00 00 00 04` |
+| 652 | `00 00 00 00 00 00 00 03` |
+| 660 | the 256 bytes of F1 |
+
+V2 is a payload of level 2, which a release of level 1 must open read-only. It is V1 with these changes, and has
+922 bytes:
+
+| Offset | Bytes in hex | What it shows |
+|---|---|---|
+| 0 | `00 00 00 02` | The level |
+| 35 | `01` | The reserved byte is skipped |
+| 720 | `10` | The record of the retained root has version 1. `Version` is 1, and `File` is zero |
+| 916 | `aa bb cc dd ee ff` | Added bytes are skipped |
+
+`Decode` gives the epoch, the time, the writer, the attempt, the label and the active root of V1. With level 1 in
+place of 2, each of the three other changes alone is refused.
+
+**The session computed these**, with two programs that share no code:
+
+| Vector | What | Value |
+|---|---|---|
+| V1 | SHA-256 of the payload | `ae1b800838467cfa83701b65ef3d8310b1733eac98217c507544f2678a37814f` |
+| V2 | SHA-256 of the payload | `6b08ac2735af65fb9fb0c93f749bd4545825aa09243a1825b43681aac2d25414` |
+| V3 | The encrypted object of V1, for `K`, G2's object and `r` = `seq(0xc0, 32)`, of 1,036 bytes: its SHA-256 | `6288133903719f8824c8024cd2d32526447f950f8f94b2a51badf432f815b860` |
+| V3, tag | The last 16 bytes of that object | `54f4c4b5e4bf227d215d09ea70f43875` |
+| V4 | The plain object of V1, for G3's object, of 1,020 bytes: its SHA-256 | `9f68ffc46129858f3f1e0f0b776f6c6d8a8e76828f0ba16b8011339093c19df9` |
+| V4, digest | The last 32 bytes of that object | `04252011465fc117ca3430bef8532daa3c28b70eba3904f4f037c26cc9b67fa7` |
+| V5 | The filesystem id for `id` = `seq(0xa0, 32)` | `2456824fadd2b110` |
+| V6, plain | The first inode-file block with R1 of ADR 0065 as record 1: its name | `89ae71d9115d5b506900407815f1245ec8f44eed33b3d1b3cad7741be6f32159` |
+| V6, encrypted | The same block: its name | `d59d2d9c15bfe3ea9665a36ec9bf2b8de83ff668d75f05c7008d9a2113d77a43` |
+
+The session computed all of them on 2026-12-24. One program is in Python, with its own AES and GHASH, and one in Go with the
+standard library. They agree.
+
+**`active` of V6**, in both modes. Every byte that is not listed is zero:
+
+| Offset in the record | Bytes in hex | Field |
+|---|---|---|
+| 8 | `01 00` | `type` |
+| 20 | `00 00 00 00 00 01 00 00` | `size` |
+| 28 | `00 00 00 00 00 01 00 00` | `used` |
+| 64 | the name of the block | `root` |
+| 148 | `00 00 00 00 00 00 00 01` | *inodes* |
+| 156 | `00 00 00 00 00 00 00 00` | *bytes* |
+
+### 14. The parts
+
+| # | What | For | Needs | Tests |
+|---|---|---|---|---|
+| P1 | `seal.ErrNewer`; the record version, in `internal/inode`; `RuleVersion`, in `internal/tree` and `internal/dir` | `coder` | the revisions of ADRs 0064, 0065 and 0066 | 1 to 4, 34 to 36 |
+| P2 | The upper length and `FilesystemID`, in `internal/seal` | `coder` | V3 to V5 | 14, 15 |
+| P3 | `internal/fsinfo` | `coder` | P1, V1 and V2 | 5 to 13 |
+| P4 | `docs/tla/FsinfoSwap.tla` and its configurations | `architect` | | the model checks |
+| P5 | `internal/volume`: `Open`, `Swap`, `Settle`, `Refresh` and the machine | `coder` | P1 to P4 | 21 to 28 |
+| P6 | `internal/volume`: creation | `coder` | P5, V6 | 16 to 20 |
+| P7 | `strata create` in `cmd/strata`, not yet in the list of commands | `coder` | P6, ADR 0073 | 29 to 31, 33 |
+| P8 | #189 in `parseBucketSpec` | `junior-coder` | | 32 |
+
+- P1, P2, P4 and P8 can run at the same time. They share no file. In `internal/seal`, P1 changes `seal.go`, and
+  P2 changes `fsinfo.go` and `config.go`.
+- P3 waits for P1, since it returns the version of a newer record.
+- **P1 changes tests that exist:**
+  - Those of `internal/tree` and `internal/dir` say that the error of every rule matches `ErrMalformed`. For
+    `RuleVersion` that is no longer so.
+  - In `internal/inode`, bits 12 to 15 of `flags` in `TestJudgeSingleBits`, and the `FileZero` bytes of
+    `TestDecodeFileRules` that hold these bits, now give a `*VersionError`.
+  - In `TestStateString` of `internal/inode`, the value 4 is `Newer`.
+  - In `internal/inode`, the helper `checkJudge` of `FuzzJudge` and `TestJudgeOfChangedRecords` gets a case for
+    `StateNewer`: a `*VersionError` that matches `seal.ErrNewer` and not `ErrDamaged`, and every step is illegal.
+  - The helper `checkDecodeFile` of `FuzzDecodeFile` and `TestDecodeFileOfChangedRecords` also accepts a
+    `*VersionError`, with `File` true and the zero `FileRecord`.
+  - `TestNodeAsABlock` accepts `StateDamaged` or `StateNewer`. Test 19 of ADR 0065 §15 asks only that no record is
+    used or free.
+- **A user sees P8 at once**, so it gets its `CHANGES` line with its pull request. Nothing else is
+  visible before the cutover (ADR 0069), which adds `create` to the list of commands. Before that, no
+  release could mount what `strata create` makes.
+
+### 15. Documents
+
+- **`docs/DESIGN.md`**: §3 has the limit of `fsinfo`, the level and the payload. §4 has the version of a record
+  and what is newer. §5 has `Earlier`, `Older` and a raised level. §6 has the snapshot table by
+  reference. §8 names the retained roots, and its safety rule 3 covers what is newer. §15 and §16 follow.
+- **`docs/vocabulary.md`** gains V14 for the machine of §10, and `Newer` in V13, with parts P1 and P5.
+  The names of `FsinfoSwap.tla` come with P4 (ADR 0013 §5).
+- **`exemptions.md`** has E19.
+- **The ADRs that *Revisions* names** are revised.
+- **`CHANGES` and the README** gain nothing now.
+
+## The owner's decisions
+
+On 2026-12-24 the session put four questions to the owner, with the recommendations of the text before this
+one. The owner answered in one message. None of the four is open. Two additions of the session are not confirmed yet
+(*What the session added*).
+
+### O1. What an older strata may still do with a newer filesystem
+
+**The question.** Must an older strata always refuse, or may it still read?
+
+**The answer:**
+
+> Older version may try to read but only in read only mode. It must be clear that there might be some data that older version cannot read properly.
+
+**What follows:** the read-only mount and its warning (§1), and an error in place of wrong data (§3).
+
+### O2. Something new in a bucket without a new format
+
+**The question.** ADR 0045 §2 makes everything new in a bucket a new format. May something new also
+come in another way, from v0.3 on?
+
+**The answer:**
+
+> There must be atomic, monotonic way to raise the filesystem level. Once the level has been raised, it cannot be lowered. When it's raised, older clients MUST access it read only. Compatible clients MUST write new data in the new format. Newer clients MUST support older formats.
+
+**What follows:** one level in place of the list of features that this ADR had proposed (§1, §2), and a new promise in ADR
+0045 (*Revisions*). "New data in the new format" is taken literally, and the session told the owner so (§1).
+
+### O3. Where the list of snapshots is kept
+
+**The question.** Is the list inside `fsinfo`, or beside it? The recommendation was beside it, "so each save writes
+about 5 KB however many snapshots there are".
+
+**The answer:** "3. and 4. follow your recommendation".
+
+**What follows:** §5. Saving stays as fast with 1,000 snapshots as with none. Making a snapshot stores one or two
+small objects more.
+
+### O4. Nothing is reserved for four later functions
+
+**The question.** Should v0.3 already have a place for replication, rollback, the Windows style and Object
+Lock? The recommendation was no.
+
+**The answer:** "3. and 4. follow your recommendation".
+
+**What follows:** §2. Each comes with a later level. A filesystem that v0.3 made has the Unix style. To get the Windows
+style, a user makes a new filesystem and copies.
+
+### What the session added
+
+On 2026-12-24 the session told the owner about two additions of its own to the owner's rules. It asked the owner to say
+if they see it differently. Until now the owner has neither objected nor confirmed:
+
+- raising the level takes a command of the operator (§1);
+- what an older release cannot read gives an error, and never wrong data (§3).
+
+### What the session also named
+
+The session's message said that an acceptance also covers two smaller points. The owner did not object,
+and did not name them. Both stay:
+
+- the 16 retained roots are beside the active one, and not with it (§4);
+- the largest `--chunk-size` of an encrypted filesystem is 32 MiB (§6).
+
+## What others left to this ADR
+
+| Duty | From | Here |
+|---|---|---|
+| The codec with K, W, the change counter and the snapshot table | 0061 §7, §9 | §4, §5 |
+| Carry the entries of a snapshot table, or refuse | 0061 §7 | §5: carry |
+| Fix the table's encoding | 0061 §7 | §5: a reference. The table is v0.4's |
+| The one-read load, the opt-in, the failed swap | 0061 §9 | §7, §8 |
+| `strata create`, and a creation that was cut short | 0061 §5, §9; 0062 §9 | §6 |
+| The text for format 2 | 0061 §5 | §7 |
+| The read-only refresh | 0061 §7, §9 | §9 |
+| The writer id and the attempt nonce, #141 | 0061 §9; 0022, Assumption 30 | §4, §8 |
+| The upper length of `fsinfo`, and the bounds of its decoder | 0062 §5; 0063 §5 | §4 |
+| How a running mount compares epochs | 0062, R4 and §11 | §8, §9 |
+| Whether creation is a machine | 0062 §10 | §10: exempt |
+| A store without conditional writes | 0062 | §6, §8 |
+| A finer listing | 0062, Assumption 20 | §6 |
+| Creation in TLA+ | 0062 §15 | §11 |
+| The code that seals `fsinfo` without the block layer | 0063 §1 | §12 |
+| Required features, or another way to keep an old writer away | 0061; 0064 §3; 0062, header and §6 | §1: the level |
+| The inode file's own record for each root; the counter; record 1 with `btime`; the fsid | 0065 §3, §16 | §4, §6, §7 |
+| The four points about `attrs` and `flags` | 0065 §13, §16 | §2 |
+| Refuse another order of names, and mark it | 0066 §7, §14 | §2, §3 |
+| The record version and its four parts | 0066 §13, O4 | §1, §3 |
+| A place for `restoredFrom`, a replica, the lock and the style | #247, #266, #268, #279 | §2 |
+| `docs/DESIGN.md` §4 and §15 say "ADR 0067, not yet written" | DESIGN.md | done |
+
+## What the later ADRs must do
+
+| ADR | Duty |
+|---|---|
+| 0068 | Call `Swap` only after every `Store` has returned nil. Run `Swap`, `Settle` and `Refresh` one at a time, under the lock that orders points. Diverge on `ErrDiverged`, and log the level if a `*fsinfo.LevelError` is beside it. After `Earlier`, make the next tree from a root whose blocks are stored, with every change since that root. After a `Refresh` of a read-only mount that reports a new root, call `RootDirectory` on it before the read view moves. If that fails, keep the old view, log at `Error`, and try again at the next refresh, also if `Refresh` then reports no new root. Test that with a record 1 that is newer, one that is damaged and one that is missing (§9). Judge a freed number (ADR 0065 §6) against every `fsinfo` that can be in the bucket, a late attempt included. `ConsistencyPoint.tla` takes the swap as §11 says |
+| 0069 | Add `create` to the list of commands. Remove the flags that move to it from the mount: `--chunk-size`, `--uid`, `--gid`. `BREAKING:` lines. The README: creation, `--resume`, the copy from format 2 which §7's text points to, and the promise of ADR 0045 with levels. Map every error that matches `seal.ErrNewer` to `vfs.ErrIO`, and log one record that names the version, under the limit of ADR 0055. Never fall back to a part of a newer record, its mode bits included. A test that serves a filesystem with a newer file, a newer directory and a newer leaf |
+| 0070 | `info` shows the level, W, K and the retained roots, and says of a newer root that it cannot be read. Both commands show the warning of §1. `verify` follows §9. It names what is newer as not checked, and never as damage, and the snapshot table too. Its exit status must not say that all is well then. Its rewind, if it gets one, keeps `change`, the level and the epoch rule |
+| 0073 | The compression line, `CreateOptions`, `seal.Config`, and the warning. An unknown form of a body gives an error that matches `seal.ErrNewer`, and neither `seal.ErrCorrupt` nor `block.ErrDamaged`. The name is checked before the form. A later method is a new form, and no new value in `strata-config`. A later form keeps the form byte in its place, and its stored body is never longer than the `MaxBody` that level 1 has for that kind (§3) |
+| v0.4 | The format of the snapshot table, and whether snapshots need a new level (§5). Mark the active root, each retained root and the table (§5). Decide if a sweep needs a new level (#111). There is one known reason: a running v0.3 writer does not upload a block that it knows (ADR 0061 §4), also if a sweep has deleted it since. So without another fence, the level must be raised before the first delete. A sweep that meets anything newer deletes nothing |
+| The first release that knows level 2 | The command that raises the level, by §1, with the state rule and the policy rule of ADR 0018. The ADR of that level, by the rules of §1. If the level changes anything that leads to record 1 (§1, *What follows for an older release*), that ADR puts to the owner that an older release then loses the read-only mount too (§1). Tests with a filesystem that holds data of both levels |
+
+## Revisions
+
+These texts changed on 2026-12-24, when this ADR was accepted. Each of those ADRs has a dated note that names the
+places. No quotation of the owner changed. An older dated note is history, so none was changed either.
+
+| Where | New text |
+|---|---|
+| 0013 §1, *The redesign* | Add: "ADR 0067 §11 adds `FsinfoSwap.tla`, which comes first. It models a request that takes effect after its call returned, which §4 leaves out." |
+| 0036 §3, the table of `openStore`, row `localDir` and false | Add: "For format 3, a mount uses `store.OpenLocal` here too, and only `strata create` makes a directory (ADR 0067 §7)." |
+| 0036 §3, the table of a local `-bucket`, row "does not exist", *Writable* | Add: "For format 3: refused, and nothing is created (ADR 0067 §7)." |
+| 0045 §1, second bullet | "**Unknown formats are refused.** A change to the bucket format gets a new version number, or from format 3 on a new level (ADR 0067 §1). A release that does not know a bucket's format refuses it, and writes nothing to it. A release that does not know the level of a filesystem can at most read it, and says so." |
+| 0045 §1, a new third bullet | "**From format 3 on, a later release supports what an earlier one wrote.** It reads every level from 1, also mixed in one filesystem. It writes at the level that the filesystem has. Only a command of the operator raises the level, and nothing lowers it (ADR 0067 §1)." |
+| 0045 §1, "Nothing else is promised. In particular, …" | "Nothing else is promised. In particular, there is no promise that a later release reads format 2, or that a flag keeps its name, its meaning or its default." The words stay. Add: "The owner's rule of 2026-12-24 is in ADR 0067." |
+| 0045 §2, first bullet | "**In format 2, any change to what a bucket holds is a change of format**, an optional field included. … *(the reason stays)* **From format 3 on, a change can come with a new level** (ADR 0067 §1). An older release then only reads. A change that it would misread carries a new version, which it refuses. Any other change to what a bucket holds is still a change of format." |
+| 0045, *Consequences*, first and third bullet | "The project can change the flags in any release, and the format too, as long as every later release still reads format 3." and "A new field needs a new format version, or from format 3 on a new level." |
+| 0045, *Consequences*, second bullet | "A later release may not mount a bucket of format 2. From format 3 on, every later release reads it (ADR 0067 §1)." in place of "A later release may not mount the bucket." |
+| 0061 §5, the bullet on a cut creation | "ADR 0067 §6 settles a bucket in which `strata create` was cut short." |
+| 0061 §5, the table, row "format 3: `fsinfo` of version 3" | Add to "mounts" and "read": "if it also passes ADR 0067 §7, steps 7 to 9" |
+| 0061 §7, K | "`fsinfo` holds the active root and the 16 committed roots before it, each as its 256-byte root inode with its epoch. v0.3 writes them: every consistency point adds the root that was active, and drops the oldest (ADR 0067 §4)." The rest of the bullet stays |
+| 0061 §7, the snapshot table | "Every `fsinfo` holds a reference to a table of named snapshots, which is empty in v0.3. A v0.3 binary copies the reference unchanged (ADR 0067 §5)." |
+| 0061 §7, first paragraph | "ADR 0045 §2 makes any new field a change of format" becomes "Before ADR 0067, ADR 0045 §2 made any new field a change of format" |
+| 0061 §7, *What format 3 does not promise* | Add: "ADR 0067 §1 lets v0.4 add such a field with a new level, and without a copy." |
+| 0061 §9, row 0067 | Add: "the spec `FsinfoSwap.tla`" |
+| 0061, a new note in the header, on the first one of 2026-12-23: "That holds only if ADR 0067 adds a field of required features" | "That holds, with a new level (ADR 0067 §1)." The old note stays |
+| 0061, *What this does not decide*, the bullet on a field that fences older writers | "**Whether `fsinfo` needs a field that fences older writers.** ADR 0067 §1 decides it: the level." |
+| 0061, *Consequences*, the bullet on what v0.4 can add | "v0.4 can add snapshots and the sweeper to format 3 without a new format. A field that the sweeper ADR needs comes with a new level (ADR 0067 §1)." |
+| 0061, *Consequences*, the last bullet | "Hard to change later: W, once readers rely on it; the 256 bytes of the reference to the snapshot table (ADR 0067 §5); the version number 3." |
+| 0062, a new note in the header, on the same sentence in the note of 2026-12-23 | "That holds, with a new level (ADR 0067 §1)." The old note stays |
+| 0062 §5, last paragraph | "The upper limit is 65,536 bytes (ADR 0067 §4)." |
+| 0062 §6, the bullet on a chunker | Add: "with a new level (ADR 0067 §2)" |
+| 0062 §7, the row of a fork | "**Nothing** stops a new mount. A running mount refuses it if its epoch is lower, and a writable one then stays in doubt and writes nothing. Otherwise a writable one diverges at its next swap (§11; ADR 0067 §8)" |
+| 0062 §8, `--generate-key`, step 3 | Add: "If the write or the sync returns an error, strata removes the file that it made." |
+| 0062 §9, the table of steps 5 and 6, row "passes §5" | "**mounts**, if it also passes ADR 0067 §7, steps 7 to 9" |
+| 0062 §9, the same table, row "nothing" | "refused: the creation was interrupted, and `strata create --resume` finishes it, or the object was copied from another filesystem (ADR 0067 §7)" |
+| 0062 §9, the table of `strata create` | Add below it: "ADR 0067 §6 adds rows for a bucket that also holds start blocks, and pins the texts." The rows and both ways on stay |
+| 0062 §9, the errors of the command line | Add: "a `--key-file` inside the directory of a local bucket (ADR 0067 §6)" |
+| 0062 §11, *Roll back a new mount* | From "On a store with conditional writes" to "and the mount diverges (ADR 0022 §3)": "On a store with conditional writes, a running writable mount also notices at its next swap. The ETag differs, so the store refuses the swap. One read then shows an epoch below its own. The mount stays in doubt and writes nothing (ADR 0067 §8)." |
+| 0062 §11, *Put in a fork*, last sentence | "A running writable mount diverges at its next swap. If the epoch of the fork is below its own, it stays in doubt and writes nothing (ADR 0067 §8)." |
+| 0062 §12, table | "*n* is at most 18,052 at level 1, and at most 65,416 at a later one (ADR 0067 §4)" |
+| 0062, *What this does not decide*, the payload | "whether it has required features" becomes "how a later release adds to it" |
+| 0063 §2, the bullet on an `Open` that fails without `seal.ErrCorrupt` | "It is a fault of this process, or, if it matches `seal.ErrNewer`, a body in a form that this release does not know (ADR 0067 §3). The layer logs neither. ADR 0069 logs the second." What a fault of this process is, and that nothing is cached or offered, stays |
+| 0063 §5, the sentence on `fsinfo` after the rules | "`fsinfo` is not a block. It is at most 65,536 bytes, and ADR 0067 §4 keeps rules 1 and 2 for it." |
+| 0064 §1, *Room for growth* | "Another value needs a new version of the node and a new level (ADR 0067 §1, §3). A reader refuses a version that it does not know, and does not call it damage." |
+| 0064 §3, from "This ADR strongly recommends" to "without a new format" | "**A chunker of its own needs a new level** (ADR 0067 §1, §2). An old release can then read the filesystem, and cannot write to it. A user who wants the new chunker raises the level, and files change as they are written." |
+| 0064 §8, the row `RuleVersion` | Add: "This is not damage (ADR 0067 §3). A later version keeps the rules `RuleLength` and `RuleMagic`" |
+| 0064 §9, *The cap cannot be raised later* | "It reads that object before `fsinfo`, so a new level would not help." |
+| 0064 §9, *What a user with a larger chunk must do* | "or encrypted, with 32768 or less (ADR 0067 §6)" in place of "or encrypted" |
+| 0064 §12, the type `MalformedError` | The field `Version uint8`. "For `RuleVersion` the error wraps `seal.ErrNewer` and not `ErrMalformed`, and its text is that of ADR 0067 §3." The comment of `ErrMalformed` and the bullet on the texts leave that rule out. The table of statuses gains `seal.ErrNewer`: `vfs.ErrIO` |
+| 0064, *The test surface*, the row `MalformedError` | "`errors.Is(err, ErrMalformed)` holds for every rule but `RuleVersion`, whose error matches `seal.ErrNewer` in its place" |
+| 0064, *Context*, "The field of required features is not decided (§3)" | "ADR 0067 §1 decides how a later release can add to format 3." |
+| 0064 §15, *Which chunker?*; the bullets on ADRs 0061 and 0062; Assumption 25; the duty of ADR 0067 | "a new level (ADR 0067 §1)" in place of the field of required features. Assumption 25 keeps that this ADR recommended the field, and adds the owner's decision. The duty is marked *Done* |
+| 0064, *Now hard to change*, from "Each needs a new format number" | "Each but the cap needs a new version of what holds it, and a new level (ADR 0067 §1, §3). The cap needs a new format number:" |
+| 0065, *Context*, "Any change of what a bucket holds is a new format" | "Whether `fsinfo` gets a field of required features is ADR 0067's question" becomes "ADR 0067 §1 adds another way, a new level". "Nothing here assumes it" stays |
+| 0065 §16, the row 0067 | Add: "*Done* in ADR 0067 §1 to §4, §6 and §7" |
+| 0065 §2, the row of byte 60 | "`version`, `flags`": "`version`, the upper 4 bits: 0. `flags`, the other 12 bits, reserved: 0" |
+| 0065 §2, before the rules | "A record that is not all zero is first judged by its version (ADR 0067 §3). Only version 0 comes to the rules below." |
+| 0065 §2, "A free record is 256 zero bytes" | "Every other content is a used record, a damaged one, or one of a version that strata does not know." |
+| 0065 §2, *An inode-file block has no magic and no version*, second bullet | "The version is that of the bucket, in `strata-config` and `fsinfo`, and each record has one of its own (ADR 0067 §3)." |
+| 0065 §3, `FileZero` | "the 12 bits of `flags`", and "Zero. The version is judged first (ADR 0067 §3)" |
+| 0065 §5, *What a call answers*, the row of a damaged record | "Its record is damaged, or of a version that strata does not know, or its block cannot be fetched: `vfs.ErrIO`" |
+| 0065 §6 | "**`Damaged` and `Newer` have no edge.** So no call overwrites or frees a damaged record, or one of a version that strata does not know." |
+| 0065 §12, before the Go block | Add: "ADR 0067 §12 adds `StateNewer`, which prints `Newer`, and `*VersionError`. Where this section says that `Judge`, a step, `DecodeFile` or `Edit` reports a damaged record with a `*RecordError`, a record of a version that strata does not know gives a `*VersionError` in the same place. `Edit` returns the error of the lowest such number of either sort." |
+| 0065 §12, `Edit`, the list of the cases of `ErrInvalid` | "`Judge` calls a new `Raw` damaged or newer;" |
+| 0065 §12, *Errors for the backend* | A new row: "`*VersionError`: `vfs.ErrIO`, the bucket". The last row begins "`ErrInvalid`, and `fsm.ErrIllegal` without `ErrDamaged` or a `*VersionError`" |
+| 0065 §12, *The early stop* | `seal.ErrNewer` beside `block.ErrMissing`, `block.ErrDamaged` and `tree.ErrMalformed` |
+| 0065 §13, O1, after the list of what the reservation buys | Add: "ADR 0067 §1 to §3 settle the four points. A level that gives `attrs` or `flags` a meaning defines a new version of the record. Every record that a point stores after the raise has that version." The list stays, as the record of what was open |
+| 0065 §13, *The other unused bits* | "A later release can use them in a new version of the record." |
+| 0065 §13, *A version in `flags`* | Add: "ADR 0067 §3 does so, and §2 has the field." |
+| 0065 §15, test 4 | Add: "The upper 4 bits of byte 60 give a `*VersionError`" |
+| 0065, Assumption 17 | "**12 flags are enough**, and no meaning is given to any of them (§2). They were 16 until ADR 0067 §3 took the upper 4 bits for the version." |
+| 0065, *Consequences*, the bullet on a place for attributes | "Every record has a place for attributes, which a later release can use with a new level (ADR 0067 §1, §2)." |
+| 0066 §5, a listing with attributes | "whose record is damaged or newer, or cannot be fetched" |
+| 0066 §7 | "ADR 0067 §2 and §3 have the mark: a level, a field, and a new version of each directory's record. v0.3 cannot mount such a filesystem, not even read-only." And "ADR 0067 provides the refusal" in place of "must provide" |
+| 0066 §8, *Lost* | "*Lost* means missing, damaged, or of a version that strata does not know (ADR 0067 §3)." The next sentence stays |
+| 0066 §9, the row `RuleVersion` | Add: "This is not damage (ADR 0067 §3). A later version keeps the rules `RuleLength` and `RuleMagic`" |
+| 0066 §9, *An entry and its record*, the row of a damaged record | "Is damaged or newer, or cannot be fetched" |
+| 0066 §9, the calls on a damaged or missing block | "if a block of the directory is damaged or missing, or of a version that strata does not know". The sentence after the table begins "So such a block never looks like" |
+| 0066 §11, `ErrMalformed`, `MalformedError` and `LostError` | The field `Version uint8`. "For RuleVersion it wraps seal.ErrNewer and not ErrMalformed, and its text is that of ADR 0067 §3." And "blocks that are missing or damaged, or of a version that strata does not know. Such a block gives an error that matches block.ErrMissing, block.ErrDamaged, ErrMalformed or seal.ErrNewer." |
+| 0066 §13, O1, after "The size cannot be changed later without a new format." | Add, as a later note: "A smaller size later needs a new version of the blocks and a new level (ADR 0067 §1, §3). A larger one would break the limit on the length of a body that ADR 0067 §3 sets for every later version." The old sentence stays, since it is in the text of the owner's decision |
+| 0066 §13, O4, "Only a change of the record's own layout takes a new version. A new flag, or a new meaning of `attrs`, needs only a required feature in `fsinfo`" | "A change of the record's own layout takes a new version. A new flag, or a new meaning of `attrs`, also takes a new version, since an older release must not misread the record (ADR 0067 §3)." |
+| 0066 §13, O4, *How an upgrade would go*, step 1 | "The operator raises the level of the filesystem before the first new record is stored (ADR 0067 §1). An older release can then at most read." |
+| 0066 §13, O4, step 4 | "Old records can stay for good, in snapshots too. Every later release keeps the code that reads them (ADR 0067 §1)." |
+| 0066 §13, O4, *What it cannot do*, "Go back" | "After step 1, no older release can write to the filesystem." |
+| 0066 §13, O4, "Change a snapshot or a retained root" | "So the old code stays until the last old one is gone" becomes "So the old code stays" |
+| 0066 §13, O4, *The decision*, first bullet | Add: "The owner's rules of 2026-12-24 put one level in its place (ADR 0067 §1)." |
+| 0066 §13, O4, *The decision*, "no older release can mount a filesystem after an upgrade" | Add: "ADR 0067 §1 now lets an older release mount it read-only, as long as it can read record 1." |
+| 0066 §13, O4, the last paragraph, "Until ADR 0067 decides the details, …" | "ADR 0067 §3 has the details, and leaves 12 bits for `flags`." |
+| 0066, *What this does not decide*, the bullet on two versions of the format | "ADR 0067 §1 to §3 has them." |
+| 0022, Assumption 30 | Add: "ADR 0067 §8 settles this for format 3 within one mount." |
+| 0036 §1, the last paragraph | Add: "ADR 0067 §6 replaces this: such a spec is refused." |
+| 0036, *What this does not decide*, the bullet on a spec in another scheme | Add: "ADR 0067 §6 now refuses `S3://b`, `s3:/b` and `gs://b`, for every command and whatever the format of the bucket." |
+| 0039 §1, after the table | Add: "ADR 0067 §6 replaces the implicit creation for format 3." |
+
+## Assumptions
+
+Each is my judgement, unless it says that it is the session's. The owner's decisions are above.
+
+1. **4 bytes for the level, at offset 0** (§1, §4). Nothing in the payload can come before it, and no other
+   field had to move.
+2. **Only an operator's command raises the level, and a new release mounts an older level writable** (§1). Both are the
+   session's. It told the owner about the first (*What the session added*). A raise at the first mount would lock out the
+   older release without a question.
+3. **"Cannot read properly" means an error, never wrong data** (§3). This is the session's, and it told the owner
+   (*What the session added*).
+4. **`StateNewer`**, its name, and that it is a state and not only an error (§3).
+5. **The fields of §4 beyond the duties:** `label`, `time`, and the reserved byte. The label is today's
+   `writer` text. In a plain filesystem a reader of the bucket sees it, as today.
+6. **The bounds of W and K.** Less than an hour would make refreshes frequent for no gain. 64 roots
+   bound the size. Both bounds hold at every level.
+7. **The active root is not one of the 16** (§4). This changes the text of ADR 0061 §7. It gives 16
+   roots to go back to in place of 15, for 272 bytes.
+8. **65,536 bytes** (§4). Level 1 needs at most 18,172. The rest is for later levels.
+9. **An entry of about 340 bytes** (§5): 256 for the record, 64 for the name, and 20 for the rest.
+10. **v0.3 may write at level 1 beside a snapshot table that it cannot read** (§5).
+11. **The names of the flags**, `--compression` included, and that nothing is asked (§6).
+12. **32 MiB for an encrypted filesystem** (§6). ADR 0064 §9 names no limit there. At 32 MiB a prefetch
+    of data fits into its half of `FetchBytes`, and at 64 MiB it does not (derived from ADR 0063 §9). A
+    user with a chunk size above 32 MiB in format 2 has to choose a smaller one.
+13. **16 start blocks, and that each is read** (§6).
+14. **A random `writer` for each mount** (§4, §8). Host and process id repeat, as ADR 0022 found.
+15. **`Older` is a doubt and not a divergence** (§8). The owner decided the refusal, and not its form.
+16. **60 s and W/4** (§9). 60 s is a balance between freshness and requests. Nothing was measured.
+17. **A read-only mount goes on with its old root** if it cannot read the new one, or the root directory in it (§9). It
+    could stop instead. It shows a state that was once whole, as every read-only mount does between two reads.
+18. **`fsinfo` that is gone means divergence** (§8), as in ADR 0022. A stale answer of "no object" would
+    be a false one. I have not found that ECS gives such an answer.
+19. **A module of its own for the swap** (§11), and that it leaves out a store without conditional writes. The
+    properties do not hold there.
+20. **The two packages** (§12), and that `cmd/strata` handles a missing directory.
+21. **The rule for a scheme in `--bucket`** (§6). A directory whose name fits it needs `./`.
+22. **The words of every text** in §1, §3, §6 and §7.
+23. **How a key file inside the bucket is found**: by `os.SameFile` on each directory above it (§6). The
+    rule holds for every `--key-file` of `strata create`, and not only with `--generate-key`.
+24. **A creation at a higher level stores a block that is no start block directly after `strata-config`** (§2). v0.3
+    needs nothing for that.
+25. **"New data in the new format" is taken literally** (§1). This is the session's ruling, and it told the owner so. A
+    structure that needs nothing of a new version gets it too when a point stores it. So an older release can soon
+    read little of a filesystem that is in use.
+26. **"Older formats" begins with format 3** (§1).
+27. **A raise is an ordinary point**, and so uses one of the 16 retained roots (§1).
+28. **A raised level is `Theirs`** (§8). A verdict of its own would do the same.
+29. **`RuleVersion` keeps its type and changes what it matches** (§3), and `seal.ErrNewer` is one value for all packages.
+30. **The warning is one record in the log** (§1), because the log goes to standard error. A second, plain line would say it
+    twice.
+31. **A lower level at a higher epoch is refused by a read-only mount** (§9). No correct release makes one.
+
+## Alternatives considered
+
+- **A list of features**, each with a need: everybody, only a writer, or nobody. It was the text of this
+  ADR before the owner's answer. ext4 has the same three sets (*Sources*). An older release could go on writing beside
+  something harmless. But each release would need a rule for each combination. The owner chose one level that only rises.
+- **A new format number in `fsinfo` alone** for each addition (ADR 0065 §13). v0.3 refuses such an
+  `fsinfo` whole, so it could not even read.
+- **A verdict and a mode of its own** for a raised level. The mount would become read-only in place of diverged. But its
+  memory holds changes that no point can store, so what it shows is not what the bucket holds.
+- **The level in `strata-config`.** It never changes, so no level could rise.
+- **A level for each root.** A rewind would then lower it.
+- **To give the new version only to a structure that needs it.** An older release could then go on reading every file
+  without an ACL. It was in the text of this ADR before the review. It does not follow the owner's words literally.
+- **`ErrMalformed` beside `ErrNewer`** in the error of `RuleVersion`. No test would change. But then every
+  place that asks for damage would have to ask for `ErrNewer` first, and one that forgets calls it damage.
+- **A new version for the whole block of 256 records.** One file with an ACL would then make 255 others
+  unreadable.
+- **A list of the epochs that this mount tried**, to settle #141. The random `writer` says the same
+  with no list.
+- **To send no new attempt until the old one must have ended.** No time bounds how late a request can
+  land.
+- **To derive the start block from the `id`**, so that each creation stores the same one. Then the
+  generation of the root directory would not be random, and its times would be wrong.
+- **To write `fsinfo` before the first block.** A cut creation would leave a filesystem that mounts and
+  has no root directory.
+- **A `strata create` that deletes what a cut one left.** ADR 0061 §3 allows no `Delete`.
+- **An interactive question** before an encrypted filesystem with compression. It stops scripts, and
+  needs a flag to skip it.
+- **The snapshot table inside `fsinfo`**, with at most 1,024 entries, names of 64 bytes, and an upper length of
+  512 KiB. The owner followed the recommendation against it.
+- **The retained roots outside `fsinfo` too.** 16 records are 4.4 KB, and v0.4's mark and a rewind need
+  them at once. Outside, each point would store one more block.
+
+## Consequences
+
+- A later release can add ACLs, a new record, a chunker, a replica marker or a lock setting without a
+  copy.
+- After a raise, every older release can only read the filesystem, and perhaps not all of it. If the level changes
+  anything that leads to record 1, the read-only mount ends too (§1). There is no way back.
+- Every later release keeps the code that reads and writes each level. That code only grows.
+- A user who wants to go back to an older release must not raise the level first.
+- A mount can no longer make a filesystem by accident, and an interrupted creation can be finished.
+- A mount no longer takes its own late write for another writer.
+- A point writes about 5 KB for `fsinfo`, with any number of snapshots.
+- Hard to change later: the place of the level, the layout of §4, the 256 bytes of the reference, the 4 bits of
+  the version of a record, and the place of the version byte in each block.
+
+## What this does not decide
+
+- **The format of the snapshot table**, the limits of names and of their number, and `.snapshot`. v0.4.
+- **The command that raises the level**, and what level 2 is. The release that has it.
+- **At which level a later release creates a new filesystem.** That release.
+- **A background job that writes old data again.** A later release, if one is wanted.
+- **How a replica is promoted**, and whether its epoch follows the source. #266.
+- **When a point runs, the order of uploads, and the mount mode.** ADR 0068.
+- **What `info` and `verify` print.** ADR 0070.
+- **A tool that rebuilds `strata-config` or `fsinfo`.**
+
+## Sources
+
+- <https://docs.kernel.org/filesystems/ext4/super.html>, read on 2026-12-24 through a tool that
+  summarises a page, so the quotations are not checked against the original. On an unknown bit of
+  each set: `s_feature_compat`, "Kernel can still read/write this fs even if it doesn't understand a
+  flag"; `s_feature_incompat`, "it should stop"; `s_feature_ro_compat`, "it can still mount
+  read-only". The list of features among the *Alternatives* had its three needs from it.
+- <https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html>, read the same way. A
+  write with `If-None-Match` fails with 412 if the object exists, and succeeds if the current version
+  is a delete marker. A write with `If-Match` gives 412 for another ETag, 404 if there is no object,
+  and can give 409. §6 and §8 rely on the first, and treat every failure alike.
+- In this repository, read whole: ADRs 0010, 0011, 0013, 0018 to 0020, 0022, 0036, 0041, 0045 and 0051;
+  and `docs/tla/README.md`.
+- Read in part: ADR 0014 (§1 to the start of §5, §7 to §10), 0021, 0039, and 0061 to 0066;
+  `docs/tla/CommitProtocol.tla` (its header and assumptions, the actions of the probe and of a crash, and
+  its properties); `docs/DESIGN.md` (§3 to §16); `docs/vocabulary.md`; and the code of `internal/seal`,
+  `internal/inode`, `internal/tree`, `internal/dir`, `internal/store`, `internal/fsm`, `internal/policy`,
+  `internal/blobfs` and `cmd/strata`, at 3de93ad.
+- ADR 0073 was not read. What §3 and §6 say of it comes from the session's briefs.
