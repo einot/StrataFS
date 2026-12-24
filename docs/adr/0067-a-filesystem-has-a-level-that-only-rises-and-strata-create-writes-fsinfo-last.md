@@ -3,6 +3,8 @@
 **Status:** Accepted on 2026-12-24, on the owner's answer of that day (*The owner's decisions*). That section also says
 what the owner did not name.
 **Date:** 2026-12-24
+**Revised:** 2026-12-24 — with part P4, `docs/tla/FsinfoSwap.tla`. §11 gains one case in which `NoSelfDivergence`
+allows a divergence: an old copy from before a restore or a removal. The protocol is unchanged.
 **Issue:** #15 (phase 3), #141, #196 and #189. #247, #266, #268, #279 and #281 set what must stay possible
 
 ## Context
@@ -885,6 +887,10 @@ that has the properties below, and does not have to model lost replies again.
 
 - **`NoSelfDivergence` counts from when the base was stored**, and not from when the mount loaded it. A
   mount can load an old copy, and then the other writer stored its `fsinfo` before that load.
+- **If a read can give an old version, a restore or a removal at any time counts for `NoSelfDivergence`**, and not only
+  one after the base was stored. *B* stores a point, somebody restores the `fsinfo` before it, and *A* loads that and
+  stores a point. An old copy then shows *A* the point of *B*, whose epoch is not below that of *A*'s base. So *A*
+  diverges, although nobody wrote after its base. It writes nothing more, and a remount ends it.
 - **A mount that was restarted has a new `writer`.** So its earlier run counts as another writer.
 
 **The controls**, which must fail. I found each route by hand, and TLC has not run:
