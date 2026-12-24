@@ -242,7 +242,7 @@ func (s *splice) isTooDeep() bool {
 
 // inlineRoot is the root of a new file that is inline. After a cut, its old bytes
 // can be in a leaf. The nodes on the way to slot 0 were fetched also if the slot
-// was given, because Check opens them too (ADR 0064 §7, "To 148 bytes or less").
+// was given, because Check opens them too (ADR 0064 §7, "To 108 bytes or less").
 func (s *splice) inlineRoot(ctx context.Context) (Root, error) {
 	built, isBuilt, err := s.buildSlot(ctx)
 	if err != nil {

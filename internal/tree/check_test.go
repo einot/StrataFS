@@ -570,7 +570,7 @@ func TestCheckAccepts(t *testing.T) {
 		{"F6, a cut to 50 bytes and growth to 100", c, f6, Edit{50, 100, nil}, []int{0, 1}, []uint64{0}},
 		{"an inline file grows", c, inline, Edit{100, 2*slot + 10, nil}, nil, nil},
 		{"an inline file of zeros grows", c, gridTestSlots(c, 100), Edit{100, 2*slot + 10, nil}, nil, nil},
-		{"an inline file is cut and grows", c, inline, Edit{50, 120, nil}, nil, nil},
+		{"an inline file is cut and grows", c, inline, Edit{50, 104, nil}, nil, nil},
 		{"new bytes in an inline file", c, inline, Edit{100, 100, gridTestNew(c, 100, 0)}, nil, nil},
 		{"new bytes in the only chunk", c, one, Edit{slot, slot, gridTestNew(c, slot, 0)}, nil, nil},
 		{"zeros in the only chunk", c, one, Edit{slot, slot, gridTestZeros(c, slot, 0)}, nil, nil},

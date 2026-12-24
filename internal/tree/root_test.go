@@ -61,7 +61,7 @@ func runRootCases(t *testing.T, l tree.Layout, cases []rootCase) {
 // TestCheckRootAccepts covers test 5 of ADR 0064 §13: each shape of §1 at its
 // limits. The depth is never compared with the size.
 func TestCheckRootAccepts(t *testing.T) {
-	full := aRoot(148, 148, 0, noName)
+	full := aRoot(108, 108, 0, noName)
 	for i := range full.Inline {
 		full.Inline[i] = 0xff
 	}
@@ -70,12 +70,12 @@ func TestCheckRootAccepts(t *testing.T) {
 		{"inline of 1", aRoot(1, 1, 0, noName, 0), 0},
 		{"inline of 1, a zero byte", aRoot(1, 1, 0, noName), 0},
 		{"inline of 10, all its bytes set", aRoot(10, 10, 0, noName, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9), 0},
-		{"inline of 148, all its bytes set", full, 0},
-		{"a chunk of 149", aRoot(149, 149, 0, aName), 0},
+		{"inline of 108, all its bytes set", full, 0},
+		{"a chunk of 109", aRoot(109, 109, 0, aName), 0},
 		{"a chunk of 4096", aRoot(4096, 4096, 0, aName), 0},
-		{"a tree of 149", aRoot(149, 149, 1, aName), 0},
+		{"a tree of 109", aRoot(109, 109, 1, aName), 0},
 	}
-	for _, size := range []uint64{149, 4096, 4097, maxData4K} {
+	for _, size := range []uint64{109, 4096, 4097, maxData4K} {
 		cases = append(cases, rootCase{fmt.Sprintf("a hole of %d", size), aRoot(size, 0, 0, noName), 0})
 	}
 	for _, size := range []uint64{4097, maxData4K} {
@@ -106,10 +106,10 @@ func TestCheckRootRefuses(t *testing.T) {
 		{"size 1 with a depth", aRoot(1, 1, 1, noName), tree.RuleRootShape},
 		{"size 1 with a name", aRoot(1, 1, 0, aName), tree.RuleRootShape},
 		{"size 1 with a depth and a name", aRoot(1, 1, 1, aName), tree.RuleRootShape},
-		{"size 148 with a depth", aRoot(148, 148, 1, noName), tree.RuleRootShape},
-		{"size 148 with a name", aRoot(148, 148, 0, aName), tree.RuleRootShape},
-		{"size 148 with a depth and a name", aRoot(148, 148, 1, aName), tree.RuleRootShape},
-		{"size 149 with a zero name and depth 1", aRoot(149, 0, 1, noName), tree.RuleRootShape},
+		{"size 108 with a depth", aRoot(108, 108, 1, noName), tree.RuleRootShape},
+		{"size 108 with a name", aRoot(108, 108, 0, aName), tree.RuleRootShape},
+		{"size 108 with a depth and a name", aRoot(108, 108, 1, aName), tree.RuleRootShape},
+		{"size 109 with a zero name and depth 1", aRoot(109, 0, 1, noName), tree.RuleRootShape},
 		{"size 4097 with a zero name and depth 3", aRoot(4097, 0, 3, noName), tree.RuleRootShape},
 		{"size 4097 with a name and depth 0", aRoot(4097, 4097, 0, aName), tree.RuleRootShape},
 
@@ -124,15 +124,15 @@ func TestCheckRootRefuses(t *testing.T) {
 		{"a tree with used of the size + 1", aRoot(8192, 8193, 1, aName), tree.RuleRootUsed},
 
 		{"inline of 10 with byte 10 set", aRoot(10, 10, 0, noName, 10), tree.RuleRootInline},
-		{"inline of 10 with byte 147 set", aRoot(10, 10, 0, noName, 147), tree.RuleRootInline},
+		{"inline of 10 with byte 107 set", aRoot(10, 10, 0, noName, 107), tree.RuleRootInline},
 		{"empty with byte 0 set", aRoot(0, 0, 0, noName, 0), tree.RuleRootInline},
-		{"empty with byte 147 set", aRoot(0, 0, 0, noName, 147), tree.RuleRootInline},
+		{"empty with byte 107 set", aRoot(0, 0, 0, noName, 107), tree.RuleRootInline},
 		{"a hole with byte 0 set", aRoot(4096, 0, 0, noName, 0), tree.RuleRootInline},
-		{"a hole with byte 147 set", aRoot(4096, 0, 0, noName, 147), tree.RuleRootInline},
+		{"a hole with byte 107 set", aRoot(4096, 0, 0, noName, 107), tree.RuleRootInline},
 		{"a chunk with byte 0 set", aRoot(4096, 4096, 0, aName, 0), tree.RuleRootInline},
-		{"a chunk with byte 147 set", aRoot(4096, 4096, 0, aName, 147), tree.RuleRootInline},
+		{"a chunk with byte 107 set", aRoot(4096, 4096, 0, aName, 107), tree.RuleRootInline},
 		{"a tree with byte 0 set", aRoot(8192, 8192, 1, aName, 0), tree.RuleRootInline},
-		{"a tree with byte 147 set", aRoot(8192, 8192, 1, aName, 147), tree.RuleRootInline},
+		{"a tree with byte 107 set", aRoot(8192, 8192, 1, aName, 107), tree.RuleRootInline},
 	})
 }
 
@@ -153,10 +153,10 @@ func TestCheckRootOfTheInodeFile(t *testing.T) {
 	runRootCases(t, tree.InodeFileLayout(), []rootCase{
 		{"empty", tree.Root{}, 0},
 		{"a hole of 1", aRoot(1, 0, 0, noName), 0},
-		{"a hole of 148", aRoot(148, 0, 0, noName), 0},
+		{"a hole of 108", aRoot(108, 0, 0, noName), 0},
 		{"a hole of 65537", aRoot(65_537, 0, 0, noName), 0},
 		{"a chunk of 1", aRoot(1, 1, 0, aName), 0},
-		{"a chunk of 148", aRoot(148, 148, 0, aName), 0},
+		{"a chunk of 108", aRoot(108, 108, 0, aName), 0},
 		{"a chunk of 65536", aRoot(65_536, 65_536, 0, aName), 0},
 		{"a tree of 1", aRoot(1, 1, 1, aName), 0},
 		{"a tree of 65537", aRoot(65_537, 65_537, 1, aName), 0},

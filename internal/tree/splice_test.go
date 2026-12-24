@@ -734,7 +734,7 @@ func TestSpliceShortLastChunk(t *testing.T) {
 	c := f.c
 	inode := gridTestInodeCut(gridTestSmall[0])
 	one := gridTestSlots(c, 1000, 0)
-	least := gridTestSlots(c, 149, 0)
+	least := gridTestSlots(c, 109, 0)
 	hole := gridTestSlots(c, 2*slot+100, 0)
 	const keep = 2*slot + 100
 	for _, tc := range []struct {
@@ -754,8 +754,8 @@ func TestSpliceShortLastChunk(t *testing.T) {
 		{"the root is one chunk, to 2000 bytes", c, one, Edit{1000, 2000, nil}, nil, []uint64{0}},
 		{"the root is one chunk, to 3 slots", c, one, Edit{1000, 3 * slot, nil}, nil, []uint64{0}},
 		{"the root is one chunk, with slot 0 in Chunks", c, one, Edit{1000, 3 * slot, gridTestNew(c, 3*slot, 0)}, nil, nil},
-		{"the root is one chunk of 149 bytes, to 150", c, least, Edit{149, 150, nil}, nil, []uint64{0}},
-		{"the root is one chunk of 149 bytes, to 3 slots", c, least, Edit{149, 3 * slot, nil}, nil, []uint64{0}},
+		{"the root is one chunk of 109 bytes, to 110", c, least, Edit{109, 110, nil}, nil, []uint64{0}},
+		{"the root is one chunk of 109 bytes, to 3 slots", c, least, Edit{109, 3 * slot, nil}, nil, []uint64{0}},
 		{"the inode file", inode, gridTestSlots(inode, 65536+100, 0, 1), Edit{65536 + 100, 5 * 65536, nil}, []int{0}, []uint64{1}},
 	} {
 		k := gridTestEdit(t, tc.cut, tc.old, tc.e)
@@ -873,11 +873,11 @@ func TestSpliceLargestFile(t *testing.T) {
 }
 
 // TestSpliceInodeFileIsNeverInline covers ADR 0064 §1, §2 and §10: an inode file of up
-// to 148 bytes is a leaf or a hole. When it grows, that leaf is fetched.
+// to 108 bytes is a leaf or a hole. When it grows, that leaf is fetched.
 func TestSpliceInodeFileIsNeverInline(t *testing.T) {
 	const slot = 65536
 	c := gridTestInodeCut(gridTestSmall[0])
-	for _, size := range []uint64{1, 100, 148} {
+	for _, size := range []uint64{1, 100, 108} {
 		for name, chunks := range map[string][]Chunk{
 			"data":     gridTestNew(c, size, 0),
 			"zeros":    gridTestZeros(c, size, 0),
@@ -911,10 +911,10 @@ func TestSpliceInline(t *testing.T) {
 	for name, old := range map[string]gridTestFile{
 		"100 of data":  gridTestSlots(c, 100, 0),
 		"100 of zeros": gridTestSlots(c, 100),
-		"148 of data":  gridTestSlots(c, 148, 0),
-		"148 of zeros": gridTestSlots(c, 148),
+		"108 of data":  gridTestSlots(c, 108, 0),
+		"108 of zeros": gridTestSlots(c, 108),
 	} {
-		for _, size := range []uint64{100, 120, 148, 149, 5000, 12288} {
+		for _, size := range []uint64{100, 104, 108, 109, 5000, 12288} {
 			if size < old.size {
 				continue
 			}
@@ -934,7 +934,7 @@ func TestSpliceInline(t *testing.T) {
 			}
 		}
 		for _, keep := range []uint64{50, 1} {
-			for _, size := range []uint64{keep, 120, 149, 12288} {
+			for _, size := range []uint64{keep, 104, 108, 109, 12288} {
 				for _, chunks := range [][]Chunk{nil, gridTestNew(c, size, 0)} {
 					what := fmt.Sprintf("inline bytes, %s, cut to %d and then to %d, with %d chunks", name, keep, size, len(chunks))
 					o := gridTestEdit(t, c, old, Edit{keep, size, chunks}).splices(t, what, context.Background())
@@ -1174,7 +1174,7 @@ func TestSpliceCuts(t *testing.T) {
 		{"D12 to one byte, with a chunk", f.d12, Edit{1, 13 * slot, gridTestNew(f.c, 13*slot, 0, 12)}},
 		{"one chunk", gridTestSlots(f.c, slot, 0), Edit{1000, 1000, nil}},
 		{"an inline file", inline, Edit{50, 50, nil}},
-		{"an inline file, and growth", inline, Edit{50, 120, nil}},
+		{"an inline file, and growth", inline, Edit{50, 104, nil}},
 		{"a hole", hole, Edit{slot, slot, nil}},
 		{"a hole, and growth", hole, Edit{slot, 3 * slot, nil}},
 		{"the short last chunk", f.short, Edit{2*slot + 50, 2*slot + 50, nil}},
@@ -2077,14 +2077,14 @@ func TestSpliceJoinsOfTheRealGrid(t *testing.T) {
 	}
 }
 
-// TestSpliceCutToInline covers ADR 0064 §7, To 148 bytes or less, and §13, test 31, row
+// TestSpliceCutToInline covers ADR 0064 §7, To 108 bytes or less, and §13, test 31, row
 // k: the nodes on the way to slot 0 are fetched, and then its leaf if it is not in
 // Chunks. The list is empty.
 func TestSpliceCutToInline(t *testing.T) {
 	const slot = 4096
 	c := gridTestDataCut(t, slot, gridTestSmall[0])
 	old := gridTestSlots(c, 9*slot, gridTestFrom(0, 9)...)
-	for _, size := range []uint64{100, 140} {
+	for _, size := range []uint64{100, 108} {
 		given := gridTestNew(c, size, 0)
 		kept := make([]byte, size)
 		copy(kept, old.slot(0)[:100])

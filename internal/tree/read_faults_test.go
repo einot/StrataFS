@@ -239,7 +239,7 @@ func TestReadLeafLength(t *testing.T) {
 		{"a leaf inside a tree", data, gridTestSlots(data, 3*4096, 0, 1, 2), 1},
 		{"a short last leaf", data, gridTestSlots(data, 2*4096+100, 0, 1, 2), 2},
 		{"a chunk of one slot", data, gridTestSlots(data, 4096, 0), 0},
-		{"a chunk of 149 bytes", data, gridTestSlots(data, 149, 0), 0},
+		{"a chunk of 109 bytes", data, gridTestSlots(data, 109, 0), 0},
 		{"a leaf of the inode file", inode, gridTestSlots(inode, 2*65536, 0, 1), 0},
 		{"an inode file of one block", inode, gridTestSlots(inode, 65536, 0), 0},
 	} {
