@@ -202,10 +202,12 @@ func TestChangeRules(t *testing.T) {
 }
 
 // TestChangeMalformedError covers the texts of ADR 0066 §11 by ADR 0064 §12, with
-// and without a Ref, and that the error wraps ErrMalformed.
+// and without a Ref, and of ADR 0067 §13 test 34. The error wraps seal.ErrNewer for
+// RuleVersion, and ErrMalformed for every other rule.
 func TestChangeMalformedError(t *testing.T) {
 	hex := strings.Repeat("0f", 32)
 	n := seal.Name(bytes.Repeat([]byte{0x0f}, 32))
+	leaf, node := block.Ref{Kind: seal.KindDirent, Name: n}, block.Ref{Kind: seal.KindIndirect, Name: n}
 	for _, tc := range []struct {
 		err  *MalformedError
 		want string
@@ -216,12 +218,33 @@ func TestChangeMalformedError(t *testing.T) {
 			"malformed directory: m/" + hex + " (dirent): rule Hash"},
 		{&MalformedError{Ref: block.Ref{Kind: seal.KindIndirect, Name: n}, Rule: RuleGrid},
 			"malformed directory: m/" + hex + " (indirect): rule Grid"},
+		{&MalformedError{Rule: RuleVersion}, "the block has version 0, which this release of strata does not know"},
+		{&MalformedError{Rule: RuleVersion, Version: 2}, "the block has version 2, which this release of strata does not know"},
+		{&MalformedError{Ref: leaf, Rule: RuleVersion},
+			"m/" + hex + " (dirent) has version 0, which this release of strata does not know"},
+		{&MalformedError{Ref: leaf, Rule: RuleVersion, Version: 2},
+			"m/" + hex + " (dirent) has version 2, which this release of strata does not know"},
+		{&MalformedError{Ref: node, Rule: RuleVersion, Version: 255},
+			"m/" + hex + " (indirect) has version 255, which this release of strata does not know"},
 	} {
 		if got := tc.err.Error(); got != tc.want {
-			t.Errorf("Error() = %q, want %q (ADR 0066 §11, ADR 0064 §12)", got, tc.want)
+			t.Errorf("Error() = %q, want %q (ADR 0066 §11, ADR 0064 §12, ADR 0067 §3)", got, tc.want)
 		}
-		if !errors.Is(tc.err, ErrMalformed) {
-			t.Errorf("%q does not match ErrMalformed (ADR 0066 §11)", tc.want)
+	}
+
+	for rule := RuleLength; rule <= RuleRootInline; rule++ {
+		want, version := ErrMalformed, uint8(0)
+		if rule == RuleVersion {
+			want, version = seal.ErrNewer, 2
+		}
+		for _, ref := range []block.Ref{{}, leaf, node} {
+			err := &MalformedError{Ref: ref, Rule: rule, Version: version}
+			if got := err.Unwrap(); got != want {
+				t.Errorf("Unwrap() for the rule %v and the Ref %v = %v, want %v (ADR 0067 §12)", rule, ref, got, want)
+			}
+			if wrong := fakeSort(err, version); wrong != "" {
+				t.Errorf("the error %v is wrong: %s (ADR 0067 §12)", err, wrong)
+			}
 		}
 	}
 }
@@ -237,6 +260,7 @@ func TestChangeLostError(t *testing.T) {
 	}{
 		{missing, block.ErrMissing},
 		{&MalformedError{Rule: RuleGrid}, ErrMalformed},
+		{&MalformedError{Rule: RuleVersion, Version: 2}, seal.ErrNewer},
 	} {
 		for _, join := range []bool{false, true} {
 			var err error = &LostError{Join: join, Ranges: []Range{Whole()}, Err: tc.err}

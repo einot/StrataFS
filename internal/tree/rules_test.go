@@ -5,7 +5,6 @@ package tree_test
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -155,7 +154,9 @@ func TestRuleMagic(t *testing.T) {
 	runHeaderFaults(t, tree.RuleMagic, faults)
 }
 
-// TestRuleVersion covers RuleVersion of ADR 0064 §8: only version 1 is known.
+// TestRuleVersion covers RuleVersion of ADR 0064 §8, and test 34 of ADR 0067 §13:
+// only version 1 is known. refused checks the Version of the error, and that it
+// matches seal.ErrNewer and not ErrMalformed.
 func TestRuleVersion(t *testing.T) {
 	var faults []headerFault
 	for _, v := range []byte{0, 2, 255} {
@@ -446,8 +447,17 @@ func TestTwoFaults(t *testing.T) {
 		rule tree.Rule
 	}{
 		{"55 bytes, all zero", make([]byte, 55), want0, tree.RuleLength},
+		{"55 bytes, and version", changed(p0[:55], func(p []byte) { p[4] = 2 }), want0, tree.RuleLength},
+		{"65537 bytes, and version", changed(append(bytes.Clone(p0), make([]byte, 65_537-len(p0))...),
+			func(p []byte) { p[4] = 2 }), want0, tree.RuleLength},
 		{"magic and version", changed(p0, func(p []byte) { p[0], p[4] = 'X', 2 }), want0, tree.RuleMagic},
 		{"version and level", changed(p0, func(p []byte) { p[4], p[5] = 2, 1 }), want0, tree.RuleVersion},
+		{"version and count", changed(p0, func(p []byte) { p[4], p[7] = 2, 9 }), want0, tree.RuleVersion},
+		{"version and reserved", changed(p0, func(p []byte) { p[4], p[8] = 2, 1 }), want0, tree.RuleVersion},
+		{"version and a span of 0", changed(p0, func(p []byte) { p[4] = 2; zeroSpan(p) }), want0, tree.RuleVersion},
+		{"version, and nothing after it is as in version 1", changed(p0, func(p []byte) {
+			copy(p[4:], bytes.Repeat([]byte{0xff}, len(p)-4))
+		}), want0, tree.RuleVersion},
 		{"level and count", changed(p0, func(p []byte) { p[5], p[7] = 1, 9 }), want0, tree.RuleLevel},
 		{"count and reserved", changed(p0, func(p []byte) { p[7], p[8] = 9, 1 }), want0, tree.RuleCount},
 		{"reserved and a span of 0", changed(p0, func(p []byte) { p[8] = 1; zeroSpan(p) }), want0, tree.RuleReserved},
@@ -569,11 +579,13 @@ func TestRules(t *testing.T) {
 	}
 }
 
-// TestMalformedError covers ADR 0064 §12: the texts with and without a Ref, and
-// that the error wraps ErrMalformed.
+// TestMalformedError covers ADR 0064 §12, and test 34 of ADR 0067 §13: the texts
+// with and without a Ref, and that the error wraps seal.ErrNewer for RuleVersion, and
+// ErrMalformed for every other rule.
 func TestMalformedError(t *testing.T) {
 	hex := strings.Repeat("0f", 32)
 	n := seal.Name(bytes.Repeat([]byte{0x0f}, 32))
+	node := block.Ref{Kind: seal.KindIndirect, Name: n}
 	for _, tc := range []struct {
 		err  *tree.MalformedError
 		want string
@@ -586,15 +598,32 @@ func TestMalformedError(t *testing.T) {
 			"malformed tree: b/" + hex + " (data): rule Leaf"},
 		{&tree.MalformedError{Ref: block.Ref{Kind: seal.KindInodeFile, Name: n}, Rule: tree.RuleLeaf},
 			"malformed tree: m/" + hex + " (inode-file): rule Leaf"},
+		{&tree.MalformedError{Rule: tree.RuleVersion}, "the block has version 0, which this release of strata does not know"},
+		{&tree.MalformedError{Rule: tree.RuleVersion, Version: 2},
+			"the block has version 2, which this release of strata does not know"},
+		{&tree.MalformedError{Ref: node, Rule: tree.RuleVersion},
+			"m/" + hex + " (indirect) has version 0, which this release of strata does not know"},
+		{&tree.MalformedError{Ref: node, Rule: tree.RuleVersion, Version: 2},
+			"m/" + hex + " (indirect) has version 2, which this release of strata does not know"},
+		{&tree.MalformedError{Ref: node, Rule: tree.RuleVersion, Version: 255},
+			"m/" + hex + " (indirect) has version 255, which this release of strata does not know"},
 	} {
 		if got := tc.err.Error(); got != tc.want {
-			t.Errorf("Error() = %q, want %q (ADR 0064 §12)", got, tc.want)
+			t.Errorf("Error() = %q, want %q (ADR 0064 §12, ADR 0067 §3)", got, tc.want)
 		}
-		if got := tc.err.Unwrap(); got != tree.ErrMalformed {
-			t.Errorf("Unwrap() of %q = %v, want ErrMalformed (ADR 0064 §12)", tc.want, got)
+	}
+
+	for rule := tree.RuleLength; rule <= tree.RuleLeaf; rule++ {
+		want := tree.ErrMalformed
+		if rule == tree.RuleVersion {
+			want = seal.ErrNewer
 		}
-		if !errors.Is(tc.err, tree.ErrMalformed) {
-			t.Errorf("errors.Is(%q, ErrMalformed) = false, want true (ADR 0064 §12)", tc.want)
+		for _, ref := range []block.Ref{{}, node, {Kind: seal.KindData, Name: n}, {Kind: seal.KindInodeFile, Name: n}} {
+			err := &tree.MalformedError{Ref: ref, Rule: rule}
+			if got := err.Unwrap(); got != want {
+				t.Errorf("Unwrap() for the rule %v and the Ref %v = %v, want %v (ADR 0067 §12)", rule, ref, got, want)
+			}
+			wantSort(t, err)
 		}
 	}
 }

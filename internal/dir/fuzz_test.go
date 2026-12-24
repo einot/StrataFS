@@ -93,9 +93,10 @@ func fuzzRuleOf(rule Rule, node bool) bool {
 	return false
 }
 
-// fuzzCheckError checks the error of a decoder: ErrInvalid exactly for an Expect
-// that no block can meet, and else nil or a *MalformedError.
-func fuzzCheckError(t *testing.T, what string, err error, results int, want Expect, node bool, l limits) {
+// fuzzCheckError checks the error of a decoder for the block p: ErrInvalid exactly for
+// an Expect that no block can meet, and else nil or a *MalformedError. That one matches
+// seal.ErrNewer for RuleVersion, and ErrMalformed for every other rule (ADR 0067 §12).
+func fuzzCheckError(t *testing.T, what string, err error, results int, p []byte, want Expect, node bool, l limits) {
 	t.Helper()
 	if invalid := fuzzInvalid(want, node, l); invalid != (err == ErrInvalid) {
 		t.Fatalf("%s: the decoder gives %v with %+v, want ErrInvalid exactly for an Expect that no block can meet (ADR 0066 §11)", what,
@@ -111,8 +112,11 @@ func fuzzCheckError(t *testing.T, what string, err error, results int, want Expe
 		return
 	}
 	var m *MalformedError
-	if !errors.As(err, &m) || m == nil || !errors.Is(err, ErrMalformed) {
-		t.Fatalf("%s: the decoder gives %v, want a *MalformedError that matches ErrMalformed (ADR 0066 §11)", what, err)
+	if !errors.As(err, &m) || m == nil {
+		t.Fatalf("%s: the decoder gives %v, want a *MalformedError (ADR 0066 §11)", what, err)
+	}
+	if wrong := fakeSort(err, fakeVersion(p)); wrong != "" {
+		t.Fatalf("%s: the decoder gives %v, but %s (ADR 0067 §12)", what, err, wrong)
 	}
 	if !fuzzRuleOf(m.Rule, node) || m.Ref != (block.Ref{}) {
 		t.Fatalf("%s: the decoder names the rule %v and the Ref %v, want a rule of this kind of block and the zero Ref (ADR 0066 §9, §11)",
@@ -129,7 +133,7 @@ func fuzzCheckLeaf(t *testing.T, what string, p []byte, want Expect, l limits) b
 	if !bytes.Equal(given, p) {
 		t.Fatalf("%s: decodeLeaf changed its input", what)
 	}
-	fuzzCheckError(t, what, err, len(entries), want, false, l)
+	fuzzCheckError(t, what, err, len(entries), p, want, false, l)
 	if err != nil {
 		return false
 	}
@@ -152,7 +156,7 @@ func fuzzCheckNode(t *testing.T, what string, p []byte, want Expect, l limits) b
 	if !bytes.Equal(given, p) {
 		t.Fatalf("%s: decodeNode changed its input", what)
 	}
-	fuzzCheckError(t, what, err, len(children), want, true, l)
+	fuzzCheckError(t, what, err, len(children), p, want, true, l)
 	if err != nil {
 		return false
 	}
@@ -199,6 +203,8 @@ func FuzzDecodeLeaf(f *testing.F) {
 	fuzzAdd(f, l1[:len(l1)-1], want, false)
 	fuzzAdd(f, append(bytes.Clone(l1), 0), want, false)
 	fuzzAdd(f, fuzzHex(f, fuzzX1), want, false)
+	fuzzAdd(f, fuzzChanged(l1, func(p []byte) { p[4] = 0 }), want, false)
+	fuzzAdd(f, fuzzChanged(l1, func(p []byte) { p[4] = 2 }), want, false)
 	fuzzAdd(f, fuzzChanged(l1, func(p []byte) { p[6], p[7] = 0xff, 0xff }), want, false)
 	fuzzAdd(f, fuzzChanged(l1, func(p []byte) { p[33] = 0xff }), want, false)
 	fuzzAdd(f, fuzzChanged(l1, func(p []byte) { p[33] = 0 }), want, false)
@@ -228,7 +234,7 @@ func FuzzDecodeLeaf(f *testing.F) {
 		fuzzCheckLeaf(t, "fuzz", p, want, l)
 		if !small {
 			entries, err := DecodeLeaf(p, want)
-			fuzzCheckError(t, "DecodeLeaf", err, len(entries), want, false, l)
+			fuzzCheckError(t, "DecodeLeaf", err, len(entries), p, want, false, l)
 		}
 	})
 }
@@ -260,6 +266,8 @@ func FuzzDecodeNode(f *testing.F) {
 	fuzzAdd(f, x1[:len(x1)-1], want, false)
 	fuzzAdd(f, x1[:68], want, false)
 	fuzzAdd(f, fuzzHex(f, fuzzL1), want, false)
+	fuzzAdd(f, fuzzChanged(x1, func(p []byte) { p[4] = 0 }), want, false)
+	fuzzAdd(f, fuzzChanged(x1, func(p []byte) { p[4] = 2 }), want, false)
 	fuzzAdd(f, fuzzChanged(x1, func(p []byte) { p[6], p[7] = 0xff, 0xff }), want, false)
 	fuzzAdd(f, fuzzChanged(x1, func(p []byte) { clear(p[16:48]) }), want, false)
 	fuzzAdd(f, fuzzChanged(x1, func(p []byte) { p[55] = 0xff }), want, false)
@@ -283,7 +291,7 @@ func FuzzDecodeNode(f *testing.F) {
 		fuzzCheckNode(t, "fuzz", p, want, l)
 		if !small {
 			children, err := DecodeNode(p, want)
-			fuzzCheckError(t, "DecodeNode", err, len(children), want, true, l)
+			fuzzCheckError(t, "DecodeNode", err, len(children), p, want, true, l)
 		}
 	})
 }

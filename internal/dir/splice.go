@@ -307,11 +307,12 @@ func spliceKind(level int) seal.Kind {
 	return seal.KindIndirect
 }
 
-// spliceIsLost reports whether err says that a block is missing or damaged. The
-// next point can succeed after any other failure, so none of those is a loss (ADR
-// 0066 §8).
+// spliceIsLost reports whether err says that a block is missing or damaged, or of a
+// version that this release does not know. The next point can succeed after any
+// other failure, so none of those is a loss (ADR 0066 §8).
 func spliceIsLost(err error) bool {
-	return errors.Is(err, block.ErrMissing) || errors.Is(err, block.ErrDamaged) || errors.Is(err, ErrMalformed)
+	return errors.Is(err, block.ErrMissing) || errors.Is(err, block.ErrDamaged) ||
+		errors.Is(err, ErrMalformed) || errors.Is(err, seal.ErrNewer)
 }
 
 // spliceLost returns the *LostError for the blocks that have an error in lost, and

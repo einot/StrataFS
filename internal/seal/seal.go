@@ -122,6 +122,11 @@ type Sealer interface {
 // another format gives UnknownFormatError instead (ADR 0062 §13).
 var ErrCorrupt = errors.New("the stored bytes are damaged or altered")
 
+// ErrNewer is wrapped by every error for a version of a stored structure that this
+// release does not know. It is not damage: no such error matches ErrCorrupt, or an
+// error for damage of another package (ADR 0067 §3).
+var ErrNewer = errors.New("a version that this release of strata does not know")
+
 // ErrOtherConfig is wrapped, beside ErrCorrupt, by the error of OpenFsinfo when
 // the encryption, id or config of the header is not the configuration object's
 // (ADR 0062 §5, §13).

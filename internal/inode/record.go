@@ -21,7 +21,7 @@ const (
 	atimeAt      = 36
 	mtimeAt      = 44
 	ctimeAt      = 52
-	flagsAt      = 60 // reserved
+	flagsAt      = 60 // the version in the upper 4 bits; the other 12 are reserved
 	depthAt      = 62
 	rootAt       = 64
 	changeAt     = 96
@@ -50,8 +50,9 @@ var (
 	_ = [1]struct{}{}[Size-inlineAt-parentLen-countLen-dir.InlineSize]
 )
 
-// Record is a used record. It is comparable. It has no field for the reserved
-// bytes, because a record with one that is not zero is not used but damaged.
+// Record is a used record. It is comparable. It has no field for the version and the
+// reserved bits, because a record with one that is not zero is not used but newer or
+// damaged.
 //
 // Exclusive and Verifier are state without a table: only the step that makes an
 // object sets them, and one event clears them, which is legal from either value
@@ -185,15 +186,27 @@ func NewCodec(data tree.Layout) (Codec, error) {
 	return Codec{data: data}, nil
 }
 
+// versionOf is the version of a record that is not all zero, or of the inode file's
+// own record: the upper 4 bits of byte 60 (ADR 0067 §3). This release writes 0, and
+// knows no other.
+func versionOf(raw *Raw) uint8 {
+	return raw[flagsAt] >> 4
+}
+
 // Judge says what raw is as the record of n. The Record is valid only for
-// StateUsed. StateDamaged comes with a *RecordError. For n above MaxNumber it
-// returns the zero State and ErrInvalid.
+// StateUsed. StateDamaged comes with a *RecordError, and StateNewer with a
+// *VersionError. For n above MaxNumber it returns the zero State and ErrInvalid.
 func (c Codec) Judge(n Number, raw *Raw) (State, Record, error) {
 	if c == (Codec{}) || n > MaxNumber {
 		return 0, Record{}, ErrInvalid
 	}
 	if *raw == (Raw{}) {
 		return StateFree, Record{}, nil
+	}
+	// This comes before every rule, since another version can give each other byte
+	// another meaning.
+	if v := versionOf(raw); v != 0 {
+		return StateNewer, Record{}, &VersionError{Number: n, Version: v}
 	}
 	r := decode(raw)
 	if rule, err := c.brokenRule(n, raw, &r); rule != 0 {
@@ -203,8 +216,9 @@ func (c Codec) Judge(n Number, raw *Raw) (State, Record, error) {
 }
 
 // brokenRule returns the first rule of ADR 0065 §2 that raw breaks as the record
-// of n, or 0. r is raw decoded, and raw is not all zero. The error is that of the
-// layout's CheckRoot for RuleTree, or that of dir.CheckRoot for RuleDirectory.
+// of n, or 0. r is raw decoded, and raw is of version 0 and not all zero. The error
+// is that of the layout's CheckRoot for RuleTree, or that of dir.CheckRoot for
+// RuleDirectory.
 func (c Codec) brokenRule(n Number, raw *Raw, r *Record) (Rule, error) {
 	isDir := r.Type == vfs.TypeDir
 	switch {

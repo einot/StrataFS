@@ -117,8 +117,9 @@ func (d *Dirs) judgeHashes(ref block.Ref, entries []Entry) error {
 // §9). Each name in the result is a copy of its own, so a result that is kept
 // keeps neither a block nor the text of a leaf alive.
 //
-// It fetches at most 4 blocks. A block that is damaged or missing on the way to
-// the hash is an error, and never an empty group.
+// It fetches at most 4 blocks. A block on the way to the hash that is damaged or
+// missing, or of a version that this release does not know, is an error, and never
+// an empty group.
 func (d *Dirs) Group(ctx context.Context, r Root, name string) ([]Entry, error) {
 	if err := checkRoot(r, d.limits); err != nil {
 		return nil, err
@@ -235,8 +236,8 @@ type Page struct {
 // It judges the root, and then fetches no block whose range ends at or before
 // cookie: nothing in it can be above, so damage there is no error of this call. A
 // cookie from LastCookie on costs no fetch, and any other at most 7. A block that
-// it fetches and that is damaged or missing is an error, and never an empty page
-// (ADR 0066 §9, §11).
+// it fetches and that is damaged or missing, or of a version that this release does
+// not know, is an error, and never an empty page (ADR 0066 §9, §11).
 func (d *Dirs) After(ctx context.Context, r Root, cookie uint64) (Page, error) {
 	if err := checkRoot(r, d.limits); err != nil {
 		return Page{}, err

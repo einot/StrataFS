@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+
+	"strata/internal/seal"
 )
 
 // Number is an inode number. 0 is no object (ADR 0065 §1).
@@ -66,6 +68,8 @@ var (
 
 // Rule names one check of a record. The order of the constants is that of the
 // tables of ADR 0065 §2 and §3, which is also the order in which they are judged.
+// All of them are for version 0: the version is judged before them, and is no rule
+// (ADR 0067 §3).
 type Rule uint8
 
 const (
@@ -145,7 +149,7 @@ func (r Rule) String() string {
 	return ruleNames[r]
 }
 
-// RecordError is damage: a record that is not zero and breaks a rule.
+// RecordError is damage: a record of version 0 that is not zero and breaks a rule.
 type RecordError struct {
 	Number Number // 0 for a rule of ADR 0065 §3
 	Rule   Rule
@@ -175,4 +179,26 @@ func (e *RecordError) Unwrap() []error {
 		return []error{ErrDamaged}
 	}
 	return []error{ErrDamaged, e.Err}
+}
+
+// VersionError is the error for a record of a version that this release does not
+// know. It wraps seal.ErrNewer, and does not match ErrDamaged (ADR 0067 §3).
+type VersionError struct {
+	Number  Number
+	File    bool  // the inode file's own record; Number is then 0
+	Version uint8 // 1 to 15
+}
+
+// Error holds the number and the version, and no other byte of the record.
+func (e *VersionError) Error() string {
+	what := "the record of the inode file"
+	if !e.File {
+		what = fmt.Sprintf("inode record %d", uint64(e.Number))
+	}
+	return fmt.Sprintf("%s has version %d, which this release of strata does not know", what, e.Version)
+}
+
+// Unwrap returns seal.ErrNewer.
+func (e *VersionError) Unwrap() error {
+	return seal.ErrNewer
 }

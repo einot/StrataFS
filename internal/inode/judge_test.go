@@ -409,7 +409,9 @@ func TestJudgeNamesTheFirstFault(t *testing.T) {
 
 // TestJudgeSingleBits covers test 4 of ADR 0065 §15. No valid type has one of
 // the bits 3 to 15, no valid mode one of 12 to 15, and no valid depth one of 2
-// to 15. No bit of flags and attrs can be set.
+// to 15. No bit of flags and attrs can be set. flags has the bits 0 to 11 of its two
+// bytes. The bits 12 to 15 are the version of the record (ADR 0067 §3), which
+// TestBitsOfVersionAndFlags covers.
 func TestJudgeSingleBits(t *testing.T) {
 	c := newCodec(t)
 	for _, v := range append(vectors(), emptyFile()) {
@@ -421,14 +423,15 @@ func TestJudgeSingleBits(t *testing.T) {
 			what  string
 			off   int
 			first int
+			last  int
 			rule  inode.Rule
 		}{
-			{"type", offType, 3, inode.RuleType},
-			{"mode", offMode, 12, inode.RuleMode},
-			{"depth", offDepth, 2, depthRule},
-			{"flags", offFlags, 0, inode.RuleReserved},
+			{"type", offType, 3, 15, inode.RuleType},
+			{"mode", offMode, 12, 15, inode.RuleMode},
+			{"depth", offDepth, 2, 15, depthRule},
+			{"flags", offFlags, 0, 11, inode.RuleReserved},
 		} {
-			for bit := f.first; bit < 16; bit++ {
+			for bit := f.first; bit <= f.last; bit++ {
 				raw := v.raw
 				raw[f.off+1-bit/8] ^= 1 << (bit % 8)
 				wantDamaged(t, c, fmt.Sprintf("%s, with bit %d of %s set", v.what, bit, f.what), v.number, raw, f.rule)
@@ -445,7 +448,8 @@ func TestJudgeSingleBits(t *testing.T) {
 	}
 }
 
-// TestStateString covers State.String of ADR 0065 §12.
+// TestStateString covers State.String of ADR 0065 §12, and StateNewer of ADR 0067
+// §12, whose value is 4.
 func TestStateString(t *testing.T) {
 	for _, tc := range []struct {
 		state inode.State
@@ -454,8 +458,10 @@ func TestStateString(t *testing.T) {
 		{inode.StateFree, "Free"},
 		{inode.StateUsed, "Used"},
 		{inode.StateDamaged, "Damaged"},
+		{inode.StateNewer, "Newer"},
 		{0, "State(0)"},
-		{4, "State(4)"},
+		{4, "Newer"},
+		{5, "State(5)"},
 		{255, "State(255)"},
 	} {
 		if got := tc.state.String(); got != tc.want {

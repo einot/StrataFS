@@ -454,9 +454,14 @@ const (
 	fakeMissing fakeDamage = "missing"
 	fakeFailing fakeDamage = "failing" // an error of the store, which is not remembered
 	fakeSpoiled fakeDamage = "spoiled" // the bytes break RuleMagic
+	fakeNewer   fakeDamage = "newer"   // the bytes have the version fakeLater
 )
 
-var fakeDamages = []fakeDamage{fakeMissing, fakeFailing, fakeSpoiled}
+var fakeDamages = []fakeDamage{fakeMissing, fakeFailing, fakeSpoiled, fakeNewer}
+
+// fakeLater is the version of each block that a test makes with a version that strata does
+// not know (ADR 0067 §3).
+const fakeLater = 2
 
 // damaged is the blocks of d, of which one is bad. right says whether an error is the one
 // that this block must give.
@@ -479,15 +484,56 @@ func (d *fakeDir) damaged(ref block.Ref, how fakeDamage) (f *fakeBlocks, right f
 		p[0] = 'X'
 		f.spoil(ref, p)
 		right = func(err error) bool { return fakeMalformed(err, ref, RuleMagic) }
+	case fakeNewer:
+		p := bytes.Clone(d.blocks[ref])
+		p[4] = fakeLater
+		f.spoil(ref, p)
+		right = func(err error) bool { return fakeMalformed(err, ref, RuleVersion) }
 	}
 	f.put(blocks)
 	return f, right
 }
 
-// fakeMalformed says whether err is a *MalformedError with this Ref and rule.
+// fakeMalformed says whether err is a *MalformedError with this Ref and rule. For
+// RuleVersion, the version must be fakeLater.
 func fakeMalformed(err error, ref block.Ref, rule Rule) bool {
 	var m *MalformedError
-	return errors.As(err, &m) && m != nil && m.Ref == ref && m.Rule == rule && errors.Is(err, ErrMalformed)
+	if !errors.As(err, &m) || m == nil || m.Ref != ref || m.Rule != rule {
+		return false
+	}
+	return fakeSort(err, fakeLater) == ""
+}
+
+// fakeSort says what is wrong with the sort of an error that has a *MalformedError, or "".
+// For RuleVersion it must match seal.ErrNewer and have the version that the block says.
+// For every other rule it must match ErrMalformed and have the Version 0. It must never
+// match both (ADR 0067 §3, §12).
+func fakeSort(err error, version uint8) string {
+	var m *MalformedError
+	if !errors.As(err, &m) || m == nil {
+		return "it is no *MalformedError"
+	}
+	newer := m.Rule == RuleVersion
+	if !newer {
+		version = 0
+	}
+	switch {
+	case errors.Is(err, seal.ErrNewer) != newer:
+		return fmt.Sprintf("it matches seal.ErrNewer: %v, want %v for the rule %v", !newer, newer, m.Rule)
+	case errors.Is(err, ErrMalformed) == newer:
+		return fmt.Sprintf("it matches ErrMalformed: %v, want %v for the rule %v", newer, !newer, m.Rule)
+	case m.Version != version:
+		return fmt.Sprintf("it has the Version %d, want %d for the rule %v", m.Version, version, m.Rule)
+	}
+	return ""
+}
+
+// fakeVersion is the version that a block says, or 0 if it is too short to say one.
+func fakeVersion(p []byte) uint8 {
+	if len(p) < 5 {
+		return 0
+	}
+	return p[4]
 }
 
 // fakeOtherHash is a hash that is not hash, directly beside it.

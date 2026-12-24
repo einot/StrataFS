@@ -651,17 +651,28 @@ func TestCheckOtherName(t *testing.T) {
 	}
 }
 
-// TestCheckListedMalformed has a listed block that does not decode. Its name is right.
+// TestCheckListedMalformed has a listed block that does not decode. Its name is right. One
+// of a later version is ErrMismatch too: strata makes only version 1, so it is no newer
+// block of the bucket (ADR 0064 §12, ADR 0067 §3).
 func TestCheckListedMalformed(t *testing.T) {
-	for _, c := range weighForms(t) {
-		if c.w.hint == "Inline" {
-			continue // it has no block
+	for _, bad := range []struct {
+		what   string
+		offset int
+		value  byte
+	}{
+		{"a malformed block", 8, 1},
+		{"a block of a later version", 4, fakeLater},
+	} {
+		for _, c := range weighForms(t) {
+			if c.w.hint == "Inline" {
+				continue // it has no block
+			}
+			weighEach(t, c, func(p *weighPart) {
+				p.block = weighBlock(t, p.block.Ref.Kind, rulesPatch(p.block.Plaintext, bad.offset, bad.value))
+			}, func(level int, next Root, list []tree.Block) {
+				c.refused(fmt.Sprintf("%s at level %d", bad.what, level), next, list)
+			})
 		}
-		weighEach(t, c, func(p *weighPart) {
-			p.block = weighBlock(t, p.block.Ref.Kind, rulesPatch(p.block.Plaintext, 8, 1))
-		}, func(level int, next Root, list []tree.Block) {
-			c.refused(fmt.Sprintf("a malformed block at level %d", level), next, list)
-		})
 	}
 }
 
@@ -905,7 +916,7 @@ func TestCheckDamage(t *testing.T) {
 				read++
 				right := err == cause
 				if cause == nil {
-					right = fakeMalformed(err, b.ref, RuleReserved)
+					right = fakeMalformed(err, b.ref, how.rule())
 				}
 				if !right {
 					t.Errorf("%s, %s: ADR 0066 §11: Check = %v, want the error of the block %v itself", c.w.hint, how.name, err, b.ref)
@@ -936,7 +947,7 @@ func TestCheckDamageAndMismatch(t *testing.T) {
 				judge := func(what string, next Root, list []tree.Block) {
 					t.Helper()
 					err := c.run(next, list)
-					plain := cause != nil && err == cause || cause == nil && fakeMalformed(err, b.ref, RuleReserved)
+					plain := cause != nil && err == cause || cause == nil && fakeMalformed(err, b.ref, how.rule())
 					if !plain && !errors.Is(err, ErrMismatch) {
 						t.Errorf("%s, %s, %s: ADR 0066 §11: Check = %v, want ErrMismatch or the error of %v", c.w.hint, how.name, what, err, b.ref)
 					}

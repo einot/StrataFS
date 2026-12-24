@@ -79,8 +79,8 @@ func (w *walk) give(it Item) (bool, error) {
 	return w.visit(it)
 }
 
-// again gives an item for the second time, with its entries or with the damage
-// that err says. Any other err ends the walk.
+// again gives an item for the second time, with its entries or with err, if that is
+// about the block. Any other err ends the walk.
 func (w *walk) again(it Item, entries []Entry, err error) error {
 	if err != nil {
 		if !isDamage(err) {
@@ -146,7 +146,8 @@ func (w *walk) block(name seal.Name, want Expect) error {
 
 // isDamage reports whether an error is about a block, and so for the visitor. Any
 // other error ends the walk: the layer is closed, ctx has ended, or strata has a
-// fault of its own.
+// fault of its own. A block of a version that this release does not know is for the
+// visitor too, though it is not damage (ADR 0067 §3).
 //
 // The type decides. errors.Is with an error of context would be wrong, because a
 // timeout of the store matches context.DeadlineExceeded while ctx is alive, and a

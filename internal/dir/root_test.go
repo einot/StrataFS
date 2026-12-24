@@ -60,8 +60,10 @@ func rootWantRule(t *testing.T, what string, err error, rule Rule) {
 	if m.Ref != (block.Ref{}) {
 		t.Errorf("%s gives the Ref %v, want the zero Ref (ADR 0066 §11)", what, m.Ref)
 	}
-	if !errors.Is(err, ErrMalformed) {
-		t.Errorf("%s = %v, which does not match ErrMalformed (ADR 0066 §11)", what, err)
+	if m.Rule == RuleVersion {
+		t.Errorf("%s names RuleVersion, but a root has no version (ADR 0066 §9)", what)
+	} else if wrong := fakeSort(err, 0); wrong != "" {
+		t.Errorf("%s = %v, but %s (ADR 0066 §11, ADR 0067 §12)", what, err, wrong)
 	}
 }
 

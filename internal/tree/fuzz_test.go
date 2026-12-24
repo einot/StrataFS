@@ -41,6 +41,8 @@ func checkDecode(t *testing.T, l tree.Layout, plaintext []byte, want tree.Expect
 		if m.Ref != (block.Ref{}) {
 			t.Errorf("DecodeNode gives the Ref %v, want the zero Ref (ADR 0064 §12)", m.Ref)
 		}
+		wantSort(t, err)
+		wantVersion(t, err, plaintext)
 		return
 	}
 
@@ -69,6 +71,9 @@ func FuzzDecodeNode(f *testing.F) {
 	}
 	n1 := goldens()[0]
 	add(n1.plaintext(), n1.expect(), true)
+	for _, v := range []byte{0, 2, 255} {
+		add(changed(n1.plaintext(), func(p []byte) { p[4] = v }), n1.expect(), false)
+	}
 	add(rawNode(0,
 		rawLeaf(0x10, wrappingSpans[0]),
 		rawHole(wrappingSpans[1]),
@@ -165,6 +170,7 @@ func TestDecodeNodeAllocates(t *testing.T) {
 	}{
 		{"nil", nil, wantFull, tree.RuleLength},
 		{"a wrong magic", changed(full, func(p []byte) { p[0] = 'X' }), wantFull, tree.RuleMagic},
+		{"version 2", changed(full, func(p []byte) { p[4] = 2 }), wantFull, tree.RuleVersion},
 		{"a full node of level 0 with a last span of 0", changed(full, func(p []byte) { clear(p[len(p)-8:]) }), wantFull,
 			tree.RuleSpan},
 		{"a full node of level 2 with a last used of 0", changed(upper, func(p []byte) { clear(p[len(p)-10 : len(p)-2]) }),

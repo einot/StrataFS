@@ -164,7 +164,7 @@ func gridTestWantUnnamed(t *testing.T, o gridTestOutcome) {
 		return
 	}
 	for _, named := range []error{
-		ErrMalformed, ErrLayout, ErrTooLarge, ErrMismatch, ErrInvalid,
+		ErrMalformed, seal.ErrNewer, ErrLayout, ErrTooLarge, ErrMismatch, ErrInvalid,
 		block.ErrMissing, block.ErrDamaged, block.ErrInvalid, block.ErrChanged, block.ErrClosed,
 		context.Canceled, context.DeadlineExceeded,
 	} {

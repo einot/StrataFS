@@ -6,6 +6,7 @@ package tree
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -262,13 +263,31 @@ func gridTestFetched(t *testing.T, what string, b *gridTestBlocks, nodes, leaves
 	}
 }
 
+// gridTestLater is the version of each node that a test makes with a version that
+// strata does not know (ADR 0067 §3).
+const gridTestLater = 2
+
 // gridTestWantMalformed checks that err is a *MalformedError with this Ref and
-// rule.
+// rule. For RuleVersion it matches seal.ErrNewer and has the Version gridTestLater. For
+// every other rule it matches ErrMalformed and has the Version 0. It never matches both.
 func gridTestWantMalformed(t *testing.T, what string, err error, ref block.Ref, rule Rule) {
 	t.Helper()
 	m, ok := err.(*MalformedError)
 	if !ok || m == nil || m.Ref != ref || m.Rule != rule {
 		t.Errorf("%s: the error is %v, want a *MalformedError with rule %v and the Ref %v (ADR 0064 §8, §12)", what, err, rule, ref)
+		return
+	}
+	newer := rule == RuleVersion
+	if errors.Is(err, seal.ErrNewer) != newer || errors.Is(err, ErrMalformed) == newer {
+		t.Errorf("%s: the error %v matches seal.ErrNewer: %v, and ErrMalformed: %v, want %v and %v (ADR 0067 §12)", what, err,
+			errors.Is(err, seal.ErrNewer), errors.Is(err, ErrMalformed), newer, !newer)
+	}
+	var version uint8
+	if newer {
+		version = gridTestLater
+	}
+	if m.Version != version {
+		t.Errorf("%s: the error %v has the Version %d, want %d (ADR 0067 §12)", what, err, m.Version, version)
 	}
 }
 
