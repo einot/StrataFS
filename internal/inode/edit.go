@@ -210,7 +210,7 @@ type tally struct {
 
 func (t *tally) add(r *Record) {
 	t.inodes.add(1)
-	t.bytes.add(r.Tree.Used)
+	t.bytes.add(r.Used())
 }
 
 // wideSum is a sum in 128 bits. One used can be 2^62, so a few hostile records are
