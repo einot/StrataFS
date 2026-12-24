@@ -27,6 +27,7 @@ const (
 	labelCheckKey  = "strata/3/check"
 	labelFsinfoKey = "strata/3/fsinfo"
 	labelBodyKey   = "strata/3/body"
+	labelOrderKey  = "strata/3/dir-order"
 
 	labelNameKey = "strata/3/name/"
 	labelBlock   = "strata/3/block/"
@@ -39,6 +40,7 @@ type sealerKeys struct {
 	names  [KindDirent + 1][]byte // by Kind; the zero Kind has none
 	body   []byte
 	fsinfo []byte
+	order  []byte
 }
 
 // keyedSealer is the Sealer of an encrypted filesystem. A name is a keyed hash of
@@ -194,6 +196,12 @@ func (s *keyedSealer) OpenFsinfo(object []byte) ([]byte, error) {
 	return payload, nil
 }
 
+// DirHash hashes the name under the order key, so only a holder of the key file
+// can compute the order of a directory (ADR 0066 §1).
+func (s *keyedSealer) DirHash(name string) uint64 {
+	return dirHash(mac(s.keys().order, []byte(name)))
+}
+
 // fsinfoHeader is the header of every fsinfo of this filesystem.
 func (s *keyedSealer) fsinfoHeader() fsinfoHeader {
 	return fsinfoHeader{encryption: fsinfoEncryptionKeyed, id: s.config.ID, config: s.digest}
@@ -256,6 +264,9 @@ func newSealerKeys(prk []byte) (*sealerKeys, error) {
 	if keys.fsinfo, err = expand(prk, labelFsinfoKey); err != nil {
 		return nil, err
 	}
+	if keys.order, err = expand(prk, labelOrderKey); err != nil {
+		return nil, err
+	}
 	return keys, nil
 }
 
@@ -290,7 +301,9 @@ func keyedCheck(prk, covered []byte) ([32]byte, error) {
 }
 
 // mac is the HMAC-SHA-256 of b. It makes a hash for each call, since one is not
-// safe for concurrent use. Its result is a name or a check, and so public.
+// safe for concurrent use. Its result is never a secret key: it is the name of a
+// block, a check, the digest of a name in a directory, or the order key of a plain
+// filesystem, which is public (ADR 0066 §1).
 func mac(key, b []byte) [32]byte {
 	h := hmac.New(sha256.New, key)
 	h.Write(b)
