@@ -997,8 +997,14 @@ TLA+ reserved word. V5 has `Serving` and `Closed` as states of other machines, a
 The life of an inode record. Go types `State` and `recordEvent`, in `internal/inode`. Table
 `recordStates`, named `"record"`, which is the `machine` value in log lines and the `Machine` of
 an `fsm.IllegalError`. The state is what the bytes of the record say, and no field holds it. A
-machine is built for each step (ADR 0065 §6). No TLA+ spec models it. Every entry is reserved,
-ADR 0065, until the code is on the branch.
+machine is built for each step (ADR 0065 §6). No TLA+ spec models it.
+
+Every entry exists as of `9e51eec`, coder's commit for PR P1 of ADR 0065 §14, having been
+reserved, ADR 0065, until it was on the branch. Each was confirmed, by reading, in
+`internal/inode/life.go`. That file declares the two types, the six constants with the `String`
+values that the table gives, `recordStates` with the 3 edges of ADR 0065 §6, and `Codec.step`,
+which makes every `Fire`. Nothing imports the package yet, so nothing fires an event outside its
+tests.
 
 **A departure from rule 2.** The Go constants of the states are exported and have the prefix
 `State`, and not a lowerCamel prefix. `Codec.Judge` returns a state to other packages, which must
@@ -1007,12 +1013,12 @@ returns the bare name for both.
 
 | Name | Kind | Go | TLA+ | Meaning | Status |
 |---|---|---|---|---|---|
-| `Free` | state | `StateFree` | none | the record is 256 zero bytes; its number can be given out once a stored point holds that | reserved, ADR 0065 |
-| `Used` | state | `StateUsed` | none | the record is that of an object, and passes every rule of ADR 0065 §2 | reserved, ADR 0065 |
-| `Damaged` | state | `StateDamaged` | none | the record is not zero and breaks a rule; no edge leaves it | reserved, ADR 0065 |
-| `Allocate` | event | `recordAllocate` | none | a new object takes the number: `Free` to `Used` | reserved, ADR 0065 |
-| `Change` | event | `recordChange` | none | the record of an object changes: `Used` stays | reserved, ADR 0065 |
-| `Release` | event | `recordRelease` | none | the object is gone: `Used` to `Free` | reserved, ADR 0065 |
+| `Free` | state | `StateFree` | none | the record is 256 zero bytes; its number can be given out once a stored point holds that | exists, as of `9e51eec` |
+| `Used` | state | `StateUsed` | none | the record is that of an object, and passes every rule of ADR 0065 §2 | exists, as of `9e51eec` |
+| `Damaged` | state | `StateDamaged` | none | the record is not zero and breaks a rule; no edge leaves it | exists, as of `9e51eec` |
+| `Allocate` | event | `recordAllocate` | none | a new object takes the number: `Free` to `Used` | exists, as of `9e51eec` |
+| `Change` | event | `recordChange` | none | the record of an object changes: `Used` stays | exists, as of `9e51eec` |
+| `Release` | event | `recordRelease` | none | the object is gone: `Used` to `Free` | exists, as of `9e51eec` |
 
 **Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator
 of the four modules, a Go keyword or predeclared identifier, or a TLA+ reserved word. V6 has
