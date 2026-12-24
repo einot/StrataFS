@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -51,6 +52,13 @@ type Config struct {
 	Encrypted bool
 	MaxChunk  uint32
 	ID        [32]byte
+}
+
+// FilesystemID is what clients see as the id of the filesystem (ADR 0067 §7).
+func (c Config) FilesystemID() uint64 {
+	sum := sha256.Sum256(append([]byte(labelFilesystemID), c.ID[:]...))
+	// 0 becomes 1, so that 0 is never the id of a filesystem.
+	return max(binary.BigEndian.Uint64(sum[:8]), 1)
 }
 
 // UnverifiedConfig is what a configuration object says when nobody has verified

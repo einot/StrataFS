@@ -20,14 +20,19 @@ const keyedText = "encrypted sealer"
 // fsinfo (ADR 0062 §3, §5).
 const gcmTagLen = 16
 
-// The labels of ADR 0062 §2, §3 and §5. The 3 in each is the bucket format, so a
-// later format never derives a key of this one. The last three are completed by a
-// kind, by a kind and a name, and by the random bytes of one fsinfo.
+// The labels of ADR 0062 §2, §3 and §5, and of ADR 0067 §7. The 3 in each is the
+// bucket format, so a later format never derives a key of this one. The last three
+// are completed by a kind, by a kind and a name, and by the random bytes of one
+// fsinfo.
 const (
 	labelCheckKey  = "strata/3/check"
 	labelFsinfoKey = "strata/3/fsinfo"
 	labelBodyKey   = "strata/3/body"
 	labelOrderKey  = "strata/3/dir-order"
+
+	// This one derives no key. It goes before the id in the hash of
+	// Config.FilesystemID, which is public, and a plain filesystem uses it too.
+	labelFilesystemID = "strata/3/fsid"
 
 	labelNameKey = "strata/3/name/"
 	labelBlock   = "strata/3/block/"
@@ -163,6 +168,9 @@ func (s *keyedSealer) Open(k Kind, name Name, body []byte) ([]byte, error) {
 // included, because fsinfo has no name that could give each payload its own key
 // (ADR 0062 §5).
 func (s *keyedSealer) SealFsinfo(payload []byte) ([]byte, error) {
+	if err := checkFsinfoPayload(len(payload), keyedFsinfoLeast); err != nil {
+		return nil, err
+	}
 	object := make([]byte, 0, keyedFsinfoLeast+len(payload))
 	object = s.fsinfoHeader().appendTo(object)
 	object = object[:keyedFsinfoStart]
