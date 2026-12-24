@@ -5,7 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -151,9 +158,21 @@ func TestS3Conformance(t *testing.T) {
 
 	t.Run("ConditionalWrite", func(t *testing.T) {
 		// This is what protects the root pointer from two writers.
+		//
+		// A server can close the connection after a 412, and the next PUT then
+		// ends without a reply (#261). PutIfMatch is never sent twice (ADR 0054
+		// section 5), so condPutSettled settles such a PUT by a read, as ADR
+		// 0022 says. It knows the PUTs only by their contents, so each PUT has
+		// its own.
 		key := prefix + "cas.json"
+		var (
+			created  = []byte(`{"epoch":1}`)
+			again    = []byte(`{"epoch":2}`)
+			updated  = []byte(`{"epoch":3}`)
+			diverged = []byte(`{"epoch":4}`)
+		)
 
-		et, err := s.PutIfMatch(ctx, key, []byte(`{"epoch":1}`), "")
+		et, err := condPutSettled(ctx, s, t.Logf, key, created, nil, "")
 		if errors.Is(err, ErrUnsupported) || errors.Is(err, ErrPrecondition) {
 			t.Skipf("server does not support conditional writes: %v", err)
 		}
@@ -161,8 +180,9 @@ func TestS3Conformance(t *testing.T) {
 			t.Fatalf("initial conditional put: %v", err)
 		}
 
-		// Creating again with If-None-Match must now fail.
-		if _, err := s.PutIfMatch(ctx, key, []byte(`{"epoch":2}`), ""); !errors.Is(err, ErrPrecondition) {
+		// Creating again with If-None-Match must now fail. A nil error here
+		// also means that a PUT without a reply was found to have taken effect.
+		if _, err := condPutSettled(ctx, s, t.Logf, key, again, created, ""); !errors.Is(err, ErrPrecondition) {
 			t.Errorf("create-if-absent on existing key = %v, want ErrPrecondition", err)
 		}
 
@@ -174,16 +194,19 @@ func TestS3Conformance(t *testing.T) {
 			}
 			et = info.ETag
 		}
-		next, err := s.PutIfMatch(ctx, key, []byte(`{"epoch":2}`), et)
+		next, err := condPutSettled(ctx, s, t.Logf, key, updated, created, et)
 		if err != nil {
 			t.Fatalf("conditional update with correct ETag: %v", err)
 		}
+		if next == et {
+			t.Fatalf("the ETag is %q before and after the update, so it cannot serve as a stale one", et)
+		}
 
 		// Updating with a stale ETag must fail: this is the divergence check.
-		if _, err := s.PutIfMatch(ctx, key, []byte(`{"epoch":3}`), et); !errors.Is(err, ErrPrecondition) {
+		// et is stale, because it is from before the update that succeeded.
+		if _, err := condPutSettled(ctx, s, t.Logf, key, diverged, updated, et); !errors.Is(err, ErrPrecondition) {
 			t.Errorf("conditional update with stale ETag = %v, want ErrPrecondition", err)
 		}
-		_ = next
 	})
 
 	t.Run("Delete", func(t *testing.T) {
@@ -209,4 +232,269 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// condPutSends is how many times condPutSettled sends one PUT at most.
+const condPutSends = 3
+
+// condPutNoReply reports whether err says that the connection broke before a
+// reply came. The list is narrow on purpose: an HTTP status, a timeout or an
+// ended context is a reply or a real failure, and is never settled.
+func condPutNoReply(err error) bool {
+	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// condPutSettled is PutIfMatch for a caller that is the only writer of key. It
+// settles a PUT that ended without a reply by reading the object, which is the
+// rule of ADR 0022 (#261):
+//   - the object holds data: the PUT took effect, and the ETag is Head's;
+//   - the object is as it was before the PUT: the PUT did not take effect, and
+//     is sent again, up to condPutSends times in all;
+//   - anything else is an error.
+//
+// before is what the object held before the PUT, or nil if there was none. data
+// must differ from it, or the read could not tell the two apart. Every other
+// result of PutIfMatch is returned at once and as it is.
+//
+// A nil error means that the PUT took effect, also for a PUT that the server
+// had to refuse. The caller judges that.
+func condPutSettled(ctx context.Context, s *S3, logf func(string, ...any), key string, data, before []byte, etag string) (string, error) {
+	if before != nil && bytes.Equal(data, before) {
+		return "", fmt.Errorf("fixture: the PUT of %s writes what the object holds already", key)
+	}
+	var last error
+	for send := 1; send <= condPutSends; send++ {
+		newETag, err := s.PutIfMatch(ctx, key, data, etag)
+		if !condPutNoReply(err) {
+			return newETag, err
+		}
+		last = err
+
+		now, gerr := s.Get(ctx, key)
+		absent := errors.Is(gerr, ErrNotFound)
+		if gerr != nil && !absent {
+			return "", fmt.Errorf("send %d ended without a reply (%w), and the read that settles it failed: %w", send, err, gerr)
+		}
+		if !absent && bytes.Equal(now, data) {
+			info, herr := s.Head(ctx, key)
+			if herr != nil {
+				return "", fmt.Errorf("send %d ended without a reply (%w) and took effect, but Head failed: %w", send, err, herr)
+			}
+			logf("send %d of the PUT of %s ended without a reply (%v): the object shows that it took effect", send, key, err)
+			return info.ETag, nil
+		}
+		if absent != (before == nil) || !bytes.Equal(now, before) {
+			return "", fmt.Errorf("send %d ended without a reply (%w), and the object is neither as before nor as written: "+
+				"absent %t, content %q", send, err, absent, now)
+		}
+		logf("send %d of the PUT of %s ended without a reply (%v): the object shows that it did not take effect", send, key, err)
+	}
+	return "", fmt.Errorf("no reply to any of %d sends: %w", condPutSends, last)
+}
+
+// condPutStep is what condPutServer does with one PUT. The zero value handles
+// the PUT as an S3 server does.
+type condPutStep struct {
+	status      int    // answer with this status, and apply nothing
+	cutBefore   bool   // cut the connection, and apply nothing
+	cutAfter    bool   // cut the connection once the PUT is applied
+	reset       bool   // cut with a TCP reset, not with an orderly close
+	unchecked   bool   // apply the PUT although its condition fails
+	replacement []byte // with cutBefore: another writer's object, stored first
+}
+
+// condPutServer is an S3 server in memory that holds the one object /b/k. Its
+// ETags are v1, v2 and so on, one for each write.
+type condPutServer struct {
+	t     *testing.T
+	steps []condPutStep // by PUT; a PUT after the last step is a zero step
+
+	mu      sync.Mutex
+	body    []byte // nil if there is no object
+	version int
+	puts    int
+}
+
+func (c *condPutServer) store(body []byte) {
+	c.body = body
+	c.version++
+}
+
+func (c *condPutServer) etag() string { return fmt.Sprintf("v%d", c.version) }
+
+// cut ends the connection without a reply.
+func (c *condPutServer) cut(w http.ResponseWriter, reset bool) {
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		c.t.Errorf("fixture: hijack: %v", err)
+		return
+	}
+	if tcp, ok := conn.(*net.TCPConn); ok && reset {
+		_ = tcp.SetLinger(0)
+	}
+	_ = conn.Close()
+}
+
+func (c *condPutServer) handle(w http.ResponseWriter, r *http.Request) {
+	data, err := io.ReadAll(r.Body)
+	if err != nil || r.URL.Path != "/b/k" {
+		http.Error(w, "condPut: unexpected request", http.StatusBadRequest)
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		if c.body == nil {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `<Error><Code>NoSuchKey</Code></Error>`)
+			return
+		}
+		w.Header().Set("ETag", `"`+c.etag()+`"`)
+		w.Header().Set("Content-Length", strconv.Itoa(len(c.body)))
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(c.body)
+		}
+	case http.MethodPut:
+		var step condPutStep
+		if c.puts < len(c.steps) {
+			step = c.steps[c.puts]
+		}
+		c.puts++
+		if step.status != 0 {
+			w.WriteHeader(step.status)
+			return
+		}
+		if step.cutBefore {
+			if step.replacement != nil {
+				c.store(step.replacement)
+			}
+			c.cut(w, step.reset)
+			return
+		}
+		create := r.Header.Get("If-None-Match") == "*"
+		match := strings.Trim(r.Header.Get("If-Match"), `"`)
+		if create == (match != "") {
+			http.Error(w, "condPut: want exactly one condition", http.StatusBadRequest)
+			return
+		}
+		holds := c.body != nil && match == c.etag()
+		if create {
+			holds = c.body == nil
+		}
+		if !holds && !step.unchecked {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			_, _ = io.WriteString(w, `<Error><Code>PreconditionFailed</Code></Error>`)
+			return
+		}
+		c.store(data)
+		if step.cutAfter {
+			c.cut(w, step.reset)
+			return
+		}
+		w.Header().Set("ETag", `"`+c.etag()+`"`)
+		w.WriteHeader(http.StatusOK)
+	default:
+		http.Error(w, "condPut: unexpected method", http.StatusBadRequest)
+	}
+}
+
+// TestConditionalWriteIsSettled shows, without a live server, how
+// condPutSettled settles the conditional PUTs of TestS3Conformance (#261):
+//   - PutIfMatch is sent once (ADR 0054 section 5), so a cut connection reaches
+//     the caller, and one read of the object settles the PUT (ADR 0022);
+//   - a PUT that took effect is not sent again, and one that did not is, up to
+//     three times in all;
+//   - a reply is never settled: a 403 or a 412 is returned after one send.
+//
+// The cases that cut with a reset also show that syscall.ECONNRESET can be
+// found in the error of PutIfMatch (ADR 0053 section 4), and those that cut
+// with an orderly close show the same of io.EOF.
+func TestConditionalWriteIsSettled(t *testing.T) {
+	t.Parallel()
+	var (
+		before = []byte("condPut-before")
+		data   = []byte("condPut-data")
+		other  = []byte("condPut-other")
+
+		cut   = condPutStep{cutBefore: true}
+		reset = condPutStep{cutBefore: true, reset: true}
+	)
+	for _, tc := range []struct {
+		name     string
+		before   []byte // the object at the start, with the ETag v1, or nil
+		etag     string // the condition; "" means create only
+		steps    []condPutStep
+		wantETag string
+		wantErr  error  // nil means that wantText decides
+		wantText string // with a nil wantErr too, no error is wanted
+		wantPuts int
+		wantBody []byte
+	}{
+		{name: "no cut", wantETag: "v1", wantPuts: 1, wantBody: data},
+		{name: "create cut before it is applied", steps: []condPutStep{cut},
+			wantETag: "v1", wantPuts: 2, wantBody: data},
+		{name: "update reset before it is applied", before: before, etag: "v1", steps: []condPutStep{reset},
+			wantETag: "v2", wantPuts: 2, wantBody: data},
+		{name: "create cut after it is applied", steps: []condPutStep{{cutAfter: true}},
+			wantETag: "v1", wantPuts: 1, wantBody: data},
+		{name: "update reset after it is applied", before: before, etag: "v1",
+			steps:    []condPutStep{{cutAfter: true, reset: true}},
+			wantETag: "v2", wantPuts: 1, wantBody: data},
+		{name: "create to be refused, cut before the reply", before: before, steps: []condPutStep{cut},
+			wantErr: ErrPrecondition, wantPuts: 2, wantBody: before},
+		{name: "stale update to be refused, reset before the reply", before: before, etag: "v0",
+			steps:   []condPutStep{reset},
+			wantErr: ErrPrecondition, wantPuts: 2, wantBody: before},
+		// The nil error is what makes the conformance test fail here.
+		{name: "create to be refused, wrongly applied and cut", before: before,
+			steps:    []condPutStep{{cutAfter: true, unchecked: true}},
+			wantETag: "v2", wantPuts: 1, wantBody: data},
+		{name: "every send cut", steps: []condPutStep{cut, cut, cut, cut, cut},
+			wantErr: io.EOF, wantPuts: condPutSends},
+		{name: "every send reset", before: before, etag: "v1", steps: []condPutStep{reset, reset, reset, reset, reset},
+			wantErr: syscall.ECONNRESET, wantPuts: condPutSends, wantBody: before},
+		{name: "403", steps: []condPutStep{{status: http.StatusForbidden}},
+			wantText: "HTTP 403", wantPuts: 1},
+		{name: "412", before: before,
+			wantErr: ErrPrecondition, wantPuts: 1, wantBody: before},
+		{name: "another writer's object", before: before, etag: "v1",
+			steps:   []condPutStep{{cutBefore: true, replacement: other}},
+			wantErr: io.EOF, wantText: "neither as before nor as written", wantPuts: 1, wantBody: other},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := &condPutServer{t: t, steps: tc.steps}
+			if tc.before != nil {
+				c.store(tc.before)
+			}
+			s := npNew(t, npServe(t, c.handle).URL, 5*time.Second)
+
+			etag, err := condPutSettled(erCtx(t), s, t.Logf, "k", data, tc.before, tc.etag)
+
+			if tc.wantErr == nil && tc.wantText == "" && err != nil {
+				t.Errorf("condPutSettled = %v, want a nil error (ADR 0022)", err)
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Errorf("condPutSettled = %v, want an error that matches %q (ADR 0022, ADR 0053 section 4)", err, tc.wantErr)
+			}
+			if tc.wantText != "" && (err == nil || !strings.Contains(err.Error(), tc.wantText)) {
+				t.Errorf("condPutSettled = %v, want an error that contains %q (ADR 0022)", err, tc.wantText)
+			}
+			if etag != tc.wantETag {
+				t.Errorf("condPutSettled returned the ETag %q, want %q", etag, tc.wantETag)
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.puts != tc.wantPuts {
+				t.Errorf("the server received %d PUT(s), want exactly %d: only a PUT that ended without a reply and did "+
+					"not take effect is sent again (ADR 0022)", c.puts, tc.wantPuts)
+			}
+			if !bytes.Equal(c.body, tc.wantBody) {
+				t.Errorf("the object holds %q at the end, want %q", c.body, tc.wantBody)
+			}
+		})
+	}
 }
