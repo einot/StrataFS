@@ -79,8 +79,13 @@ from. For a unit of work (e.g. one epic issue in a milestone):
      spec sections to judge it against.
 3. State the ordering and dependencies between the briefs — what blocks
    what, and what can run in parallel. Only briefs whose agents' write
-   scopes are disjoint can run in parallel; two briefs for the same agent
-   run in series (CLAUDE.md, *Parallel dispatches*).
+   scopes are disjoint can run in parallel (CLAUDE.md, *Parallel
+   dispatches*). Where the work divides into independent parts, split it
+   between several coders or several test-authors as *Several workers of
+   one kind* there allows: give each brief its own list of files or
+   packages, with no overlap, and pin the exact signatures that one part
+   needs from another. Do not split work whose parts need each other's
+   code; those briefs run in series.
 4. If a review later surfaces a real interface problem, fixing the
    spec/schema is your job, not coder's or reviewer's; expect to be
    re-dispatched for it.
