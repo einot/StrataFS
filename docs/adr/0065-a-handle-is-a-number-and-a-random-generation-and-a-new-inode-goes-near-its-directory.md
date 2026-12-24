@@ -21,6 +21,9 @@ again with these points, and the tables of §7 have the new numbers. The memory 
 measured, and is less than 3 MB and not about 1 MB. §11 and §12 follow. In §15,
 tests 30 and 34 are exact, and test 36 gains the cases that the review of P2's code asked for. No rule
 of the format and no decision of the owner changes.
+**Revised:** 2026-12-24 — for ADR 0073, which compresses inode-file blocks in a plain filesystem. *Terms*
+says what the figures of this ADR count. *What this does not decide* loses the question of `used` and the
+total *bytes*, which ADR 0073 §13 decides: both count spans, as here. Nothing else changes.
 **Issue:** #15 (phase 3) and #107
 
 ## Context
@@ -66,8 +69,10 @@ files, like videos or other big data files."
 **Terms.** A *number* is an inode number. A *block* here is an inode-file block, which holds
 256 records. A *point* is a consistency point. A *step* is a change that a call makes in one
 hold of the lock. Every size of a block is a plaintext size. Where this ADR counts stored
-bytes, it takes that size as the stored one, because ADR 0062 §12 compresses nothing. The 16
-bytes that encryption adds to a block are left out.
+bytes, it takes that size as the stored one. That leaves out the 17 bytes or fewer that a stored block
+adds. It also leaves out compression, which stores an inode-file block of a plain filesystem in a third
+of its size or less (ADR 0073 §8). An encrypted filesystem compresses no metadata, so its figures
+hold.
 
 ## Decision
 
@@ -1610,9 +1615,6 @@ parent, the totals, and the limit of 2^39. Form 1 of the handle is a promise to 
   enforces them.** No security style is chosen. The ADR that uses `attrs` decides these, with the
   kind of the block, what `used` and the totals count of it, and how `verify` and the sweeper
   follow it.
-- **What `used` and the total *bytes* count if data is compressed** (#278). Both count spans,
-  which are lengths before any compression. The ADR on compression decides if they stay so. If
-  they do not, the ranges of `used` that `CheckRoot` asks for change too.
 - **When a call waits for a point, and what a failed point leaves of a call.** ADR 0068.
 - **Whether ctime rises strictly** (#179). The record allows either.
 - **What an NFSv4 server does about a `change` that repeats after a crash.** DESIGN.md §4

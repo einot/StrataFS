@@ -7,6 +7,10 @@ output lines and exit statuses of the admin commands to §1's first promise. Tha
 holds from the release that first has a command. ADR 0046 is Accepted. §1 gains a
 sentence pointing there. The promise about the bucket format and the
 flags did not change.
+**Revised:** 2026-12-24 — for ADR 0073 §7. The rule that every change of the format gets a new
+version number gains one exception, in §1 and §2: a new word on the `compression` line of format 3's
+configuration object. The refusal did not change. Every release that reads format 3 refuses a word
+that it does not know, and writes nothing.
 **Issue:** none; it is part of preparing v0.1.0
 
 ## Context
@@ -39,14 +43,17 @@ Any release may make a breaking change. These hold for every release:
 - **Breaking changes are marked.** `CHANGES` marks every breaking change to the
   bucket format or to a flag with `BREAKING:`.
 - **Unknown formats are refused.** A change to the bucket format gets a new
-  version number. A release that does not know a bucket's format refuses to
-  mount the bucket, and writes nothing to it.
+  version number, with the one exception of §2. A release that does not know a
+  bucket's format refuses to mount the bucket, and writes nothing to it. The same
+  holds for a release that does not know the bucket's compression.
 
 Nothing else is promised. In particular, there is no promise that a later
 release reads format 2, or that a flag keeps its name, its meaning or its
 default.
 
-README.md, *Compatibility*, gives the user the same promise.
+README.md, *Compatibility*, gives the user the same promise. ADR 0069 adds the
+exception there, when it writes the README's text for v0.3. No release before
+v0.3 reads format 3, so the README is right until then.
 
 ADR 0046 §5 extends the first promise to the output lines and exit statuses of
 the admin commands, from the release that first has one.
@@ -57,6 +64,10 @@ the admin commands, from the release that first has one.
   included. An older release would mount a format-2 bucket with a new field,
   ignore the field, and drop it at its next commit, with no error. A new version
   number makes it refuse instead.
+  - **One exception, in format 3.** A new word on the `compression` line of the configuration object
+    keeps the version number (ADR 0073 §7). Each release that reads format 3 reads that line first,
+    and refuses a word that it does not know. It writes nothing. So the danger above does not exist
+    there.
 - **A converted bucket keeps no root pointer of version 1 or 2.** If a release
   converts a bucket to a format that does not use the object `root`, it must not
   leave the old root pointer there. An older release would mount the old

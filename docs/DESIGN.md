@@ -174,9 +174,12 @@ it.
 Four rules govern every block, and they are the whole of the block layer's
 contract:
 
-- **Storing is idempotent.** A second upload of a block writes the same bytes
-  under the same key. So the bucket holds equal content once, and an upload that
-  failed or was cut can be repeated. A mount skips the upload of a block that it
+- **Storing is idempotent.** A second upload of a block writes, under the same
+  key, a body that opens to the same content. So the bucket holds equal content
+  once, and an upload that failed or was cut can be repeated. The stored bytes can
+  differ if another build compressed the block, and no content that is read depends
+  on them ([ADR 0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md)
+  §11). A mount skips the upload of a block that it
   knows: one that it uploaded itself, or fetched and verified. It remembers a
   bounded number of those, and uploads every other block without asking. The block
   layer has an option, off by default, to ask first with an existence check, which
@@ -191,13 +194,14 @@ contract:
   §7, §8). A local cache is never evidence that a block is in the bucket.
 - **Fetching verifies.** The block is hashed and compared against the name it was
   asked for. In an encrypted filesystem the body is first decrypted, which
-  checks its tag. A mismatch is corruption, not staleness: the object will not
+  checks its tag. A compressed body is then expanded, and never beyond the largest
+  size of its kind. A mismatch is corruption, not staleness: the object will not
   become correct by itself, so it is never cached and never retried as though
   the failure were transient; it becomes correct only when its contents are
   stored again, which the rule above provides. This applies to data and
   metadata alike. A block that is never fetched is never checked, so
   corruption in it is found only when something reads it.
-- **A block is a pure function of what it represents.** Reserved fields are
+- **A block's plaintext is a pure function of what it represents.** Reserved fields are
   zero; no timestamps, no writer identity, no uninitialised padding. A single
   incidental byte would give two identical subtrees two different hashes and
   stop them sharing storage, which is the property section 8's economics rest
@@ -249,46 +253,72 @@ key = HKDF-Expand(PRK, info = label, L = 32)
 | `fsinfoKey` | `strata/3/fsinfo` |
 | `nameKey[kind]`, one for each kind of block | `strata/3/name/` ‖ kind |
 | `bodyKey` | `strata/3/body` |
+| `formKey` | `strata/3/form` |
 
 The `3` is the bucket format. The kinds are the words of the table above: `data`,
 `indirect`, `inode-file` and `dirent`.
 
-**A block:**
+**A block** is named from its plaintext, then compressed if that saves enough, then
+encrypted in an encrypted filesystem. Its body begins with one byte, its form.
+Form 0 holds `P` as it is. Form 1 holds `T`, which is the length of `P` in 4 bytes and
+then `P` compressed with raw deflate (RFC 1951):
 
 | | Plain | Encrypted |
 |---|---|---|
 | Name | SHA-256(`P`) | HMAC-SHA-256(`nameKey[kind]`, `P`) |
-| Body | `P` | the AES-256-GCM ciphertext of `P`, then the 16-byte tag |
+| Body, form 0 | 0 ‖ `P` | 0 ‖ the AES-256-GCM ciphertext of `P` ‖ the 16-byte tag |
+| Body, form 1 | 1 ‖ `T` | 1 ‖ `s` ‖ the AES-256-GCM ciphertext of `T` ‖ the 16-byte tag |
 
 ```
+form 0:
 A        = "strata/3/block/" ‖ kind ‖ "/" ‖ name     the name's 32 raw bytes
 blockKey = HKDF-Expand(bodyKey, info = A, L = 32)
-body     = AES-256-GCM(key = blockKey, nonce = 12 zero bytes, plaintext = P, associated data = A)
+sealed   = AES-256-GCM(key = blockKey, nonce = 12 zero bytes, plaintext = P, associated data = A)
+
+form 1:
+A1       = "strata/3/block-1/" ‖ kind ‖ "/" ‖ name
+s        = HMAC-SHA-256(formKey, A1 ‖ T)              32 bytes
+blockKey = HKDF-Expand(bodyKey, info = A1 ‖ s, L = 32)
+sealed   = AES-256-GCM(key = blockKey, nonce = 12 zero bytes, plaintext = T, associated data = A1 ‖ s)
 ```
 
-The nonce can be constant because one `blockKey` only ever encrypts one plaintext
-with one associated data. Three rules keep that true. The kind is part of both
-the name and the key. The bytes that are named are the bytes that are encrypted.
-And no code seals a plaintext under a name that it was given.
+The nonce can be constant because one `blockKey` only ever encrypts one text
+with one associated data. Four rules keep that true. The kind is part of both
+the name and the key. In form 0, the bytes that are named are the bytes that are
+encrypted. In form 1, the key also depends on a keyed hash of the exact bytes that are
+encrypted, since two builds can compress one plaintext differently. And no code seals a
+plaintext under a name that it was given.
 
-So the same plaintext always gives the same body, and storing stays idempotent.
-Nothing is compressed or padded in format 3.
+[ADR 0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md)
+gives the reasons, and what a reader accepts:
 
-**Every size in this document is a plaintext size.** A 64 KiB metadata block holds
-at most 65,536 bytes of plaintext, and is stored as up to 65,552 bytes in an
-encrypted filesystem.
+- **A filesystem compresses or not from its creation**, as the configuration object says. With
+  `compression none`, a body of form 1 is damage. An unknown form is always damage.
+- **What a writer compresses.** `data` blocks, and in a plain filesystem `inode-file` blocks
+  too. An encrypted filesystem never compresses metadata. A block is stored in form 1 only if
+  that saves at least an eighth. A reader accepts both forms for every kind.
+- **What a reader checks.** The compressed bytes give exactly the length that is named, and then
+  end. The length is at most the largest plaintext of the kind.
+- **A writer expands what it compressed** and compares it, before it stores form 1.
+
+Nothing is padded in format 3.
+
+**Every size in this document is a plaintext size**, before compression. A 64 KiB metadata
+block holds at most 65,536 bytes of plaintext. It is stored as up to 65,537 bytes in a plain
+filesystem, and up to 65,553 in an encrypted one.
 
 ### The configuration object
 
 The object `strata-config` says how to open the filesystem. It is the first
 object that creation writes, it is written only if it does not exist, and nothing
 changes it afterwards. Every mount reads it before anything else. It holds
-nothing secret. It is six lines of ASCII, each ended by one line feed:
+nothing secret. It is seven lines of ASCII, each ended by one line feed:
 
 ```text
 strata filesystem configuration
 format 3
 encryption aes-256-gcm
+compression none
 max-chunk 1048576
 id <64 lowercase hex characters>
 check <64 lowercase hex characters>
@@ -298,6 +328,7 @@ check <64 lowercase hex characters>
 |---|---|
 | `format` | The bucket format. Every later format keeps the first two lines, so that a release can name a format it does not know |
 | `encryption` | `aes-256-gcm` or `none` |
+| `compression` | `none` or `deflate`. A new plain filesystem gets `deflate` unless the operator asks for `none`. An encrypted one gets `none` unless the operator asks for `deflate`, and a warning then comes first. A later release can add a word, and an older one then refuses the filesystem and says that a newer release is needed ([ADR 0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) §6, §7) |
 | `max-chunk` | The largest plaintext of a `data` block in bytes, a multiple of 1,024 from 4,096 to 4,294,966,272. In a plain object it is at most 16,777,216, because no key protects the value there ([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) §9) |
 | `id` | 32 random bytes, in both modes |
 | `check` | Encrypted: HMAC-SHA-256(`checkKey`, `C`). Plain: SHA-256(`C`). `C` is every byte before this line |
@@ -518,7 +549,7 @@ offset size field
 12     4    uid
 16     4    gid
 20     8    size            logical length in bytes
-28     8    used            bytes actually stored; holes count nothing
+28     8    used            bytes of data, before compression; holes count nothing
 36     24   atime/mtime/ctime, each a signed count of nanoseconds since 1970
 60     2    flags           reserved, zero
 62     2    depth           levels of indirection below this inode
@@ -595,7 +626,10 @@ reaches one of them is *k* / 2^64
 `used` is in bytes rather than blocks because there is no fixed block to count
 once chunk sizes vary, and because it feeds NFSv3's `fattr3.used`, which RFC
 1813 defines in bytes. It is the sum of the spans of the non-hole leaves. For a
-file whose data is inline it is `size`.
+file whose data is inline it is `size`. It counts bytes before compression, so that equal
+content has an equal inode whatever compressed it
+([ADR 0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md)
+§13).
 
 `depth` makes the tree self-describing: a reader knows how many indirect levels
 to walk without consulting anything else. It is at most 3. When the top block gets
@@ -1115,9 +1149,15 @@ Encryption does not hide or prevent these
 ([ADR 0062](adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md)
 §11):
 
-- **Sizes, counts and times.** Every object's size shows the size of its
-  plaintext. Objects that were written together show what one consistency point
-  wrote.
+- **Sizes, counts and times.** The size of an object that is not compressed shows the
+  size of its plaintext. Objects that were written together show what one consistency
+  point wrote.
+- **How well data shrinks**, if the filesystem compresses. The size of a compressed block
+  helps to tell what a file holds. If a file mixes a secret with text from outsiders, it can
+  help them to guess the secret. So an encrypted filesystem compresses only if the operator
+  asks for it at creation, after a warning
+  ([ADR 0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md)
+  §6, §12).
 - **A guess tested from inside.** Someone who can write files through the mount
   and also list the bucket can see whether a block they write was already there.
 - **Rollback, deletion and withholding.** Someone who can write the bucket cannot
@@ -1138,7 +1178,7 @@ conformance suite tests both backends against the `vfs.FS` contract
 ([ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md)
 §10).
 
-1. **Block layer.** Typed blocks, hashing, encryption, prefix routing, cache,
+1. **Block layer.** Typed blocks, hashing, compression, encryption, prefix routing, cache,
    bounded block knowledge, the upload decision and the fetch scheduler — section
    3's four rules, over opaque bodies
    ([ADR 0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md)).
@@ -1147,7 +1187,9 @@ conformance suite tests both backends against the `vfs.FS` contract
    before phase 2 merges.
    Test: round-trip every block type; verify data blocks never land in metadata;
    verify a body that does not hash to its key is rejected rather than served.
-   ADR 0063 §15 has the whole list.
+   ADR 0063 §15 has the whole list, and
+   [ADR 0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md)
+   §16 the list for compression.
 2. **File trees.** Indirect walking over the span-carrying format of section 4,
    read/write/truncate at arbitrary offsets, sparse holes, growing and shrinking
    `depth`.
@@ -1238,7 +1280,7 @@ I think weekly target is fine here."
 in place, and more often larger than one chunk than not.
 
 Every figure below is derived from the envelope, with fixed 1 MiB chunks and
-full 64 KiB metadata blocks. None is measured.
+full 64 KiB metadata blocks. None is measured. Sizes are before compression.
 
 | At the envelope | Count | Read by a full mark |
 |---|---|---|
@@ -1399,7 +1441,8 @@ those ADRs do. A long flag now takes two, so read `-bucket` there as `--bucket`.
 | [0050](adr/0050-a-get-whose-body-breaks-off-is-tried-again.md) | A GET whose body breaks off is tried again: the S3 client reads the body of a `GET` inside the try, so a body that is cut or stalls counts towards the same four tries as a request with no reply; the bytes and the ETag come from one reply, and `List` fetches only the broken page again; a conditional write is still sent once | none — it constrains `internal/store`, which section 14 carries over unchanged |
 | [0051](adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md) | What a bucket says is checked before it is used: a listed key outside the prefix or start asked for is refused, and a prune pass deletes only snapshots; a read carries a size limit in its context; a snapshot may decompress to at most 64 MiB or 100 times its size, whichever is more; a chunk size, a chunk reference and an entry's name that no build could write are refused; an error at exit is one ASCII line; the commands find accidental damage, not a deliberate change | none — `internal/store` and `cmd/strata`, which section 14 carries over unchanged, and `internal/blobfs`, which it replaces; the replacement has to bound and check what it reads too |
 | [0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md) | v0.3 is phases 1 to 4 with client-side encryption, on bucket format 3; it deletes no block; it refuses a format-2 bucket by name, and users copy their files through two mounts; format 3 holds 16 retained roots, a window W of 24 hours, an empty snapshot table and the name `.snapshot` refused in the root directory, for v0.4; the owner's decisions of 2026-11-05 are recorded; the reclaim draft is harvested, and its open findings are the v0.4 sweeper's entry criteria | 11, 14, 15 — and, through the ADRs its §9 names, 3, 4, 5, 7, 9 and 13; 8 through the v0.4 sweeper ADR |
-| [0062](adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md) | A filesystem is plain or encrypted from its creation; every key comes from a 32-byte key file and the filesystem's random id through HKDF; each kind of block has its own name key, a block's name is the HMAC of its plaintext, and its body is AES-256-GCM with a zero nonce under a key derived from its kind and name; `fsinfo` is sealed under a key derived for each sealing from 32 random bytes, and bound to the configuration object; the create-only object `strata-config` holds the format, the mode, the largest chunk, the id and a check of the key; the operator's key decides the mode, never the bucket, through `policy.OpenFilesystem`; nothing is compressed or padded | 3, 13 — and 4, whose hashes are the names of section 3; ADRs 0063, 0064, 0066, 0067, 0070 and 0072 build on it |
+| [0062](adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md) | A filesystem is plain or encrypted from its creation; every key comes from a 32-byte key file and the filesystem's random id through HKDF; each kind of block has its own name key, a block's name is the HMAC of its plaintext, and its body is AES-256-GCM with a zero nonce under a key derived from its kind and name; `fsinfo` is sealed under a key derived for each sealing from 32 random bytes, and bound to the configuration object; the create-only object `strata-config` holds the format, the mode, the largest chunk, the id and a check of the key; the operator's key decides the mode, never the bucket, through `policy.OpenFilesystem`; nothing is padded, and ADR 0073 adds compression | 3, 13 — and 4, whose hashes are the names of section 3; ADRs 0063, 0064, 0066, 0067, 0070 and 0072 build on it |
 | [0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md) | `internal/block` is the one way to a block: it verifies every fetch, with no option to turn that off; it refuses a body above its kind's largest size, and a metadata block decodes into at most 8 times its plaintext plus 4 KiB; the cache is keyed by kind and name, and metadata has a share of it; block knowledge is bounded, and a damaged block is never forgotten; `Store` alone decides to upload or to skip, with an unconditional `PUT` by default; concurrent fetches of a block share one `GET`, demand goes before prefetch, and memory is reserved before a `GET`; a local cache is never evidence that a block is in the bucket | 3, 5, 7, 14 — ADRs 0064 to 0072 build on it |
 | [0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) | A node of a file's tree covers the longest range whose entries fit in it, and the lengths of ranges double, so a sparse file has few nodes and a write to one chunk makes at most 9 new nodes, about 192 KiB; equal bytes give an equal tree; an all-zero chunk is a hole; an entry above level 0 also holds the `used`, the number of entries and the two ends of its child; a tree has at most 3 levels of nodes, and a file at most 2^31 chunks; each new tree is checked against the old tree and the change before it is stored; the `max-chunk` of a plain filesystem is at most 16 MiB; `internal/tree` reads, changes, checks and walks trees, holds no state and stores nothing | 3, 4, 5, 7, 8, 12, 14, 15 — ADRs 0065 to 0071 build on it |
 | [0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md) | A handle is 17 bytes, a form, the inode number and a generation of 64 random bits; damage and a failed fetch never give a stale handle; a free record is zero, and its number is used again only where strata already sees it, and only after a stored consistency point holds the removal; every record is judged alone; a new inode goes into its directory's block, else into a block that the directory uses or freed records in, else into a shared or another known block with room, and only then into a new block; the inode file consists of whole blocks; its own record is only in `fsinfo` and holds the totals for FSSTAT; a directory's record holds its parent; every record has its creation time, and reserved space for the hash of a block of attributes, so a file of up to 108 bytes is inline; `internal/inode` holds the codec, the life of a record and the placement | 4, 15 — ADRs 0066 to 0070 build on it |
+| [0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) | A block is named, then compressed with deflate, then encrypted; each stored body begins with a byte that says its form, so that another algorithm can come later; a compressed block's key also depends on a keyed hash of the exact bytes that are encrypted; `compression none` or `deflate` in `strata-config` is fixed at creation, `deflate` by default without encryption and `none` with it, with a warning before the other choice; a word that a release does not know is refused as needing a newer release; an encrypted filesystem never compresses metadata; a block is compressed only if it saves an eighth, and is expanded and compared before it is stored; sizes that a user sees count bytes before compression | 3, 4, 13 — ADRs 0066, 0067, 0069, 0070 and 0072 build on it |
