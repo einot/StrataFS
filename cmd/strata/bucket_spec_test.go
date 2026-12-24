@@ -57,9 +57,10 @@ func bsCaseDir(t *testing.T, base, name string) string {
 // "A refusal returns the zero bucketRef and a non-nil error whose text
 // contains -bucket and the spec as strconv.Quote writes it." (ADR 0036 §1, §7)
 //
-// No spec with another scheme or a misspelt s3:// is tested: the ADR pins no
-// row for one (ADR 0036 §1, What this does not decide). A refused case whose
-// error comes back nil is reported and skipped.
+// A spec with another scheme or a misspelt s3:// is refused by ADR 0067 §6, which
+// replaces that part of ADR 0036 §1. Its rows, with their exact text, are in
+// bucket_scheme_test.go. A refused case whose error comes back nil is reported
+// and skipped.
 func TestBucketSpecParse(t *testing.T) {
 	cases := []struct {
 		spec    string
