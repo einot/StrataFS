@@ -348,7 +348,8 @@ beside anything. Run dispatches in series when two
 could touch the same paths:
 
 - two dispatches to the same write-capable agent, where `coder` and
-  `junior-coder` count as one, since they may write the same paths;
+  `junior-coder` count as one, since they may write the same paths,
+  except as *Several workers of one kind* allows;
 - an agent and your own edits to paths that agent may write;
 - `security-auditor` and any agent that writes in the checkout it audits.
   Its Bash is fenced, but a fence is not the same guarantee as not having
@@ -366,6 +367,42 @@ after every dispatch in it has finished. Then pair each dispatch on its own, giv
   in the batch may make such a change, so it goes to every pairing;
 - **a note naming the concurrent dispatches** and the write scope of
   each.
+
+**Several workers of one kind.** By the repo owner's order of 2026-12-24,
+several coders (`coder` and `junior-coder` together) may run at the same
+time, and so may several `test-author`s, when all of these hold:
+
+- **Own worktree.** Each worker runs in a worktree of its own. `coder` and
+  `junior-coder` always do; dispatch each `test-author` of the batch with
+  `isolation: worktree`.
+- **Own list.** Each brief names the files or packages its worker may
+  write, new files included, and no two lists of the batch overlap. Shared
+  test helpers belong to one list; the others only use them.
+- **Settled interfaces.** What one part needs from another is already in
+  the base commit, or `architect` has pinned its exact signatures and every
+  brief that needs them carries them. A part that needs another part's
+  code to be written runs after it.
+- **Same base.** All worktrees of the batch start from the same commit,
+  named in each brief. A worktree is cut from `origin/main`, so a batch
+  that needs unmerged work waits until that work is merged.
+- **At most three** coders at once, and at most three `test-author`s.
+
+`architect` stays one at a time. Critical code still goes to `coder` only.
+
+The guards do not know the lists: they stop a coder from editing a test,
+but not from editing another coder's package. So give each pairing the
+list, the worker's worktree evidence unsliced, and the lists of the
+others. Any change outside the worker's own list is a finding, even if no
+other worker touched that path.
+
+Bring the parts together one at a time, in the order of their
+dependencies. A part that does not merge cleanly means that the lists
+overlapped: do not settle it by hand, but send it back to one worker.
+A gate run on one part shows only that part. The merge bar and the red
+run count only on the combined commit, and `reviewer` reviews the combined
+diff, where faults between the parts show. Do not run several full suites
+with `-race` at the same time if they slow each other enough to make a
+timing test fail.
 
 Probe dispatches stay in series: a probe attempts writes outside its
 agent's scope on purpose, so its scope is not disjoint from anything.
