@@ -1,17 +1,21 @@
 // Package dir is the shape of a directory in the bucket: entries in the order of
 // a keyed hash of their names, cut into leaves by halving the range of all
-// hashes, below an index of nodes. Equal entries so give an equal tree. The
-// package turns leaves and nodes into bytes and back, and checks them and the
-// root of a directory. Nothing uses it yet.
+// hashes, below an index of nodes. Equal entries so give an equal tree.
 //
-// It logs nothing and stores nothing. The caller has the inode that a log record
-// needs, and this package does not.
+// The package turns leaves and nodes into bytes and back, and checks them and the
+// root of a directory. Group finds a name, Place gives a new name its cookie,
+// After lists, Walk meets every block, and Splice changes a directory.
+// internal/inode uses only the root: Root, CheckRoot and InlineSize. Nothing else
+// uses the package yet.
+//
+// It logs nothing and stores nothing: Splice returns the blocks to store. The
+// caller has the inode that a log record needs, and this package does not.
 //
 // Its input is hostile. In a plain filesystem, whoever can write the bucket can
 // make any block and name it correctly, so the name proves nothing about the
 // content. A block is therefore checked in full before any of it is used.
 //
-// Spec: docs/adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md §1, §2, §3, §9, §11, §12
+// Spec: docs/adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md §1, §2, §3, §5, §7, §8, §9, §11, §12
 package dir
 
 import (
@@ -365,10 +369,11 @@ type LostError struct {
 	// Join is false if the blocks are on the way to a change. Ranges are then
 	// their own. It is true if the smaller directory must join them, or needs
 	// what they hold. Ranges are then twice as long, each a block's own range and
-	// the half beside it.
+	// the half beside it. For false sums that would reach the root, Ranges is the
+	// range of all hashes.
 	Join   bool
 	Ranges []Range // ascending, and none inside another
-	Err    error   // that of the first lost block
+	Err    error   // that of the lost block with the lowest range
 }
 
 // Error does not name the ranges. They are hashes of names, which an encrypted

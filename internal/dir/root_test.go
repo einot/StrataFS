@@ -176,8 +176,8 @@ func TestRootForms(t *testing.T) {
 	rootRun(t, cases)
 }
 
-// TestRootCount covers RuleRootSize of ADR 0066 §9: the size is from 19 to 273
-// times the count. Products that wrap at 2^32 must not change the answer.
+// TestRootCount covers RuleRootSize of ADR 0066 §9: the size is from 19 × count to
+// 273 × count. Products that wrap at 2^32 must not change the answer.
 func TestRootCount(t *testing.T) {
 	var cases []rootCase
 	add := func(r Root, rule Rule) {

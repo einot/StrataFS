@@ -15,6 +15,7 @@
 // file return it as it is, and their caller has to judge it.
 //
 // Spec: docs/adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md §1, §2, §3, §4, §5, §6, §7, §8, §11, §12
+// Spec: docs/adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md §2, §9, §11
 package inode
 
 import (
@@ -92,8 +93,8 @@ const (
 	RuleTarget
 	// RuleParent refuses a parent that the directory cannot have.
 	RuleParent
-	// RuleDirectory refuses other fields of a directory that are not zero. ADR
-	// 0066 will say what they can hold.
+	// RuleDirectory refuses a directory whose used is not its size, and one whose
+	// root dir.CheckRoot refuses (ADR 0066 §9).
 	RuleDirectory
 
 	// The rules below are those of the inode file's own record (§3), which
@@ -148,7 +149,11 @@ func (r Rule) String() string {
 type RecordError struct {
 	Number Number // 0 for a rule of ADR 0065 §3
 	Rule   Rule
-	Err    error // of CheckRoot, for RuleTree and RuleFileTree only
+
+	// Err is the error of the layout's CheckRoot for RuleTree and RuleFileTree, and
+	// that of dir.CheckRoot for RuleDirectory. It is nil for a directory whose used
+	// is not its size, and for every other rule.
+	Err error
 }
 
 // Error holds the number and the rule. It holds no byte of the record, since the

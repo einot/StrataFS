@@ -26,6 +26,10 @@ the rule `Directory` and points to it. In §12, `Record` gains `Dir` and `Used`,
 vectors R5 and R6 are in ADR 0066 §12. No byte that this ADR defines moves, and R1 stays valid. ADR 0066 §8
 applies §10 here to the changes of a directory that a point cannot store: they wait. §13 points to the
 direction for a version in `flags`, and changes no layout.
+**Revised:** 2026-12-24, second — made exact after the code of the directory record. §2 says that the rule
+`Directory` judges `used` before the root. It no longer says that the fields of ADR 0066 are zero in
+every directory, since the code of ADR 0066 is there now. §12 names the import of `internal/dir`, and
+when `RecordError.Err` is nil. No rule of the format and no decision of the owner changes.
 **Issue:** #15 (phase 3) and #107
 
 ## Context
@@ -152,7 +156,7 @@ its first two were always zero, so no byte of it moves. §13 gives the reasons f
 | `Verifier` | In a regular file of size 0: byte 8 of `inline` above 1; bytes 0 to 7 not zero while byte 8 is 0; bytes 9 to 107 not zero. This rule alone judges those 108 bytes |
 | `Target` | A symlink with a `size` of 0 or above 4,096, or with a `depth` above 0 |
 | `Parent` | In a directory: a parent of 0 or above 2^39 − 1; a parent other than 1 in record 1; a parent equal to its own number in any other record |
-| `Directory` | A directory whose `used` is not its `size`, or whose `size`, `depth`, `root` and bytes 8 to 107 of `inline` break a rule of a root in ADR 0066 §9 |
+| `Directory` | A directory whose `used` is not its `size`, or whose `size`, `depth`, `root` and bytes 8 to 107 of `inline` break a rule of a root in ADR 0066 §9. `used` is judged first |
 
 - **Every `uid` and `gid` is legal**, 4294967295 included. So #165 stays open.
 - **Every time is legal**, `btime` included. A time is a signed 64-bit count of nanoseconds
@@ -172,8 +176,7 @@ UTF-8, so `Symlink` accepts it, and it reads back as it was. It needs no rule of
 
 **A directory** keeps its parent in bytes 0 to 7 of `inline`, big-endian. The root directory
 names itself. ADR 0066 §2 defines bytes 8 to 107, and the meaning of `size`, `used`, `depth` and
-`root`. They are all zero in an empty directory. Until the code of ADR 0066 lands, all of them
-must be zero in every directory.
+`root`. They are all zero in an empty directory.
 
 **What else is in `inline` still fits in 108 bytes:** the verifier takes 9, the parent 8, and the
 two totals of §3 take 16.
@@ -643,8 +646,9 @@ Two more things can then fail, because `Splice` must read such a block for them 
 
 ### 12. The package
 
-`internal/inode` imports `internal/block`, `internal/tree`, `internal/fsm` and `internal/vfs`. From
-`internal/block` it uses only `Ref`, `Error` and the error values. It logs nothing. It holds no lock,
+`internal/inode` imports `internal/block`, `internal/dir`, `internal/tree`, `internal/fsm` and
+`internal/vfs`. From `internal/dir` it uses only what a record needs: `Root`, `CheckRoot` and
+`InlineSize`. From `internal/block` it uses only `Ref`, `Error` and the error values. It logs nothing. It holds no lock,
 except one inside a call of `Edit` for the list of failed objects, and never during a fetch.
 
 ```go
@@ -705,8 +709,9 @@ func (c Codec) Judge(n Number, raw *Raw) (State, Record, error)
 // These three make every step of a record's life. Each checks the number, then
 // fires its event on the state of before, and then checks r. On an error the Raw is
 // zero and must not be used. If Judge of the result does not give StateUsed and a
-// Record equal to r, the error of Allocate and Change is ErrInvalid. The error for a
-// damaged before matches both fsm.ErrIllegal and ErrDamaged.
+// Record equal to r, the error of Allocate and Change is ErrInvalid. That error need
+// not match what Judge found, such as dir.ErrMalformed. The error for a damaged before
+// matches both fsm.ErrIllegal and ErrDamaged.
 func (c Codec) Allocate(n Number, before *Raw, r Record) (Raw, error)
 func (c Codec) Change(n Number, before *Raw, r Record) (Raw, error)
 func (c Codec) Release(n Number, before *Raw) (Raw, error)
@@ -752,7 +757,8 @@ const (
 	RuleFileBytes
 )
 
-// RecordError is damage. Number is 0 for a rule of §3.
+// RecordError is damage. Number is 0 for a rule of §3. Err is nil for RuleDirectory
+// if used is not size.
 type RecordError struct {
 	Number Number
 	Rule   Rule

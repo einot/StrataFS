@@ -4,11 +4,13 @@ package inode_test
 // of the states and the rules, and what a RecordError wraps (§12).
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
 	"testing"
 
+	"strata/internal/dir"
 	"strata/internal/inode"
 	"strata/internal/tree"
 )
@@ -32,9 +34,27 @@ func wantDamaged(t *testing.T, c inode.Codec, what string, n inode.Number, raw i
 	if !errors.Is(err, inode.ErrDamaged) {
 		t.Errorf("%s: the error %v does not match ErrDamaged, want every *RecordError to wrap it (ADR 0065 §12)", what, err)
 	}
-	if (re.Err != nil) != (re.Rule == inode.RuleTree) {
-		t.Errorf("%s: Err of the *RecordError with rule %v is %v, want an error for RuleTree and nil for the others (ADR 0065 §12)",
-			what, re.Rule, re.Err)
+	usedIsSize := bytes.Equal(raw[offSize:offSize+8], raw[offUsed:offUsed+8])
+	switch {
+	case re.Rule == inode.RuleTree:
+		if re.Err == nil {
+			t.Errorf("%s: Err of the *RecordError with rule Tree is nil, want the error of tree.CheckRoot (ADR 0065 §12)", what)
+		}
+	case re.Rule == inode.RuleDirectory && usedIsSize:
+		if !errors.Is(re.Err, dir.ErrMalformed) {
+			t.Errorf("%s: Err of the *RecordError with rule Directory is %v, want the error of dir.CheckRoot, which matches dir.ErrMalformed (ADR 0065 §12, ADR 0066 §11)",
+				what, re.Err)
+		}
+	case re.Rule == inode.RuleDirectory:
+		if re.Err != nil {
+			t.Errorf("%s: Err of the *RecordError with rule Directory is %v, want nil for a used that is not the size (ADR 0065 §12, ADR 0066 §11)",
+				what, re.Err)
+		}
+	default:
+		if re.Err != nil {
+			t.Errorf("%s: Err of the *RecordError with rule %v is %v, want nil for a rule without a CheckRoot (ADR 0065 §12, ADR 0066 §11)",
+				what, re.Rule, re.Err)
+		}
 	}
 	if given != raw {
 		t.Errorf("%s: Judge as record %d changed the bytes: %s", what, n, diff(given, raw))
