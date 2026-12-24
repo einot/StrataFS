@@ -318,7 +318,7 @@ func (s *splice) goDown(ctx context.Context) error {
 		// Each job writes only its own element of these and of nodes.
 		below := make([][]oldNode, len(nodes))
 		gaps := make([][]gap, len(nodes))
-		err := runCrew(ctx, len(nodes), func(ctx context.Context, i int) error {
+		err := Each(ctx, len(nodes), func(ctx context.Context, i int) error {
 			node, err := s.trees.fetchNode(ctx, nodes[i].name, nodes[i].want)
 			if err != nil {
 				return err

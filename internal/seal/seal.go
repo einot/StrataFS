@@ -21,10 +21,12 @@
 //
 // Spec: docs/adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md §2, §3, §4, §5, §6, §8, §10, §12, §13;
 // docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §1, §2, §3, §4;
+// docs/adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md §1;
 // docs/adr/0014-state-machines-are-tables-and-permission-checks-are-policies.md §2, §3
 package seal
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"strconv"
@@ -109,6 +111,10 @@ type Sealer interface {
 	// Neither result shares memory with the argument.
 	SealFsinfo(payload []byte) ([]byte, error)
 	OpenFsinfo(object []byte) ([]byte, error)
+
+	// DirHash is the hash of a name in a directory, from 1 to 2^56-1 (ADR 0066
+	// §1). It accepts every string.
+	DirHash(name string) uint64
 }
 
 // ErrCorrupt is wrapped by the error of Open and OpenFsinfo for bytes that this
@@ -171,4 +177,11 @@ func maxPlaintext(k Kind, c Config) int64 {
 		return maxMetadata
 	}
 	return 0
+}
+
+// dirHash is the hash of a name whose HMAC is digest: the first 7 bytes,
+// big-endian. 0 becomes 1, so that the cookies 0, 1 and 2 are never those of a
+// real entry (ADR 0066 §1).
+func dirHash(digest [32]byte) uint64 {
+	return max(binary.BigEndian.Uint64(digest[:8])>>8, 1)
 }
