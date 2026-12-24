@@ -3,6 +3,10 @@
 **Status:** Accepted on 2026-12-24. The owner accepted the four recommendations of this ADR, O1 to
 O4 (§13).
 **Date:** 2026-12-24
+**Revised:** 2026-12-24 — made exact after the code of `Group`, `Place`, `After`, `Walk` and `Splice`. §8, §9 and §11 settle
+points that were open or had two readings: the order of the errors of `Splice`, which blocks it asks for together, what one
+`*LostError` names, what `After` does not fetch, and how `Walk` gives an inline and an empty directory. §12 follows, and gains test 29. Assumption 21 is new. No byte of
+the format, no limit and no decision of the owner changes.
 **Issue:** #15 (phase 3)
 
 ## Context
@@ -473,6 +477,8 @@ in the way, and calls `Splice` again with the others:
 - **This always lets the rest through.** Without the changes that make a range smaller, the range holds at least what it held
   before. It did not fit then, so it does not fit now, and nothing joins the lost block. In the same way, a tree without additions
   is not deeper than the old one.
+- **A later try can give another `*LostError`**, since one error names only lost blocks of one level (§11). The point does the same again. Each
+  error has a change in its ranges that the table leaves out, so no try repeats the one before.
 - **What must be saved together with a change is left out with it:** the other half of a `RENAME`, the records, and all other
   changes of the same cookie. The rule of ADR 0065 §10 for moves of directories holds here too.
 - **The point tries at most 8 times for one directory.** Leaving out one half of a `RENAME` can bring up another lost block. After the
@@ -539,7 +545,7 @@ next four. The last two come at the end:
 | `RuleHole` | the name of a child is zero |
 | `RuleRange` | `bits` is above 56, `start` is not a multiple of 2^`bits`, or the range is not inside that of the node |
 | `RuleOrder` | `start` is not above the one before it |
-| `RuleSum` | `count` is 0, or `bytes` is not from 19 to 273 times `count`. Or above level 1, `nodes` is 0, above 1,260 or above `count`. Or at level 1, `nodes` is not 0, or `bytes` is above 65,520 |
+| `RuleSum` | `count` is 0, or `bytes` is not from 19 × `count` to 273 × `count`. Or above level 1, `nodes` is 0, above 1,260 or above `count`. Or at level 1, `nodes` is not 0, or `bytes` is above 65,520 |
 | `RuleGrid` | the ranges are not in the shape of §3, by the test below. Or it is the top node, and has one child |
 | `RuleChild` | the sums of `bytes` and `count`, or the number of children, are not what the parent or the record says |
 
@@ -558,7 +564,7 @@ It looks at fewer than 72,000 ranges, since each child is in at most 57 of them.
 | Rule | A root is refused if |
 |---|---|
 | `RuleRootDepth` | `depth` is above 3 |
-| `RuleRootSize` | `size` is not from 19 to 273 times `count` |
+| `RuleRootSize` | `size` is not from 19 × `count` to 273 × `count` |
 | `RuleRootShape` | `size`, `depth` and `root` have none of the forms of §2 |
 | `RuleRootInline` | a byte that must be zero is not |
 
@@ -566,11 +572,13 @@ In the Inline form, the entries are then judged as those of a leaf, with Ω as t
 `RuleEnd`.
 
 **In the record**, the rule `Directory` of ADR 0065 §2 refuses a directory whose `used` is not its `size`, and one whose
-root breaks a rule above. It stays the last rule.
+root breaks a rule above. It stays the last rule. It judges `used` first, and `RecordError.Err` is then nil. Else `Err` is the error of
+`CheckRoot`.
 
 **The hash of a name** is checked by `RuleHash`. The rule needs the key, which the decoders do not have. So the readers judge it:
 
-- **A listing and a walk** check every entry that they return.
+- **A listing and a walk** check every entry that they return. A wrong name in the same leaf, at or below the given cookie, is no error of that
+  page.
 - **A look at one name** (`Group`, §11) checks the entries that it returns, and the first and the last entry of the leaf. In the Inline form it
   checks all entries, which are at most five. That is about three HMACs, or about 3 µs for each look (*D*). A wrong key is found at the first
   look into any directory. If the first or the last entry is at a wrong place, every look at a name of that leaf fails with `vfs.ErrIO`.
@@ -760,26 +768,31 @@ func New(b tree.Blocks, h Hasher) (*Dirs, error)
 
 // Group returns the stored entries that have the hash of name, ascending. Name is
 // there if one of them has it. It judges RuleHash for them and for the first and
-// the last entry of the leaf, or for all entries of an inline directory (§9). The
-// result keeps no block alive.
+// the last entry of the leaf, or for all entries of an inline directory (§9). Each
+// name in the result is a copy of its own, so a result that is kept keeps neither
+// a block nor the text of a leaf alive.
 func (d *Dirs) Group(ctx context.Context, r Root, name string) ([]Entry, error)
 
 // Place returns the cookie of a new name. group is every entry that has its hash
 // now, in any order. It returns ErrFull for a group of GroupMax, and ErrInvalid if
-// group has the name, another hash, or one cookie twice.
+// group has the name, another hash, or one cookie twice, also if it is full. It does
+// not judge name by §7.
 func (d *Dirs) Place(name string, group []Entry) (uint64, error)
 
 // Page is the stored entries of a range of cookies: all those above the cookie
 // that After was given, up to Through. Through is LastCookie if no leaf comes after
-// the one of the page, and for an empty or inline directory. Else it is the last
-// cookie of that leaf's range.
+// the one of the page, if Entries is empty, and for an inline directory. Else it is
+// the last cookie of that leaf's range.
 type Page struct {
 	Entries []Entry
 	Through uint64
 }
 
 // After returns the first page above cookie. Its Entries are empty only if no
-// stored entry is above cookie. Any cookie is valid.
+// stored entry is above cookie. Any cookie is valid. After judges the root, and then
+// fetches no block whose range ends at or before cookie: nothing in it can be above,
+// so damage there is no error of this call. A cookie from LastCookie on costs no
+// fetch.
 func (d *Dirs) After(ctx context.Context, r Root, cookie uint64) (Page, error)
 
 // Change is what one cookie holds in the old directory, and what it is to hold. The
@@ -836,10 +849,10 @@ type LostError struct {
 	// Join is false if the blocks are on the way to a change. Ranges are then
 	// their own. It is true if the smaller directory must join them, or needs
 	// what they hold. Ranges are then twice as long, each a block's own range and
-	// the half beside it.
+	// the half beside it. For false sums that would reach the root, Ranges is Ω.
 	Join   bool
 	Ranges []Range // ascending, and none inside another
-	Err    error   // that of the first lost block
+	Err    error   // that of the lost block with the lowest range
 }
 
 func (e *LostError) Error() string
@@ -856,11 +869,14 @@ func (e *LostError) Unwrap() error // Err
 1. It checks the root and the changes, before any fetch. `ErrInvalid` is for changes that do not ascend, for a change whose
    `Old` and `New` are equal, for an entry that §9 refuses, for a cookie that is not that of its entry or not the hash of its name, and for no
    changes at all.
-2. It fetches the nodes and leaves on the way to each changed cookie, level by level, at most 8 at a time.
-3. It compares each `Old` with what the leaf holds. A difference is `ErrConflict`. So is a name that would then be there twice.
+2. It fetches the nodes and leaves on the way to each changed cookie, level by level, at most 8 at a time. All of them come before step 3. So a lost
+   block on the way gives `*LostError` also if another change conflicts.
+3. It compares each `Old` with what the leaf holds. A difference is `ErrConflict`. So is a name that would then be there twice. After that, it returns
+   `ErrFull` if the count would pass `MaxEntries`. Both come before any fetch of step 4.
 4. It makes the cells of each level again, from the leaves up, and for each range it works out the two halves first. The sums in the nodes say
    which blocks it needs beside those of step 2. The next paragraphs have the rule.
-5. It returns `ErrFull` if the count would pass `MaxEntries`, and `ErrTooDeep` if a level 4 would be needed.
+5. It returns `ErrTooDeep` as soon as it is certain that a level 4 would be needed. That can be before or after a fetch of step 4. So if a block of step 4
+   is lost too, either error can come, and no test may ask for one of them.
 
 An unchanged block is not in the list. Each `Ref` is in it once. After an error, the root is zero and the list is empty.
 
@@ -875,6 +891,7 @@ fit at its level:
 | A node with two or more children, and the longer range holds other children too | It is joined with others | Yes |
 | A node with two or more children, and the longer range holds nothing else | Only its range grows. It keeps its bytes and its name | No |
 | A node with one child | The child's range grows too, or the child is joined. So the node changes, or is needed no more | **Yes**, for the name and the sums of the child |
+| A node with two or more children and at most 65,520 bytes, in a new tree that has nodes and at most 65,520 bytes in all | No sound tree has it, since Ω would fit in a leaf. So its sums are false, or some below it | **Yes**, to find the fault |
 
 - **Why a node with one child is different.** A node does not hold its own range, but it holds those of its children. An only child has the same range
   as its node. If the node stayed as it is, the child would have too short a range, and `RuleGrid` would refuse the node.
@@ -888,13 +905,30 @@ fit at its level:
 - **What an unread node counts.** Whether a longer range fits at a lower level can depend on what a node with one child holds. Until that node is read,
   it counts as at least one block of each level below it. If the longer range can then still fit, it also fits at the level of the node, so the
   table asks for the node anyway.
+- **What is known at once.** An unread leaf hides nothing, and nor does an unread node with two or more children. The sums give what a joined block will
+  hold, before anything is read. `Splice` goes on from there to the longer ranges. So if one join lies inside another, and the blocks of both are of
+  one level, one fetch gets them all.
+- **What is hidden.** Only an unread node with one child hides a need. Take the range that needs this node. Until the node is read, `Splice` does not ask
+  for what that range needs at a lower level, nor for anything that only a longer range around it needs.
+- **The highest level goes first**, if needs of more than one level are known. After each fetch, `Splice` works out the needs again. The leaves that a
+  node shows to be needed are then in one fetch with those that were known before.
+- **False sums must not reach the record.** `RuleSum` accepts the false sums of the last row, because it would else refuse the whole parent, with all its
+  other children. Below a node they do no new harm. In a root, `CheckRoot` would refuse them. A new tree with nodes and at most 65,520 bytes always
+  holds such an unread node. So when nothing else is needed, `Splice` fetches the one with the lowest range, and looks again. It meets the fault
+  after at most two of them, and never returns that root.
+- **The error for it** is a `*LostError` with `Join` true, and Ω as its only range. The new directory would have to be one leaf, and the change that made
+  it so small can be in any part of Ω. The old one had more than 65,520 bytes, so without the changes that shrink it the case does not come again.
 - **The session's model** (*S*) had a writer that knows only what it fetched, with small limits. It gave the tree of the builder in all of 34,931
   random cases, and fetched exactly the blocks of this table. 4,110 cases had a node with one child to fetch. In trees of up to 6 levels that needed the
   halves of a range worked out first. With at most 3 levels of nodes, as here, a writer without that order was exact too, in 21,543 cases.
 
 **What `Splice` does with a lost block.** It fetches the blocks of one level together. If some are missing or damaged, it still fetches the others of that
-level, and then returns one `*LostError` with all their ranges. A failure of another kind ends the call at once and passes unchanged, as ADR
-0064 §12 says.
+level, and then returns one `*LostError` with all their ranges. A failure of another kind ends the call at once and passes unchanged, as ADR 0064 §12 says.
+These lost blocks are not in that error, and can come in the error of a later call (§8):
+
+- one of a lower level;
+- one that a join needs, if the error is for blocks on the way to a change;
+- one whose need is hidden by a node with one child, as above.
 
 **`Check`** walks both trees side by side, with one block for each level of each. It takes the new blocks from the list, and never asks the bucket for one
 that the old tree does not name. It compares the entries with those of the old tree after the changes. It may skip a block only if all of this holds:
@@ -924,7 +958,9 @@ point 2 does not open a block whose range only grew.
 
 **`Walk`** gives each item first without its content. If `visit` returns `descend`, a node is fetched and what is below it follows. A leaf
 is fetched, and the item comes again with `Entries`. If the block is bad, the item comes again with `Err`, and the walk goes on after
-its range if `visit` returns nil. The mark of v0.4 returns false for leaves, so it fetches none. The rules for `ctx`, for
+its range if `visit` returns nil. A leaf with a wrong name is bad as a whole. When an item comes again, `descend` is not looked at. An inline directory gives
+an item as a leaf does, first without `Entries` and then with them or with `Err`, but nothing is fetched. An empty directory gives no item, and `Walk`
+returns nil, also if `ctx` has ended. The mark of v0.4 returns false for leaves, so it fetches none. The rules for `ctx`, for
 `block.ErrClosed` and for an error of `visit` are those of ADR 0064 §11.
 
 **Errors and panics** follow ADR 0064 §12: an error of `Fetch` or `Name` passes unchanged, and the first failure in time ends a call. `*LostError` is the
@@ -971,26 +1007,27 @@ given, so it chooses no `c`. It shares only the encoders with `Splice`.
 | 6 | After any history, the root and the blocks equal those of the second builder. Random adds, removes and replaces, in batches of 1 to 1,000, with real and with small limits. Some runs have groups of 2 to `GroupMax` names with one hash | A tree that depends on the history |
 | 7 | The entries after each batch equal a sorted map, by `After` from 0 and by `Group` of each name | A lost or a false name |
 | 8 | A hasher that puts all names in one narrow range, for each `bits` from 0 to 55: tests 6 and 7 hold, and the limits of §3's table. `DecodeNode` accepts each node, also one whose children are all in one half of its range | A split that does not end, or a sound directory that is called damaged |
-| 9 | One name added and removed 1,000 times at the edge of a split: each step stores at most 2 leaves, and one node for each level | A cost at the edge |
+| 9 | One name added and removed 1,000 times at the edge of a split: each step stores at most 2 leaves, and one node for each level, or 2 at a level where the node splits | A cost at the edge |
 | 10 | `Splice` fetches exactly what §11 allows: the way to each change, what is joined, a node with one child whose range grows, and a leaf that goes into the record. Each `Ref` once | A create that reads the directory |
 | 11 | A list of `Splice` never has a block of the old tree, nor one `Ref` twice, and has the children first | An upload for nothing |
-| 12 | Each error of `Splice`, with a zero root and no blocks. `Old` wrong in the number, the type, the name, and present or absent | A name that is overwritten in silence |
-| 13 | Two names with one hash get `c` 0 and 1. After the first is removed, the second keeps its cookie, and a third gets 0. The 129th gives `ErrFull` | A cookie that moves |
+| 12 | Each error of `Splice`, with a zero root and no blocks. `Old` wrong in the number, the type, the name, and present or absent. A lost block on the way beside a conflict elsewhere gives `*LostError`. `ErrConflict` and `ErrFull` come with no fetch for a join | A name that is overwritten in silence |
+| 13 | Two names with one hash get `c` 0 and 1. After the first is removed, the second keeps its cookie, and a third gets 0. The 129th gives `ErrFull`. A full group with the name itself, or with an entry of another hash, gives `ErrInvalid` | A cookie that moves |
 | 14 | A listing by `After`, with random changes between the pages: each entry that was there throughout comes exactly once. The entry of the last cookie is removed in half of the steps | A repeat or a gap |
-| 15 | `After` for cookies that nobody issued: 0, 1, 127, one below and one above each stored one, `LastCookie`, 2^63 and 2^64 − 1 | An error, or a wrong start |
+| 15 | `After` for cookies that nobody issued: 0, 1, 127, one below and one above each stored one, `LastCookie`, 2^63 and 2^64 − 1. The last three fetch nothing. For the last cookie of a leaf's range, that leaf is not fetched, and the next page comes also if it is lost | An error, or a wrong start |
 | 16 | `Through` is the last cookie of the leaf's range if another leaf follows, and else `LastCookie`, also if the range of the last leaf ends before it. Every stored entry from the cookie to `Through` is in the page | An unstored change at the wrong place |
 | 17 | `Check` accepts what `Splice` makes, in all runs of test 6, and fetches no block that `Splice` did not. It refuses each of these: a name left out, one added, a wrong number, a missing block, a wrong sum in the root; the old root as the new one, with changes; a leaf with a change that has its old name; two wrong sums of unchanged children in one node that cancel out; a node with one child that is kept while its range grew; a leaf, and a node, with new bytes that the list and the parent name by the old name; a listed block under any other wrong name; one `Ref` twice, with equal and with different bytes; a listed block that the new tree does not need | A check that agrees with every tree, or a change that is never uploaded |
-| 18 | `Walk` gives each block once, and fetches no leaf that `visit` refused. One bad block among many comes with `Err`, and all others still come | A mark that misses a name |
+| 18 | `Walk` gives each block once, and fetches no leaf that `visit` refused. One bad block among many comes with `Err`, and all others still come. An inline directory comes twice, or once if `visit` refuses it, and a wrong name in it is the `Err` of the second item. An empty one gives no item, also with an ended `ctx` | A mark that misses a name |
 | 19 | A bad leaf: `Group` fails for its hashes and works for all others. `After` gives the pages before it, and then the error, never an empty last page | Damage that looks like a missing file |
-| 20 | An entry with the hash of another name: `After` and `Walk` give `RuleHash`. `Group` gives it if the entry is in the group, or is the first or the last of the leaf, or is anywhere in an inline directory. A hasher with another key gives it at the first `Group` | A name that is listed and cannot be found |
+| 20 | An entry with the hash of another name: `After` and `Walk` give `RuleHash`. `After` for a cookie at or above that entry gives its page without an error. `Group` gives it if the entry is in the group, or is the first or the last of the leaf, or is anywhere in an inline directory. A hasher with another key gives it at the first `Group` | A name that is listed and cannot be found |
 | 21 | Fuzz `DecodeLeaf`, `DecodeNode` and `CheckRoot`: no panic, and no memory above 8 times the input and 4 KiB | An allocation from a hostile number |
 | 22 | At most 8 fetches at once, a `ctx` that ends, a `Fetch` that panics: as ADR 0064 §12 | A server that dies |
-| 23 | In `internal/inode`: R5 and R6 below. `used` other than `size`, and each rule of the root, give `RuleDirectory` with the error. `Edit` counts the `used` of a directory. `dir.MaxNumber` equals `inode.MaxNumber` | A record that lies about its directory |
+| 23 | In `internal/inode`: R5 and R6 below. `used` other than `size` gives `RuleDirectory` with a nil `Err`, also if the root is bad too. Each rule of the root gives it with the error of `CheckRoot`. `Edit` counts the `used` of a directory. `dir.MaxNumber` equals `inode.MaxNumber` | A record that lies about its directory |
 | 24 | A directory of 10^6 names: `depth` 1, at most 2 fetches for a `Group`, 2 blocks for a create that does not split | A cost that grows (`docs/DESIGN.md` §14, phase 3) |
-| 25 | A lost leaf *B* beside a leaf *A*, both halves of one range *P*. In *A*, a removal after which *P* fits gives `*LostError` with `Join` true and `Ranges` = *P*. Each of these succeeds and never asks for *B*: a removal after which *P* does not fit, a create, a replace of equal length. After the error, the same changes without those in *P* that shrink succeed. The same with a lost node beside a node, and once with a missing and once with a malformed block | A lost block that stops a whole directory |
-| 26 | Lost blocks on the way to changes give `*LostError` with `Join` false and their own ranges. Three lost leaves in one batch are all in one error, ascending. A failure of another kind passes by `==` | A point that must try once for each lost block |
+| 25 | A lost leaf *B* beside a leaf *A*, both halves of one range *P*. In *A*, a removal after which *P* fits gives `*LostError` with `Join` true and `Ranges` = *P*. Each of these succeeds and never asks for *B*: a removal after which *P* does not fit, a create, a replace of equal length. After the error, the same changes without those in *P* that shrink succeed. The same with a lost node beside a node, and once with a missing and once with a malformed block. One join inside another at one level: all blocks of both are fetched, also if one is lost. If both joins have a lost block, one error has the longer range alone, and the `Err` of the lower block. A lost node for one join and a lost leaf for another elsewhere: the first error names only the join of the node. An unread node with two or more children and false sums that fit in a leaf, in a new tree that fits in a leaf: `*LostError` with `Join` true and Ω. The node is the only one left; or the removal is outside the doubled range of the node; or the node is sound and one below it is false. A replace of equal length succeeds and does not ask for the node | A lost block that stops a whole directory, or a root that `CheckRoot` refuses |
+| 26 | Lost blocks on the way to changes give `*LostError` with `Join` false and their own ranges. Three lost leaves in one batch are all in one error, ascending, with the `Err` of the lowest. A lost node, and a lost leaf below another node, with creates in both and in a third leaf: the first call names only the node. Without the changes in its range, the second names the leaf. Without those too, the third succeeds. A failure of another kind passes by `==` | A point that must try once for each lost block |
 | 27 | A longer range with nothing else in it, with a node limit of 2. The example of §11: *N1* is fetched, *A* is not, and the root names *A*. A node with one child whose range grows and stays below Ω is written again, with the longer range of its child. A node with two children keeps its name and is not fetched, also if it becomes the top. A node with one child above another one with one child. A lost *N1* gives `*LostError` with `Join` true. A leaf of at most 96 bytes without a change, when all others are emptied: it is fetched, and the directory gets the Inline form | A tree that `RuleGrid` refuses, or a root that `CheckRoot` refuses |
 | 28 | `Shrinks`, `Grows` and `Size` with the zero `Entry` on each side, and `Contains` at both ends of a range | A change that is left out by mistake |
+| 29 | 1,000 results of `Group`, each of one name in a full leaf, are kept. After a collection they hold less than 1 MiB. With names that share the text of the leaf it would be about 65 MB | One name that keeps the text of a whole leaf |
 
 **The vectors.** L1, X1, R5 and R6 are written out by hand. A program of the session checked them on 2026-12-24, and all four are right, byte for byte.
 
@@ -1234,6 +1271,12 @@ Each is my judgement and comes from no source, except where it says otherwise.
 18. **An entry whose record is free can be removed** (§9). ADR 0065 §16 left open what such an entry means.
 19. **An ordinary client sends `LOOKUP` before `REMOVE`** (§9). The session's review says so. I ran no client.
 20. **`Check` refuses a listed block that the new tree does not need** (§11). `internal/tree` does not find one.
+21. **What §8, §9 and §11 say since the code of the package** (*Revised*). The code had these answers, and I accepted each after I looked for a case in
+    which a change is lost, a caller does not end, or damage looks like a missing name. I found none. The 1 MiB of test 29 is mine. In two points the
+    code was not right. It read an inner join before it asked for the outer one, which *What is known at once* in §11 now forbids. And it could return a
+    root with false sums, which *False sums must not reach the record* forbids. A stricter `RuleSum` would find those sums earlier, but one false child
+    would then hide all names below the others. That a node with one child hides everything around its range is the simple rule. In some cases the sums
+    would tell more, but such nodes are rare.
 
 ## Alternatives considered
 
