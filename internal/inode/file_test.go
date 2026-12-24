@@ -399,7 +399,8 @@ func TestDecodeFileRules(t *testing.T) {
 		wantFileDamaged(t, tc.what, tc.raw, tc.rule)
 	}
 
-	// Every byte of the fields of FileZero, alone.
+	// Every byte of the fields of FileZero, alone. The upper 4 bits of the first byte
+	// of flags are the version (ADR 0067 §3), so that byte gets another bit.
 	for _, field := range []struct {
 		what      string
 		off, size int
@@ -420,7 +421,11 @@ func TestDecodeFileRules(t *testing.T) {
 	} {
 		for i := range field.size {
 			what := fmt.Sprintf("byte %d of %s", i, field.what)
-			wantFileDamaged(t, what, with(f1, set(field.off+i, 1, 0x80)), inode.RuleFileZero)
+			bit := uint64(0x80)
+			if field.off+i == offFlags {
+				bit = 0x08
+			}
+			wantFileDamaged(t, what, with(f1, set(field.off+i, 1, bit)), inode.RuleFileZero)
 		}
 	}
 }
@@ -532,9 +537,17 @@ func TestJudgeRefusesTheFileRecord(t *testing.T) {
 	wantDamaged(t, c, "F1", 700, raw, inode.RuleType)
 }
 
-// checkDecodeFile checks what holds for any bytes, and says if they are sound.
+// checkDecodeFile checks what holds for any bytes, and says if they are sound. The
+// bytes say if a *VersionError is due, and with which version (ADR 0067 §3).
 func checkDecodeFile(t *testing.T, raw inode.Raw) bool {
 	t.Helper()
+	if version := versionIn(raw); version != 0 {
+		wantNewerFile(t, "a newer record", raw, version)
+		if t.Failed() {
+			t.Fatalf("DecodeFile does not judge the version of these bytes as ADR 0067 §3 says\n% x", raw)
+		}
+		return false
+	}
 	given := raw
 	r, err := inode.DecodeFile(&given)
 	if given != raw {
@@ -559,7 +572,9 @@ func checkDecodeFile(t *testing.T, raw inode.Raw) bool {
 // FuzzDecodeFile covers test 19 of ADR 0065 §15.
 func FuzzDecodeFile(f *testing.F) {
 	f1, _ := vectorF1()
+	newer := with(f1, ofVersion(1))
 	f.Add(f1[:])
+	f.Add(newer[:])
 	f.Add(make([]byte, inode.Size))
 	for _, v := range vectors() {
 		f.Add(v.raw[:])
@@ -794,7 +809,8 @@ func TestInvalidReads(t *testing.T) {
 }
 
 // TestNodeAsABlock covers test 19 of ADR 0065 §15: a full node of level 0, read as
-// a block of the inode file.
+// a block of the inode file. No record is used or free. A part whose byte 60 says a
+// version is newer, and every other one is damaged (ADR 0067 §3).
 func TestNodeAsABlock(t *testing.T) {
 	c := newCodec(t)
 	entries := make([]tree.Entry, tree.LeafEntries)
@@ -817,8 +833,12 @@ func TestNodeAsABlock(t *testing.T) {
 			t.Errorf("ReadBlock of %d does not give the bytes of the node (ADR 0065 §12)", index)
 		}
 		for i := range b {
-			if state, _, err := c.Judge(number(index, i), &b[i]); state != inode.StateDamaged {
-				t.Errorf("a part of a node as record %d is %v, %v, want Damaged (ADR 0065 §2)", number(index, i), state, err)
+			want := inode.StateDamaged
+			if versionIn(b[i]) != 0 {
+				want = inode.StateNewer
+			}
+			if state, _, err := c.Judge(number(index, i), &b[i]); state != want {
+				t.Errorf("a part of a node as record %d is %v, %v, want %v (ADR 0065 §2, ADR 0067 §3)", number(index, i), state, err, want)
 			}
 		}
 	}

@@ -168,7 +168,8 @@ func (w *walk) node(it Item, last, top bool) error {
 
 // isDamage reports whether an error of fetchNode is about the node, and so for
 // the visitor. Any other error ends the walk: the layer is closed, or ctx has
-// ended.
+// ended. A node of a version that this release does not know is for the visitor
+// too, though it is not damage (ADR 0067 §3).
 //
 // The type decides. errors.Is with an error of context would be wrong, because a
 // timeout of the store matches context.DeadlineExceeded while ctx is alive, and

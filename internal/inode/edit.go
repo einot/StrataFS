@@ -18,6 +18,7 @@ import (
 	"sync"
 
 	"strata/internal/block"
+	"strata/internal/seal"
 	"strata/internal/tree"
 )
 
@@ -64,15 +65,16 @@ type Changed struct {
 // arguments.
 //
 // It returns ErrInvalid before any fetch if at is not one for Read, if changed does
-// not ascend strictly or has a number that no object has, if a new Raw is damaged,
-// if record 1 becomes free, and if record 1 is not in changed for the zero
+// not ascend strictly or has a number that no object has, if a new Raw is damaged
+// or newer, if record 1 becomes free, and if record 1 is not in changed for the zero
 // FileRecord. It does not judge the step from the old record to the new one, which
 // can be the sum of several.
 //
-// It returns a *BlocksError if it did not get every old block, and else a
-// *RecordError for the lowest number whose stored record is damaged. A record that
-// is not in changed keeps its bytes, also if it is damaged. The end of ctx and
-// block.ErrClosed end the call at once, and that error is returned unchanged.
+// It returns a *BlocksError if it did not get every old block. Else it returns the
+// error of the lowest number in changed whose stored record is damaged or newer: a
+// *RecordError or a *VersionError. A record that is not in changed keeps its bytes,
+// also if it is damaged or newer. The end of ctx and block.ErrClosed end the call at
+// once, and that error is returned unchanged.
 func (f *File) Edit(ctx context.Context, at FileRecord, changed []Changed) (e tree.Edit, inodes, bytes uint64, err error) {
 	if !at.isValid() {
 		return tree.Edit{}, 0, 0, ErrInvalid
@@ -180,8 +182,8 @@ func groupByBlock(changed []Changed, oldSize uint64) []*blockEdit {
 }
 
 // apply puts the changed records into the data of b, and adds the records that they
-// replace to before. It reports whether a byte changed. The error is the
-// *RecordError of the first record that is damaged.
+// replace to before. It reports whether a byte changed. The error is that of Judge
+// for the first record that is damaged or newer.
 func (f *File) apply(b *blockEdit, before *tally) (bool, error) {
 	isChanged := false
 	for i := range b.changed {
@@ -336,11 +338,12 @@ func endsEdit(err error) bool {
 }
 
 // storeFailure returns the object of an error that says nothing about the block,
-// and false for one that does (ADR 0065 §12, "The early stop"). err is not one that
-// ends Edit.
+// and false for one that does (ADR 0065 §12, "The early stop"). A body in a form that
+// this release does not know is about the block too. err is not one that ends Edit.
 func storeFailure(err error) (block.Ref, bool) {
 	e, ok := err.(*block.Error)
-	if !ok || errors.Is(e, block.ErrMissing) || errors.Is(e, block.ErrDamaged) || errors.Is(e, tree.ErrMalformed) {
+	if !ok || errors.Is(e, block.ErrMissing) || errors.Is(e, block.ErrDamaged) ||
+		errors.Is(e, tree.ErrMalformed) || errors.Is(e, seal.ErrNewer) {
 		return block.Ref{}, false
 	}
 	return e.Ref, true

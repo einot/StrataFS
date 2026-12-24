@@ -1,7 +1,8 @@
 package dir
 
 // Spec: ADR 0066 §11 (what Splice does with a lost block, and LostError), §8 (which
-// changes a point then leaves out) and §12 (tests 25 and 26).
+// changes a point then leaves out) and §12 (tests 25 and 26). ADR 0067 §3 and §13 (test
+// 36, of directories): a block of a version that strata does not know is lost too.
 
 import (
 	"context"
@@ -15,7 +16,8 @@ import (
 	"strata/internal/seal"
 )
 
-// cutLoss is a way in which a block is lost: missing or damaged (§8).
+// cutLoss is a way in which a block is lost: missing, damaged, or of a version that strata
+// does not know (§8).
 type cutLoss struct {
 	name  string
 	match error // what the error of the block matches
@@ -26,14 +28,27 @@ func cutLosses() []cutLoss {
 		{"missing", block.ErrMissing},
 		{"damaged", block.ErrDamaged},
 		{"malformed", ErrMalformed},
+		{"newer", seal.ErrNewer},
 	}
 }
 
+// rule is the rule that the bytes of a lost block break, if its Fetch succeeds.
+func (how cutLoss) rule() Rule {
+	if how.match == seal.ErrNewer {
+		return RuleVersion
+	}
+	return RuleReserved
+}
+
 // lose makes b a lost block. It returns the error of its Fetch, or nil if Fetch
-// succeeds and the bytes break RuleReserved.
+// succeeds and the bytes break the rule of how.
 func (w *cutDir) lose(b fakeBlock, how cutLoss) error {
-	if how.match == ErrMalformed {
+	switch how.match {
+	case ErrMalformed:
 		w.f.spoil(b.ref, rulesPatch(w.blocks[b.ref], 8, 1))
+		return nil
+	case seal.ErrNewer:
+		w.f.spoil(b.ref, rulesPatch(w.blocks[b.ref], 4, fakeLater))
 		return nil
 	}
 	err := fmt.Errorf("the block of level %d with %+v: %w", b.level, b.r, how.match)
@@ -72,8 +87,12 @@ func (w *cutDir) lost(changes []Change, join bool, ranges []Range, first fakeBlo
 	if !errors.As(lost.Err, &bad) {
 		w.t.Fatalf("%s: ADR 0066 §11: Err is %v, want a *MalformedError", w.hint, lost.Err)
 	}
-	if bad.Ref != first.ref || bad.Rule != RuleReserved {
-		w.t.Errorf("%s: ADR 0066 §11: Err is %v, want %v of the first lost block %v", w.hint, bad, RuleReserved, first.ref)
+	if bad.Ref != first.ref || bad.Rule != how.rule() {
+		w.t.Errorf("%s: ADR 0066 §11: Err is %v, want %v of the first lost block %v", w.hint, bad, how.rule(), first.ref)
+	}
+	// The *LostError itself is judged, since a caller matches that one.
+	if wrong := fakeSort(err, fakeLater); wrong != "" {
+		w.t.Errorf("%s: ADR 0067 §12: the error is %v, but %s", w.hint, err, wrong)
 	}
 }
 
@@ -226,7 +245,7 @@ func TestSpliceLostJoins(t *testing.T) {
 	}
 	for _, c := range cases {
 		for i := range cutLosses() {
-			how := func(n int) cutLoss { return cutLosses()[(i+n)%3] }
+			how := func(n int) cutLoss { return cutLosses()[(i+n)%len(cutLosses())] }
 			name := c.name + ", " + how(0).name
 			t.Run(name, func(t *testing.T) {
 				m := cutNewMaker()
@@ -267,7 +286,7 @@ func TestSpliceLostNested(t *testing.T) {
 	}
 	for _, c := range cases {
 		for i := range cutLosses() {
-			how := func(n int) cutLoss { return cutLosses()[(i+n)%3] }
+			how := func(n int) cutLoss { return cutLosses()[(i+n)%len(cutLosses())] }
 			name := c.name + ", " + how(0).name
 			t.Run(name, func(t *testing.T) {
 				m := cutNewMaker()
@@ -301,7 +320,7 @@ func TestSpliceLostOnWay(t *testing.T) {
 	}
 	for _, c := range cases {
 		for i := range cutLosses() {
-			how := func(n int) cutLoss { return cutLosses()[(i+n)%3] }
+			how := func(n int) cutLoss { return cutLosses()[(i+n)%len(cutLosses())] }
 			t.Run(c.name+", first "+how(0).name, func(t *testing.T) {
 				w, _, changes := cutWide(t, c.name+", first "+how(0).name)
 				all := w.tree()
@@ -335,7 +354,7 @@ func TestSpliceLostNodesOnWay(t *testing.T) {
 	}
 	for _, c := range cases {
 		for i := range cutLosses() {
-			how := func(n int) cutLoss { return cutLosses()[(i+n)%3] }
+			how := func(n int) cutLoss { return cutLosses()[(i+n)%len(cutLosses())] }
 			name := c.name + ", first " + how(0).name
 			t.Run(name, func(t *testing.T) {
 				m := cutNewMaker()
@@ -371,6 +390,36 @@ func TestSpliceLostOnlyLeaf(t *testing.T) {
 			cause := w.lose(b, how)
 			w.lost(cutGone(entries[0]), false, []Range{Whole()}, b, how, cause)
 			w.judgeAsked(b)
+		})
+	}
+}
+
+// TestSpliceLostNewerBody has a Fetch that fails with an error that matches seal.ErrNewer
+// and is no *MalformedError, as for a body in a form that strata does not know. ADR 0067
+// §3 and §12: such a block is lost too, and the rest gets through.
+func TestSpliceLostNewerBody(t *testing.T) {
+	cases := []struct {
+		name  string
+		level int
+		r     Range
+	}{
+		{"a leaf", 0, cutPart(3, 0)},
+		{"a node", 1, cutPart(2, 0)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m := cutNewMaker()
+			entries := m.pairs(0, 2, 4, 6, 8, 12)
+			w := cutNew(t, c.name, limits{leaf: 100, node: 3, group: 2}, m.h, entries)
+			b := w.at(c.level, c.r)
+			err := &block.Error{Op: "fetch", Ref: b.ref, Err: fmt.Errorf("the body has %w", seal.ErrNewer)}
+			w.f.fail(b.ref, err)
+
+			// One change is below the lost block, and one is in the upper half.
+			changes := cutBatch(cutSwap(entries[0], cutNumber(entries[0])), cutSwap(entries[8], cutNumber(entries[8])))
+			w.lost(changes, false, []Range{b.r}, b, cutLoss{"newer body", seal.ErrNewer}, err)
+			w.judgeAsked(slices.DeleteFunc(w.ways(changes), func(b fakeBlock) bool { return b.level < c.level })...)
+			w.splice(cutWithout(changes, cutWayRule{false, []Range{b.r}}.inWay))
 		})
 	}
 }
@@ -436,7 +485,7 @@ func TestSpliceLostBeforeConflict(t *testing.T) {
 func TestSpliceLostTwoLevels(t *testing.T) {
 	lower, upper := cutPart(1, 0), cutPart(1, 1)
 	for i := range cutLosses() {
-		how := func(n int) cutLoss { return cutLosses()[(i+n)%3] }
+		how := func(n int) cutLoss { return cutLosses()[(i+n)%len(cutLosses())] }
 		name := "the node is " + how(0).name
 		t.Run(name, func(t *testing.T) {
 			m := cutNewMaker()
@@ -467,7 +516,7 @@ func TestSpliceLostTwoLevels(t *testing.T) {
 func TestSpliceLostWaysTwoLevels(t *testing.T) {
 	first, third := cutPart(2, 0), cutPart(3, 2)
 	for i := range cutLosses() {
-		how := func(n int) cutLoss { return cutLosses()[(i+n)%3] }
+		how := func(n int) cutLoss { return cutLosses()[(i+n)%len(cutLosses())] }
 		name := "the node is " + how(0).name
 		t.Run(name, func(t *testing.T) {
 			m := cutNewMaker()
@@ -515,7 +564,7 @@ func TestSpliceLostNestedStart(t *testing.T) {
 	}
 	for _, c := range cases {
 		for i := range cutLosses() {
-			how := func(n int) cutLoss { return cutLosses()[(i+n)%3] }
+			how := func(n int) cutLoss { return cutLosses()[(i+n)%len(cutLosses())] }
 			name := c.name + ", " + how(0).name
 			t.Run(name, func(t *testing.T) {
 				m := cutNewMaker()
@@ -591,7 +640,7 @@ func TestSpliceLostHidden(t *testing.T) {
 			}
 		})
 		for i := range cutLosses() {
-			how := func(n int) cutLoss { return cutLosses()[(i+n)%3] }
+			how := func(n int) cutLoss { return cutLosses()[(i+n)%len(cutLosses())] }
 			name := size + "a and Y are lost, a is " + how(0).name
 			t.Run(name, func(t *testing.T) {
 				w, a, y, _, changes := setup(t, name)

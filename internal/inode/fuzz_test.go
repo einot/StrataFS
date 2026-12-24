@@ -30,6 +30,11 @@ func checkJudge(t *testing.T, c inode.Codec, n inode.Number, raw inode.Raw) inod
 	if free := raw == (inode.Raw{}); free != (state == inode.StateFree) {
 		t.Fatalf("Judge as record %d = %v, %v, want Free exactly for 256 zero bytes (ADR 0065 §2)\n% x", n, state, err, raw)
 	}
+	version := versionIn(raw)
+	if newer := version != 0; newer != (state == inode.StateNewer) {
+		t.Fatalf("Judge as record %d = %v, %v, want Newer exactly for a version that is not 0, and it is %d (ADR 0067 §3)\n% x", n, state,
+			err, version, raw)
+	}
 
 	switch state {
 	case inode.StateFree:
@@ -65,8 +70,17 @@ func checkJudge(t *testing.T, c inode.Codec, n inode.Number, raw inode.Raw) inod
 		if n > inode.Root {
 			wantIllegal(t, "a damaged record", c, release, n, raw, record, true)
 		}
+	case inode.StateNewer:
+		wantNewer(t, c, "a newer record", n, raw, version)
+		if n != 0 {
+			wantIllegalNewer(t, "a newer record", c, allocate, n, raw, record, version)
+			wantIllegalNewer(t, "a newer record", c, change, n, raw, record, version)
+		}
+		if n > inode.Root {
+			wantIllegalNewer(t, "a newer record", c, release, n, raw, record, version)
+		}
 	default:
-		t.Fatalf("Judge as record %d = %v, %v, want Free, Used or Damaged (ADR 0065 §12)\n% x", n, state, err, raw)
+		t.Fatalf("Judge as record %d = %v, %v, want Free, Used, Damaged or Newer (ADR 0065 §12, ADR 0067 §12)\n% x", n, state, err, raw)
 	}
 	return state
 }
@@ -74,6 +88,8 @@ func checkJudge(t *testing.T, c inode.Codec, n inode.Number, raw inode.Raw) inod
 func FuzzJudge(f *testing.F) {
 	for _, v := range append(vectors(), emptyFile()) {
 		f.Add(uint64(v.number), v.raw[:])
+		newer := with(v.raw, ofVersion(1))
+		f.Add(uint64(v.number), newer[:])
 	}
 	f.Add(uint64(5), make([]byte, inode.Size))
 	f.Add(uint64(inode.MaxNumber)+1, make([]byte, inode.Size))
@@ -133,6 +149,11 @@ func TestJudgeOfChangedRecords(t *testing.T) {
 			t.Errorf("%d of %d changed records were %v, want at least %d: this test then shows too little", seen[state], rounds, state,
 				rounds/100)
 		}
+	}
+	// Few changes reach the 4 bits of the version: about 200 of the 40,000.
+	if seen[inode.StateNewer] < rounds/400 {
+		t.Errorf("%d of %d changed records were Newer, want at least %d: this test then shows too little", seen[inode.StateNewer], rounds,
+			rounds/400)
 	}
 }
 

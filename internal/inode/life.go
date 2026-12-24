@@ -1,8 +1,9 @@
 package inode
 
-// The life of a record: Free, Used and Damaged, as a machine over one table. The
-// state is what the bytes say, and is not stored beside them. Damaged has no
-// edge, so no step overwrites or frees a damaged record.
+// The life of a record: Free, Used, Damaged and Newer, as a machine over one table.
+// The state is what the bytes say, and is not stored beside them. Damaged and Newer
+// have no edge, so no step overwrites or frees a damaged record, or one of a version
+// that this release does not know.
 //
 // Spec: docs/adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md §6; docs/vocabulary.md V13
 
@@ -18,7 +19,11 @@ type State uint8
 const (
 	StateFree    State = iota + 1 // 256 zero bytes
 	StateUsed                     // the record of an object, which passes every rule
-	StateDamaged                  // not zero, and breaks a rule
+	StateDamaged                  // of version 0, not zero, and breaks a rule
+
+	// StateNewer is a record of a version that this release does not know. It is not
+	// damage, and no step leaves it (ADR 0067 §3).
+	StateNewer
 )
 
 type recordEvent uint8
@@ -43,6 +48,8 @@ func (s State) String() string {
 		return "Used"
 	case StateDamaged:
 		return "Damaged"
+	case StateNewer:
+		return "Newer"
 	}
 	return fmt.Sprintf("State(%d)", uint8(s))
 }
@@ -66,7 +73,8 @@ func (e recordEvent) String() string {
 // the number, then fires its event on the state of before, and then checks r. On
 // an error the Raw is zero and must not be used. If r is no sound record of n, or
 // no Raw can hold it, the error is ErrInvalid. The error for a damaged before
-// matches both fsm.ErrIllegal and ErrDamaged.
+// matches both fsm.ErrIllegal and ErrDamaged. That for a newer before matches
+// fsm.ErrIllegal and seal.ErrNewer, and holds the *VersionError.
 func (c Codec) Allocate(n Number, before *Raw, r Record) (Raw, error) {
 	if _, err := c.step(n, before, recordAllocate); err != nil {
 		return Raw{}, err
@@ -107,13 +115,14 @@ func (c Codec) step(n Number, before *Raw, on recordEvent) (Record, error) {
 	if n == 0 {
 		return Record{}, ErrInvalid
 	}
-	state, old, damage := c.Judge(n, before)
+	state, old, reason := c.Judge(n, before)
 	if state == 0 {
-		return Record{}, damage // ErrInvalid, for the number or the zero Codec
+		return Record{}, reason // ErrInvalid, for the number or the zero Codec
 	}
 	if _, _, err := fsm.NewMachine(recordStates, state).Fire(on); err != nil {
-		if damage != nil {
-			err = fmt.Errorf("%w: %w", err, damage)
+		// Only a damaged and a newer record have a reason.
+		if reason != nil {
+			err = fmt.Errorf("%w: %w", err, reason)
 		}
 		return Record{}, err
 	}

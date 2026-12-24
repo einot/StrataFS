@@ -999,12 +999,16 @@ The life of an inode record. Go types `State` and `recordEvent`, in `internal/in
 an `fsm.IllegalError`. The state is what the bytes of the record say, and no field holds it. A
 machine is built for each step (ADR 0065 §6). No TLA+ spec models it.
 
-Every entry exists as of `9e51eec`, coder's commit for PR P1 of ADR 0065 §14, having been
-reserved, ADR 0065, until it was on the branch. Each was confirmed, by reading, in
-`internal/inode/life.go`. That file declares the two types, the six constants with the `String`
-values that the table gives, `recordStates` with the 3 edges of ADR 0065 §6, and `Codec.step`,
-which makes every `Fire`. Nothing imports the package yet, so nothing fires an event outside its
-tests.
+Every entry but `Newer` exists as of `9e51eec`, coder's commit for PR P1 of ADR 0065 §14, having
+been reserved, ADR 0065, until it was on the branch. `Newer` comes with part P1 of ADR 0067 §14.
+Each was confirmed, by reading, in `internal/inode/life.go`. That file declares the two types, the
+seven constants with the `String` values that the table gives, `recordStates` with the 3 edges of
+ADR 0065 §6, and `Codec.step`, which makes every `Fire`. Nothing imports the package yet, so
+nothing fires an event outside its tests.
+
+**No event is legal in `Damaged` or in `Newer`**, and none leads to them (ADR 0065 §6, ADR 0067
+§3). The machine refuses each event there with an `fsm.IllegalError`. So no step changes or frees
+such a record.
 
 **A departure from rule 2.** The Go constants of the states are exported and have the prefix
 `State`, and not a lowerCamel prefix. `Codec.Judge` returns a state to other packages, which must
@@ -1015,7 +1019,8 @@ returns the bare name for both.
 |---|---|---|---|---|---|
 | `Free` | state | `StateFree` | none | the record is 256 zero bytes; its number can be given out once a stored point holds that | exists, as of `9e51eec` |
 | `Used` | state | `StateUsed` | none | the record is that of an object, and passes every rule of ADR 0065 §2 | exists, as of `9e51eec` |
-| `Damaged` | state | `StateDamaged` | none | the record is not zero and breaks a rule; no edge leaves it | exists, as of `9e51eec` |
+| `Damaged` | state | `StateDamaged` | none | the record is not zero, is of version 0 and breaks a rule of ADR 0065 §2; no edge leaves it | exists, as of `9e51eec` |
+| `Newer` | state | `StateNewer` | none | the version of the record, the upper 4 bits of its byte 60, is not 0, so this release does not know it. That is not damage: the error is a `*VersionError`, which matches `seal.ErrNewer` and not `ErrDamaged`. No edge leaves it (ADR 0067 §3) | exists, with part P1 of ADR 0067 |
 | `Allocate` | event | `recordAllocate` | none | a new object takes the number: `Free` to `Used` | exists, as of `9e51eec` |
 | `Change` | event | `recordChange` | none | the record of an object changes: `Used` stays | exists, as of `9e51eec` |
 | `Release` | event | `recordRelease` | none | the object is gone: `Used` to `Free` | exists, as of `9e51eec` |

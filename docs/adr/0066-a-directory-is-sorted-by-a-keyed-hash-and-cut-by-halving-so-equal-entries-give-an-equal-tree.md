@@ -13,7 +13,8 @@ the format, no limit and no decision of the owner changes.
 rises, in the place of the field of required features. Corrected in place: §5, §7, §8, §9, §11, §13, O4, and one bullet of *What this does not
 decide*. §13, O1, gains a later note, and its own text stays. An older release can now mount an upgraded filesystem read-only, as long as it
 can read record 1. A block of a version that this release does not know is no longer damage: its error matches `seal.ErrNewer`, and not
-`ErrMalformed`. No byte of the format changes, and the quotations of the owner stay as they were.
+`ErrMalformed`. No byte of the format changes, and the quotations of the owner stay as they were. Two places of §11 came later, with part P1 of
+ADR 0067: what `Splice` does with a lost block, and the list of what `Check` judges, which now names a listed block that does not decode.
 **Issue:** #15 (phase 3)
 
 ## Context
@@ -939,8 +940,9 @@ fit at its level:
   random cases, and fetched exactly the blocks of this table. 4,110 cases had a node with one child to fetch. In trees of up to 6 levels that needed the
   halves of a range worked out first. With at most 3 levels of nodes, as here, a writer without that order was exact too, in 21,543 cases.
 
-**What `Splice` does with a lost block.** It fetches the blocks of one level together. If some are missing or damaged, it still fetches the others of that
-level, and then returns one `*LostError` with all their ranges. A failure of another kind ends the call at once and passes unchanged, as ADR 0064 §12 says.
+**What `Splice` does with a lost block.** It fetches the blocks of one level together. If some are missing, damaged or of a version that strata does not know
+(ADR 0067 §3), it still fetches the others of that level, and then returns one `*LostError` with all their ranges. A failure of another kind ends the call at
+once and passes unchanged, as ADR 0064 §12 says.
 These lost blocks are not in that error, and can come in the error of a later call (§8):
 
 - one of a lower level;
@@ -979,6 +981,8 @@ fault of strata.
 **`Check` judges the list too.** Each of these is `ErrMismatch`:
 
 - one `Ref` that is in the list twice, also with equal bytes;
+- a block that does not decode as what the new tree says of it, also one of a version that strata does not know (ADR 0067 §3). strata made the list, so this is
+  its own fault, and says nothing about the bucket. ADR 0064 §12 has the same rule for the tree of a file;
 - a block whose bytes do not have the name in its `Ref`. `Check` computes the name of each block of the list that it opens, leaves included, after it has
   decoded the block;
 - a block of the list that the new tree does not need, so that `Check` never opened it.

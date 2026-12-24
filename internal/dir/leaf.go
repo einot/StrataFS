@@ -35,8 +35,8 @@ func readHeader(p []byte, magic string, level, least, most int, fits func(count 
 	if string(p[:versionAt]) != magic {
 		return 0, malformed(RuleMagic)
 	}
-	if p[versionAt] != blockVersion {
-		return 0, malformed(RuleVersion)
+	if v := p[versionAt]; v != blockVersion {
+		return 0, &MalformedError{Rule: RuleVersion, Version: v}
 	}
 	if int(p[levelAt]) != level {
 		return 0, malformed(RuleLevel)

@@ -1457,8 +1457,9 @@ and did not name them. Both stay:
 
 ## Revisions
 
-These texts changed on 2026-12-24, when this ADR was accepted. Each of those ADRs has a dated note that names the
-places. No quotation of the owner changed. An older dated note is history, so none was changed either.
+These texts changed on 2026-12-24, when this ADR was accepted. A row that is marked with a part, such as "with part P1",
+came later, with that part of §14. Each of those ADRs has a dated note that names the places. No quotation of the owner
+changed. An older dated note is history, so none was changed either.
 
 | Where | New text |
 |---|---|
@@ -1533,6 +1534,8 @@ places. No quotation of the owner changed. An older dated note is history, so no
 | 0066 §9, *An entry and its record*, the row of a damaged record | "Is damaged or newer, or cannot be fetched" |
 | 0066 §9, the calls on a damaged or missing block | "if a block of the directory is damaged or missing, or of a version that strata does not know". The sentence after the table begins "So such a block never looks like" |
 | 0066 §11, `ErrMalformed`, `MalformedError` and `LostError` | The field `Version uint8`. "For RuleVersion it wraps seal.ErrNewer and not ErrMalformed, and its text is that of ADR 0067 §3." And "blocks that are missing or damaged, or of a version that strata does not know. Such a block gives an error that matches block.ErrMissing, block.ErrDamaged, ErrMalformed or seal.ErrNewer." |
+| 0066 §11, *What `Splice` does with a lost block*, with part P1 | "If some are missing, damaged or of a version that strata does not know (ADR 0067 §3), it still fetches the others of that level" in place of "If some are missing or damaged, …" |
+| 0066 §11, *`Check` judges the list too*, with part P1 | A new second bullet: "a block that does not decode as what the new tree says of it, also one of a version that strata does not know (ADR 0067 §3). strata made the list, so this is its own fault, and says nothing about the bucket. ADR 0064 §12 has the same rule for the tree of a file;" |
 | 0066 §13, O1, after "The size cannot be changed later without a new format." | Add, as a later note: "A smaller size later needs a new version of the blocks and a new level (ADR 0067 §1, §3). A larger one would break the limit on the length of a body that ADR 0067 §3 sets for every later version." The old sentence stays, since it is in the text of the owner's decision |
 | 0066 §13, O4, "Only a change of the record's own layout takes a new version. A new flag, or a new meaning of `attrs`, needs only a required feature in `fsinfo`" | "A change of the record's own layout takes a new version. A new flag, or a new meaning of `attrs`, also takes a new version, since an older release must not misread the record (ADR 0067 §3)." |
 | 0066 §13, O4, *How an upgrade would go*, step 1 | "The operator raises the level of the filesystem before the first new record is stored (ADR 0067 §1). An older release can then at most read." |

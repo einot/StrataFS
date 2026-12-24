@@ -1434,8 +1434,8 @@ func TestSpliceTwoFromOneRoot(t *testing.T) {
 }
 
 // TestSpliceNeedsNoNeighbour covers ADR 0064 §6 and §13, tests 37 and 38: a
-// neighbour is not fetched, so a write and a growth succeed while it is missing or
-// malformed.
+// neighbour is not fetched, so a write and a growth succeed while it is missing,
+// malformed or of a later version.
 func TestSpliceNeedsNoNeighbour(t *testing.T) {
 	const slot = 4096
 	f := gridTestFiles(t)
@@ -1453,6 +1453,7 @@ func TestSpliceNeedsNoNeighbour(t *testing.T) {
 		for what, spoil := range map[string]func(b *gridTestBlocks, ref block.Ref){
 			"missing":   func(b *gridTestBlocks, ref block.Ref) { b.remove(ref) },
 			"malformed": func(b *gridTestBlocks, ref block.Ref) { b.change(ref, gridTestMagic) },
+			"newer":     func(b *gridTestBlocks, ref block.Ref) { b.change(ref, gridTestVersion) }, // ADR 0067 §3
 		} {
 			k := tc.make()
 			for place, m := range k.before.nodes {

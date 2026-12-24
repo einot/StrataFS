@@ -2,7 +2,7 @@ package dir
 
 // Spec: ADR 0066 §9 (the rules of a leaf and of a node, their order, and the
 // test of RuleGrid), §2 (the blocks), §3 (the shape), §11 (the errors) and §12
-// (test 3).
+// (test 3). ADR 0067 §3 and §13 (test 34) for RuleVersion.
 //
 // The blocks are made by a raw builder of this file, and not by the encoders.
 
@@ -174,7 +174,8 @@ func rulesNodeExpect(level int, r Range, top bool, p []byte, l limits) Expect {
 	return Expect{Level: level, Range: r, Top: top, Sum: sum}
 }
 
-// rulesRefused holds the form of the error of a decoder (§11).
+// rulesRefused holds the form of the error of a decoder (§11, and ADR 0067 §3 for
+// RuleVersion).
 func rulesRefused(t *testing.T, err error, rule Rule) {
 	t.Helper()
 	var m *MalformedError
@@ -187,11 +188,21 @@ func rulesRefused(t *testing.T, err error, rule Rule) {
 	if m.Ref != (block.Ref{}) {
 		t.Errorf("ADR 0066 §11: the Ref is %v, want the zero Ref", m.Ref)
 	}
-	if !errors.Is(err, ErrMalformed) {
-		t.Errorf("ADR 0066 §11: %v does not match ErrMalformed", err)
+	if wrong := fakeSort(err, m.Version); wrong != "" {
+		t.Errorf("ADR 0067 §12: the error is %v, but %s", err, wrong)
 	}
 	if errors.Is(err, ErrInvalid) {
 		t.Errorf("ADR 0066 §11: %v matches ErrInvalid, but the block is at fault", err)
+	}
+}
+
+// rulesRefusedBlock is rulesRefused for the block p. For RuleVersion, the error must have
+// the version that p says.
+func rulesRefusedBlock(t *testing.T, err error, rule Rule, p []byte) {
+	t.Helper()
+	rulesRefused(t, err, rule)
+	if wrong := fakeSort(err, fakeVersion(p)); wrong != "" {
+		t.Errorf("ADR 0067 §12: the error is %v, but %s", err, wrong)
 	}
 }
 
@@ -235,7 +246,7 @@ func rulesRunLeaf(t *testing.T, cases []rulesLeafCase) {
 			}
 			got, err := decodeLeaf(c.block, want, l)
 			if c.rule != 0 {
-				rulesRefused(t, err, c.rule)
+				rulesRefusedBlock(t, err, c.rule, c.block)
 				return
 			}
 			if err != nil {
@@ -280,7 +291,7 @@ func rulesRunNode(t *testing.T, cases []rulesNodeCase) {
 			}
 			got, err := decodeNode(c.block, want, l)
 			if c.rule != 0 {
-				rulesRefused(t, err, c.rule)
+				rulesRefusedBlock(t, err, c.rule, c.block)
 				return
 			}
 			if err != nil {
@@ -321,6 +332,7 @@ func TestRuleLeafHeader(t *testing.T) {
 
 		{name: "version 0", block: rulesPatch(sound, 4, 0), rule: RuleVersion},
 		{name: "version 2", block: rulesPatch(sound, 4, 2), rule: RuleVersion},
+		{name: "version 255", block: rulesPatch(sound, 4, 255), rule: RuleVersion},
 
 		{name: "level 1", block: rulesPatch(sound, 5, 1), rule: RuleLevel},
 		{name: "level 255", block: rulesPatch(sound, 5, 255), rule: RuleLevel},
@@ -458,6 +470,7 @@ func TestRuleLeafOrder(t *testing.T) {
 
 	cases := []rulesLeafCase{
 		{name: "Length before Magic", block: rulesPatch(sound[:34], 0, 'X'), rule: RuleLength},
+		{name: "Length before Version", block: rulesPatch(sound[:34], 4, 2), rule: RuleLength},
 		{name: "Magic before Version", block: rulesPatch(sound, 3, 'X', 2), rule: RuleMagic},
 		{name: "Version before Level", block: rulesPatch(sound, 4, 2, 1), rule: RuleVersion},
 		{name: "Level before Count", block: rulesPatch(sound, 5, 1, 0, 0), rule: RuleLevel},
@@ -524,6 +537,8 @@ func TestRuleNodeHeader(t *testing.T) {
 
 		{name: "version 0", top: true, block: rulesPatch(sound, 4, 0), rule: RuleVersion},
 		{name: "version 2", top: true, block: rulesPatch(sound, 4, 2), rule: RuleVersion},
+		{name: "version 255", top: true, block: rulesPatch(sound, 4, 255), rule: RuleVersion},
+		{name: "version 2 at level 2", level: 2, top: true, block: rulesPatch(upper, 4, 2), rule: RuleVersion},
 
 		{name: "level 0 in place of 1", top: true, block: rulesPatch(sound, 5, 0), rule: RuleLevel},
 		{name: "level 2 in place of 1", top: true, block: rulesPatch(sound, 5, 2), rule: RuleLevel},
@@ -761,6 +776,7 @@ func TestRuleNodeOrder(t *testing.T) {
 
 	cases := []rulesNodeCase{
 		{name: "Length before Magic", top: true, block: rulesPatch(sound[:67], 0, 'X'), rule: RuleLength},
+		{name: "Length before Version", top: true, block: rulesPatch(sound[:67], 4, 2), rule: RuleLength},
 		{name: "Magic before Version", top: true, block: rulesPatch(sound, 3, 'R', 2), rule: RuleMagic},
 		{name: "Version before Level", top: true, block: rulesPatch(sound, 4, 2, 2), rule: RuleVersion},
 		{name: "Level before Count", top: true, block: rulesPatch(sound, 5, 2, 0, 0), rule: RuleLevel},

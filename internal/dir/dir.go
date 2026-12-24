@@ -65,7 +65,8 @@ const (
 // The errors of this package (ADR 0066 §11). All but ErrMalformed are returned
 // as they are, without a wrapper.
 var (
-	// ErrMalformed is wrapped by every *MalformedError.
+	// ErrMalformed is wrapped by every *MalformedError but that of RuleVersion,
+	// which wraps seal.ErrNewer (ADR 0067 §3).
 	ErrMalformed = errors.New("malformed directory")
 
 	// ErrFull is the result for a group that has GroupMax entries, and for a
@@ -250,7 +251,8 @@ const (
 	RuleLength Rule = iota + 1
 	// RuleMagic refuses a block of another sort.
 	RuleMagic
-	// RuleVersion refuses a version that this release does not know.
+	// RuleVersion refuses a version that this release does not know. That is not
+	// damage (ADR 0067 §3).
 	RuleVersion
 	// RuleLevel refuses a level other than the one that the walk expects.
 	RuleLevel
@@ -335,36 +337,52 @@ func (r Rule) String() string {
 	return ruleNames[r]
 }
 
-// MalformedError says which rule of ADR 0066 §9 a block or a root breaks.
+// MalformedError says which rule of ADR 0066 §9 a block or a root breaks. For
+// RuleVersion that is no damage (ADR 0067 §3).
 type MalformedError struct {
-	Ref  block.Ref // the zero Ref for a root, and from the decoders
-	Rule Rule
+	Ref     block.Ref // the zero Ref for a root, and from the decoders
+	Rule    Rule
+	Version uint8 // what the block says, for RuleVersion; else 0
 }
 
-// Error holds the rule and, if there is a Ref, the key and the kind. It holds no
-// byte of a plaintext, since the text goes into the log.
+// Error holds the rule and, if there is a Ref, the key and the kind. For
+// RuleVersion it holds the version in place of the rule, and does not say that
+// the block is malformed. It holds no other byte of a plaintext, since the text
+// goes into the log.
 func (e *MalformedError) Error() string {
+	if e.Rule == RuleVersion {
+		what := "the block"
+		if e.Ref != (block.Ref{}) {
+			what = fmt.Sprintf("%s (%s)", e.Ref.Key(), e.Ref.Kind)
+		}
+		return fmt.Sprintf("%s has version %d, which this release of strata does not know", what, e.Version)
+	}
 	if e.Ref == (block.Ref{}) {
 		return fmt.Sprintf("malformed directory: rule %s", e.Rule)
 	}
 	return fmt.Sprintf("malformed directory: %s (%s): rule %s", e.Ref.Key(), e.Ref.Kind, e.Rule)
 }
 
-// Unwrap returns ErrMalformed.
+// Unwrap returns seal.ErrNewer for RuleVersion, and ErrMalformed for every other
+// rule.
 func (e *MalformedError) Unwrap() error {
+	if e.Rule == RuleVersion {
+		return seal.ErrNewer
+	}
 	return ErrMalformed
 }
 
-// malformed is the error for a broken rule where no Ref is known. Its result is
-// an error and not a *MalformedError, so that no caller can turn a nil pointer
-// into an error that is not nil.
+// malformed is the error for a broken rule where no Ref is known. It is not for
+// RuleVersion, whose error also needs the version. Its result is an error and not a
+// *MalformedError, so that no caller can turn a nil pointer into an error that is
+// not nil.
 func malformed(r Rule) error {
 	return &MalformedError{Rule: r}
 }
 
-// LostError is Splice's error for blocks that are missing or damaged. Such a
-// block gives an error that matches block.ErrMissing, block.ErrDamaged or
-// ErrMalformed.
+// LostError is Splice's error for blocks that are missing or damaged, or of a
+// version that strata does not know. Such a block gives an error that matches
+// block.ErrMissing, block.ErrDamaged, ErrMalformed or seal.ErrNewer.
 type LostError struct {
 	// Join is false if the blocks are on the way to a change. Ranges are then
 	// their own. It is true if the smaller directory must join them, or needs
