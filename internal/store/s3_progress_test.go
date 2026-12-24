@@ -391,10 +391,12 @@ func TestS3StalledErrorBodyIsBounded(t *testing.T) {
 func TestS3NegativeLimitSetsNone(t *testing.T) {
 	t.Parallel()
 	s, cnt := npStaller(t, -1, nil)
+
+	// start comes before the context, so that the deadline is never earlier
+	// than start + 1 s, even if the goroutine is paused between the two.
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(erCtx(t), time.Second)
 	defer cancel()
-
-	start := time.Now()
 	_, err := s.PutIfMatch(ctx, "k", []byte("np-swap"), "e1")
 	elapsed := time.Since(start)
 
