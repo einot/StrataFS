@@ -992,6 +992,32 @@ None equals an operator of the four modules, a Go keyword or predeclared identif
 TLA+ reserved word. V5 has `Serving` and `Closed` as states of other machines, and V1 has
 `Close` as an event of another. No TLA+ module holds two of these machines, so rule 5 holds.
 
+## V13. Record life
+
+The life of an inode record. Go types `State` and `recordEvent`, in `internal/inode`. Table
+`recordStates`, named `"record"`, which is the `machine` value in log lines and the `Machine` of
+an `fsm.IllegalError`. The state is what the bytes of the record say, and no field holds it. A
+machine is built for each step (ADR 0065 §6). No TLA+ spec models it. Every entry is reserved,
+ADR 0065, until the code is on the branch.
+
+**A departure from rule 2.** The Go constants of the states are exported and have the prefix
+`State`, and not a lowerCamel prefix. `Codec.Judge` returns a state to other packages, which must
+be able to name it. The events are used only inside the package, and follow rule 2. `String()`
+returns the bare name for both.
+
+| Name | Kind | Go | TLA+ | Meaning | Status |
+|---|---|---|---|---|---|
+| `Free` | state | `StateFree` | none | the record is 256 zero bytes; its number can be given out once a stored point holds that | reserved, ADR 0065 |
+| `Used` | state | `StateUsed` | none | the record is that of an object, and passes every rule of ADR 0065 §2 | reserved, ADR 0065 |
+| `Damaged` | state | `StateDamaged` | none | the record is not zero and breaks a rule; no edge leaves it | reserved, ADR 0065 |
+| `Allocate` | event | `recordAllocate` | none | a new object takes the number: `Free` to `Used` | reserved, ADR 0065 |
+| `Change` | event | `recordChange` | none | the record of an object changes: `Used` stays | reserved, ADR 0065 |
+| `Release` | event | `recordRelease` | none | the object is gone: `Used` to `Free` | reserved, ADR 0065 |
+
+**Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator
+of the four modules, a Go keyword or predeclared identifier, or a TLA+ reserved word. V6 has
+`Release` as an action of its spec, which does not hold this machine.
+
 ## Operators of the standard modules
 
 Rule 1 rules out a bare name equal to any of these, and ADR 0013 §3 a

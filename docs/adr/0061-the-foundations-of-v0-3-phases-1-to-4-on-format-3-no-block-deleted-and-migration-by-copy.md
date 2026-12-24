@@ -24,6 +24,10 @@ needs this revision. §1 and §9 are corrected in place. The `Delete` of §3, on
 considered* says that #18 "can land in any release". That holds only if ADR 0067 adds a
 field of required features. §2, decision 1, names the 40-byte reference of ADR 0001. A
 reference above level 0 is 50 bytes (its §1). No decision moved.
+**Revised:** 2026-12-23 — a figure that `docs/DESIGN.md` §15 changed. A consistency point
+with one `CREATE` supersedes about 70 KiB in a filesystem of a hundred files, and not
+about 30 KiB, because the inode file now consists of whole blocks (ADR 0065 §1). §3 and
+Assumption 3 are corrected in place. No decision moved.
 **Issue:** #15; with #9, #14, #16, #17, #18, #54, #106, #111 and #153
 
 ## Context
@@ -250,7 +254,7 @@ and not measured:
 
 - At the envelope, a consistency point that holds one `CREATE` supersedes about
   0.2 to 0.4 MiB of metadata. In a filesystem of a hundred files it supersedes
-  about 30 KiB.
+  about 70 KiB.
 - A client that makes one namespace call at a time gets one consistency point
   for each call, since each call waits for its own (decision 5). So an untar of
   100,000 files can leave about 20 to 40 GB of superseded metadata at the
@@ -590,8 +594,8 @@ Each is my judgement. The owner's decisions are in *Context* and §2.
    another level-0 block for the high end. A directory large enough to have a
    level-0 block of its own. None of it was run or measured. The plan's 0.2 to
    0.3 MiB is inside this range. Its upper end, about 0.4 MiB, is not.
-3. **About 30 KiB in a small filesystem** (§3). A hundred files: an inode file of
-   one 25.6 KB block and one small `dirent` block.
+3. **About 70 KiB in a small filesystem** (§3). A hundred files: an inode file of
+   one whole block of 64 KiB and one small `dirent` block.
 4. **The scope of "deletes no block"** (§3). It covers `fsinfo` and the config
    object as well as blocks, so that no v0.3 code needs a `Delete` on a format-3
    key. `--check`'s probes are left out, because they are its own objects under

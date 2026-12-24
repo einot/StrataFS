@@ -40,6 +40,13 @@ and §8 the costs on a small grid. §13 gains rows a to k of test 31, *The exact
 model. `errNotYet` goes (§14). *The test surface* gains P7. Assumption 31 is new.
 **Revised:** 2026-12-23 — the 64 KiB metadata block is confirmed, and O4 no longer holds back
 P2 (*Context*, §9, §14). ADR 0063 §17, O4, has the record. No decision moved.
+**Revised:** 2026-12-23 — `inline` has 108 bytes and not 148, and `depth` has two bytes in the record and
+not four. The owner decided to reserve space in the inode record for attributes, and ADR 0065 §13 gives the
+layout. So a file of up to 108 bytes is inline, and the first size with a chunk is 109. These are corrected in
+place: §1, §2, §7, `InlineSize` in §10, test 5, T1 in §13, Assumption 20 and *The test surface*. T1 is now
+`pat(108)`, and its inline bytes are the first 108 of the old ones. T2 stays `pat(149)`, with its value, so no
+new name had to be computed. `Root.Depth` stays a `uint32`. The shape of the tree, the nodes and every other
+vector are as they were.
 **Issue:** #15 (phase 2), with #18, #111, #260 and #266
 
 ## Context
@@ -182,9 +189,9 @@ a tree. The offsets of `docs/DESIGN.md` §4 already do:
 |---|---|---|
 | `size` | 8 | The length of the file in bytes |
 | `used` | 8 | The bytes that are not in holes (§6) |
-| `depth` | 4 | The number of levels of nodes, 0 to 3 |
+| `depth` | 2 | The number of levels of nodes, 0 to 3 |
 | `root` | 32 | The name of the top block, or the zero name |
-| `inline` | 148 | The content, if `size` is 1 to 148 |
+| `inline` | 108 | The content, if `size` is 1 to 108 |
 
 **The shapes of a root.** A root that v0.3 writes for a regular file has exactly one of these
 shapes. *The test surface* lists what a reader refuses as damage:
@@ -192,9 +199,9 @@ shapes. *The test surface* lists what a reader refuses as damage:
 | Shape | `size` | `depth` | `root` | `used` | `inline` |
 |---|---|---|---|---|---|
 | Empty | 0 | 0 | zero | 0 | see below |
-| Inline | 1 to 148 | 0 | zero | `size` | the content, then zeros |
-| Hole | above 148 | 0 | zero | 0 | zeros |
-| Chunk | 149 to `S` | 0 | the chunk's name | `size` | zeros |
+| Inline | 1 to 108 | 0 | zero | `size` | the content, then zeros |
+| Hole | above 108 | 0 | zero | 0 | zeros |
+| Chunk | 109 to `S` | 0 | the chunk's name | `size` | zeros |
 | Tree | above `S` | 1 to 3 | the top node's name | that of the top node | zeros |
 
 - **While `size` is 0, `inline` can hold the verifier of an EXCLUSIVE create** (ADR 0041).
@@ -255,7 +262,7 @@ is that level plus 1.
 7. **Spans, `used` and shapes add up.** The spans of a node sum to its parent's span for it, those
    of the top node sum to `size`, and each entry describes its child.
 
-A regular file of 1 to 148 bytes is inline and has no slots. So it is never a hole, also if all its
+A regular file of 1 to 108 bytes is inline and has no slots. So it is never a hole, also if all its
 bytes are zero, and its `used` is its `size`.
 
 **Two details that a writer needs:**
@@ -952,7 +959,7 @@ A truncate has no code path of its own. It is an `Edit` with a lower `Keep`.
   its slot or the new end. The rest is a hole. This is what keeps rule 1 of §2.
 - **Down and up again before a point.** `Keep` is the lowest size between. So the bytes that
   were cut read as zeros. This is ADR 0006's rule, in one number.
-- **To 148 bytes or less.** The content goes inline. Step 4 of §6 is the same: the nodes on the way to slot 0 are fetched and judged, also
+- **To 108 bytes or less.** The content goes inline. Step 4 of §6 is the same: the nodes on the way to slot 0 are fetched and judged, also
   if slot 0 is in `Chunks`. The leaf is fetched only by *The slot at `Keep`*. Nothing is joined or named, and no block is
   returned. An example, with 3 for all numbers: 9 full slots, and an `Edit` with `Keep` 100, `Size` 100 and slot 0 in `Chunks`. It makes exactly 2
   fetches. `Check` opens the same nodes, so a rule that skipped them would let `Check` fetch what `Splice` did not.
@@ -1227,7 +1234,7 @@ const (
 	LeafEntries  = 1638 // entries in a node of level 0, and slots in the shortest range
 	UpperEntries = 1310 // entries in a node above level 0
 	MaxDepth     = 3    // levels of nodes in one tree
-	InlineSize   = 148  // bytes of a file that its inode can hold
+	InlineSize   = 108  // bytes of a file that its inode can hold
 	MinSpan      = 4096 // least span of an entry that is not the last of its file
 )
 
@@ -1637,7 +1644,7 @@ definitions of §2, from Ω down by halves. It is slow and simple. It is in a `_
 | 2 | Decoding gives back what was encoded, for counts 1, 2, one below the largest and the largest, at each level | A codec that agrees only with itself at small sizes |
 | 3 | `EncodeNode` refuses each case of its comment, the sum that wraps included (below). `Child.Entries` is refused at −1, at 0, at one above the largest count of the level below, and at 2049, whose low 11 bits are 1 | A writer that makes damage |
 | 4 | Each rule of §8 refuses a node that breaks only it, and names that rule. With two faults, the first of the order is named. The sum that wraps is `RuleSum` | A check that is missing |
-| 5 | `CheckRoot` accepts each shape at its limits: 0, 1, 148, 149, `S`, `S`+1, `MaxSize`. It refuses each case that *The test surface* lists for it | An impossible inode that is used |
+| 5 | `CheckRoot` accepts each shape at its limits: 0, 1, 108, 109, `S`, `S`+1, `MaxSize`. It refuses each case that *The test surface* lists for it | An impossible inode that is used |
 | 6 | Fuzzing `DecodeNode`, with the sum that wraps as a seed: no panic, no allocation that grows with the input, and encoding an accepted node gives the same bytes | A second form of one node |
 | 7 | A node that names itself, a level that is not one lower, and a depth of 4 are refused, after at most 3 fetches | A loop |
 | 8 | `Node.Shape` for nodes that begin with a hole, end with one, both and neither, equals what `RuleChild` accepts. Each of the four fields, wrong alone, is refused | A parent that lies about its child |
@@ -1968,7 +1975,7 @@ of each block:
 
 | Name | File | `size` | `used` | `depth` | The top node |
 |---|---|---|---|---|---|
-| T1 | `pat(148)` | 148 | 148 | 0 | none, inline |
+| T1 | `pat(108)` | 108 | 108 | 0 | none, inline |
 | T2 | `pat(149)` | 149 | 149 | 0 | none, one chunk |
 | T3 | `pat(4097)` | 4097 | 4097 | 1 | Two chunks, the last of one byte |
 | T4 | `pat(4096)`, 4096 zeros, `pat(4096)` | 12,288 | 8192 | 1 | Chunk, hole, chunk |
@@ -1996,14 +2003,14 @@ T9 has 4 different blocks, T10 has 4, and T11 has 6. T11 names 8.8 GB of chunks,
 (*D*, Assumption 9).
 
 **The values of the roots.** Each T is one `Splice` from the zero `Root`, with `Keep` 0 and one `Chunk` for each slot that is not all
-zero. A line with `.root` holds the name of the root, and `T1.inline` the 148 inline bytes. A line with `.block` holds the kind and the
+zero. A line with `.root` holds the name of the root, and `T1.inline` the 108 inline bytes. A line with `.block` holds the kind and the
 name of one block, in the order of the list. T8 has its names from the sealer of ADR 0062 §14 for `K` and `id`, with the `nameKey` of `data`
 and of `indirect` (G1). A Python program that builds from the bottom up and a Perl program that builds from the top down, written
 apart, gave the same values. The session also checked T3 and T7 with `openssl`:
 
 ```text
 T1.root 0000000000000000000000000000000000000000000000000000000000000000
-T1.inline 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f90919293
+T1.inline 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b
 T2.root 7834d0515667e46923f3a6c054268e06bc2301491b8eda225d1f4317918206fe
 T2.block.0 data 7834d0515667e46923f3a6c054268e06bc2301491b8eda225d1f4317918206fe
 T3.root ffc3cf917bd433a37d273a3527bc010800dd58d59000f8c3cadf61bd5bac5f27
@@ -2182,7 +2189,7 @@ as in *Decision*.
     data. The gap is in the table of §6.
 18. **`Check` runs always**, and has no switch. It is cheap beside the uploads (*G*).
 19. **Written zeros lower `used`** (§4), and no user needs them to reserve space.
-20. **A symlink target above 148 bytes is one chunk** of the data layout. ADR 0052 limits it to
+20. **A symlink target above 108 bytes is one chunk** of the data layout. ADR 0052 limits it to
     4,096 bytes, and the least `max-chunk` is 4,096.
 21. **The package's name, and `Blocks` as an interface** (§10). It lets the tests use a map.
 22. **A panic is raised again in the caller's goroutine** (§12). That keeps what the RPC layer
@@ -2455,13 +2462,13 @@ numbers in this table are those of the real grid. The second table has those of 
 | Name | What a test may rely on |
 |---|---|
 | `DataLayout` | `ErrInvalid` for 0, 4095, 4097, 5000 and 3072. It accepts 4096, 5120 and 4,294,966,272 |
-| `InodeFileLayout` | `MaxSize` is 2^47. A size of 1 to 148 has a leaf or is a hole, never inline |
+| `InodeFileLayout` | `MaxSize` is 2^47. A size of 1 to 108 has a leaf or is a hole, never inline |
 | `MaxSize` | 2^43 for 4096, 2^51 for 1 MiB, 2^62 for 4,294,966,272 |
 | `CheckRoot` | `nil`, or a `*MalformedError` with a zero `Ref`. The rules are judged in §8's order. A Tree is not compared with the grid or with its top node |
-| `RuleRootShape`, data layout | Refuses: `size` 0 with a depth or a name; 1 to 148 with a depth or a name; above 148 with a zero name and a depth above 0; depth 0 with a name and a `size` above `C` |
+| `RuleRootShape`, data layout | Refuses: `size` 0 with a depth or a name; 1 to 108 with a depth or a name; above 108 with a zero name and a depth above 0; depth 0 with a name and a `size` above `C` |
 | `RuleRootShape`, inode-file layout | Refuses: `size` 0 with a depth or a name; a zero name with a depth above 0; depth 0 with a name and a `size` above 65,536 |
 | `RuleRootUsed` | Empty and Hole: 0. Inline and Chunk: `size`. Tree: 1 to `size` |
-| `RuleRootInline` | For Inline, the bytes from `size` on. For every other shape, all 148 |
+| `RuleRootInline` | For Inline, the bytes from `size` on. For every other shape, all 108 |
 | `EncodeNode` | A new slice each time, of exactly 16 + 40·*n* bytes at level 0 and 16 + 50·*n* above. After an error, `nil`. The level is 0 to 2. At level 0 every `Child` must be the zero `Shape`. Above, that of a hole must be, and another must be possible by §8 |
 | `Child.Entries` in `EncodeNode` | For an entry above level 0 that is not a hole: 1 to 1638 at level 1, and 1 to 1310 at level 2. Every other value is `ErrInvalid`, a negative one included |
 | `grid.encodeNode` | Unexported, so its tests are in package `tree`. With `grid{1638, 1638, 1310, 3}` it gives what `EncodeNode` gives |

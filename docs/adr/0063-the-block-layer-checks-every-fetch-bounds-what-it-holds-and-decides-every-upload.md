@@ -55,6 +55,9 @@ make about 2.8 × 10^9 leaves, and not 4.4 × 10^9. The cap that §16 asks for b
 release is 16,777,216 (its §9). No decision moved.
 **Revised:** 2026-12-23 — the result of O4, and the owner's waiver of its second store (§17,
 O4). The 64 KiB metadata block is confirmed, and §13 says so. The rule itself did not move.
+**Revised:** 2026-12-23 — cross-reference only, for ADR 0065. Its §2 replaces the
+sentence of §3 that every decoder checks its own magic and version, for inode-file blocks only. They have
+neither, and the rules for each record take their place. §3 and Assumption 5 each point there.
 **Issue:** #15; with #106, #111, #201 and #228
 
 ## Context
@@ -372,7 +375,8 @@ alone selects the prefix. No caller gives a key or a prefix.
 as another kind is damaged, because the kind is in its name key and its body key. In a
 plain filesystem the name is the hash of the bytes alone. There, an `indirect` block that
 is asked for as a `dirent` passes this layer. So every decoder still checks its own magic
-and version (§5).
+and version (§5). An inode-file block has neither, and ADR 0065 §2 gives the rules that take
+their place.
 
 ### 4. Every fetch is verified
 
@@ -2131,7 +2135,7 @@ Each is my judgement. The owner's decisions are in *Context*.
    ADR 0004 records what a shared buffer did to the cache (#46). An encrypted `Open` is
    read as one that returns new memory, since the invariant names only the plain mode.
 5. **Plain mode does not detect a wrong kind of metadata** (§3). It follows from a name that
-   is the bare SHA-256. The decoders' magic covers it.
+   is the bare SHA-256. The decoders' magic covers it. For an inode-file block, ADR 0065 §2 does.
 6. **The decoded form is at most 8 times the plaintext, plus 4 KiB** (§5). The factor is
    mine. An inode record and a reference need about their packed size in Go. A short
    directory entry needs more, for its string header and alignment.
