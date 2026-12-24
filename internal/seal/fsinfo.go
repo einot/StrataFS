@@ -6,6 +6,15 @@ import (
 	"fmt"
 )
 
+// FsinfoObjectKey is the key of fsinfo, and MaxFsinfoObject its largest length in
+// bytes (ADR 0067 §4). OpenFsinfo refuses a longer object with ErrCorrupt, before
+// it looks at any byte. SealFsinfo refuses a payload that would give one, as a
+// fault of the caller.
+const (
+	FsinfoObjectKey = "fsinfo"
+	MaxFsinfoObject = 65536
+)
+
 // The header of fsinfo, which both modes share (ADR 0062 §5). Integers are
 // big-endian:
 //
@@ -51,13 +60,27 @@ func (h fsinfoHeader) appendTo(b []byte) []byte {
 	return append(b, h.config[:]...)
 }
 
+// checkFsinfoPayload refuses a payload whose object would be longer than
+// MaxFsinfoObject, as a fault of the caller. least is the length of the mode's
+// object with an empty payload. It is taken from the limit and not added to
+// length, so no length can overflow.
+func checkFsinfoPayload(length, least int) error {
+	if limit := MaxFsinfoObject - least; length > limit {
+		return fmt.Errorf("seal: an fsinfo payload of %d bytes is above the limit of %d", length, limit)
+	}
+	return nil
+}
+
 // check makes the checks of ADR 0062 §5 that come before the tag or the digest,
 // in its order: the first that fails decides the error. least is the shortest
 // object of the mode, and is never below fsinfoHeaderLen.
 //
-// The length has no upper limit here. That limit is ADR 0067's, which defines the
-// payload, and it is not set yet.
+// Both limits on the length come before the format, so an object outside them is
+// damaged, whatever format it names (ADR 0062 §5; ADR 0067 §4).
 func (h fsinfoHeader) check(object []byte, least int) error {
+	if len(object) > MaxFsinfoObject {
+		return fmt.Errorf("fsinfo is too long: %w", ErrCorrupt)
+	}
 	if len(object) < least {
 		return fmt.Errorf("fsinfo is too short: %w", ErrCorrupt)
 	}

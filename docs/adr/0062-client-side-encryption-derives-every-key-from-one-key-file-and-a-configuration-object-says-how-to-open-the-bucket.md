@@ -37,10 +37,10 @@ can change on an existing filesystem only if ADR 0067 adds a field of required f
 holds, with a new level (ADR 0067 §1). Corrected in place: §5, the upper limit of `fsinfo`;
 §6, the bullet on a later chunker; §7, the row of a fork; §8, step 3 of `--generate-key`; §9,
 two rows of the table of steps 5 and 6, a sentence below the table of `strata create`, and the
-errors of the command line; §11, the rollback and the fork; §12, the payload of `fsinfo`; and
-one bullet of *What this does not decide*. An `fsinfo` whose epoch is below the one of a
-writable mount now leaves that mount in doubt, and does not make it diverge. No byte of the
-envelope, no label, no golden vector and no decision of the owner changed.
+errors of the command line; §11, the rollback and the fork; §12, the payload of `fsinfo`; §13,
+invariant 11; and one bullet of *What this does not decide*. An `fsinfo` whose epoch is below
+the one of a writable mount now leaves that mount in doubt, and does not make it diverge. No
+byte of the envelope, no label, no golden vector and no decision of the owner changed.
 **Issue:** #17 and #54; with #15
 
 ## Context
@@ -1142,9 +1142,10 @@ it says bucket format 4, and this build reads only format 3; nothing in it is ve
 11. A wrong argument is a fault of the caller, and says nothing about the bucket. Its
     error matches no error that this package exports. These are the cases: an invalid
     kind, a plaintext above the limit, a name of 32 zero bytes given to `Open` or to
-    `Seal`, a `maxChunk` that `NewPlainConfig` or `NewKeyedConfig` refuses, and a slice of
-    another length than 32 given to `NewKey`. So `Seal` gives `ErrNameMismatch` (ADR 0063
-    §2) only for arguments that it accepts. A missing or spent `Key` has its own errors.
+    `Seal`, a `maxChunk` that `NewPlainConfig` or `NewKeyedConfig` refuses, a slice of
+    another length than 32 given to `NewKey`, and a payload of `SealFsinfo` that would give
+    an object above `MaxFsinfoObject` (ADR 0067 §4). So `Seal` gives `ErrNameMismatch` (ADR
+    0063 §2) only for arguments that it accepts. A missing or spent `Key` has its own errors.
 12. No error repeats a byte of a configuration object, an `fsinfo`, a body or a
     plaintext. Its text is constant, except for numbers that strata parsed or counted.
 13. `SealFsinfo` and `OpenFsinfo` return bytes that share no memory with their argument.

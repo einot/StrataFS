@@ -118,6 +118,9 @@ func (s *plainSealer) Open(k Kind, name Name, body []byte) ([]byte, error) {
 // digest is of the copy, so the object is whole even if payload changes
 // meanwhile. It draws nothing (ADR 0062 §5, §13).
 func (s *plainSealer) SealFsinfo(payload []byte) ([]byte, error) {
+	if err := checkFsinfoPayload(len(payload), plainFsinfoLeast); err != nil {
+		return nil, err
+	}
 	object := make([]byte, 0, plainFsinfoLeast+len(payload))
 	object = s.fsinfoHeader().appendTo(object)
 	object = append(object, payload...)

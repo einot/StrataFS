@@ -1494,6 +1494,7 @@ places. No quotation of the owner changed. An older dated note is history, so no
 | 0062 §11, *Roll back a new mount* | From "On a store with conditional writes" to "and the mount diverges (ADR 0022 §3)": "On a store with conditional writes, a running writable mount also notices at its next swap. The ETag differs, so the store refuses the swap. One read then shows an epoch below its own. The mount stays in doubt and writes nothing (ADR 0067 §8)." |
 | 0062 §11, *Put in a fork*, last sentence | "A running writable mount diverges at its next swap. If the epoch of the fork is below its own, it stays in doubt and writes nothing (ADR 0067 §8)." |
 | 0062 §12, table | "*n* is at most 18,052 at level 1, and at most 65,416 at a later one (ADR 0067 §4)" |
+| 0062 §13, invariant 11, the list of cases | Add at its end: "and a payload of `SealFsinfo` that would give an object above `MaxFsinfoObject` (ADR 0067 §4)" |
 | 0062, *What this does not decide*, the payload | "whether it has required features" becomes "how a later release adds to it" |
 | 0063 §2, the bullet on an `Open` that fails without `seal.ErrCorrupt` | "It is a fault of this process, or, if it matches `seal.ErrNewer`, a body in a form that this release does not know (ADR 0067 §3). The layer logs neither. ADR 0069 logs the second." What a fault of this process is, and that nothing is cached or offered, stays |
 | 0063 §5, the sentence on `fsinfo` after the rules | "`fsinfo` is not a block. It is at most 65,536 bytes, and ADR 0067 §4 keeps rules 1 and 2 for it." |
