@@ -6,6 +6,9 @@ what the owner did not name.
 **Revised:** 2026-12-24 — with part P4, `docs/tla/FsinfoSwap.tla`. §11 gains one case in which `NoSelfDivergence`
 allows a divergence: an old copy from before a restore or a removal. The protocol is unchanged.
 **Issue:** #15 (phase 3), #141, #196 and #189. #247, #266, #268, #279 and #281 set what must stay possible
+**Clarified:** 2026-12-24, before part P3 — §4, §8, §12 and §13 say what the tests of `internal/fsinfo` found open: the
+bounds of a retained epoch, the epoch of `Next`, a wrong `Point`, the label, and what an error says. No byte of the format
+changed.
 
 ## Context
 
@@ -383,8 +386,8 @@ All integers are big-endian. The payload is a fixed part, the retained roots, an
 | 388 | 256 | `snapshots` | The reference to the snapshot table. All zero is an empty table (§5) |
 
 **The retained roots** begin at 644. Each has 272 bytes: `epoch` (8), `time` (8), and the
-inode file's own record of that root (256). The newest is first. The epochs descend strictly, and
-all are below `epoch`.
+inode file's own record of that root (256). The newest is first. The epochs descend strictly. Each is
+at least 1 and below `epoch`.
 
 **What is the same at every level.** Every field above keeps its place, its meaning and its bounds, and so do the
 retained roots. An older release relies on that. It needs `epoch`, `writer`, `attempt`, `window` and the roots to
@@ -427,7 +430,8 @@ reference.
 
 1. The level: at least 4 bytes, and not 0.
 2. The length of the rest: at least 644, and at least 644 + 272 × `retained`. At level 1 it is exactly that.
-3. The fields in their order, then `active`, then each retained root.
+3. The fields in their order, then `active`, then each retained root, the newest first. Of one root, its
+   epoch is judged before its record. The first fault is the one in the error.
 
 - **No count is used before it is compared with the bytes that are left** (ADR 0063 §5, rule 1). The
   decoded form is less than 8 times the payload plus 4 KiB (rule 2).
@@ -714,7 +718,9 @@ and the 32 bytes of `id`, as a big-endian number. 0 becomes 1. A replica that is
 **An attempt** takes the base and makes the next `fsinfo` from it:
 
 - `epoch` is one above the highest that this mount has used or read. So no mount uses one twice, and
-  gaps are normal.
+  gaps are normal. The base was read or written, so its epoch always counts. After 2^63 − 1 there is no
+  epoch, and no attempt is made. A correct mount does not get there: one point each nanosecond takes 292
+  years (derived).
 - `attempt` and `time` are new. `writer` and `label` are the mount's.
 - `active` is the new root. The root of the base becomes the first retained one, and those beyond
   `keep` leave.
@@ -1031,7 +1037,8 @@ var ErrDamaged = errors.New("the payload of fsinfo is damaged")
 
 // Decode reads a payload of any level. Above KnownLevel it does not judge the
 // reserved byte and what follows the retained roots, and an Info says nothing of
-// them. At a level that is known, a newer record gives its *inode.VersionError.
+// them. At a level that is known, a newer record gives its *inode.VersionError. A
+// damaged record gives an error that wraps ErrDamaged and its *inode.RecordError.
 func Decode(payload []byte) (*Info, error)
 
 // Encode returns ErrInvalid for an Info that Decode would not give back, and for a
@@ -1048,9 +1055,11 @@ type Point struct {
 	Active          inode.FileRecord
 }
 
-// Next makes the fsinfo that follows base, with the level of base (ADR 0067 §8). It
-// returns ErrInvalid for a base above KnownLevel. First makes that of a new
-// filesystem, of level 1, and ignores LastEpoch.
+// Next makes the fsinfo that follows base, with the level of base (ADR 0067 §8). Its
+// epoch is one above the higher of LastEpoch and that of base. First makes that of a
+// new filesystem, of level 1 and epoch 1. It ignores LastEpoch, and stores Change as
+// it is. Both return ErrInvalid in place of an Info that Encode refuses, so also for
+// a base above KnownLevel.
 func (base *Info) Next(p Point) (*Info, error)
 func First(p Point) (*Info, error)
 
@@ -1075,6 +1084,25 @@ func Judge(got, base, attempt *Info, writer ID) Verdict
 
 var ErrInvalid = errors.New("invalid argument")
 ```
+
+The rest of this contract. The tests of P3 found these points open, and each answer is my judgement:
+
+- **Beside an error**, `Decode`, `First` and `Next` return a nil `*Info`, `Encode` a nil slice, and `PayloadLevel` 0.
+- **`First` and `Next` judge the `Point`**, by the rules of `Encode`. So every `Info` that they return can be stored.
+  `ErrInvalid` is the answer to a zero `Writer` or `Attempt`, to an `Active` that is not valid, to a `Change` outside
+  its bounds, and if no epoch is left (§8).
+- **`Change`.** `Next` takes the higher of it and the base's (§8), so 0 is allowed there. `First` has no base, so 0 is
+  `ErrInvalid`. The caller of `First` gives the counter that its records have used. For §6 that is 1.
+- **`Label`** can be any string. Each byte outside 0x20 to 0x7e becomes one `?`, and then the first 64 bytes are kept.
+  So a character of two bytes becomes `??`.
+- **The error for a record names its root.** The text of the record's own error stands at the end:
+
+| The record | The text before it |
+|---|---|
+| `active` is damaged | `the payload of fsinfo is damaged: the active root: ` |
+| The retained root of epoch 6 is damaged | `the payload of fsinfo is damaged: the retained root of epoch 6: ` |
+| `active` is newer | None, since §7 has the text |
+| The retained root of epoch 6 is newer | `the retained root of epoch 6: ` |
 
 **The package `internal/volume`** is the filesystem as objects in a bucket: creation, opening, the
 swap and the refresh. It imports `store`, `seal`, `block`, `tree`, `inode`, `fsinfo` and `fsm`.
@@ -1207,11 +1235,11 @@ stores the block under its right name. No code of v0.3 outside the tests can mak
 | # | Test | Finds |
 |---|---|---|
 | 5 | The vector V1 both ways, and V2 through `Decode` | Another layout |
-| 6 | One case for each rule of §4 at level 1, with the least and the largest valid value beside each bound | A bound that is off by one |
+| 6 | One case for each rule of §4 at level 1, with the least and the largest valid value beside each bound. The error for a damaged or newer record has the text of §12 | A bound that is off by one, or a log that does not say which root is damaged |
 | 7 | `PayloadLevel` for the levels 1, 2 and 2^32 − 1, each followed by random bytes: the level. For 0 to 3 bytes, and for level 0: `ErrDamaged` | A payload that is read before the level |
 | 8 | At level 2: any reserved byte, 0 to 1,000 added bytes, a newer `active` and a newer retained root are accepted, and every other rule holds. `Encode` and `Next` give `ErrInvalid`. At level 1, an added byte and a reserved byte that is not 0 give `ErrDamaged`, and a newer record gives its `*VersionError` | A v0.3 release that calls a newer payload damaged, or writes one |
 | 9 | The level, and `Snapshots` of random bytes, are the same after 20 calls of `Next` | A level or a reference that is dropped or altered |
-| 10 | `Next` over 40 points: the epochs, the order and the number of the retained roots for `keep` 1, 16 and 64, and `change` that never falls | A lost or doubled root |
+| 10 | `Next` over 40 points: the epochs, the order and the number of the retained roots for `keep` 1, 16 and 64, and `change` that never falls. A `LastEpoch` below the base's epoch and one with no epoch left, a wrong `Point`, and the label, as §12 says | A lost or doubled root, an epoch that is used twice, or an `Info` that cannot be stored |
 | 11 | `Judge` over every combination of equal and other `writer`, `attempt` and epoch, with and without a base, and with a nil `got`. With a `got` of level 2 it is `Theirs` in each of them | A verdict in the wrong order |
 | 12 | Fuzz `Decode`: no panic, and the memory bound of ADR 0063 §5. At level 1, `Encode` gives the same bytes back | A second encoding, or a hostile count |
 | 13 | The texts of `LevelError` and `LevelWarning`, for the levels 2 and 2^32 − 1 | A text that names the wrong level |
