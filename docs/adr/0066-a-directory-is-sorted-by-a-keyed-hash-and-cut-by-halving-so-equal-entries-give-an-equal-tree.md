@@ -9,6 +9,11 @@ points that were open or had two readings: the order of the errors of `Splice`, 
 the format, no limit and no decision of the owner changes.
 **Revised:** 2026-12-24, second — made exact after the code of `Check`. §11 names the kind of block that is not in the list, limits what
 `Check` fetches to a right new tree, and gives the order of its errors. Test 17 follows. No rule of the format changes.
+**Revised:** 2026-12-24, third — for ADR 0067, which works out the details of O4. The owner's rules of 2026-12-24 put one level, which only
+rises, in the place of the field of required features. Corrected in place: §5, §7, §8, §9, §11, §13, O4, and one bullet of *What this does not
+decide*. §13, O1, gains a later note, and its own text stays. An older release can now mount an upgraded filesystem read-only, as long as it
+can read record 1. A block of a version that this release does not know is no longer damage: its error matches `seal.ErrNewer`, and not
+`ErrMalformed`. No byte of the format changes, and the quotations of the owner stay as they were.
 **Issue:** #15 (phase 3)
 
 ## Context
@@ -353,7 +358,7 @@ appear under both names, or under neither. POSIX allows both.
 **A listing with attributes:**
 
 - **Each entry gets its attributes and its handle.** strata leaves them out only for an object whose record
-  is damaged or cannot be fetched. The name is then listed without them, and the call succeeds.
+  is damaged or newer, or cannot be fetched. The name is then listed without them, and the call succeeds.
 - **One call asks for at most 128 inode-file blocks.** When the next entry needs another one, the call returns
   what it has, and at least one entry. So a reply does not wait for thousands of fetches. The client goes on with
   the next call.
@@ -406,10 +411,10 @@ What it needs is this:
 - The filesystem records it, with the version of the folding table. A release that does not know it must refuse
   the mount.
 
-So nothing is reserved here (§13, O3). The record belongs to `fsinfo` or to `strata-config`. ADR 0067 decides if a later
-release can add such a mark at all, as ADR 0065 §13 already asks.
+So nothing is reserved here (§13, O3). ADR 0067 §2 and §3 have the mark: a level, a field, and a new version of each
+directory's record. v0.3 cannot mount such a filesystem, not even read-only.
 
-**v0.3 must refuse the mount of such a filesystem**, and ADR 0067 must provide the refusal. `RuleHash` (§9) is no
+**v0.3 must refuse the mount of such a filesystem**, and ADR 0067 provides the refusal. `RuleHash` (§9) is no
 substitute. A name that folding does not change has the same hash in both, so v0.3 would find it. It would not find
 `README`, and a `CREATE` would add that name a second time.
 
@@ -465,7 +470,8 @@ things can then stand in the way:
 | A block that must be joined is lost | Two leaves are the halves of one range. One is lost. A `REMOVE` in the other one makes both fit in one block | `*LostError` with `Join` true, and the ranges that must become one block |
 | The tree would be too deep | §3 | `ErrTooDeep` |
 
-*Lost* means missing or damaged. No other failure of a fetch is meant, since the next point can succeed after one.
+*Lost* means missing, damaged, or of a version that strata does not know (ADR 0067 §3). No other failure of a fetch is meant, since the
+next point can succeed after one.
 
 A check when the call comes cannot be enough, because a block can be lost later. So the point leaves out the changes that are
 in the way, and calls `Splice` again with the others:
@@ -523,7 +529,7 @@ all rules from `RuleEntry` to `RuleDuplicate`. The last two come after the last 
 |---|---|
 | `RuleLength` | its length is under 35 or over 65,536 |
 | `RuleMagic` | the magic is not `SDIR` |
-| `RuleVersion` | the version is not 1 |
+| `RuleVersion` | the version is not 1. This is not damage (ADR 0067 §3). A later version keeps the rules `RuleLength` and `RuleMagic` |
 | `RuleLevel` | the level is not 0 |
 | `RuleCount` | the count is 0, or more than the length can hold at 19 bytes for each entry |
 | `RuleReserved` | one of the 8 reserved bytes is not zero |
@@ -596,7 +602,7 @@ root breaks a rule above. It stays the last rule. It judges `used` first, and `R
 | Is used, and has the entry's type | go on | go on | gives the attributes |
 | Is used, both are directories, and its parent is not this directory | `vfs.ErrIO` | `vfs.ErrIO` | gives the name without them |
 | Is used, and has another type | `vfs.ErrIO` | `vfs.ErrIO` | gives the name without them |
-| Is damaged, or cannot be fetched | `vfs.ErrIO` | `vfs.ErrIO` | gives the name without them |
+| Is damaged or newer, or cannot be fetched | `vfs.ErrIO` | `vfs.ErrIO` | gives the name without them |
 | Is free, or past the end of the file | `vfs.ErrIO` | takes the entry away, if both are from one stored root. Else `vfs.ErrIO` | gives the name without them |
 
 `vfs.ErrIO` changes nothing here.
@@ -619,7 +625,7 @@ root breaks a rule above. It stays the last rule. It judges `used` first, and `R
   one is in the same directory. So `verify` must report an entry without an object as urgent. §14 asks ADR 0068 not to give out such a number while
   strata knows of the entry.
 
-**What each call answers if a block of the directory is damaged or missing:**
+**What each call answers if a block of the directory is damaged or missing, or of a version that strata does not know:**
 
 | Call | Answer |
 |---|---|
@@ -630,7 +636,7 @@ root breaks a rule above. It stays the last rule. It judges `used` first, and `R
 | `RMDIR` of the directory itself | `vfs.ErrNotEmpty`, since the count is in the record |
 | `GETATTR` | As for any directory |
 
-So a damaged or missing block never looks like a name that is not there, nor like an empty directory. The one entry at a wrong place, above, is
+So such a block never looks like a name that is not there, nor like an empty directory. The one entry at a wrong place, above, is
 the exception.
 
 **The bounds:**
@@ -831,7 +837,7 @@ type Item struct {
 func (d *Dirs) Walk(ctx context.Context, r Root, visit func(Item) (descend bool, err error)) error
 
 var (
-	ErrMalformed = errors.New("malformed directory") // wrapped by every *MalformedError
+	ErrMalformed = errors.New("malformed directory") // wrapped by every *MalformedError but one with RuleVersion
 	ErrFull      = errors.New("no room for another entry in the directory")
 	ErrTooDeep   = errors.New("the tree of the directory would be too deep")
 	ErrConflict  = errors.New("the directory does not hold what the change expects")
@@ -839,14 +845,17 @@ var (
 	ErrInvalid   = errors.New("invalid argument")
 )
 
-// MalformedError says which rule of §9 a block or a root breaks.
+// MalformedError says which rule of §9 a block or a root breaks. For RuleVersion it
+// wraps seal.ErrNewer and not ErrMalformed, and its text is that of ADR 0067 §3.
 type MalformedError struct {
-	Ref  block.Ref // the zero Ref for a root, and from the decoders
-	Rule Rule
+	Ref     block.Ref // the zero Ref for a root, and from the decoders
+	Rule    Rule
+	Version uint8 // what the block says, for RuleVersion. Else 0
 }
 
-// LostError is Splice's error for blocks that are missing or damaged. Such a block
-// gives an error that matches block.ErrMissing, block.ErrDamaged or ErrMalformed.
+// LostError is Splice's error for blocks that are missing or damaged, or of a version
+// that strata does not know. Such a block gives an error that matches
+// block.ErrMissing, block.ErrDamaged, ErrMalformed or seal.ErrNewer.
 type LostError struct {
 	// Join is false if the blocks are on the way to a change. Ranges are then
 	// their own. It is true if the smaller directory must join them, or needs
@@ -1156,6 +1165,9 @@ For names of 20 bytes:
 of up to about 1,700 names open with one request, and large ones list with a quarter of the requests. Most users store large files, where that
 does not show. The size cannot be changed later without a new format.
 
+**Later note, of 2026-12-24.** A smaller size later needs a new version of the blocks and a new level (ADR 0067 §1, §3). A larger one would break the
+limit on the length of a body that ADR 0067 §3 sets for every later version.
+
 #### O2. `ls -l` in a very large directory: the limits are accepted
 
 A listing with sizes and dates needs the record of each file, and those are not in the order of the listing. The first two lines hold for a directory
@@ -1195,40 +1207,41 @@ And then:
 | A node of a file's tree | Byte 4 of the block (ADR 0064) |
 | An inode record | None today. The 16 bits of `flags` are always 0, so the upper 4 of them can be the version, with 0 for the layout of today |
 
-**Four bits are enough for a record.** They give 16 versions, and leave 12 bits for flags. Only a change of the record's own layout takes a new
-version. A new flag, or a new meaning of `attrs`, needs only a required feature in `fsinfo`. The value 15 stays unused, as a way out: it can later
+**Four bits are enough for a record.** They give 16 versions, and leave 12 bits for flags. A change of the record's own layout takes a new
+version. A new flag, or a new meaning of `attrs`, also takes a new version, since an older release must not misread the record (ADR 0067 §3). The value 15 stays unused, as a way out: it can later
 say that the version is somewhere else. The 4 bits must be at the same place in every later version, since a reader looks at them first.
 
 **How an upgrade would go:**
 
-1. `fsinfo` says that the filesystem needs the new version, before the first new record is stored. An older release then refuses the mount.
+1. The operator raises the level of the filesystem before the first new record is stored (ADR 0067 §1). An older release can then at most read.
 2. The new release reads both versions. It writes each record that changes in the new one. The other 255 records of the block keep their bytes.
 3. A background job changes the rest slowly.
-4. When no old record is left, `fsinfo` says so. That means none in the active root, in any of the 16 retained roots, or in a snapshot. A later release can
-   then drop the code for the old version.
+4. Old records can stay for good, in snapshots too. Every later release keeps the code that reads them (ADR 0067 §1).
 
 **What it cannot do:**
 
-- **Go back.** After step 1, no older release can mount the filesystem.
+- **Go back.** After step 1, no older release can write to the filesystem.
 - **Make a record longer.** It stays at 256 bytes, because its number gives its place. More data needs a block of its own, as `attrs` does.
-- **Change a snapshot or a retained root.** Their blocks are named by their content. So the old code stays until the last old one is gone.
+- **Change a snapshot or a retained root.** Their blocks are named by their content. So the old code stays.
 - **Mix versions inside one directory** if the new version changes the shape. `RuleGrid` judges the whole tree. Such a directory changes as a whole.
 - **Change the order of a directory without notice.** Its cookies would move, and a listing that is under way could repeat or miss names.
 - **Cost nothing.** The job writes the inode file again, which is 25.6 GB for 10^8 files. Until v0.4 cleans up, the old copy stays too.
 
 **The decision: yes, as a direction. ADR 0067 works out the details.** The owner was told that this slightly changes the inode layout that they had
 accepted (ADR 0065 §13, O1), and that v0.3 must refuse a filesystem that needs something it does not know. They were also told that no older release can
-mount a filesystem after an upgrade. The direction needs four things in the first release of v0.3 that writes format 3:
+mount a filesystem after an upgrade. ADR 0067 §1 now lets an older release mount it read-only, as long as it can read record 1. The direction needs
+four things in the first release of v0.3 that writes format 3:
 
 - a field of required features in `fsinfo`, and the refusal of a feature that strata does not know. ADRs 0064 and 0065 already ask for a decision
-  on it. Without it, v0.3 would mount an upgraded filesystem and call its new records damaged;
+  on it. Without it, v0.3 would mount an upgraded filesystem and call its new records damaged. The owner's rules of 2026-12-24 put one level in
+  its place (ADR 0067 §1);
 - the upper 4 bits of byte 60 of a record named `version`, which must be 0. ADR 0067 then revises ADR 0065 §2, and leaves 12 bits for `flags`;
 - the version judged first, for every record that is not all zero. Today ADR 0065 §2 judges `flags` in the rule `Reserved`, after `Type`, `Mode` and others.
   A new record with another layout would then break one of those, and look damaged;
 - an error of its own for a version that strata does not know, in place of one for damage.
 
-What it costs a user: nothing now. Later it saves a copy of all files. Until ADR 0067 decides the details, ADR 0065 §2 holds as it is, and `flags` keeps
-its 16 zero bits. No other section of this ADR depends on O4. The background job itself is work for a later release.
+What it costs a user: nothing now. Later it saves a copy of all files. ADR 0067 §3 has the details, and leaves 12 bits for
+`flags`. No other section of this ADR depends on O4. The background job itself is work for a later release.
 
 ### 14. What the later ADRs must do
 
@@ -1360,7 +1373,7 @@ Each is my judgement and comes from no source, except where it says otherwise.
 - **The locks, and when a call waits.** ADR 0068.
 - **How directories are read ahead.** ADR 0071. `After` gives one leaf for each call. A listing of 10^6 names that fetches one leaf after another takes about 20 s at 20 ms each.
 - **How a later filesystem finds names that differ only in case**, and its mark. v0.3 reserves nothing for it (§13, O3). ADR 0067 and a later ADR.
-- **The details of two versions of the format in one filesystem.** The owner accepted the direction (§13, O4). ADR 0067 works out the details.
+- **The details of two versions of the format in one filesystem.** The owner accepted the direction (§13, O4). ADR 0067 §1 to §3 has them.
 - **How a damaged directory is repaired.** `verify` (ADR 0070) reports it.
 - **What a snapshot's directory shows for `.snapshot`.** v0.4.
 - **Hard links.** Nothing here assumes that an object has one entry.

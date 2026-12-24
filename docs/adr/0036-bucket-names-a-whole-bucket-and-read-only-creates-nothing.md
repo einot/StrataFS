@@ -14,6 +14,11 @@ one part of §4: a refused command line exits with status 2, and one line after
 the error names `--help`. A missing `--bucket` no longer prints the usage text.
 §4 gains two sentences pointing there. What is refused, and before what, did
 not change.
+**Revised:** 2026-12-24 — cross-references only, for ADR 0067, which decides
+`strata create` and the mount for format 3. A row in each of §3's last two
+tables says what is different there. For format 2 those tables stand. A spec in
+another scheme is refused by every command, whatever the format (ADR 0067 §6);
+§1 and *What this does not decide* say so.
 **Issue:** #78, #77
 
 ## Context
@@ -142,7 +147,8 @@ for case, and not for characters that do not belong in a host name
 (*What this does not decide*). A spec that begins with another scheme, or
 with a misspelling of `s3://` such as `S3://b` or `s3:/b`, names a local
 directory under the rule above, as it does today; this ADR pins no row for
-one, and a test does not rely on it (*What this does not decide*).
+one, and a test does not rely on it (*What this does not decide*). ADR 0067 §6
+replaces this: such a spec is refused.
 
 ### 2. `-read-only` with `-check` is refused by a pure helper
 
@@ -223,7 +229,7 @@ It is specified only for a `bucketRef` with exactly one field non-empty, as
 |---|---|---|
 | `s3Bucket` set, and `creds.AccessKeyID` or `creds.SecretAccessKey` empty | either | nil, and a non-nil error (unchanged) |
 | `s3Bucket` set, both keys non-empty | either | `store.NewS3`'s result for that bucket, endpoint, region, credentials and addressing style: a store whose `Name` is `"s3://" + b.s3Bucket`, and nil; no request is sent (unchanged) |
-| `localDir` set | false | `store.NewLocal(b.localDir)`: a missing directory and its parents are created (unchanged) |
+| `localDir` set | false | `store.NewLocal(b.localDir)`: a missing directory and its parents are created (unchanged). For format 3, a mount uses `store.OpenLocal` here too, and only `strata create` makes a directory (ADR 0067 §7). |
 | `localDir` set | true | `store.OpenLocal(b.localDir)`'s `*Local`, or its error wrapped (below) |
 
 - On every error, the `store.Store` it returns is nil, compared as an
@@ -246,7 +252,7 @@ It is specified only for a `bucketRef` with exactly one field non-empty, as
 
 | A local `-bucket` | Writable | `-read-only` before this ADR | `-read-only` now |
 |---|---|---|---|
-| does not exist | created with its parents; `New` creates a filesystem | created with its parents; `New` refuses it as holding no filesystem (ADR 0011 §2); the directory stays | refused by `openStore`; nothing created |
+| does not exist | created with its parents; `New` creates a filesystem. For format 3: refused, and nothing is created (ADR 0067 §7). | created with its parents; `New` refuses it as holding no filesystem (ADR 0011 §2); the directory stays | refused by `openStore`; nothing created |
 | exists, not a directory | `NewLocal` fails (`MkdirAll` reports it); nothing changed | the same | refused by `openStore`; nothing changed |
 | an existing directory with no root pointer | `New` creates a filesystem | `New` refuses it (ADR 0011 §2) | the same |
 | an existing directory holding a filesystem | mounted | mounted read-only | the same |
@@ -536,7 +542,8 @@ required, except where it says so.
   `gs://b` are local paths, and a writable run creates them as directories.
   Refusing a spec that contains `://` and is neither `s3://` nor `file://`
   would catch them; it is a refusal of its own, of paths that are legal if
-  unlikely.
+  unlikely. ADR 0067 §6 now refuses `S3://b`, `s3:/b` and `gs://b`, for every
+  command and whatever the format of the bucket.
 - **Bucket-name validation** against S3's naming rules (Assumption 4).
 - **Refusing `-check` with flags it ignores** (Assumption 5).
 - **A missing local directory under a writable mount** (Assumption 8).

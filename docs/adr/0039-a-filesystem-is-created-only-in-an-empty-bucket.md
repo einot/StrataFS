@@ -90,6 +90,9 @@ where it was `store: GET ?list-type=2: `. The label still quotes no query, so
 30 s on a whole request with a limit of 30 s without progress. §10, test item
 13, which speaks for item 14 too, and Assumptions 21 and 29 each gain a
 sentence saying so. No other decision moved.
+**Revised:** 2026-12-24 — cross-reference only: ADR 0067 §6 decides how a
+filesystem of format 3 is created, with a command of its own. §1 gains a sentence
+saying so after its table. For format 2 everything here stands.
 **Issue:** #79, #80
 
 ## Context
@@ -201,6 +204,8 @@ find a key or reach the end of the listing (§10).
 Only the writable column of the rows whose root pointer is missing changes.
 A mount of a bucket that holds a root pointer makes no `List` in `New`, so a
 running deployment's start costs nothing more.
+
+ADR 0067 §6 replaces the implicit creation for format 3.
 
 ### 2. What a refusal returns, and what the operator sees
 

@@ -50,6 +50,11 @@ vector are as they were.
 **Revised:** 2026-12-24 — cross-references only, for ADR 0066. §3 says where the tree of a
 directory is defined, and that it does not use the node format. §10 says that `runCrew` is exported as `Each`. No
 decision moved.
+**Revised:** 2026-12-24, second — for ADR 0067. This ADR recommended a field of required features in `fsinfo`. The owner
+decided on 2026-12-24 for a level that only rises, and ADR 0067 §1 has it. Corrected in place: *Context*, §1, §3, §8, two
+bullets of §9, §12, one row of *The test surface*, three places of §15, Assumption 25, *Now hard to change* and the duty of
+ADR 0067. A node of a version that this release does not know is no longer damage: its error matches `seal.ErrNewer`, and not
+`ErrMalformed`. The shape of the tree, the format, the vectors and the four decisions of 2026-12-23 did not change.
 **Issue:** #15 (phase 2), with #18, #111, #260 and #266
 
 ## Context
@@ -101,7 +106,7 @@ all four recommendations for the file tree design?" The owner answered: "Accept 
 3. The `max-chunk` of an unencrypted filesystem is at most 16 MiB (§9).
 4. Entries above level 0 are 50 bytes (§1).
 
-The field of required features is not decided (§3). Every other number that nobody gave is my judgement, and
+ADR 0067 §1 decides how a later release can add to format 3. Every other number that nobody gave is my judgement, and
 *Assumptions* lists them.
 
 ## Decision
@@ -181,9 +186,8 @@ the node alone.
 length. The spans follow from the grid. `used` and the shape field follow from the child. They find a
 wrong reference (§8), and the spans leave room for #18 (§3).
 
-**Room for growth** is the version byte and the reserved bytes. Another value needs a new format number
-(ADR 0045 §2), or a required feature in `fsinfo` if ADR 0067 adds that field (§3). A reader refuses a value that it does
-not know.
+**Room for growth** is the version byte and the reserved bytes. Another value needs a new version of the node and a new
+level (ADR 0067 §1, §3). A reader refuses a version that it does not know, and does not call it damage.
 
 **The root pointer.** ADR 0065 owns the inode record. It must hold these five values for
 a tree. The offsets of `docs/DESIGN.md` §4 already do:
@@ -433,20 +437,8 @@ place. The chunks keep their names, but the nodes after them are written again. 
 each chunk, or 0.004% of the data at 1 MiB (*D*). NFSv3 has no call that inserts. A program that does it
 writes the rest of the file again.
 
-**This ADR strongly recommends a field of required features in `fsinfo`. ADR 0067 decides it.** ADR 0061 leaves the
-question to ADR 0067, "with the owner's reading of ADR 0045 §2". That section makes every change of what a bucket holds a new
-format. So ADR 0067 would also revise ADR 0045 §2 if it adds the field.
-
-The reason for the field is that an old release must not write to a bucket with trees that it does not know:
-
-| `fsinfo` | What #18 needs | What a user who wants it does |
-|---|---|---|
-| With the field | A new feature in it. An old release refuses the mount | Nothing. Files change as they are written |
-| Without it | A new format number (ADR 0045 §2) | Copies all files into a new filesystem once more |
-
-ADR 0061 says that the chunker "can land in any release", and ADR 0062 §6 that it can change
-on an existing filesystem. After this ADR both hold only with the field. The field costs a few bytes now, and
-cannot be added later without a new format.
+**A chunker of its own needs a new level** (ADR 0067 §1, §2). An old release can then read the filesystem, and
+cannot write to it. A user who wants the new chunker raises the level, and files change as they are written.
 
 **The inode file** uses the same writer, with slots of 64 KiB. At 10^8 files it has 239 nodes of level 0
 and one above (*D*). A block whose records are all zero is a hole.
@@ -1022,7 +1014,7 @@ first, in the order of the table. The others are judged in the order of the pass
 |---|---|
 | `RuleLength` | its length is under 56 or over 65,536 |
 | `RuleMagic` | the magic is not `SIND`. In a plain filesystem this also finds a `dirent` block that is named as a node |
-| `RuleVersion` | the version is not 1 |
+| `RuleVersion` | the version is not 1. This is not damage (ADR 0067 §3). A later version keeps the rules `RuleLength` and `RuleMagic` |
 | `RuleLevel` | the level is not exactly the one that the walk expects |
 | `RuleCount` | the count is 0 or above that of its level, or does not give its length with entries of 40 or 50 bytes |
 | `RuleReserved` | one of the 8 reserved bytes is not zero |
@@ -1196,8 +1188,8 @@ this is derived, for a plain filesystem:
   2 such reads, and at 64 MiB 1. A read of 4 KiB already fetches 4,096 times too much. Larger chunks save few
   requests: at 16 MiB, a file of 1 TiB is 65,536 `GET`s.
 - **The cap cannot be raised later without a new format number.** A release of v0.3 calls a plain
-  configuration object above its cap damaged. It reads that object before `fsinfo`, so a field of
-  required features there would not help.
+  configuration object above its cap damaged. It reads that object before `fsinfo`, so a new level
+  would not help.
 - **So 16 MiB and not 4 MiB.** Both keep the memory within `FetchBytes`, and the default stays 1
   MiB. A cap that is too low can be corrected only by a new format, and a new copy of the files. A
   cap that is too high costs parallel fetches, and only for those who chose large chunks. There is one exception: a plain
@@ -1207,7 +1199,7 @@ this is derived, for a plain filesystem:
 - **What `--chunk-size` allows today** is 4 KiB to almost 4 GiB, with 1 MiB as the default.
 - **What a user with a larger chunk must do.** The larger value exists only in format 2, and
   format 2 is not mounted by v0.3. The user copies the files into a new filesystem anyway.
-  They create it with `--chunk-size 16384` or less, or encrypted.
+  They create it with `--chunk-size 16384` or less, or encrypted, with 32768 or less (ADR 0067 §6).
 - **What fits.** With `--chunk-size 16384`, every file within ADR 0007's limit fits. With smaller
   chunks, 2^31 chunks are the limit, so 8 TiB at 4 KiB.
 - **The change that a user sees** comes at the cutover. ADR 0069 writes the `BREAKING:` line
@@ -1506,7 +1498,7 @@ key above. A mark that needs many fetches at once is v0.4's to design.
 
 ```go
 var (
-	// ErrMalformed is wrapped by every *MalformedError.
+	// ErrMalformed is wrapped by every *MalformedError but one with RuleVersion.
 	ErrMalformed = errors.New("malformed tree")
 	// ErrLayout is returned by Splice for a sound tree that is not on the grid.
 	ErrLayout = errors.New("the tree has a shape that this release cannot change")
@@ -1520,11 +1512,13 @@ var (
 
 // MalformedError says which rule of §8 a block or a root breaks.
 type MalformedError struct {
-	Ref  block.Ref // the zero Ref for a root, and from DecodeNode
-	Rule Rule
+	Ref     block.Ref // the zero Ref for a root, and from DecodeNode
+	Rule    Rule
+	Version uint8 // what the block says, for RuleVersion. Else 0
 }
 ```
 
+- For `RuleVersion` the error wraps `seal.ErrNewer` and not `ErrMalformed`, and its text is that of ADR 0067 §3.
 - `ReadAt` gives the `*MalformedError` of a node or a leaf the `Ref` of that block. Only that of the root has the
   zero `Ref`.
 - In `Item.Err` of `Walk`, the `*MalformedError` of a node has the `Ref` of that node, which equals `Item.Ref`. The one with
@@ -1533,7 +1527,7 @@ type MalformedError struct {
 - The `*MalformedError` that `Walk` returns for a root has the zero `Ref`.
 - `Rule` is a `uint8` with the constants of §8, from 1 in the order of the tables: nodes,
   root, leaf. `Rule.String` returns the constant's name without `Rule`, such as `Magic`.
-- `MalformedError.Error` returns `malformed tree: rule <Rule>`. With a `Ref` it returns
+- For every other rule, `MalformedError.Error` returns `malformed tree: rule <Rule>`. With a `Ref` it returns
   `malformed tree: <key> (<kind>): rule <Rule>`. It holds no byte of a plaintext.
 - `ErrLayout`, `ErrTooLarge`, `ErrMismatch` and `ErrInvalid` are returned as they are, without a wrapper.
 
@@ -1616,7 +1610,7 @@ recommends to the backend:
 
 | Error | To `vfs` |
 |---|---|
-| `ErrMissing`, `ErrDamaged`, `ErrMalformed`, `ErrLayout`, `ErrMismatch`, a store's failure, `ErrInvalid` | `vfs.ErrIO` |
+| `ErrMissing`, `ErrDamaged`, `ErrMalformed`, `seal.ErrNewer`, `ErrLayout`, `ErrMismatch`, a store's failure, `ErrInvalid` | `vfs.ErrIO` |
 | A size above `MaxFileSize` | `vfs.ErrFBig`, decided before this package is called (ADR 0007) |
 | The caller's `ctx` | as it is |
 | `block.ErrClosed` | as a call on a closed mount (ADR 0033) |
@@ -2122,7 +2116,7 @@ T11.block.5 indirect 1c3dc3bafbcbac73cca518ac08aa724504cd051319faffd358499b9b6d5
 | §14, phase 2 | The test with a chunker of adversarial sizes is for the reader. The writer is tested on the grid, against a flat byte slice and not `os.File` |
 | §15, *Depth*, "about 2.6 TiB" and "about 4 PiB" | About 2.05 TiB and about 2.05 PiB. A sparse file can have a smaller depth |
 | §15, "The inode file's level-1 block", "about 9.4 KiB" | About 11.7 KiB: 16 + 239 × 50 is 11,966 bytes |
-| §15, *Which chunker?* | "and nothing else" goes. A later chunker also needs a writer, and a new format number or, if ADR 0067 adds that field, a required feature |
+| §15, *Which chunker?* | "and nothing else" goes. A later chunker also needs a writer, and a new level (ADR 0067 §1) |
 | §15, *Should the inode file be sparse?* | A block of the inode file that is all zero is a hole, at no cost. ADR 0065 decides if freed records become zero |
 | §16 | The row of this ADR loses "Proposed". The rows of ADRs 0001 and 0007 point here |
 
@@ -2137,11 +2131,10 @@ Other documents gained a line that points here, and keep their decisions:
     one policy with no other change.
 - **ADR 0007**: a `Revised` line. The limit of format 3 is §9's.
 - **ADR 0061**: a `Revised` line. The chunker interface of its §1 and §9 is one fixed layout (§3).
-  That #18 "can land in any release" holds only if ADR 0067 adds the field of required features. In §2, decision 1 names the
+  That #18 "can land in any release" holds with a new level (ADR 0067 §1). In §2, decision 1 names the
   40-byte reference of ADR 0001. A reference above level 0 is 50 bytes.
 - **ADR 0062**, in two places:
-  - §6: the value of the cap. A chunker can change on an existing filesystem only if ADR 0067 adds the field of required
-    features;
+  - §6: the value of the cap. A chunker can change on an existing filesystem with a new level (ADR 0067 §1);
   - §12, "so ADR 0001's fanout of 1638 does not change": it is 1638 at level 0 and 1310 above. This ADR changes it, and not
     encryption.
 - **ADR 0063** §5: a `Revised` line, for two rules:
@@ -2201,8 +2194,8 @@ as in *Decision*.
 23. **How a read stops is exempt from the state rule, as E17** (§10). The rule could also be read not to reach a flag without
     named states. I read it as ADR 0018 §3 and E6 do, so the reason is on record.
 24. **The sizes of the tests** (the small grids, 10 slots, a minute) are *G*.
-25. **ADR 0067 should add a field of required features** (§3). This is a recommendation. It would revise ADR 0045 §2. The owner
-    has not decided this.
+25. **A chunker of its own needs a new level (ADR 0067 §1)** (§3). This ADR recommended a field of required features. The owner
+    decided for the level on 2026-12-24.
 26. **What the codec promises beyond §8** (*The test surface*). `DecodeNode` allocates nothing for a node that it accepts. That
     makes "a view" something that a test can measure. A false pair of a number of entries and two ends has no rule of its own,
     since `RuleChild` always finds it. `MaxSize` ignores a small grid, since only tests have one.
@@ -2352,8 +2345,8 @@ doubling grid is 9, and that of the fixed grid is 3.
 - A plain filesystem cannot have chunks above 16 MiB.
 - An insertion near the start of a file rewrites the later nodes, also after #18 (§3).
 
-**Now hard to change.** All of these are part of format 3 from the first release that writes it. Each
-needs a new format number. If ADR 0067 adds a field of required features, such a feature is enough for all but the cap:
+**Now hard to change.** All of these are part of format 3 from the first release that writes it. Each but the cap needs
+a new version of what holds it, and a new level (ADR 0067 §1, §3). The cap needs a new format number:
 
 - the shape of the tree, with 1638 and 1310;
 - the entry above level 0;
@@ -2368,7 +2361,7 @@ needs a new format number. If ADR 0067 adds a field of required features, such a
 |---|---|
 | 0065 | Hold the five fields of §1. Take the verifier out of `inline` |
 | 0066 | Decide the tree of a directory (§3) |
-| 0067 | Decide whether `fsinfo` has a field of required features. This ADR strongly recommends it (§3). ADR 0067 would then revise ADR 0045 §2 |
+| 0067 | Decide how a later release can add to format 3. *Done*: a new level (ADR 0067 §1), which also revises ADR 0045 §2 |
 | 0068 | See below |
 | 0069 | Map the errors, and log them (§12). Say the new limits in `CHANGES` and the README. Say in the README how to repair a file (§7). Never report `used` 0 for dirty data. Limit the nodes that one call of `vfs.Sparse` reads, and report data past that limit. Answer for the clamp at `MaxFileSize` (§10) |
 | 0070 | Report a tree that is not on the grid, and a stored chunk of zeros. Both are sound, so it decides how to report them. Decide whether damage in a shared subtree is reported once or for each file (§11) |
@@ -2489,7 +2482,7 @@ numbers in this table are those of the real grid. The second table has those of 
 | `Node.Len`, `Node.Shape`, `Node.Entry` | The zero `Node` has length 0 and the zero `Shape`. `Entry` out of range panics. At level 0, `Entry` gives the zero `Shape` as `Child` |
 | `Entry.Hole` | True exactly for the zero name |
 | `Rule` | `uint8`. The rules of a node are 1 to 11: `RuleLength`, `RuleMagic`, `RuleVersion`, `RuleLevel`, `RuleCount`, `RuleReserved`, `RuleSpan`, `RuleHoles`, `RuleSum`, `RuleShape`, `RuleChild`. Those of a root are 12 to 16, in §8's order. 17 is `RuleLeaf`. Another value prints as `Rule(<n>)` |
-| `MalformedError` | A pointer. `errors.Is(err, ErrMalformed)` holds, and `errors.As` gives the rule. The texts are in §12 |
+| `MalformedError` | A pointer. `errors.Is(err, ErrMalformed)` holds for every rule but `RuleVersion`, whose error matches `seal.ErrNewer` in its place. `errors.As` gives the rule. The texts are in §12 |
 | Two calls at once | Every function of P2 is safe, if nobody changes the input |
 | Nil | A nil `*MalformedError` is never returned as an `error` |
 

@@ -77,6 +77,10 @@ there says so; the order is unchanged.
 server's table of clients: the row of §1's *Not in TLA+* table that read
 "Permissions, `AUTH_SYS`, the mount table" no longer names the mount table. Its
 tool and its reason are unchanged, and so is everything else.
+**Revised:** 2026-12-24 — cross-reference only: ADR 0067 §11 names a spec for
+the swap of the root in format 3, `docs/tla/FsinfoSwap.tla`, which comes before
+its code. §1's *The redesign* gains two sentences saying so. §4 is unchanged for
+the specs that it governs today.
 **Issue:** #109
 
 ## Context
@@ -281,7 +285,9 @@ records.
 spec covers deduplication: once anything deletes chunk objects, whether
 skipping the upload of a chunk already known or present is safe depends on
 what the sweeper may delete meanwhile, which today's code, deleting no chunk,
-never faces (Assumption 12).
+never faces (Assumption 12). ADR 0067 §11 adds `FsinfoSwap.tla`, which comes
+first. It models a request that takes effect after its call returned, which §4
+leaves out.
 
 **Not in TLA+.** Each other area goes to a tool that fits what can go wrong in
 it:
