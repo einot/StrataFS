@@ -172,8 +172,11 @@ func TestS3Conformance(t *testing.T) {
 			diverged = []byte(`{"epoch":4}`)
 		)
 
+		// The key is new for each run, so ErrPrecondition here is a failure and
+		// not a server without conditional writes. After a second send it can
+		// mean that the first one was applied late.
 		et, err := condPutSettled(ctx, s, t.Logf, key, created, nil, "")
-		if errors.Is(err, ErrUnsupported) || errors.Is(err, ErrPrecondition) {
+		if errors.Is(err, ErrUnsupported) {
 			t.Skipf("server does not support conditional writes: %v", err)
 		}
 		if err != nil {
@@ -206,6 +209,15 @@ func TestS3Conformance(t *testing.T) {
 		// et is stale, because it is from before the update that succeeded.
 		if _, err := condPutSettled(ctx, s, t.Logf, key, diverged, updated, et); !errors.Is(err, ErrPrecondition) {
 			t.Errorf("conditional update with stale ETag = %v, want ErrPrecondition", err)
+		}
+
+		// The object must still be the update's. This shows a stale PUT that was
+		// applied late, or that was answered 412 and applied all the same.
+		got, err := s.Get(ctx, key)
+		if err != nil {
+			t.Errorf("get after the stale update: %v", err)
+		} else if !bytes.Equal(got, updated) {
+			t.Errorf("the object holds %q after the stale update, want %q", got, updated)
 		}
 	})
 
@@ -240,9 +252,18 @@ const condPutSends = 3
 // condPutNoReply reports whether err says that the connection broke before a
 // reply came. The list is narrow on purpose: an HTTP status, a timeout or an
 // ended context is a reply or a real failure, and is never settled.
+//
+// One error is known by its text, because net/http exports no value for it: the
+// server closed a kept connection in good order just as the PUT took it. To
+// settle it is safe, because the PUT is sent again only after a read shows that
+// it did not take effect (ADR 0022).
 func condPutNoReply(err error) bool {
+	if err == nil {
+		return false
+	}
 	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		strings.Contains(err.Error(), "http: server closed idle connection")
 }
 
 // condPutSettled is PutIfMatch for a caller that is the only writer of key. It
@@ -398,6 +419,38 @@ func (c *condPutServer) handle(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	default:
 		http.Error(w, "condPut: unexpected method", http.StatusBadRequest)
+	}
+}
+
+// TestCondPutNoReply shows which errors of PutIfMatch condPutSettled settles by
+// a read (ADR 0022, #261): only those of a connection that broke before a reply
+// came. A reply, a timeout or an ended context is not one of them.
+func TestCondPutNoReply(t *testing.T) {
+	t.Parallel()
+	wrap := func(err error) error { return fmt.Errorf("store: PUT /b/k: %w", err) }
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"ECONNRESET", wrap(syscall.ECONNRESET), true},
+		{"EPIPE", wrap(syscall.EPIPE), true},
+		{"EOF", wrap(io.EOF), true},
+		{"ErrUnexpectedEOF", wrap(io.ErrUnexpectedEOF), true},
+		{"idle connection closed", wrap(errors.New("http: server closed idle connection")), true},
+		{"nil", nil, false},
+		{"ErrPrecondition", wrap(ErrPrecondition), false},
+		{"ErrUnsupported", wrap(ErrUnsupported), false},
+		{"DeadlineExceeded", wrap(context.DeadlineExceeded), false},
+		{"Canceled", wrap(context.Canceled), false},
+		{"HTTP 403", errors.New("store: PUT k: HTTP 403 Forbidden"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := condPutNoReply(tc.err); got != tc.want {
+				t.Errorf("condPutNoReply(%v) = %t, want %t (ADR 0022)", tc.err, got, tc.want)
+			}
+		})
 	}
 }
 
