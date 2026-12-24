@@ -28,6 +28,10 @@ a chunker can change on an existing filesystem. That holds only if ADR 0067 adds
 required features (its §3). §12 says that encryption does not change the fanout of 1638.
 That stands, but ADR 0064 §1 changes it: 1638 at level 0 and 1310 above. No label, no golden
 vector and no decision of the owner changed.
+**Revised:** 2026-12-24 — for ADR 0066. §2 gains the label
+`strata/3/dir-order`, as it allows a later ADR to add one, and §13 the method `DirHash`. §8 names
+`orderKey` among the keys that a sealer keeps. §14 says that G1 does not hold it, and property 12
+covers it too. No other label, no golden vector and no decision of the owner changed.
 **Issue:** #17 and #54; with #15
 
 ## Context
@@ -166,13 +170,15 @@ key = HKDF-Expand(PRK, info = label, L = 32)
 | `nameKey[inode-file]` | `strata/3/name/inode-file` | the same, for `inode-file` blocks |
 | `nameKey[dirent]` | `strata/3/name/dirent` | the same, for `dirent` blocks |
 | `bodyKey` | `strata/3/body` | HKDF-Expand of each block's own key (§3) |
+| `orderKey` | `strata/3/dir-order` | HMAC over a name, for its place in a directory (ADR 0066 §1) |
 
 - **The `3` is the bucket format.** A later format uses other labels, so it never
   derives a key of format 3.
 - **No key has two uses.** `PRK`, `bodyKey` and `fsinfoKey` are inputs of HKDF-Expand
   only.
-- **A later ADR that needs a key** adds a label to this table. ADR 0066 may do so for
-  the order of a directory. No code derives a key by another route.
+- **A later ADR that needs a key** adds a label to this table. ADR 0066 did so for
+  the order of a directory. No code derives a key by another route. A plain filesystem has
+  no secret, so its `orderKey` is public: ADR 0066 §1 makes it from `id`.
 - **Go.** `hkdf.Extract(sha256.New, K, id)`, then
   `hkdf.Expand(sha256.New, prk, label, 32)`. Both are in the standard library since
   Go 1.24.
@@ -557,8 +563,8 @@ and the AES and GCM objects inside a sealer, which hold round keys:
   or GCM object that it keeps. No other field of the two structs holds key material, or a
   pointer to it. `fmt` prints a function as an address, and never looks behind it. So a
   copy of either struct holds no byte of a key.
-- A sealer keeps the four name keys, `bodyKey` and `fsinfoKey`. It does not keep `K`,
-  `PRK` or `checkKey`.
+- A sealer keeps the four name keys, `bodyKey`, `fsinfoKey` and `orderKey`. It does not
+  keep `K`, `PRK` or `checkKey`.
 - The types that hold it also implement `fmt.Formatter` and `slog.LogValuer`, and print a
   fixed text. `Format` and `LogValue` have value receivers on `Key` and on the struct of
   the encrypted sealer, so a dereferenced value prints the fixed text too. They take no
@@ -1057,6 +1063,10 @@ type Sealer interface {
 	// SealFsinfo and OpenFsinfo convert between a payload and the fsinfo object.
 	SealFsinfo(payload []byte) ([]byte, error)
 	OpenFsinfo(object []byte) ([]byte, error)
+
+	// DirHash is the hash of a name in a directory, from 1 to 2^56-1 (ADR 0066
+	// §1). It accepts every string.
+	DirHash(name string) uint64
 }
 
 // ErrCorrupt is wrapped by the error of Open and OpenFsinfo for bytes that this
@@ -1174,7 +1184,7 @@ on. `pat(n)` is *n* bytes, where byte *i* is *i* mod 251.
 
 | Vector | What is computed |
 |---|---|
-| G1 | `PRK` and the seven keys of §2, for `K` and `id` |
+| G1 | `PRK` and the keys of §2 except `orderKey`, which are seven, for `K` and `id`. The vector of `orderKey` is K1 in ADR 0066 §12 |
 | G2 | The encrypted configuration object, all 221 bytes, its `check` and its SHA-256 |
 | G3 | The plain configuration object, all 214 bytes, its `check` and its SHA-256 |
 | G4 | For `P0` and `P1` as each of the four kinds: the name, `A`, `blockKey` and the body |
@@ -1323,8 +1333,9 @@ gives a wrong result.
     targets. No object key, body, request URL or request header holds a marked string,
     its SHA-256, or its hex. The SHA-256 of the plaintext of every block, metadata
     included, is absent from the bucket.
-12. **Key material.** No print of a `Key` or of an encrypted sealer shows a byte of `K` or
-    of a key of G1:
+12. **Key material.** The `orderKey` of a plain filesystem is public, and is not meant here.
+    No print of a `Key` or of an encrypted sealer shows a byte of `K`, of a key of G1, or
+    of `orderKey`, which is K1 of ADR 0066 §12 for the same `K` and `id`:
     - **The prints:** `fmt` with every verb from `!` to `~`, `%p`, `%w` and `%T` included.
       Each is tried with no flag and with `+`, `#`, a space, `0`, `-`, ` #` and `+#`. JSON,
       and `slog`'s text and JSON handlers.
@@ -1339,7 +1350,7 @@ gives a wrong result.
     - **The walk** shows §8's rule directly. It starts from a `*Key`, a `Key`, an encrypted
       sealer and a dereferenced one, and follows every field and pointer by `reflect`. No
       array, slice or string of bytes that it reaches without calling a function holds the
-      first bytes of `K`, `PRK` or a key of G1. So no receiver of the two types can carry
+      first bytes of `K`, `PRK`, a key of G1 or K1. So no receiver of the two types can carry
       key bytes into a panic's traceback. Controls show that the walk finds a bare key, and
       that it stops at a function.
     - **What stays with review:** that no other function takes key material by value, where

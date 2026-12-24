@@ -21,6 +21,11 @@ again with these points, and the tables of §7 have the new numbers. The memory 
 measured, and is less than 3 MB and not about 1 MB. §11 and §12 follow. In §15,
 tests 30 and 34 are exact, and test 36 gains the cases that the review of P2's code asked for. No rule
 of the format and no decision of the owner changes.
+**Revised:** 2026-12-24 — for ADR 0066. It says what a directory's record holds. §2 gives
+the rule `Directory` and points to it. In §12, `Record` gains `Dir` and `Used`, and `RecordError.Err` a use. The
+vectors R5 and R6 are in ADR 0066 §12. No byte that this ADR defines moves, and R1 stays valid. ADR 0066 §8
+applies §10 here to the changes of a directory that a point cannot store: they wait. §13 points to the
+direction for a version in `flags`, and changes no layout.
 **Issue:** #15 (phase 3) and #107
 
 ## Context
@@ -147,7 +152,7 @@ its first two were always zero, so no byte of it moves. §13 gives the reasons f
 | `Verifier` | In a regular file of size 0: byte 8 of `inline` above 1; bytes 0 to 7 not zero while byte 8 is 0; bytes 9 to 107 not zero. This rule alone judges those 108 bytes |
 | `Target` | A symlink with a `size` of 0 or above 4,096, or with a `depth` above 0 |
 | `Parent` | In a directory: a parent of 0 or above 2^39 − 1; a parent other than 1 in record 1; a parent equal to its own number in any other record |
-| `Directory` | A directory whose other fields ADR 0066 does not allow |
+| `Directory` | A directory whose `used` is not its `size`, or whose `size`, `depth`, `root` and bytes 8 to 107 of `inline` break a rule of a root in ADR 0066 §9 |
 
 - **Every `uid` and `gid` is legal**, 4294967295 included. So #165 stays open.
 - **Every time is legal**, `btime` included. A time is a signed 64-bit count of nanoseconds
@@ -166,8 +171,9 @@ more NUL bytes is a hole, because a chunk of zeros always is one. Such a target 
 UTF-8, so `Symlink` accepts it, and it reads back as it was. It needs no rule of its own.
 
 **A directory** keeps its parent in bytes 0 to 7 of `inline`, big-endian. The root directory
-names itself. Bytes 8 to 107, and the meaning of `size`, `used`, `depth` and `root`, belong
-to ADR 0066. Until it is accepted, all of them must be zero.
+names itself. ADR 0066 §2 defines bytes 8 to 107, and the meaning of `size`, `used`, `depth` and
+`root`. They are all zero in an empty directory. Until the code of ADR 0066 lands, all of them
+must be zero in every directory.
 
 **What else is in `inline` still fits in 108 bytes:** the verifier takes 9, the parent 8, and the
 two totals of §3 take 16.
@@ -674,11 +680,16 @@ type Record struct {
 	BTime               int64 // when the object was made; Change keeps it
 	Change              uint64
 	NLink               uint32
-	Tree                tree.Root // Inline is content only, and zero for a directory
+	Tree                tree.Root // Inline is content only. All of it is zero for a directory
+	Dir                 dir.Root  // of a directory (ADR 0066 §11), and zero for everything else
 	Exclusive           bool      // Verifier holds a create verifier
 	Verifier            [8]byte   // zero if Exclusive is false
 	Parent              Number    // of a directory, and 0 for everything else
 }
+
+// Used is the field used: Dir.Size for a directory, and else Tree.Used. The total
+// bytes of §3 is its sum.
+func (r *Record) Used() uint64
 
 // Codec judges and makes records. It is a value, and holds only the layout of a
 // regular file, which RuleTree needs. The zero Codec returns ErrInvalid.
@@ -745,7 +756,7 @@ const (
 type RecordError struct {
 	Number Number
 	Rule   Rule
-	Err    error // of CheckRoot, for RuleTree and RuleFileTree only
+	Err    error // of CheckRoot, for RuleTree and RuleFileTree, and of dir.CheckRoot for RuleDirectory
 }
 
 // BlocksError says which blocks Edit did not get, in ascending order. Each could not be
@@ -1129,6 +1140,9 @@ release can show it with no change of the format.
 **The other unused bits.** `type` and `mode` keep bits that no valid value has. Their rules refuse
 them, so a later release could use them in the same way as `flags`.
 
+**A version in `flags`.** The owner accepted as a direction that ADR 0067 makes the upper 4 bits of
+`flags` a version of the record (ADR 0066 §13, O4), and until then §2 holds unchanged.
+
 #### O2. "Never" is a chance: accepted
 
 **The decision.** #107 says "never". The random generation gives a chance of 2^-64 for each later
@@ -1354,7 +1368,7 @@ The handle of R1 is `01 00 00 00 00 00 00 00 01 01 02 03 04 05 06 07 08`. That o
 
 | ADR | Duty |
 |---|---|
-| 0066 | Say what a directory holds in bytes 8 to 107 of `inline`, which are 100 bytes, add its field to `Record`, and give the rule `Directory`. `flags`, `btime` and `attrs` of a directory are those of §2. Decide what a call answers for an entry whose number has no used record, or a record of another type. That is damage only if entry and record were read in one hold, or from one stored root. An entry needs no generation: `LOOKUP` reads the record anyway |
+| 0066 | Say what a directory holds in bytes 8 to 107 of `inline`, which are 100 bytes, add its field to `Record`, and give the rule `Directory`. `flags`, `btime` and `attrs` of a directory are those of §2. Decide what a call answers for an entry whose number has no used record, or a record of another type. That is damage only if entry and record were read in one hold, or from one stored root. An entry needs no generation: `LOOKUP` reads the record anyway. *Done* in ADR 0066 §2 and §9 |
 | 0067 | Hold the inode file's own record for the active and each retained root (§3). Hold the counter of `change`, and never let it fall. Create record 1, with its `btime`. Decide the fsid. I suggest the first 8 bytes of SHA-256 over `strata/3/fsid` and the filesystem's `id`, with 0 replaced by 1. A promoted replica then keeps it. Settle the four points of §13, O1: whether a later release keeps v0.3 away by a new format number in `fsinfo` alone, by a field of required features, or not at all. The use of `attrs` and `flags` rests on that |
 | 0068 | See below |
 | 0069 | Map and log the errors of §12. Answer `FSSTAT` with `TotalFiles` − `FreeFiles` equal to the number of inodes (ADR 0017 §4). Say in the README that a client must mount again after the move from format 2 |
@@ -1622,7 +1636,7 @@ parent, the totals, and the limit of 2^39. Form 1 of the handle is a promise to 
 - **How a damaged inode-file block is repaired.**
 - **Hard links.** They need an ADR of their own.
 - **The size limit of a listing with attributes**, and what it does with a record that is
-  damaged. ADRs 0066 and 0069.
+  damaged. ADR 0066 §5 decides both, and ADR 0069 builds them.
 
 **To confirm by a model or a measurement.** The session did the rows that are marked *done*, on
 2026-12-23:

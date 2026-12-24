@@ -140,8 +140,9 @@ type DirEntry struct {
 	FileID uint64
 	Name   string
 	// Cookie identifies this entry's position for a follow-up ReadDir, and is
-	// opaque to the client: it is valid only while the verifier returned
-	// beside it still matches.
+	// opaque to the client. If the verifier returned beside it is not zero, it
+	// is valid only while that verifier still matches. If the verifier is
+	// zero, it is valid for good, as ReadDir says.
 	//
 	// Values 0, 1 and 2 are reserved and must never be issued for a real
 	// entry. 0 means "start of directory" in both protocol versions, and
@@ -153,7 +154,8 @@ type DirEntry struct {
 	// here.
 	Cookie uint64
 	// Handle and Attr are filled for READDIRPLUS; Handle is nil when the
-	// backend cannot cheaply produce one, which clients tolerate.
+	// backend cannot cheaply produce one, which clients tolerate. Both can be
+	// nil for an object that the backend cannot read.
 	Handle Handle
 	Attr   *Attr
 }
@@ -604,8 +606,26 @@ type FS interface {
 	Rmdir(ctx context.Context, c Caller, dir Handle, name string) error
 	Rename(ctx context.Context, c Caller, fromDir Handle, fromName string, toDir Handle, toName string) error
 
-	// ReadDir lists dir starting at cookie. See DirEntry.Cookie for the cookie
+	// ReadDir lists dir. With cookie 0 it starts at the beginning, and with the
+	// cookie of an entry and the verifier returned beside it, directly after that
+	// entry. The order is the backend's own. See DirEntry.Cookie for the cookie
 	// values a backend may and may not issue.
+	//
+	// A backend has one of two kinds of verifier (ADR 0061 §10, ADR 0066 §6):
+	//
+	//   - One that is not zero, and changes when the set of names in dir changes. A
+	//     call with a cookie other than 0 and an old verifier that is not zero then
+	//     fails with ErrBadCookie, and the caller has to start again from cookie 0.
+	//   - One that is always zero. A cookie that the backend issued then never
+	//     fails with ErrBadCookie, also if its entry is gone, and whatever else
+	//     was added or removed since (RFC 1813 §3.3.16).
+	//
+	// With either, a caller that follows the cookies from 0, passes each verifier
+	// back and reaches eof without an error has got every entry that was in dir
+	// throughout and named an object, each exactly once. An entry that was added,
+	// removed or renamed meanwhile may be among them or not. A backend that cannot
+	// read a part of dir fails the call. It never returns a shorter listing as if
+	// it were the whole.
 	//
 	// max is in bytes. It is READDIR's count or, with plus set, READDIRPLUS's
 	// maxcount: the most that the READDIR3resok or READDIRPLUS3resok which

@@ -133,7 +133,7 @@ them, and two objects that are not blocks:
 | Kind | Contents | Key |
 |---|---|---|
 | `data` | raw file bytes | prefix `b/` |
-| `indirect` | array of block references | prefix `m/` |
+| `indirect` | array of block references, of a file or of a directory's index | prefix `m/` |
 | `inode-file` | a run of packed inode records | prefix `m/` |
 | `dirent` | a run of directory entries | prefix `m/` |
 | `fsinfo` | the root; the one mutable object | `fsinfo` |
@@ -249,6 +249,7 @@ key = HKDF-Expand(PRK, info = label, L = 32)
 | `fsinfoKey` | `strata/3/fsinfo` |
 | `nameKey[kind]`, one for each kind of block | `strata/3/name/` ‖ kind |
 | `bodyKey` | `strata/3/body` |
+| `orderKey`, for the order of a directory (section 4) | `strata/3/dir-order` |
 
 The `3` is the bucket format. The kinds are the words of the table above: `data`,
 `indirect`, `inode-file` and `dirent`.
@@ -504,9 +505,8 @@ A split or a join moves entries only between those blocks. Every other block sta
 it is.
 
 Regular files and the inode file are on this grid. A directory is a file too (§3.2),
-but its blocks have different lengths. ADR 0066, which
-[ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md)
-§9 names and which is not yet written, decides the tree of a directory.
+but its blocks have different lengths and are found by name. It has a tree of its own, which
+*Directories* below gives.
 
 ### Inode record (256 bytes)
 
@@ -528,7 +528,7 @@ offset size field
 108    8    btime           when the object was made, in the same unit as ctime
 116    32   attrs           reserved, zero; for the hash of a block of attributes
 148    108  inline          file data or symlink target when it fits; a directory's
-                            parent in its first 8 bytes
+                            parent, its number of entries, and the entries if they fit
 ```
 
 All integers in the record are big-endian, as in an indirect block.
@@ -724,8 +724,8 @@ byte keeps the all-zero verifier distinct from none.
 **A directory's parent lives in `inline`.** Bytes 0–7 hold the number of the directory
 that holds its one name. The root directory names itself. `LOOKUP` of `..` and the
 check that a directory is not moved into its own subtree read it. A walk upward must
-end also if the parents form a loop, which is damage. ADR 0066 decides bytes 8–107,
-and they are zero until then.
+end also if the parents form a loop, which is damage. *Directories* below gives bytes
+8–107, and what `size`, `used`, `depth` and `root` are in a directory.
 
 ### Handles
 
@@ -766,23 +766,75 @@ strata offers a number only in a block that it has read or begun.
 
 ### Directories
 
-A directory is a file whose blocks are `dirent` blocks: entries sorted by name,
-each `{name_len, inode, type, name}`. A lookup binary-searches the block index,
-so a directory of a million entries costs two or three GETs rather than a scan.
-`name` is the bytes that the client sent, as a symlink target is in the inode
-record or a chunk, and names are compared and sorted byte by byte. Nothing in
-the format changes or interprets them. strata still refuses to add a name or a
-target that is not valid UTF-8, until a decision lifts that
-([ADR 0047](adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md)).
+[ADR 0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md)
+gives the reasons, the costs and the rules of damage for what follows.
 
-Directory entries are variable-length, so a `dirent` block is as long as the
-entries packed into it and no longer. That works only because a reference
-carries its span: a layout where position implied offset would force every
-`dirent` block but the last to be padded to 64 KiB, and a directory's `size`
-would stop meaning anything. This is the reason the span layout would be right
-even if issue #18 were closed tomorrow with fixed chunking kept forever. Blocks of
-different lengths do not fit the slots of the doubling grid, so ADR 0066 decides the
-shape of a directory's tree.
+**The order.** Entries are sorted by a keyed hash of the name, and not by the name:
+
+```
+digest = HMAC-SHA-256(orderKey, name)
+hash   = the first 7 bytes of digest, big-endian; if that is 0, then 1
+cookie = hash × 128 + c
+```
+
+`orderKey` is one key for the filesystem. In an encrypted one it is the key of section 3. In a
+plain one it is HMAC-SHA-256(`id`, `strata/3/dir-order`), which is public. `c` is from 0 to 127
+and tells names with one hash apart. A new name gets the lowest free one, and keeps its cookie
+as long as it exists. A 129th name with one hash is refused.
+
+`READDIR` returns the entries above the cookie that it is given, in this order. So a listing
+goes on correctly after any change. The verifier is always zero, and strata never answers
+`NFS3ERR_BAD_COOKIE`. `.` has the cookie 1 and `..` has 2, and neither is stored.
+
+**An entry** has 18 bytes and the name:
+
+```
+offset size field
+0      8    cookie
+8      8    number      the inode number, 2 to 2^39 − 1
+16     1    type        1, 2 or 5, as in the record
+17     1    length      1 to 255
+18     …    name
+```
+
+`name` is the bytes that the client sent, as a symlink target is in the inode record or a
+chunk. Names are compared byte by byte. Nothing in the format changes or interprets them.
+strata still refuses to add a name or a target that is not valid UTF-8, until a decision
+lifts that ([ADR 0047](adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md)).
+
+**A `dirent` block** holds up to 65,520 bytes of entries, packed, after a header of 16 bytes:
+ASCII `SDIR`, the version 1, the level 0, two bytes with the number of entries, and 8 zero
+bytes. It is not padded.
+
+**The index** is made of `indirect` blocks with a format of their own. The header is the same,
+but with ASCII `SDIX`, the level from 1 to 3, and the number of children, at most 1,260:
+
+```
+child   0      32   name     the child's name (section 3)
+        32     7    start    the first hash of its range
+        39     1    bits     its range has 2^bits hashes, 0 to 56
+        40     2    nodes    the number of children in it; 0 for a dirent block
+        42     6    bytes    the bytes of all entries below it
+        48     4    count    the number of all entries below it
+```
+
+**The shape.** A *range* is the hashes from *j* × 2^*b* to (*j* + 1) × 2^*b* − 1. Each
+`dirent` block holds a longest range whose entries fit in it. Each index block holds a longest
+range that touches at most 1,260 blocks of the level below. A range without entries has no block. The
+levels end where one block holds all hashes. So equal entries give an equal tree, whatever
+happened before. A block with another shape is damage.
+
+A change rewrites one `dirent` block and the index above it: 2 blocks at a million entries, and
+3 at 10^8. A block that becomes too full is replaced by its two halves, and two halves that
+fit in one are joined. A lookup reads as many blocks as a change writes.
+
+**In the record**, `size` and `used` are both the bytes of all entries. `depth` is the level of
+the top block, and `root` its name. `inline` bytes 8–11 hold the number of entries, so `RMDIR`
+reads no block. If all entries have at most 96 bytes, they are in `inline` bytes 12–107, and
+there is no block. An empty directory has zeros in all these fields.
+
+**The name `.snapshot`** cannot be added to the root directory. The call fails with
+`NFS3ERR_INVAL` (section 6).
 
 This replaces the PoC's inline `map[string]uint64`, which forced the entire
 directory to be rewritten — and re-serialized into the global snapshot — on
@@ -825,9 +877,17 @@ A consistency point is:
 2. **Hash bottom-up.** Make each changed file's new tree from its old one and the
    change. Compute hashes leaves first, so each parent is hashed only once its
    children's names are final. This pass uploads nothing, but it can fetch old
-   indirect blocks, and at most one leaf of each file. For the inode file, it also
-   fetches each old block in which a record changes. So it can wait, and it can
-   fail. A second piece of code then compares the new tree with the old tree and the
+   indirect blocks, and at most one leaf of each file. There are two exceptions. For
+   the inode file, it also fetches each old block in which a record changes. For a
+   directory, it fetches each old `dirent` block in which a name changes, and those
+   that a smaller directory must join with it. So it can wait, and it can
+   fail. If a block that a change needs is lost, the point leaves out that change, with
+   those that must be stored together with it, and stores the others. The changes that
+   were left out wait for a later point
+   ([ADR 0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md)
+   §10,
+   [ADR 0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md)
+   §8). A second piece of code then compares the new tree with the old tree and the
    change, before the first block of that file is stored
    ([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md)
    §6).
@@ -1057,7 +1117,7 @@ reader:
 | | Proof of concept | v0.3: phases 1 to 4 | With v0.4's phases 5 and 6 |
 |---|---|---|---|
 | Namespace storage | One gzipped JSON document | Merkle tree of 64 KiB blocks | The same |
-| Cost of one create | Rewrite **entire** namespace | Rewrite the root→leaf paths: about 2 blocks in a small filesystem, 4 to 7 at the envelope (section 15) | The same |
+| Cost of one create | Rewrite **entire** namespace | Rewrite the root→leaf paths: about 2 blocks in a small filesystem, 4 to 8 at the envelope (section 15) | The same |
 | Commit cost | O(filesystem) | O(changed paths) | The same |
 | Directory of 1M files | Whole map re-serialized per change | Two or three blocks touched | The same |
 | Metadata cache | Whole-namespace, invalidated per commit | Per-block, never invalidated | The same |
@@ -1088,6 +1148,13 @@ Worth stating plainly, because the PoC is better at some things:
 - **Small filesystems pay tree overhead.** A hundred files do not need three
   levels of indirection. The `depth` field means shallow trees stay shallow, but
   there is a floor.
+- **A listing with attributes of a very large directory.** Its entries are not in the
+  order of the inode file. When the records do not fit in the cache, almost each entry
+  can cost a fetch. With the default cache that begins at about 260,000 files, and at
+  about a million if nothing else fills the cache. If the directory changed much, or was
+  filled beside others, it begins earlier
+  ([ADR 0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md)
+  §4).
 - **Implementation complexity is several times larger.** Indirect-block walking,
   splitting and joining indirect blocks, `IN_CP` deferral and
   sweeping are all real code with real edge cases. The PoC fits in a day; this
@@ -1117,7 +1184,10 @@ Encryption does not hide or prevent these
 
 - **Sizes, counts and times.** Every object's size shows the size of its
   plaintext. Objects that were written together show what one consistency point
-  wrote.
+  wrote. The length of a name that is added, removed or renamed shows, as the
+  difference between two `dirent` blocks
+  ([ADR 0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md)
+  §10).
 - **A guess tested from inside.** Someone who can write files through the mount
   and also list the bucket can see whether a block they write was already there.
 - **Rollback, deletion and withholding.** Someone who can write the bucket cannot
@@ -1158,10 +1228,12 @@ conformance suite tests both backends against the `vfs.FS` contract
    [ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md)
    §13 has the whole list.
 3. **Inode file and directories.** Inode file as a regular file, `dirent`
-   blocks, binary-searched lookup.
+   blocks in hash order, lookup through the index of ranges.
    Test: a million-entry directory; verify block touch counts, not just results.
    [ADR 0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md)
-   §15 has the list for the inode file.
+   §15 has the list for the inode file, and
+   [ADR 0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md)
+   §12 that for directories.
 4. **Consistency points.** `IN_CP` marking, bottom-up hashing, ordered upload,
    `fsinfo` CAS.
    Test: kill the process at each step; assert the mount is always consistent
@@ -1246,7 +1318,7 @@ full 64 KiB metadata blocks. None is measured.
 | Inode-file blocks, 256 inodes each | about 3.9 × 10^5, 25.6 GB | yes |
 | The inode file's indirect blocks | 239 at level 0 and 1 at level 1 | yes |
 | Indirect blocks of files and directories, *N* | about 0.66 × 10^6 if a few huge files hold the bytes; about 10^8 if most files are larger than one chunk | yes |
-| `dirent` blocks | at least one for each directory that has entries | no |
+| `dirent` blocks | at least one for each directory whose entries have more than 96 bytes | no |
 
 - **Depth.** The inode file has depth 2. A file of up to 1,638 MiB has depth 1 at
   most, one of up to about 2.05 TiB has depth 2 at most, and depth 3 covers about
@@ -1283,7 +1355,8 @@ consistency point supersedes, when it holds one `CREATE` at the envelope:
 | The inode file's level-0 indirect blocks above them | 64 or 128 KiB |
 | The inode file's level-1 block | about 11.7 KiB |
 | The directory's `dirent` block | up to 64 KiB |
-| The directory's level-0 block, if it has more than one `dirent` block | up to 64 KiB |
+| The directory's index block above it, if it has more than one `dirent` block | up to 64 KiB |
+| The directory's second index block, above about 1.7 million names | about 3 KiB at 10^8 names |
 | **Total** | **about 0.2 to 0.4 MiB** |
 
 The low end is a new inode in its parent's inode-file block, which section 4 tries
@@ -1403,3 +1476,4 @@ those ADRs do. A long flag now takes two, so read `-bucket` there as `--bucket`.
 | [0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md) | `internal/block` is the one way to a block: it verifies every fetch, with no option to turn that off; it refuses a body above its kind's largest size, and a metadata block decodes into at most 8 times its plaintext plus 4 KiB; the cache is keyed by kind and name, and metadata has a share of it; block knowledge is bounded, and a damaged block is never forgotten; `Store` alone decides to upload or to skip, with an unconditional `PUT` by default; concurrent fetches of a block share one `GET`, demand goes before prefetch, and memory is reserved before a `GET`; a local cache is never evidence that a block is in the bucket | 3, 5, 7, 14 — ADRs 0064 to 0072 build on it |
 | [0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) | A node of a file's tree covers the longest range whose entries fit in it, and the lengths of ranges double, so a sparse file has few nodes and a write to one chunk makes at most 9 new nodes, about 192 KiB; equal bytes give an equal tree; an all-zero chunk is a hole; an entry above level 0 also holds the `used`, the number of entries and the two ends of its child; a tree has at most 3 levels of nodes, and a file at most 2^31 chunks; each new tree is checked against the old tree and the change before it is stored; the `max-chunk` of a plain filesystem is at most 16 MiB; `internal/tree` reads, changes, checks and walks trees, holds no state and stores nothing | 3, 4, 5, 7, 8, 12, 14, 15 — ADRs 0065 to 0071 build on it |
 | [0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md) | A handle is 17 bytes, a form, the inode number and a generation of 64 random bits; damage and a failed fetch never give a stale handle; a free record is zero, and its number is used again only where strata already sees it, and only after a stored consistency point holds the removal; every record is judged alone; a new inode goes into its directory's block, else into a block that the directory uses or freed records in, else into a shared or another known block with room, and only then into a new block; the inode file consists of whole blocks; its own record is only in `fsinfo` and holds the totals for FSSTAT; a directory's record holds its parent; every record has its creation time, and reserved space for the hash of a block of attributes, so a file of up to 108 bytes is inline; `internal/inode` holds the codec, the life of a record and the placement | 4, 15 — ADRs 0066 to 0070 build on it |
+| [0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md) | A directory is sorted by 56 bits of a keyed hash of the name, and an entry's cookie is that hash and 7 bits that tell equal hashes apart, so a cookie stays good after every change and the verifier is always zero; a leaf holds the longest range of the hash whose entries fit in 64 KiB, and an index block the longest range that touches at most 1,260 blocks below it, so equal entries give an equal tree; entries of up to 96 bytes together are in the record, which also holds their number; a lost block never looks like a missing name or an empty directory, and stops only the changes that need it; `.snapshot` in the root directory is refused with `vfs.ErrInval`; `internal/dir` reads, changes, checks and walks directories, holds no state and stores nothing | 3, 4, 5, 11, 12, 13, 14, 15 — ADRs 0067 to 0071 build on it |
