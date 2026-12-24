@@ -28,6 +28,9 @@ reference above level 0 is 50 bytes (its §1). No decision moved.
 with one `CREATE` supersedes about 70 KiB in a filesystem of a hundred files, and not
 about 30 KiB, because the inode file now consists of whole blocks (ADR 0065 §1). §3 and
 Assumption 3 are corrected in place. No decision moved.
+**Revised:** 2026-12-24 — cross-references only, for ADR 0066. §7 names its
+error for `.snapshot`. §8 says that its cookie has 56 bits of hash and 7 for collisions, and not 8.
+§10 names the place of the new text on `ReadDir`. No decision moved.
 **Issue:** #15; with #9, #14, #16, #17, #18, #54, #106, #111 and #153
 
 ## Context
@@ -418,8 +421,8 @@ new format would make every user copy again.
   writable.
 - **`.snapshot` in the root directory.** v0.3 refuses to add the name
   `.snapshot` to the root directory, through `Create`, `CreateExclusive`,
-  `Mkdir`, `Symlink` or `Rename`, and changes nothing. ADR 0066 picks the error.
-  Other directories may hold the name.
+  `Mkdir`, `Symlink` or `Rename`, and changes nothing. ADR 0066 §7 picks the error,
+  `vfs.ErrInval`. Other directories may hold the name.
 
 **What format 3 does not promise.** That v0.4 needs no new format. The sweeper
 ADR inherits 16 open findings (§8). One of them may need a field or a lease in
@@ -435,7 +438,7 @@ The draft is not merged and not revived whole. Its parts go here:
 | The envelope arithmetic (its §1) | `docs/DESIGN.md` §15 |
 | The upload policy (its §9) | §4 of this ADR; the mechanism to ADR 0063 |
 | The rule that nothing is deleted before the sweeper | §3 of this ADR |
-| The 56/8-bit cookie, the zero verifier, and no `NFS3ERR_BAD_COOKIE` for a cookie this server issued (its §8) | ADR 0066 |
+| The 56/8-bit cookie, the zero verifier, and no `NFS3ERR_BAD_COOKIE` for a cookie this server issued (its §8) | ADR 0066, which takes 7 bits in place of the 8, so that bit 63 is clear |
 | The shape of group commit, and that the wait lives in the backend's `vfs` methods (its §6) | ADR 0068 |
 | K and W, and the window as a delay (its §3) | §7 of this ADR, by D10; the encoding to ADR 0067 |
 | The sweeper (its §2, §4, §5 and the sweeper parts of §7) and the #111 mechanism | the v0.4 sweeper ADR |
@@ -547,6 +550,8 @@ declares:
 - no real entry has the cookie 0, 1 or 2;
 - `.` and `..`, where a backend synthesises them, come first, with the cookies
   1 and 2 (`vfs.DirEntry.Cookie`'s doc comment).
+
+The comment on `vfs.FS.ReadDir` states both kinds of verifier since ADR 0066 (its §6).
 
 ### 11. What changes in `docs/DESIGN.md` now
 

@@ -47,6 +47,9 @@ place: §1, §2, §7, `InlineSize` in §10, test 5, T1 in §13, Assumption 20 an
 `pat(108)`, and its inline bytes are the first 108 of the old ones. T2 stays `pat(149)`, with its value, so no
 new name had to be computed. `Root.Depth` stays a `uint32`. The shape of the tree, the nodes and every other
 vector are as they were.
+**Revised:** 2026-12-24 — cross-references only, for ADR 0066. §3 says where the tree of a
+directory is defined, and that it does not use the node format. §10 says that `runCrew` is exported as `Each`. No
+decision moved.
 **Issue:** #15 (phase 2), with #18, #111, #260 and #266
 
 ## Context
@@ -448,10 +451,10 @@ cannot be added later without a new format.
 **The inode file** uses the same writer, with slots of 64 KiB. At 10^8 files it has 239 nodes of level 0
 and one above (*D*). A block whose records are all zero is a hole.
 
-**Directories.** `dirent` blocks have different lengths, so they are not on this grid. They
-can use the node format. ADR 0066 also needs an index by name, which a node does not hold.
-So ADR 0066 decides the shape and the writer of a directory's tree, and its least span. Ranges of
-the hash that are halved while they are too full are one idea for it.
+**Directories.** `dirent` blocks have different lengths, so they are not on this grid. They also
+need an index by name, which a node does not hold. ADR 0066 defines the tree of a directory. It
+halves ranges of the hash while they are too full. Its nodes have a format and a magic of their
+own, and no span.
 
 ### 4. Holes
 
@@ -1409,6 +1412,7 @@ block layer joins equal fetches.
     `crew` belongs to one call, ends with it at the latest, and is never started twice. Tests 16 and 17 show for `ReadAt` that nothing is
     taken after a record, and that the first failure and the first panic are kept. Test 41 shows it for `Splice`.
   - **What ends it.** A way to start a `crew` again, or a third thing that it can be, brings the fields under the rule.
+  - **Who else uses it.** ADR 0066 §11 exports `runCrew` as `Each`, for `internal/dir`. The code and the exemption stay as they are.
 - **Policy.** The checks of `Splice`, `Check`, `ReadAt` and `Walk` judge arguments and bytes, and not a caller. So
   they are validators (ADR 0014, Assumption 18).
 - **What ADR 0069 must look at.** E10 exempts the clamp of `Write` at `MaxFileSize`, in
