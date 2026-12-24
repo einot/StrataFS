@@ -7,6 +7,8 @@ O4 (§13).
 points that were open or had two readings: the order of the errors of `Splice`, which blocks it asks for together, what one
 `*LostError` names, what `After` does not fetch, and how `Walk` gives an inline and an empty directory. §12 follows, and gains test 29. Assumption 21 is new. No byte of
 the format, no limit and no decision of the owner changes.
+**Revised:** 2026-12-24, second — made exact after the code of `Check`. §11 names the kind of block that is not in the list, limits what
+`Check` fetches to a right new tree, and gives the order of its errors. Test 17 follows. No rule of the format changes.
 **Issue:** #15 (phase 3)
 
 ## Context
@@ -949,8 +951,21 @@ that the old tree does not name. It compares the entries with those of the old t
 At the end, every change must have been met. A child that is not skipped is judged against the sums that its new parent gives. So a wrong sum of an
 unchanged child is found by point 1, also if a second wrong sum in the same node hides it from the total.
 
-**`Check` judges `next` first**, before any fetch. If `CheckRoot` refuses it, the error is `ErrMismatch`. Point 1 skips a block with equal sums, so false sums
-that the old tree already has would else pass.
+**A block with a shorter range is not in the list**, although `Check` cannot skip it. Say that a full leaf splits because a name goes into a part of its range that is empty.
+The other part then holds all that the leaf held. It has the old bytes and the old name, but a shorter range, so `Splice` does not list it. A full node
+splits in the same way. The change is in the range of the old block, so `Check` has that block open. It judges the old bytes again, for the new range
+and the new sums, and fetches nothing. Any other block that is not skipped and not in the list is `ErrMismatch`.
+
+**What `Check` judges before any fetch**, in this order:
+
+1. `next`. If `CheckRoot` refuses it, the error is `ErrMismatch`. Point 1 skips a block with equal sums, so false sums that the old tree already has would
+   else pass.
+2. The old root. The error is its `*MalformedError`.
+3. The changes, by step 1 of `Splice`. The error is `ErrInvalid`.
+4. The list. One `Ref` that is there twice is `ErrMismatch`.
+
+**If the old directory does not hold the `Old` of a change**, the error is `ErrMismatch`, and not `ErrConflict`. `Splice` has already compared them, so here it is a
+fault of strata.
 
 **`Check` judges the list too.** Each of these is `ErrMismatch`:
 
@@ -962,8 +977,9 @@ that the old tree already has would else pass.
 The name matters because the block layer stores nothing for a name that it knows (ADR 0063). A changed leaf under its old name would then be lost without an
 error.
 
-**`Check` asks the bucket only for blocks that `Splice` fetched too.** Else a lost block that no change needs could stop a sound tree. That is why
-point 2 does not open a block whose range only grew.
+**If the new tree and the list are right, `Check` asks the bucket only for blocks that `Splice` fetched too.** Else a lost block that no change needs could stop
+a sound tree. That is why point 2 does not open a block whose range only grew. For a wrong new tree, `Check` can fetch another block of the old tree
+before it finds the fault. If that block is lost, its error comes in place of `ErrMismatch`. The new tree is refused in both cases.
 
 **`Walk`** gives each item first without its content. If `visit` returns `descend`, a node is fetched and what is below it follows. A leaf
 is fetched, and the item comes again with `Entries`. If the block is bad, the item comes again with `Err`, and the walk goes on after
@@ -1027,7 +1043,7 @@ given, so it chooses no `c`. It shares only the encoders with `Splice`.
 | 14 | A listing by `After`, with random changes between the pages: each entry that was there throughout comes exactly once. The entry of the last cookie is removed in half of the steps | A repeat or a gap |
 | 15 | `After` for cookies that nobody issued: 0, 1, 127, one below and one above each stored one, `LastCookie`, 2^63 and 2^64 − 1. The last three fetch nothing. For the last cookie of a leaf's range, that leaf is not fetched, and the next page comes also if it is lost | An error, or a wrong start |
 | 16 | `Through` is the last cookie of the leaf's range if another leaf follows, and else `LastCookie`, also if the range of the last leaf ends before it. Every stored entry from the cookie to `Through` is in the page | An unstored change at the wrong place |
-| 17 | `Check` accepts what `Splice` makes, in all runs of test 6, and fetches no block that `Splice` did not. It refuses each of these: a name left out, one added, a wrong number, a missing block, a wrong sum in the root; a root that `CheckRoot` refuses, also one with the false sums of the old tree, and without a fetch; the old root as the new one, with changes; a leaf with a change that has its old name; two wrong sums of unchanged children in one node that cancel out; a node with one child that is kept while its range grew; a leaf, and a node, with new bytes that the list and the parent name by the old name; a listed block under any other wrong name; one `Ref` twice, with equal and with different bytes; a listed block that the new tree does not need | A check that agrees with every tree, or a change that is never uploaded |
+| 17 | `Check` accepts what `Splice` makes, in all runs of test 6, and fetches no block that `Splice` did not. It accepts a full leaf, and a full node, that splits while one part keeps all its content. It refuses that part with a wrong sum, and each of these: a name left out, one added, a wrong number, a missing block, a wrong sum in the root; a root that `CheckRoot` refuses, also one with the false sums of the old tree, and without a fetch; the old root as the new one, with changes; a leaf with a change that has its old name; two wrong sums of unchanged children in one node that cancel out; a node with one child that is kept while its range grew; a leaf, and a node, with new bytes that the list and the parent name by the old name; a listed block under any other wrong name; one `Ref` twice, with equal and with different bytes; a listed block that the new tree does not need | A check that agrees with every tree, or a change that is never uploaded |
 | 18 | `Walk` gives each block once, and fetches no leaf that `visit` refused. One bad block among many comes with `Err`, and all others still come. An inline directory comes twice, or once if `visit` refuses it, and a wrong name in it is the `Err` of the second item. An empty one gives no item, also with an ended `ctx` | A mark that misses a name |
 | 19 | A bad leaf: `Group` fails for its hashes and works for all others. `After` gives the pages before it, and then the error, never an empty last page | Damage that looks like a missing file |
 | 20 | An entry with the hash of another name: `After` and `Walk` give `RuleHash`. `After` for a cookie at or above that entry gives its page without an error. `Group` gives it if the entry is in the group, or is the first or the last of the leaf, or is anywhere in an inline directory. A hasher with another key gives it at the first `Group` | A name that is listed and cannot be found |
@@ -1288,7 +1304,8 @@ Each is my judgement and comes from no source, except where it says otherwise.
     code was not right. It read an inner join before it asked for the outer one, which *What is known at once* in §11 now forbids. And it could return a
     root with false sums, which *False sums must not reach the record* forbids. A stricter `RuleSum` would find those sums earlier, but one false child
     would then hide all names below the others. That a node with one child hides everything around its range is the simple rule. In some cases the sums
-    would tell more, but such nodes are rare. That `Check` judges `next` by `CheckRoot`, before any fetch, is my addition.
+    would tell more, but such nodes are rare. That `Check` judges `next` by `CheckRoot`, before any fetch, is my addition. The order of its other errors is
+    that of the code.
 
 ## Alternatives considered
 

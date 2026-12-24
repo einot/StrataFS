@@ -776,6 +776,72 @@ func TestSpliceFalseSums(t *testing.T) {
 	}
 }
 
+// TestSpliceFalseSumsInline is the part of test 25 on false sums with at most 96 bytes
+// left. Splice then asks for every unread block of the new tree, so the need is one as
+// for any other block (§11, "Another need can come first"). Ranges is the doubled range
+// of the false node B, and a change in it shrinks.
+func TestSpliceFalseSumsInline(t *testing.T) {
+	f, m := newFakeBlocks(), cutNewMaker()
+	l := limits{leaf: 100, node: 5, group: 2}
+	b := cutFalseTree{t, f, l}
+	var entries []Entry
+	var leaves []Child
+	var want []block.Ref
+	for p := uint64(4); p < 8; p++ {
+		two := []Entry{m.entry(cutAt(p), 0, 40), m.entry(cutAt(p), 1, 40)}
+		plaintext, err := encodeLeaf(cutPart(4, p), two, l)
+		ref := cutStore(t, f, seal.KindDirent, plaintext, err)
+		entries = append(entries, two...)
+		leaves = append(leaves, Child{Name: ref.Name, Range: cutPart(4, p), Sum: Sum{Bytes: 80, Count: 2}})
+		want = append(want, ref)
+	}
+	// The parent says 40 bytes of B, and its children have 120.
+	bad := b.node(1, cutPart(2, 0),
+		rulesC(0x51, cutPart(3, 0).Start, 53, 0, 60, 1),
+		rulesC(0x52, cutPart(3, 1).Start, 53, 0, 60, 1))
+	sound := b.node(1, cutPart(2, 1), leaves...)
+	top := b.node(2, Whole(),
+		Child{Name: bad.Name, Range: cutPart(2, 0), Sum: Sum{Nodes: 2, Bytes: 40, Count: 2}},
+		Child{Name: sound.Name, Range: cutPart(2, 1), Sum: Sum{Nodes: 4, Bytes: 320, Count: 8}})
+	want = append(want, top, sound, bad)
+	old := Root{Size: 360, Count: 10, Depth: 2, Name: top.Name}
+	if err := checkRoot(old, l); err != nil {
+		t.Fatalf("the case has an old root that breaks a rule of ADR 0066 §9: %v", err)
+	}
+	d, err := newDirs(f, m.h, l)
+	if err != nil {
+		t.Fatalf("newDirs = %v, want no error", err)
+	}
+
+	changes := cutGone(entries...)
+	root, list, err := d.Splice(context.Background(), old, changes)
+	var lost *LostError
+	if !errors.As(err, &lost) {
+		t.Fatalf("ADR 0066 §11: Splice = %v with the root %s, want a *LostError", err, cutShow(root))
+	}
+	if !lost.Join || !slices.Equal(lost.Ranges, []Range{cutPart(1, 0)}) {
+		t.Errorf("ADR 0066 §11: Join %v with %+v, want true with only the lower half", lost.Join, lost.Ranges)
+	}
+	if !fakeMalformed(lost.Err, bad, RuleChild) {
+		t.Errorf("ADR 0066 §9: Err is %v, want %v of the false node %v", lost.Err, RuleChild, bad)
+	}
+	if !slices.ContainsFunc(changes, cutWayRule{true, lost.Ranges}.inWay) {
+		t.Errorf("ADR 0066 §8: no change in %+v shrinks, so the point cannot go on", lost.Ranges)
+	}
+	if root != (Root{}) || len(list) != 0 {
+		t.Errorf("ADR 0066 §11: after the error there are %d blocks and the root %s, want none and the zero Root", len(list), cutShow(root))
+	}
+	asked := f.fetched()
+	for _, ref := range want {
+		if asked[ref] != 1 {
+			t.Errorf("ADR 0066 §11: %v was fetched %d times, want once", ref, asked[ref])
+		}
+	}
+	if len(asked) != len(want) {
+		t.Errorf("ADR 0066 §11: %d blocks were fetched, want %d", len(asked), len(want))
+	}
+}
+
 // TestSpliceOtherFailure has a failure that does not say that a block is lost. It
 // passes by ==, also if another block of the level is lost.
 func TestSpliceOtherFailure(t *testing.T) {

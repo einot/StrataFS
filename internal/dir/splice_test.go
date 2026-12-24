@@ -669,19 +669,22 @@ func (g *cutRandom) batch(w *cutDir) []Change {
 	return changes
 }
 
+// The seeds of TestSpliceRandom are 1 to cutRuns, with cutSteps batches for each.
+// TestCheckAcceptsRandom runs the same ones.
+const cutRuns, cutSteps = 160, 20
+
 // TestSpliceRandom runs random batches one after the other, and judges each by the
 // second builder and by the table of §11.
 func TestSpliceRandom(t *testing.T) {
-	const runs, batches = 160, 20
 	rows := map[string]int{}
 	depths := map[uint32]int{}
 	forms := map[string]int{}
 	done, deep := 0, 0
-	for seed := uint64(1); seed <= runs; seed++ {
+	for seed := uint64(1); seed <= cutRuns; seed++ {
 		g := cutNewRandom(seed)
 		w := cutNew(t, "", g.l, g.m.h, nil)
 		w.rows = rows
-		for i := range batches {
+		for i := range cutSteps {
 			w.hint = fmt.Sprintf("seed %d, batch %d, node limit %d", seed, i, g.l.node)
 			changes := g.batch(w)
 			if len(changes) == 0 {
