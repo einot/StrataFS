@@ -4,9 +4,9 @@
 //
 // The package turns leaves and nodes into bytes and back, and checks them and the
 // root of a directory. Group finds a name, Place gives a new name its cookie,
-// After lists, Walk meets every block, and Splice changes a directory.
-// internal/inode uses only the root: Root, CheckRoot and InlineSize. Nothing else
-// uses the package yet.
+// After lists, Walk meets every block, Splice changes a directory, and Check
+// judges the result of Splice before it is stored. internal/inode uses only the
+// root: Root, CheckRoot and InlineSize. Nothing else uses the package yet.
 //
 // It logs nothing and stores nothing: Splice returns the blocks to store. The
 // caller has the inode that a log record needs, and this package does not.
@@ -369,8 +369,8 @@ type LostError struct {
 	// Join is false if the blocks are on the way to a change. Ranges are then
 	// their own. It is true if the smaller directory must join them, or needs
 	// what they hold. Ranges are then twice as long, each a block's own range and
-	// the half beside it. For false sums that would reach the root, Ranges is the
-	// range of all hashes.
+	// the half beside it. For false sums that would reach the root, and that no
+	// other need has found, Ranges is the range of all hashes.
 	Join   bool
 	Ranges []Range // ascending, and none inside another
 	Err    error   // that of the lost block with the lowest range
