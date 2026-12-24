@@ -231,6 +231,10 @@ no key prefix, so a spec with anything after the bucket name, such as
 `s3://my-filesystem/fs1` or `s3://my-filesystem/`, is refused before strata
 touches the bucket. Give each filesystem a bucket of its own.
 
+strata refuses a value that begins like a URL, such as `S3://b`, `s3:/b` or
+`gs://b`, unless it begins with exactly `s3://` or `file://`. For a local
+directory with such a name, write `./` before the name, as in `./S3://b`.
+
 ### Flags
 
 `strata --help` lists every flag. A long flag takes two dashes. Give its value as
