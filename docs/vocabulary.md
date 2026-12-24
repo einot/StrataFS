@@ -1029,6 +1029,109 @@ returns the bare name for both.
 of the four modules, a Go keyword or predeclared identifier, or a TLA+ reserved word. V6 has
 `Release` as an action of its spec, which does not hold this machine.
 
+## V15. Fsinfo swap
+
+`docs/tla/FsinfoSwap.tla`, for ADR 0067 §1, §6, §8, §9 and §11. No code performs its actions yet:
+`internal/volume` comes with parts P5 and P6 of ADR 0067 §14. V14 is kept for the Go machine
+`"fsinfoKnowledge"` of ADR 0067 §10, which part P5 brings with its Go names. Every name here is
+reserved, ADR 0067, unless its entry says otherwise.
+
+**Two machines.** The module holds the states of two machines (rule 3):
+
+- `mode[p]`, the mount mode, with `Writable`, `ReadOnly`, `Diverged` and `Diverge(m)` as in V1.
+- `fsinfoKnowledge[p]`, with the states `Known` and `InDoubt`. Its events are `SwapOK`, `SwapUnknown(m)`,
+  `ProbeOurs`, `ProbeUnchanged` and `ProbeEarlier`. V2 has the first four for format 2. No module holds both
+  machines.
+
+**Actions.** *m* is a writable mount, *p* any mount, *r* a read-only one, *c* a creation, *q* a request, and
+*i* a place in `history`:
+
+| Action | ADR 0067 | Meaning |
+|---|---|---|
+| `Init` | | an empty bucket, or a new filesystem; no mount runs |
+| `PutConfig(c)` | §6 | a creation without `--resume` writes `strata-config` |
+| `Resume(c)` | §6 | a creation with `--resume` finds `strata-config` and no `fsinfo` |
+| `CreateOK(c)` | §6 | the write of `fsinfo` is stored, and the creation reports success |
+| `CreateReplyLost(c)` | §6, §8 | the write is stored, and its reply is lost |
+| `CreateRefused(c)` | §6, §8 | the store refuses the write |
+| `CreateLate(c)` | §8 | the write gets no reply, and stays under way |
+| `CreateProbeOurs(c, i)` | §8 | the read shows the creation's own `fsinfo` |
+| `CreateProbeUnchanged(c)` | §8 | the read finds no `fsinfo`, and the creation fails |
+| `CreateProbeTheirs(c, i)` | §8 | the read shows the `fsinfo` of another writer, and the creation fails |
+| `CreateProbeFailed(c)` | §8 | the read fails, and the creation ends in doubt |
+| `Load(p, i)` | §7 | a mount starts |
+| `Crash(p)` | | a mount ends and loses its memory; the next run is another writer |
+| `SwapOK(m, raise)` | §8 | an attempt is stored, and its point is reported |
+| `SwapReplyLost(m, raise)` | §8 | an attempt is stored, and its reply is lost |
+| `SwapRefused(m, raise)` | §8 | the store refuses an attempt |
+| `SwapLate(m, raise)` | §8 | an attempt gets no reply, and stays under way (#141) |
+| `Land(q)` | §8 | a write that was under way takes effect |
+| `ProbeOurs(m, i)` | §8, §9 | the read shows the open attempt: it is stored |
+| `ProbeUnchanged(m, i)` | §8, §9 | the read shows the base |
+| `ProbeEarlier(m, i)` | §8, §9 | the read shows an earlier attempt of this run, which becomes the base |
+| `ProbeOlder(m, i)` | §8, §9 | the read shows an epoch below that of the base |
+| `ProbeTheirs(m, i)` | §8, §9 | the read shows another writer, a level that is not known, or nothing: fires `Diverge(m)` |
+| `Refresh(r, i)` | §9 | a read-only mount moves to the root it finds |
+| `Restore(i)` | §11 | somebody puts an old `fsinfo` back |
+| `Remove` | §11 | somebody removes `fsinfo` |
+
+**Variables.** The machines' two are above:
+
+| Variable | Meaning |
+|---|---|
+| `history` | every change of `fsinfo`, in order; the last is the current one |
+| `pending` | the writes under way, which can still take effect |
+| `configThere` | `strata-config` exists |
+| `creation[c]` | where a creation has got to, as one of the strings below; no machine (E19) |
+| `running[p]` | the mount has loaded and has not crashed |
+| `base[p]` | the ETag of the `fsinfo` that the mount holds, as a place in `history`; 0 is none |
+| `attemptOpen[p]` | the outcome of the last attempt is not settled |
+| `tries[p]` | how many attempts this run made |
+| `run[p]` | which run of the mount this is |
+| `highest[p]` | the highest epoch that a writable mount used or read; for a read-only mount a ghost, the highest that this run served |
+| `reported` | a ghost: the points that somebody was told are stored |
+| `sentInDoubt` | a ghost: an attempt was sent in doubt |
+
+**Strings.** `creation[c]`: `"Idle"`, `"Judged"`, `"InDoubt"`, `"Succeeded"` and `"Failed"`. How `fsinfo`
+changed: `"Create"`, `"Swap"`, `"Restore"` and `"Remove"`. The verdicts of ADR 0067 §8: `"Ours"`, `"Unchanged"`,
+`"Older"`, `"Earlier"` and `"Theirs"`.
+
+**Constants.** `Fixes`, `Faults` and `Start` have the names they have in V3. The rest is new in this module:
+
+| Constant | Values |
+|---|---|
+| `Creators`, `Resumers` | the creations, and those that run with `--resume` |
+| `Writables`, `Newer`, `Readers` | the writable mounts, those that know level 2, and the read-only mounts |
+| `Faults` | a subset of `"ReplyLost"`, `"LandsLate"`, `"StaleRead"`, `"ReadFailed"`, `"Restore"` and `"Remove"` |
+| `ETagKind` | `"Content"`: the ETag is a function of the bytes. `"Fresh"`: each write has another |
+| `Start` | `"Empty"`: an empty bucket. `"Made"`: a new filesystem |
+| `MaxTries`, `MaxRuns`, `MaxMeddles` | bounds: the attempts of a run, the runs of a mount, and the restores and removals together |
+
+**Definitions.** `AllFixes`, `AllFaults`, `Mounts`, `KnownLevel`, `InitialMode`, `Points`, `NoPoint`, `Founder`,
+`CreatorPoint`, `MaxEpoch`, `Images`, `NoImage`, `FirstImage`, `Meddlings`, `Hows`, `CreationPcs`, `ImageAt`, `Current`,
+`FirstOf`, `ETagOf`, `CurrentETag`, `Reads`, `Meddles`, `MeddledAfter`, `IsOwn`, `BaseImage`, `CreateVars`, `MountVars`,
+`Vars`, `Requests`, `ConditionHolds`, `TakeEffect`, `CreateRequest`, `SwapRequest`, `RaiseChoices`, `CreationTo`,
+`MaySend`, `CountAttempt`, `Verdict`, `Probe`, `TakeBase`, `Overtaken`, `Next` and `Spec`.
+
+**Properties.** `TypeOK`, and the eight of ADR 0067 §11: `OneCreation`, `EpochRises`, `NoLostPoint`,
+`NoSelfDivergence`, `ReaderNeverBack`, `InDoubtWritesNothing`, `LevelNeverFalls` and `OlderNeverWrites`.
+
+**Fixes.** Each is a rule of ADR 0067, and no code has it yet:
+
+| Member | What the rule does |
+|---|---|
+| `EarlierVerdict` | an `fsinfo` of the mount's own `writer`, with a higher epoch, becomes the base (§8; #141) |
+| `ReaderEpochCheck` | a read-only mount moves only to a higher epoch (§9) |
+| `SwapIfMatch` | a swap is stored only if `fsinfo` has the ETag of the base (§8) |
+| `CreateIfNone` | the `fsinfo` of a creation is stored only if there is none (§6) |
+| `CopyLevel` | a point has the level of its base (§1, §8) |
+| `RefuseHigherLevel` | a writable mount refuses, at its load, a level that its release does not know (§1, §7) |
+| `SettleFirst` | no attempt is sent in doubt (§8) |
+
+**Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four
+modules, a Go keyword or predeclared identifier, or a TLA+ reserved word. Actions and events are unique
+within the module (rule 5). V3 and V5 have some of these names in modules of their own.
+
 ## Operators of the standard modules
 
 Rule 1 rules out a bare name equal to any of these, and ADR 0013 §3 a

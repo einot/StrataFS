@@ -120,6 +120,31 @@ This file says what the directory holds, how to read it and how to run it.
   until the redesign's commit before the reply lands and flips it.
   `NfsDurability_CommitBeforeReply` adds that member and lists every
   property of the module.
+- **`FsinfoSwap.tla`**: how `fsinfo`, the one mutable object of format 3, is
+  created, swapped, settled after a doubt and read again (ADR 0067 §11). It
+  comes before its code, `internal/volume`, so it is checked against no commit
+  and has no row in `trace.tsv` yet. Its `Fixes` members are rules of ADR 0067.
+  A write without a reply stays under way there, and can take effect at any
+  later step.
+- **Its 16 configurations**, `FsinfoSwap.cfg` and `FsinfoSwap_*.cfg`: eight
+  MustHold and eight MustFail. Each MustHold one lists every property of the
+  module. Each MustFail one removes one rule, and every property has at least
+  one that violates it. The rows were calibrated from the session's runs of
+  2026-12-24, every one at tier smoke, since the largest, `FsinfoSwap`, finds
+  10,184 distinct states in about a second. What each configuration reaches and
+  what it cannot show are in its opening comment:
+
+  | MustHold configuration | Who is in it | What can go wrong |
+  |---|---|---|
+  | `FsinfoSwap` | two writable mounts, two attempts each | lost replies, late writes, old copies |
+  | `FsinfoSwap_Raise` | the same, one of them of a newer release | lost replies, late writes, also for a raise of the level |
+  | `FsinfoSwap_Create` | two creations, one with `--resume`, and a writable mount | lost replies, late writes, old copies, failed reads, a removal |
+  | `FsinfoSwap_Restart` | one writable mount of the newer release in three runs | crashes, lost replies, late writes, old copies |
+  | `FsinfoSwap_Restore` | two writable mounts, one of them newer; the ETag follows the bytes | lost replies, late writes, old copies, a restore or a removal |
+  | `FsinfoSwap_RestoreFresh` | the same; each write has another ETag | lost replies, late writes, a restore or a removal |
+  | `FsinfoSwap_LateRestore` | one writable mount, three attempts | lost replies, late writes, a restore or a removal |
+  | `FsinfoSwap_Reader` | a read-only mount and a newer writable mount, two runs each | crashes, lost replies, old copies, a restore or a removal |
+
 - **The three tables** (*Tables*): `trace.tsv`, `manifest.tsv` and
   `tools.tsv`. A row of `manifest.tsv` whose `exit` and `log` are `-` is not
   calibrated yet (*Running*).
@@ -155,7 +180,8 @@ Each module opens with a header comment that states:
 
 - its **scope**: what it models, and what it leaves out;
 - **`Checked against`**, followed by a commit: the commit at which the module's
-  trace was last checked against the Go code;
+  trace was last checked against the Go code. A module that comes before its
+  code says so there;
 - one **`Revised:`** line per revision, dated, saying what moved and why, as an
   ADR's do;
 - its **reductions**, which argue, as ADR 0013 §4 asks, why one action may
@@ -523,7 +549,10 @@ Which Go symbol performs each action (ADR 0013 §6). Its header:
 There is one row per action and symbol, since an action can span functions
 and a function can perform several actions. Each row stands alone: no field
 refers to another row. An action that no Go symbol performs, such as
-`StrayDirty`, has no row. For actions `trace.tsv` is authoritative, and the
+`StrayDirty`, has no row. A module that comes before its code has no row at
+all, and a comment in the table says so. Its rows arrive with the code. The
+tripwire does not notice if they are missing, so review checks that. For
+actions `trace.tsv` is authoritative, and the
 Go column of `docs/vocabulary.md` indicative (rule 7).
 
 ### `manifest.tsv`

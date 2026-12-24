@@ -1,4 +1,5 @@
 #spec	action	file	symbol	locks	decided
+# FsinfoSwap has no row yet, since no code performs its actions. Its rows come with internal/volume, parts P5 and P6 of ADR 0067 section 14.
 CommitProtocol	Init	internal/blobfs/fs.go	New	none	ADR 0011 section 3; ADR 0021 section 2; ADR 0014 section 7
 CommitProtocol	GetRoot	internal/blobfs/commit.go	FS.loadOrInit	none: New runs it before the FS is shared	ADR 0011 section 1; ADR 0020 section 2; ADR 0038 section 3; ADR 0038 section 4
 CommitProtocol	GetRoot	internal/blobfs/commit.go	decodeRootPointer	none: a pure function of its arguments	ADR 0038 section 3; ADR 0046 section 7
