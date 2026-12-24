@@ -486,7 +486,8 @@ func (s *splice) hasFalseSums(state *spliceState) bool {
 // findFalseSums reads the unread node with the lowest range that has false sums, or
 // has them below it. A false node of level 1 always breaks RuleGrid or RuleChild
 // when it is read. One of level 2 can pass, but then it holds a false one of level
-// 1, which the next look finds. So this ends.
+// 1, which the next look finds. So this ends. A tree of at most InlineSize bytes
+// does not get here, since needAll asks for its blocks first.
 //
 // The *LostError has the range of all hashes, because the new directory would have
 // to be one leaf, and the change that made it so small can be anywhere (§11).
@@ -523,7 +524,8 @@ func (s *splice) falseNode(state *spliceState) *spliceBlock {
 
 // needAll asks for every unread block of a new tree whose entries go into the
 // record (ADR 0066 §11, "What Splice fetches beside the way to a change"). With
-// the limits of the format that is at most one leaf.
+// the limits of the format and true sums that is at most one leaf. With false sums
+// it can be a node, and then that node or one below it fails when it is read.
 //
 // A block that a join has asked for is in no state any more, so none is asked for
 // twice.

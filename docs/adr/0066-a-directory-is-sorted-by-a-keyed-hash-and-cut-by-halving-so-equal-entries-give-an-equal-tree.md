@@ -849,7 +849,8 @@ type LostError struct {
 	// Join is false if the blocks are on the way to a change. Ranges are then
 	// their own. It is true if the smaller directory must join them, or needs
 	// what they hold. Ranges are then twice as long, each a block's own range and
-	// the half beside it. For false sums that would reach the root, Ranges is Ω.
+	// the half beside it. For false sums that would reach the root, and that no
+	// other need has found, Ranges is Ω.
 	Join   bool
 	Ranges []Range // ascending, and none inside another
 	Err    error   // that of the lost block with the lowest range
@@ -916,8 +917,13 @@ fit at its level:
   other children. Below a node they do no new harm. In a root, `CheckRoot` would refuse them. A new tree with nodes and at most 65,520 bytes always
   holds such an unread node. So when nothing else is needed, `Splice` fetches the one with the lowest range, and looks again. It meets the fault
   after at most two of them, and never returns that root.
-- **The error for it** is a `*LostError` with `Join` true, and Ω as its only range. The new directory would have to be one leaf, and the change that made
-  it so small can be in any part of Ω. The old one had more than 65,520 bytes, so without the changes that shrink it the case does not come again.
+- **The error for a node that is fetched only for this** is a `*LostError` with `Join` true, and Ω as its only range. The new directory would have to be
+  one leaf, and the change that made it so small can be in any part of Ω. The old one had more than 65,520 bytes, so without the changes that shrink it
+  the case does not come again.
+- **Another need can come first**, and `Ranges` is then twice the node's own range, as for every other block. That is so if a join needs the node. It is
+  also so if the new directory has at most 96 bytes, since `Splice` then asks for every unread block of the new tree. The doubled range holds a change
+  that shrinks in this case too. `RuleGrid` in a node above shows that it had more than 1,260 cells, each of at least 19 bytes, or for a leaf more
+  than 65,520 bytes. Now it has at most 96.
 - **The session's model** (*S*) had a writer that knows only what it fetched, with small limits. It gave the tree of the builder in all of 34,931
   random cases, and fetched exactly the blocks of this table. 4,110 cases had a node with one child to fetch. In trees of up to 6 levels that needed the
   halves of a range worked out first. With at most 3 levels of nodes, as here, a writer without that order was exact too, in 21,543 cases.
@@ -942,6 +948,9 @@ that the old tree does not name. It compares the entries with those of the old t
 
 At the end, every change must have been met. A child that is not skipped is judged against the sums that its new parent gives. So a wrong sum of an
 unchanged child is found by point 1, also if a second wrong sum in the same node hides it from the total.
+
+**`Check` judges `next` first**, before any fetch. If `CheckRoot` refuses it, the error is `ErrMismatch`. Point 1 skips a block with equal sums, so false sums
+that the old tree already has would else pass.
 
 **`Check` judges the list too.** Each of these is `ErrMismatch`:
 
@@ -993,6 +1002,9 @@ judge bytes and not callers, so they are no policy. No new exemption is needed.
 
 `tree.Blocks` is a fake over a map in every test. A seam for tests, `newDirs(b, h, limits)`, has smaller limits: `leaf` (65,520),
 `node` (1,260) and `group` (128). Each is at least 2, and `leaf` is at least `group` times the longest entry of the test. The decoders have the same seam.
+A test of what §8 does after an error for false sums needs a `node` of at least 5 and a `leaf` of at least 96. Only then is 19 × (`node` + 1) above 96, and
+the reason in §11 for the doubled range holds. With a `node` of 2 or 3, that range held no change that shrinks in 4 of 400,000 random cases. With 5 or 6
+there was no such case (*S*).
 
 **The second builder** makes a tree from a list of entries, straight from §3: from Ω down, by halves. It takes each entry with the cookie that `Splice` was
 given, so it chooses no `c`. It shares only the encoders with `Splice`.
@@ -1015,7 +1027,7 @@ given, so it chooses no `c`. It shares only the encoders with `Splice`.
 | 14 | A listing by `After`, with random changes between the pages: each entry that was there throughout comes exactly once. The entry of the last cookie is removed in half of the steps | A repeat or a gap |
 | 15 | `After` for cookies that nobody issued: 0, 1, 127, one below and one above each stored one, `LastCookie`, 2^63 and 2^64 − 1. The last three fetch nothing. For the last cookie of a leaf's range, that leaf is not fetched, and the next page comes also if it is lost | An error, or a wrong start |
 | 16 | `Through` is the last cookie of the leaf's range if another leaf follows, and else `LastCookie`, also if the range of the last leaf ends before it. Every stored entry from the cookie to `Through` is in the page | An unstored change at the wrong place |
-| 17 | `Check` accepts what `Splice` makes, in all runs of test 6, and fetches no block that `Splice` did not. It refuses each of these: a name left out, one added, a wrong number, a missing block, a wrong sum in the root; the old root as the new one, with changes; a leaf with a change that has its old name; two wrong sums of unchanged children in one node that cancel out; a node with one child that is kept while its range grew; a leaf, and a node, with new bytes that the list and the parent name by the old name; a listed block under any other wrong name; one `Ref` twice, with equal and with different bytes; a listed block that the new tree does not need | A check that agrees with every tree, or a change that is never uploaded |
+| 17 | `Check` accepts what `Splice` makes, in all runs of test 6, and fetches no block that `Splice` did not. It refuses each of these: a name left out, one added, a wrong number, a missing block, a wrong sum in the root; a root that `CheckRoot` refuses, also one with the false sums of the old tree, and without a fetch; the old root as the new one, with changes; a leaf with a change that has its old name; two wrong sums of unchanged children in one node that cancel out; a node with one child that is kept while its range grew; a leaf, and a node, with new bytes that the list and the parent name by the old name; a listed block under any other wrong name; one `Ref` twice, with equal and with different bytes; a listed block that the new tree does not need | A check that agrees with every tree, or a change that is never uploaded |
 | 18 | `Walk` gives each block once, and fetches no leaf that `visit` refused. One bad block among many comes with `Err`, and all others still come. An inline directory comes twice, or once if `visit` refuses it, and a wrong name in it is the `Err` of the second item. An empty one gives no item, also with an ended `ctx` | A mark that misses a name |
 | 19 | A bad leaf: `Group` fails for its hashes and works for all others. `After` gives the pages before it, and then the error, never an empty last page | Damage that looks like a missing file |
 | 20 | An entry with the hash of another name: `After` and `Walk` give `RuleHash`. `After` for a cookie at or above that entry gives its page without an error. `Group` gives it if the entry is in the group, or is the first or the last of the leaf, or is anywhere in an inline directory. A hasher with another key gives it at the first `Group` | A name that is listed and cannot be found |
@@ -1023,7 +1035,7 @@ given, so it chooses no `c`. It shares only the encoders with `Splice`.
 | 22 | At most 8 fetches at once, a `ctx` that ends, a `Fetch` that panics: as ADR 0064 §12 | A server that dies |
 | 23 | In `internal/inode`: R5 and R6 below. `used` other than `size` gives `RuleDirectory` with a nil `Err`, also if the root is bad too. Each rule of the root gives it with the error of `CheckRoot`. `Edit` counts the `used` of a directory. `dir.MaxNumber` equals `inode.MaxNumber` | A record that lies about its directory |
 | 24 | A directory of 10^6 names: `depth` 1, at most 2 fetches for a `Group`, 2 blocks for a create that does not split | A cost that grows (`docs/DESIGN.md` §14, phase 3) |
-| 25 | A lost leaf *B* beside a leaf *A*, both halves of one range *P*. In *A*, a removal after which *P* fits gives `*LostError` with `Join` true and `Ranges` = *P*. Each of these succeeds and never asks for *B*: a removal after which *P* does not fit, a create, a replace of equal length. After the error, the same changes without those in *P* that shrink succeed. The same with a lost node beside a node, and once with a missing and once with a malformed block. One join inside another at one level: all blocks of both are fetched, also if one is lost. If both joins have a lost block, one error has the longer range alone, and the `Err` of the lower block. A lost node for one join and a lost leaf for another elsewhere: the first error names only the join of the node. An unread node with two or more children and false sums that fit in a leaf, in a new tree that fits in a leaf: `*LostError` with `Join` true and Ω. The node is the only one left; or the removal is outside the doubled range of the node; or the node is sound and one below it is false. A replace of equal length succeeds and does not ask for the node | A lost block that stops a whole directory, or a root that `CheckRoot` refuses |
+| 25 | A lost leaf *B* beside a leaf *A*, both halves of one range *P*. In *A*, a removal after which *P* fits gives `*LostError` with `Join` true and `Ranges` = *P*. Each of these succeeds and never asks for *B*: a removal after which *P* does not fit, a create, a replace of equal length. After the error, the same changes without those in *P* that shrink succeed. The same with a lost node beside a node, and once with a missing and once with a malformed block. One join inside another at one level: all blocks of both are fetched, also if one is lost. If both joins have a lost block, one error has the longer range alone, and the `Err` of the lower block. A lost node for one join and a lost leaf for another elsewhere: the first error names only the join of the node. An unread node with two or more children and false sums that fit in a leaf, in a new tree of more than 96 bytes that fits in a leaf: `*LostError` with `Join` true and Ω. The node is the only one left; or the removal is outside the doubled range of the node; or the node is sound and one below it is false. A replace of equal length succeeds and does not ask for the node. With at most 96 bytes left, `Ranges` is the doubled range of the node, and a change in it shrinks | A lost block that stops a whole directory, or a root that `CheckRoot` refuses |
 | 26 | Lost blocks on the way to changes give `*LostError` with `Join` false and their own ranges. Three lost leaves in one batch are all in one error, ascending, with the `Err` of the lowest. A lost node, and a lost leaf below another node, with creates in both and in a third leaf: the first call names only the node. Without the changes in its range, the second names the leaf. Without those too, the third succeeds. A failure of another kind passes by `==` | A point that must try once for each lost block |
 | 27 | A longer range with nothing else in it, with a node limit of 2. The example of §11: *N1* is fetched, *A* is not, and the root names *A*. A node with one child whose range grows and stays below Ω is written again, with the longer range of its child. A node with two children keeps its name and is not fetched, also if it becomes the top. A node with one child above another one with one child. A lost *N1* gives `*LostError` with `Join` true. A leaf of at most 96 bytes without a change, when all others are emptied: it is fetched, and the directory gets the Inline form | A tree that `RuleGrid` refuses, or a root that `CheckRoot` refuses |
 | 28 | `Shrinks`, `Grows` and `Size` with the zero `Entry` on each side, and `Contains` at both ends of a range | A change that is left out by mistake |
@@ -1276,7 +1288,7 @@ Each is my judgement and comes from no source, except where it says otherwise.
     code was not right. It read an inner join before it asked for the outer one, which *What is known at once* in §11 now forbids. And it could return a
     root with false sums, which *False sums must not reach the record* forbids. A stricter `RuleSum` would find those sums earlier, but one false child
     would then hide all names below the others. That a node with one child hides everything around its range is the simple rule. In some cases the sums
-    would tell more, but such nodes are rare.
+    would tell more, but such nodes are rare. That `Check` judges `next` by `CheckRoot`, before any fetch, is my addition.
 
 ## Alternatives considered
 

@@ -27,8 +27,9 @@ vectors R5 and R6 are in ADR 0066 §12. No byte that this ADR defines moves, and
 applies §10 here to the changes of a directory that a point cannot store: they wait. §13 points to the
 direction for a version in `flags`, and changes no layout.
 **Revised:** 2026-12-24, second — made exact after the code of the directory record. §2 says that the rule
-`Directory` judges `used` before the root. §12 names the import of `internal/dir`, and when
-`RecordError.Err` is nil. No rule of the format and no decision of the owner changes.
+`Directory` judges `used` before the root. It no longer says that the fields of ADR 0066 are zero in
+every directory, since the code of ADR 0066 is there now. §12 names the import of `internal/dir`, and
+when `RecordError.Err` is nil. No rule of the format and no decision of the owner changes.
 **Issue:** #15 (phase 3) and #107
 
 ## Context
@@ -175,8 +176,7 @@ UTF-8, so `Symlink` accepts it, and it reads back as it was. It needs no rule of
 
 **A directory** keeps its parent in bytes 0 to 7 of `inline`, big-endian. The root directory
 names itself. ADR 0066 §2 defines bytes 8 to 107, and the meaning of `size`, `used`, `depth` and
-`root`. They are all zero in an empty directory. Until the code of ADR 0066 lands, all of them
-must be zero in every directory.
+`root`. They are all zero in an empty directory.
 
 **What else is in `inline` still fits in 108 bytes:** the verifier takes 9, the parent 8, and the
 two totals of §3 take 16.
