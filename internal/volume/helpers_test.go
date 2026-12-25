@@ -552,6 +552,9 @@ func asNone() check {
 			policy.ErrKeyMissing, policy.ErrKeyNotUsed, policy.ErrKeyMismatch,
 			fsinfo.ErrDamaged, fsinfo.ErrInvalid, inode.ErrDamaged, inode.ErrInvalid, tree.ErrMalformed, block.ErrMissing,
 			volume.ErrInvalid, volume.ErrOlder,
+			volume.ErrNotStored, volume.ErrInDoubt, volume.ErrDiverged, volume.ErrNoEpoch,
+			volume.ErrConfigStored, volume.ErrConfigTaken,
+			block.ErrDamaged, block.ErrChanged, block.ErrClosed,
 		} {
 			if errors.Is(err, target) {
 				return false

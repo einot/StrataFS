@@ -149,16 +149,22 @@ func (b namedObjects) unlock(object []byte, encrypted bool, key *seal.Key) (seal
 	} else {
 		sealer, err = seal.UnlockPlain(object)
 	}
+	if err != nil {
+		return nil, b.errConfig(err)
+	}
+	return sealer, nil
+}
+
+// errConfig is the error for a strata-config, or a key, that seal refused with err.
+func (b namedObjects) errConfig(err error) error {
 	var format *seal.UnknownFormatError
 	switch {
-	case err == nil:
-		return sealer, nil
 	case errors.Is(err, seal.ErrConfigDamaged):
-		return nil, b.errConfigDamaged(err)
+		return b.errConfigDamaged(err)
 	case errors.As(err, &format):
-		return nil, fmt.Errorf("%s: %s: %w", b.name, seal.ConfigObjectKey, err)
+		return fmt.Errorf("%s: %s: %w", b.name, seal.ConfigObjectKey, err)
 	}
-	return nil, fmt.Errorf("%s: %w", b.name, err)
+	return fmt.Errorf("%s: %w", b.name, err)
 }
 
 func (b namedObjects) errConfigDamaged(cause error) error {
@@ -168,6 +174,23 @@ func (b namedObjects) errConfigDamaged(cause error) error {
 func (b namedObjects) errFormatTwo() error {
 	return fmt.Errorf("%s holds a strata filesystem of bucket format 2, and this release reads format 3; "+
 		`make a new filesystem in another, empty bucket with "strata create", and copy the files into it as the README says`, b.name)
+}
+
+// errNoConfig is the refusal of a bucket with data of strata and without strata-config.
+func (b namedObjects) errNoConfig() error {
+	return fmt.Errorf("%s holds strata data but no strata-config; restore strata-config from your copy", b.name)
+}
+
+// errOnlyForeign is the refusal of a bucket that holds nothing of strata. key is the
+// first object in it.
+func (b namedObjects) errOnlyForeign(key string) error {
+	return fmt.Errorf("%s holds no strata filesystem, but it holds %s, which strata did not write", b.name, quoteKey(key))
+}
+
+// errForeign is the refusal of a bucket that holds strata-config, no fsinfo, and the
+// foreign object key.
+func (b namedObjects) errForeign(key string) error {
+	return fmt.Errorf("%s holds strata-config but no fsinfo, and it holds %s, which strata did not write", b.name, quoteKey(key))
 }
 
 // readFsinfo reads fsinfo once, and judges it as steps 5 to 8 of ADR 0067 §7. The ETag is
@@ -247,14 +270,14 @@ func (b namedObjects) explainNoConfig(ctx context.Context) error {
 		}
 	}
 	if data {
-		return fmt.Errorf("%s holds strata data but no strata-config; restore strata-config from your copy", b.name)
+		return b.errNoConfig()
 	}
 	key, found, err := b.foreignKey(ctx)
 	if err != nil {
 		return err
 	}
 	if found {
-		return fmt.Errorf("%s holds no strata filesystem, but it holds %s, which strata did not write", b.name, quoteKey(key))
+		return b.errOnlyForeign(key)
 	}
 	return fmt.Errorf(`%s holds no filesystem; make one with "strata create"`, b.name)
 }
@@ -275,7 +298,7 @@ func (b namedObjects) explainNoFsinfo(ctx context.Context) error {
 		return err
 	}
 	if found {
-		return fmt.Errorf("%s holds strata-config but no fsinfo, and it holds %s, which strata did not write", b.name, quoteKey(key))
+		return b.errForeign(key)
 	}
 	return fmt.Errorf(`%s holds strata-config and nothing else; if its creation was interrupted, `+
 		`"strata create --resume" finishes it; if not, strata-config was copied from another filesystem`, b.name)
