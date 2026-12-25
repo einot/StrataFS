@@ -153,4 +153,6 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0065](0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md) | A handle is a number and a random generation, and a new inode goes near its directory | Accepted |
 | [0066](0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md) | A directory is sorted by a keyed hash and cut by halving, so equal entries give an equal tree | Accepted |
 | [0067](0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md) | A filesystem has a level that only rises, and `strata create` writes `fsinfo` last | Accepted |
+| [0068](0068-a-call-that-must-be-durable-waits-for-a-consistency-point-that-it-shares.md) | A call that must be durable waits for a consistency point that it shares | Accepted |
 | [0073](0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) | A block is compressed before it is encrypted, and each body says how it is stored | Accepted |
+| [0074](0074-a-write-cache-on-a-local-disk-is-reserved-in-fsinfo-and-only-its-holder-writes.md) | A write cache on a local disk is reserved in `fsinfo`, and only its holder writes | Accepted |
