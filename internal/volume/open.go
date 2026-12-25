@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"strata/internal/fsinfo"
+	"strata/internal/fsm"
 	"strata/internal/inode"
 	"strata/internal/seal"
 	"strata/internal/store"
@@ -32,6 +34,8 @@ const formatTwoKey = "root"
 // true. With ReadOnly it logs fsinfo.LevelWarning once at Warn. An active root whose
 // record is newer gives an *inode.VersionError in both modes, unless the level was refused
 // first. An Open that fails logs nothing.
+//
+// TLA+: docs/tla/FsinfoSwap.tla Load
 func Open(ctx context.Context, o Options) (*Volume, error) {
 	switch {
 	case o.Objects == nil || o.Log == nil:
@@ -65,6 +69,21 @@ func Open(ctx context.Context, o Options) (*Volume, error) {
 		return nil, b.errFormatTwo()
 	}
 
+	v := &Volume{
+		bucket:             b,
+		sealer:             sealer,
+		log:                o.Log,
+		now:                o.Now,
+		readOnly:           o.ReadOnly,
+		allowUnconditional: o.AllowUnconditional,
+		writer:             fsinfo.NewID(),
+		label:              o.Label,
+		fsinfoKnowledge:    fsm.NewMachine(fsinfoStates, fsinfoKnown),
+	}
+	if v.now == nil {
+		v.now = time.Now
+	}
+	at := v.clock()
 	info, etag, err := b.readFsinfo(ctx, sealer, o.ReadOnly)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, b.explainNoFsinfo(ctx)
@@ -72,11 +91,9 @@ func Open(ctx context.Context, o Options) (*Volume, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	v := &Volume{bucket: b, sealer: sealer, readOnly: o.ReadOnly, log: o.Log}
 	v.turn.Lock()
 	defer v.turn.Unlock()
-	v.accept(info, etag)
+	v.accept(info, etag, at)
 	return v, nil
 }
 

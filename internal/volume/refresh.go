@@ -6,26 +6,47 @@ package volume
 
 import (
 	"context"
+	"time"
 
 	"strata/internal/fsinfo"
 )
 
-// Refresh reads fsinfo again, and reports whether the base is now another fsinfo. It does
-// not look at record 1. The caller of a read-only Volume does, with RootDirectory, before
-// it serves the new root.
-//
-// For a read-only Volume, an error changes nothing, and is already in the log. The next
-// call reads again.
+// Refresh reads fsinfo again (ADR 0067 §9), on a writable Volume only in doubt or after
+// W/4. It reports whether the base is now another fsinfo. It does not look at record 1.
+// The caller of a read-only Volume does, with RootDirectory, before it serves the new
+// root.
 func (v *Volume) Refresh(ctx context.Context) (bool, error) {
-	if !v.readOnly {
-		// Part P5b of ADR 0067 replaces this with the idle read of a writable mount.
-		return false, ErrInvalid
-	}
 	v.turn.Lock()
 	defer v.turn.Unlock()
+	if v.readOnly {
+		return v.refreshReadOnly(ctx)
+	}
+	if v.diverged != nil {
+		return false, v.diverged
+	}
+	if !v.inDoubt() && !v.readIsDue() {
+		return false, nil
+	}
+	verdict, err := v.probe(ctx, logEvery)
+	return err == nil && verdict != fsinfo.Unchanged, err
+}
 
-	// Only the holder of turn replaces the base, so it stays the same during the read.
-	base := v.Info()
+// readIsDue reports whether a writable mount that is Known has had no contact with fsinfo
+// for W/4, or cannot tell since the clock went back. The caller holds turn.
+func (v *Volume) readIsDue() bool {
+	now := v.clock()
+	// Every window fits: it has 4 bytes.
+	quarter := time.Duration(v.base.Window) * time.Second / 4
+	return now.Before(v.contact) || now.Sub(v.contact) >= quarter
+}
+
+// refreshReadOnly is Refresh for a read-only Volume. An error changes nothing, and is
+// already in the log. The next call reads again. The caller holds turn.
+//
+// TLA+: docs/tla/FsinfoSwap.tla Refresh
+func (v *Volume) refreshReadOnly(ctx context.Context) (bool, error) {
+	base := v.base
+	at := v.clock()
 	got, etag, err := v.bucket.readFsinfo(ctx, v.sealer, v.readOnly)
 	if err != nil {
 		v.log.Error("fsinfo could not be used; the mount keeps its root",
@@ -34,7 +55,7 @@ func (v *Volume) Refresh(ctx context.Context) (bool, error) {
 	}
 	switch {
 	case got.Epoch > base.Epoch && got.Level >= base.Level:
-		v.accept(got, etag)
+		v.accept(got, etag, at)
 		return true, nil
 	case got.Writer == base.Writer && got.Attempt == base.Attempt:
 		return false, nil
@@ -47,12 +68,11 @@ func (v *Volume) Refresh(ctx context.Context) (bool, error) {
 	return false, ErrOlder
 }
 
-// accept makes info the base, and logs what the operator has to know of it. The caller
-// holds turn, and not mu.
-func (v *Volume) accept(info *fsinfo.Info, etag string) {
-	v.mu.Lock()
-	v.base, v.etag = info, etag
-	v.mu.Unlock()
+// accept adopts an fsinfo that Open or a read-only mount has read, and logs what the
+// operator has to know of it. A writable mount needs it only once: each later base of it
+// is a copy of the first in what is logged here. The caller holds turn, and not mu.
+func (v *Volume) accept(info *fsinfo.Info, etag string, at time.Time) {
+	v.adopt(info, etag, at)
 
 	// The level of the base never falls, so the highest one stands for all that were
 	// warned of.
