@@ -7,7 +7,8 @@ package volume
 // The state of a creation is in the bucket, and each run judges it anew. So there is no
 // machine for it (ADR 0067 §10, exemption E19).
 //
-// Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §6, §12
+// Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §6, §12;
+// docs/adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md §6, §14
 
 import (
 	"bytes"
@@ -39,7 +40,8 @@ type CreateOptions struct {
 	Objects            Objects
 	Encrypted          bool
 	Resume             bool
-	MaxChunk           uint32 // bytes. 0 is the default of 1 MiB, or what strata-config says with Resume
+	MaxChunk           uint32           // bytes. 0 is the default of 1 MiB, or what strata-config says with Resume
+	Compression        seal.Compression // 0 is the default: deflate, or none if Encrypted; with Resume, what strata-config says
 	UID, GID           uint32
 	AllowUnconditional bool
 	Label              string           // any string. fsinfo.First cuts and cleans it
@@ -80,10 +82,12 @@ func JudgeCreation(ctx context.Context, o CreateOptions, key *seal.Key) (*Creati
 	defer reader.close()
 
 	found := creationFindings{
-		resume:      o.Resume,
-		askedChunk:  o.MaxChunk,
-		config:      config.state,
-		configChunk: config.maxChunk,
+		resume:            o.Resume,
+		askedChunk:        o.MaxChunk,
+		askedCompression:  o.Compression,
+		config:            config.state,
+		configChunk:       config.maxChunk,
+		configCompression: config.compression,
 	}
 	for {
 		next := decideCreation(found)
@@ -133,14 +137,15 @@ const (
 	configPlainNoKey
 )
 
-// judgedConfig is a strata-config with what was found out about it. sealer and maxChunk
-// are set only for configAgrees, and err only for configRefused.
+// judgedConfig is a strata-config with what was found out about it. sealer, maxChunk and
+// compression are set only for configAgrees, and err only for configRefused.
 type judgedConfig struct {
-	state    configState
-	object   []byte
-	sealer   seal.Sealer
-	maxChunk uint32
-	err      error
+	state       configState
+	object      []byte
+	sealer      seal.Sealer
+	maxChunk    uint32
+	compression seal.Compression
+	err         error
 }
 
 // judgeConfig reads strata-config and judges it with the key. An error means that the read
@@ -171,7 +176,14 @@ func (b namedObjects) judgeConfig(ctx context.Context, encrypted bool, key *seal
 	if err != nil {
 		return judgedConfig{state: configRefused, err: err}, nil
 	}
-	return judgedConfig{state: configAgrees, object: object, sealer: sealer, maxChunk: sealer.Config().MaxChunk}, nil
+	c := sealer.Config()
+	return judgedConfig{
+		state:       configAgrees,
+		object:      object,
+		sealer:      sealer,
+		maxChunk:    c.MaxChunk,
+		compression: c.Compression,
+	}, nil
 }
 
 // answer is what one question about the bucket gave. The zero answer is that it was not
@@ -205,10 +217,12 @@ const (
 
 // creationFindings is all that decideCreation knows.
 type creationFindings struct {
-	resume      bool
-	askedChunk  uint32 // 0 if the operator asked for none
-	config      configState
-	configChunk uint32 // of a strata-config that agrees
+	resume            bool
+	askedChunk        uint32           // 0 if the operator asked for none
+	askedCompression  seal.Compression // 0 if the operator did not say
+	config            configState
+	configChunk       uint32           // of a strata-config that agrees
+	configCompression seal.Compression // the same
 
 	root   answer // the root pointer of format 2 is there
 	fsinfo answer
@@ -248,6 +262,7 @@ const (
 	createRefuseFinished
 	createRefuseNothing
 	createRefuseChunk
+	createRefuseCompression
 	createRefuseContradiction // key is what only one of two requests found
 )
 
@@ -377,6 +392,8 @@ func decideWithConfig(f creationFindings) creationDecision {
 		return creationDecision{step: createRefuseStartBlocks}
 	case f.askedChunk != 0 && f.askedChunk != f.configChunk:
 		return creationDecision{step: createRefuseChunk}
+	case f.askedCompression != 0 && f.askedCompression != f.configCompression:
+		return creationDecision{step: createRefuseCompression}
 	}
 	return creationDecision{step: createAccept}
 }
@@ -519,6 +536,9 @@ func (b namedObjects) errCreation(d creationDecision, o CreateOptions, config ju
 	case createRefuseChunk:
 		return fmt.Errorf("%s: strata-config has a chunk size of %d KiB, and --chunk-size asks for %d KiB; "+
 			"leave out --chunk-size to finish this creation", b.name, config.maxChunk/1024, o.MaxChunk/1024)
+	case createRefuseCompression:
+		return fmt.Errorf("%s: strata-config has compression %s, and --compression asks for %s; "+
+			"leave out --compression to finish this creation", b.name, config.compression, o.Compression)
 	case createRefuseContradiction:
 		return fmt.Errorf("%s: one request found %s, and another did not; if something else is writing to the bucket, "+
 			"run the command again when it has ended; if not, look at that object", b.name, quoteKey(d.key))

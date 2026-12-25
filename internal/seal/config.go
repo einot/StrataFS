@@ -26,11 +26,12 @@ const (
 const (
 	configFirstLine = "strata filesystem configuration\n"
 
-	labelFormat     = "format "
-	labelEncryption = "encryption "
-	labelMaxChunk   = "max-chunk "
-	labelID         = "id "
-	labelCheck      = "check "
+	labelFormat      = "format "
+	labelEncryption  = "encryption "
+	labelCompression = "compression "
+	labelMaxChunk    = "max-chunk "
+	labelID          = "id "
+	labelCheck       = "check "
 
 	wordPlain     = "none"
 	wordEncrypted = "aes-256-gcm"
@@ -49,9 +50,10 @@ const (
 // Config is what a verified configuration object says. It holds no secret (ADR
 // 0062 §13).
 type Config struct {
-	Encrypted bool
-	MaxChunk  uint32
-	ID        [32]byte
+	Encrypted   bool
+	Compression Compression
+	MaxChunk    uint32
+	ID          [32]byte
 }
 
 // FilesystemID is what clients see as the id of the filesystem (ADR 0067 §7).
@@ -65,31 +67,37 @@ func (c Config) FilesystemID() uint64 {
 // the check of an encrypted one. Nothing that opens a block accepts it (ADR 0062
 // §13).
 type UnverifiedConfig struct {
-	Encrypted bool
-	MaxChunk  uint32
-	ID        [32]byte
+	Encrypted   bool
+	Compression Compression
+	MaxChunk    uint32
+	ID          [32]byte
 }
 
 // NewPlainConfig draws an id, and returns the bytes of a new configuration
 // object for a filesystem that is not encrypted. It refuses a maxChunk that a
-// reader of the object would refuse (ADR 0062 §6, §13).
-func NewPlainConfig(maxChunk uint32) ([]byte, error) {
+// reader of the object would refuse, and then a c that is not valid (ADR 0062 §6,
+// §13; ADR 0073 §14).
+func NewPlainConfig(maxChunk uint32, c Compression) ([]byte, error) {
 	if err := checkMaxChunk(false, uint64(maxChunk)); err != nil {
 		return nil, err
 	}
-	c := Config{MaxChunk: maxChunk}
-	if _, err := rand.Read(c.ID[:]); err != nil {
+	if err := checkCompression(c); err != nil {
+		return nil, err
+	}
+	config := Config{Compression: c, MaxChunk: maxChunk}
+	if _, err := rand.Read(config.ID[:]); err != nil {
 		return nil, errors.New("seal: no random bytes for the id of the filesystem")
 	}
-	covered := encodeCovered(c)
+	covered := encodeCovered(config)
 	return appendCheck(covered, sha256.Sum256(covered)), nil
 }
 
 // NewKeyedConfig draws an id, and returns the bytes of a new configuration object
 // for a filesystem that is encrypted under key. It returns ErrNoKey if there is
-// no key and ErrKeySpent for a spent one, and refuses a maxChunk that a reader of
-// the object would refuse (ADR 0062 §6, §13).
-func NewKeyedConfig(maxChunk uint32, key *Key) ([]byte, error) {
+// no key and ErrKeySpent for a spent one. After that it refuses a maxChunk that a
+// reader of the object would refuse, and then a c that is not valid (ADR 0062 §6,
+// §13; ADR 0073 §14).
+func NewKeyedConfig(maxChunk uint32, c Compression, key *Key) ([]byte, error) {
 	held, err := key.lockLive()
 	if err != nil {
 		return nil, err
@@ -99,18 +107,21 @@ func NewKeyedConfig(maxChunk uint32, key *Key) ([]byte, error) {
 	if err := checkMaxChunk(true, uint64(maxChunk)); err != nil {
 		return nil, err
 	}
+	if err := checkCompression(c); err != nil {
+		return nil, err
+	}
 	if err := checkGCM(); err != nil {
 		return nil, err
 	}
-	c := Config{Encrypted: true, MaxChunk: maxChunk}
-	if _, err := rand.Read(c.ID[:]); err != nil {
+	config := Config{Encrypted: true, Compression: c, MaxChunk: maxChunk}
+	if _, err := rand.Read(config.ID[:]); err != nil {
 		return nil, errors.New("seal: no random bytes for the id of the filesystem")
 	}
-	prk, err := extract(held.k[:], c.ID[:])
+	prk, err := extract(held.k[:], config.ID[:])
 	if err != nil {
 		return nil, err
 	}
-	covered := encodeCovered(c)
+	covered := encodeCovered(config)
 	check, err := keyedCheck(prk, covered)
 	if err != nil {
 		return nil, err
@@ -284,6 +295,16 @@ func decodeConfig(object []byte) (decodedConfig, error) {
 		return decodedConfig{}, damagedConfig("the encryption line")
 	}
 
+	// A word that this release does not know is damage too, and not a newer release
+	// (ADR 0073 §7).
+	value, rest, ok = cutLine(rest, labelCompression)
+	if !ok {
+		return decodedConfig{}, damagedConfig("the compression line")
+	}
+	if c.Compression, ok = parseCompression(value); !ok {
+		return decodedConfig{}, damagedConfig("the compression line")
+	}
+
 	value, rest, ok = cutLine(rest, labelMaxChunk)
 	if !ok {
 		return decodedConfig{}, damagedConfig("the max-chunk line")
@@ -336,6 +357,9 @@ func encodeCovered(c Config) []byte {
 	b = append(b, '\n')
 	b = append(b, labelEncryption...)
 	b = append(b, word...)
+	b = append(b, '\n')
+	b = append(b, labelCompression...)
+	b = append(b, c.Compression.String()...)
 	b = append(b, '\n')
 	b = append(b, labelMaxChunk...)
 	b = strconv.AppendUint(b, uint64(c.MaxChunk), 10)

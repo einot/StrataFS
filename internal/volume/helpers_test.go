@@ -282,9 +282,9 @@ func newFilesystem(t *testing.T, encrypted bool) *filesystem {
 	if encrypted {
 		f.key = randomKey(t)
 		f.log.forbid("the key", f.key)
-		object, err = seal.NewKeyedConfig(maxChunk, newKey(t, f.key))
+		object, err = seal.NewKeyedConfig(maxChunk, seal.CompressionNone, newKey(t, f.key))
 	} else {
-		object, err = seal.NewPlainConfig(maxChunk)
+		object, err = seal.NewPlainConfig(maxChunk, seal.CompressionNone)
 	}
 	if err != nil {
 		t.Fatalf("a strata-config for this test: %v, want an object (ADR 0062 §6)", err)

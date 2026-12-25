@@ -85,7 +85,7 @@ func TestDestroyBesideOtherUses(t *testing.T) {
 		}
 	}
 	create := func(key *seal.Key) {
-		object, err := seal.NewKeyedConfig(1048576, key)
+		object, err := seal.NewKeyedConfig(1048576, seal.CompressionNone, key)
 		if err != nil {
 			checkMatch(t, "NewKeyedConfig "+what, err, mKeySpent)
 			if object != nil {

@@ -295,7 +295,7 @@ func TestPlainSealerKeepsNoReferenceToItsObject(t *testing.T) {
 	object := unhex(t, g3Object)
 	s := mustUnlock(t, object)
 	clear(object)
-	if got, want := s.Config(), (seal.Config{MaxChunk: 1048576, ID: goldenID()}); got != want {
+	if got, want := s.Config(), (seal.Config{Compression: seal.CompressionNone, MaxChunk: 1048576, ID: goldenID()}); got != want {
 		t.Errorf("Config() = %+v after the object changed, want %+v (ADR 0062 §13, invariant 13)", got, want)
 	}
 	if got := mustSealFsinfo(t, s, pat(300)); !bytes.Equal(got, unhex(t, g8Object)) {

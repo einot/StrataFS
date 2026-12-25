@@ -307,7 +307,7 @@ func TestEncryptedSealerKeepsNoReferenceToItsObject(t *testing.T) {
 	object := unhex(t, g2Object)
 	s := mustUnlockKeyed(t, object, newKey(t, goldenKey()))
 	clear(object)
-	if got, want := s.Config(), (seal.Config{Encrypted: true, MaxChunk: 1048576, ID: goldenID()}); got != want {
+	if got, want := s.Config(), (seal.Config{Encrypted: true, Compression: seal.CompressionNone, MaxChunk: 1048576, ID: goldenID()}); got != want {
 		t.Errorf("Config() = %+v after the object changed, want %+v (ADR 0062 §13, invariant 13)", got, want)
 	}
 	_, body := mustSealKeyed(t, s, seal.KindData, []byte("strata"))

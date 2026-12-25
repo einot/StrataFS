@@ -519,8 +519,8 @@ func TestJudgeAStartBlockThatIsGone(t *testing.T) {
 	})
 }
 
-// TestJudgeTheChunkSize covers test 16 of ADR 0067 §13 for text 9, which comes last, and
-// only with --resume (§6).
+// TestJudgeTheChunkSize covers test 16 of ADR 0067 §13 for text 9, which comes last but for
+// text 23, and only with --resume (§6).
 func TestJudgeTheChunkSize(t *testing.T) {
 	const other uint32 = 4 << 20
 	for _, encrypted := range []bool{false, true} {
@@ -581,6 +581,100 @@ func TestJudgeTheChunkSize(t *testing.T) {
 			c := f.try("another chunk size, and "+tc.what, true)
 			c.o.MaxChunk = other
 			c.refused(text, asNone(), requests...)
+		}
+	}
+}
+
+// TestJudgeTheCompression covers test 16 of ADR 0067 §13 for text 23, which comes last of all,
+// after text 9, and only with --resume (§6; ADR 0073 §14).
+func TestJudgeTheCompression(t *testing.T) {
+	const otherChunk uint32 = 4 << 20
+	none, deflate := seal.CompressionNone, seal.CompressionDeflate
+	for _, encrypted := range []bool{false, true} {
+		for _, pair := range []struct {
+			has, other         seal.Compression
+			hasWord, otherWord string
+		}{
+			{none, deflate, "none", "deflate"},
+			{deflate, none, "deflate", "none"},
+		} {
+			name := fmt.Sprintf("encrypted %v, a strata-config of %s", encrypted, pair.hasWord)
+			start := func() *filesystem {
+				f := newFilesystem(t, encrypted)
+				f.useChunkAndCompression(maxChunk, pair.has)
+				return f
+			}
+			differs := compressionText(pair.hasWord, pair.otherWord)
+
+			// Each bucket is judged with 0, with the word of strata-config, with the other word,
+			// and with 3, which differs from every word. The requests are the same. text is
+			// empty if only the word can be wrong.
+			for _, tc := range []struct {
+				what string
+				set  func(f *filesystem) (text string, requests []string)
+			}{
+				{"strata-config alone", func(*filesystem) (string, []string) { return "", after4() }},
+				{"a start block", func(f *filesystem) (string, []string) {
+					return "", after4(f.setBlocks(f.directoryBlock(1, 1))...)
+				}},
+				{"16 start blocks", func(f *filesystem) (string, []string) {
+					return "", after4(f.setBlocks(f.directoryBlocks(16, 1)...)...)
+				}},
+				{"a foreign object", func(f *filesystem) (string, []string) {
+					f.setAll("a")
+					return besideText("a"), after4()
+				}},
+				{"a bad block", func(f *filesystem) (string, []string) {
+					b := f.directoryBlock(1, 2)
+					return blockText(b.key), after4(f.setBlocks(b)...)
+				}},
+				{"17 start blocks", func(f *filesystem) (string, []string) {
+					return manyText, after4(f.setBlocks(f.directoryBlocks(17, 1)...)[:16]...)
+				}},
+				{"fsinfo", func(f *filesystem) (string, []string) {
+					f.setAll(fsinfoKey)
+					return finishedText, []string{reqConfig, reqRoot, reqHeadFsinfo}
+				}},
+				{"a strata-config that disappears", func(f *filesystem) (string, []string) {
+					f.afterRequest(0, func() { f.store.remove(configKey) })
+					return changedText(configKey), after4()
+				}},
+			} {
+				for _, given := range []seal.Compression{0, pair.has, pair.other, 3} {
+					f := start()
+					text, requests := tc.set(f)
+					c := f.try(fmt.Sprintf("%s, Compression(%d), and %s", name, uint8(given), tc.what), true)
+					c.o.Compression = given
+					if text == "" && given == pair.other {
+						text = differs
+					}
+					if text == "" && given == 3 {
+						text = compressionText(pair.hasWord, "compression(3)")
+					}
+					if text == "" {
+						c.accepted(requests...)
+					} else {
+						c.refused(text, asNone(), requests...)
+					}
+				}
+			}
+
+			// The chunk size is judged first. An equal one is no reason.
+			c := start().try(name+", another chunk size and the other word", true)
+			c.o.MaxChunk, c.o.Compression = otherChunk, pair.other
+			c.refused(chunkText(maxChunk, otherChunk), asNone(), after4()...)
+			c = start().try(name+", the same chunk size and the other word", true)
+			c.o.MaxChunk, c.o.Compression = maxChunk, pair.other
+			c.refused(differs, asNone(), after4()...)
+
+			// Without --resume, texts 1 and 2 stay.
+			for blocks, text := range []string{configOnlyText(encrypted), startBlocksText(encrypted)} {
+				f := start()
+				fetches := f.setBlocks(f.directoryBlocks(blocks, 1)...)
+				c := f.try(fmt.Sprintf("%s, the other word without --resume, and %d start blocks", name, blocks), false)
+				c.o.Compression = pair.other
+				c.refused(text, asNone(), after4(fetches...)...)
+			}
 		}
 	}
 }
