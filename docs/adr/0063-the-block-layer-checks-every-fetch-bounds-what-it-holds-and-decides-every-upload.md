@@ -61,7 +61,17 @@ neither, and the rules for each record take their place. §3 and Assumption 5 ea
 **Revised:** 2026-12-24 — for ADR 0067. §5 gives the largest size of `fsinfo`. §2 says that an `Open`
 which fails without `seal.ErrCorrupt` can also have met a body in a form that this release does not
 know. The behaviour of the layer, the tables of states and the defaults did not change.
-**Issue:** #15; with #106, #111, #201 and #228
+**Revised:** 2026-12-25 — for ADR 0073, which compresses blocks. A second upload can now write other
+bytes that open to the same plaintext, so §8 and §16 rest on that. `Open` always returns new memory,
+so a plain fetch copies nothing before it (§6). What a fetch and an upload reserve depends on the
+configuration (§9). §3 to §5 have the new sizes and checks. §10 gains `CompressFaults` and one record,
+which each layer writes at most once. `Tier.Put` says what a kept body costs in memory (§10). §14 names
+an exemption that ADR 0073 grants. A body in a form that this release does not know now fires
+`VerifyFailed` if it came from the store, and one from the tier is dropped (§2, §4). ADR 0067 had left
+both as they were. §13, §15, §20, the Assumptions and the Consequences follow. No table
+of states, no default and none of O1 to O5 moved. After a review of the same day: the least length
+is judged after the form (§4), and one overflow of `Suspect` has no record (§7, §10).
+**Issue:** #15; with #106, #111, #201, #228 and #278
 
 ## Context
 
@@ -200,7 +210,7 @@ changes nothing, and does not look at block knowledge. It works on a closed laye
 - An invalid kind or a plaintext above the kind's limit gives an error that matches
   `ErrInvalid`. `Name` checks both itself, before it calls the sealer. The limit is
   `Sealer.Config().MaxChunk` for `data`, and 65,536 for the other kinds (§3). It is not
-  `MaxBody`, which is 16 more in an encrypted filesystem.
+  `MaxBody`, which is 1 more in a plain filesystem and 17 more in an encrypted one.
 - Any other error of `Sealer.Name` is returned as it is.
 - With an error, the `Ref` is zero. The error is not an `*Error`, since there is no `Ref` to
   put in one.
@@ -334,6 +344,7 @@ itself, before it calls `Seal`. So any other failure of `Seal` is a fault in str
 | No object under the key | `ErrMissing` and `store.ErrNotFound` | `GetNotFound` |
 | The object is longer than the limit | `ErrDamaged` and `*store.TooLargeError` | `VerifyFailed` |
 | The body does not open, or does not have the name | `ErrDamaged` and `seal.ErrCorrupt` | `VerifyFailed` |
+| The body has a form that this release does not know, and that is no changed form byte (ADR 0073 §5) | `seal.ErrNewer`, and none of the five above | `VerifyFailed` |
 | `Open` failed for any other reason | the sealer's error, and none of the five above | no event |
 | The store failed: no answer, a 5xx after its tries, a refused credential | the store's own error, and none of the five above | no event |
 | A `Store` on a read-only bucket that reaches the `PUT` | `store.ErrUnsupported` | no event |
@@ -353,11 +364,19 @@ itself, before it calls `Seal`. So any other failure of `Seal` is a fault in str
   steps for `Store`. So an invalid `Ref` gives `ErrClosed` on a closed layer, and `ErrInvalid`
   if only `ctx` has ended. `Prefetch` returns false for an invalid `Ref` before it asks the
   scheduler.
-- **An `Open` that fails without `seal.ErrCorrupt` is no damage.** It is a fault of this
+- **An `Open` that fails without `seal.ErrCorrupt` is not called damage.** It is a fault of this
   process, or, if it matches `seal.ErrNewer`, a body in a form that this release does not know
   (ADR 0067 §3). The layer logs neither. ADR 0069 logs the second. A fault of this process means
   that Go refused to make a key or a cipher (ADR 0062 §13, invariant 16). Nothing is cached or
   offered to the tier.
+- **Why an unknown form fires `VerifyFailed`.** The object under that key was not verified, so it must
+  not count as `Known`. An object that was overwritten with other bytes most often has an unknown form
+  too, since 254 of 256 first bytes are one. Without the event, a writable mount that knows the block
+  would never upload it again, and the repair of ADR 0040 would be lost. Only a writable mount uploads,
+  and it knows the level of the filesystem, so nothing newer can be there after a correct raise (ADR 0067
+  §3). If somebody put an old `fsinfo` back, a newer form can be there (ADR 0067 §1). The upload then puts
+  a form there that every release reads. In a read-only mount the event has no effect that anybody sees.
+  `Damaged` does not count it. The layer writes no record for it, also not at the first overflow of §7.
 - A store error can match `context.DeadlineExceeded` while the caller's context is alive
   (ADR 0050 §2). A caller that gets an `*Error` knows that its own context did not end the
   call.
@@ -370,10 +389,11 @@ itself, before it calls `Seal`. So any other failure of `Seal` is a fault in str
 
 | Kind | Prefix | Plaintext at most | Stored at most, plain | Stored at most, encrypted |
 |---|---|---|---|---|
-| `data` | `b/` | `max-chunk`, 1,048,576 by default | the same | 16 more |
-| `indirect`, `inode-file`, `dirent` | `m/` | 65,536 | 65,536 | 65,552 |
+| `data` | `b/` | `max-chunk`, 1,048,576 by default | 1 more | 17 more |
+| `indirect`, `inode-file`, `dirent` | `m/` | 65,536 | 65,537 | 65,553 |
 
-The limits are ADR 0062 §12's, and `Sealer.MaxBody` gives the last two columns. The kind
+The limits are ADR 0062 §12's, and `Sealer.MaxBody` gives the last two columns. The first byte of
+each body is its form, and a compressed body is within the same limit (ADR 0073 §3). The kind
 alone selects the prefix. No caller gives a key or a prefix.
 
 **What the kind does in each mode.** In an encrypted filesystem, a block that is asked for
@@ -390,9 +410,12 @@ and stops at the first that fails:
 
 | Check | Plain | Encrypted |
 |---|---|---|
-| Length | at most `MaxBody`, by `store.WithMaxBytes` before the body is read whole | the same, and at least 16 bytes |
+| Length | at most `MaxBody`, by `store.WithMaxBytes` before the body is read whole, and at least 1 byte | the same |
+| Form | one that the filesystem has. A form that strata does not know is judged as ADR 0073 §5 says | the same |
+| Least length of the form | 1 byte for form 0, and 5 for form 1 | 17 bytes for form 0, and 53 for form 1 |
 | Tag | none | AES-256-GCM, over the kind and the name |
-| Name | SHA-256 of the body | HMAC-SHA-256 of the plaintext, under the kind's name key |
+| Expansion, if the body is compressed | exactly the length that it names, within the limit of the kind | the same |
+| Name | SHA-256 of the plaintext | HMAC-SHA-256 of the plaintext, under the kind's name key |
 
 The sealer's `Open` makes every check itself, the upper limit of the length included (ADR
 0062 §3). `store.WithMaxBytes` applies the same limit earlier, so that a longer body is not
@@ -417,20 +440,23 @@ held. The layer starts no other goroutine for it:
 1. Ask the tier, if there is one, with the flight's `ctx`.
 2. If the tier had a body, open it. If it passes, end with the plaintext. No event fires, and
    nothing is offered.
-3. If the tier's body is damaged, call `Drop`, log it, and go on. This happens whatever the
-   store then answers.
+3. If the tier's body is damaged, or has a form that strata does not know, call `Drop`, log it, and go
+   on. This happens whatever the store then answers.
 4. Read the flight's `ctx`, once. If it has ended, end here, with no `GET`, event or record.
 5. `Get` the object from the store, under `store.WithMaxBytes` with `MaxBody` of the kind.
 6. Open the body.
 7. Fire the one event of §2's table, if the row has one.
-8. Log a failure that has a record (§10). If the event was the first overflow (§7), log that
-   next.
+8. Log a failure that has a record (§10). If the event of such a failure was the first overflow
+   (§7), log that next.
 9. If the block is good, offer the body to the tier.
 10. Return. The scheduler then caches the plaintext and wakes the waiters (§9).
 
-- **Damage is an error that wraps `seal.ErrCorrupt`**, and nothing else is. If `Open` fails for
-  another reason, the flight ends with that error, also for a body from the tier. Then there is
-  no `Drop`, no record and no `GET`. The store's body would meet the same fault.
+- **Damage is an error that wraps `seal.ErrCorrupt`**, and nothing else is. An error that matches
+  `seal.ErrNewer` is about the body too. So a body from the tier with that error is handled as a
+  damaged one, and the store decides. A local file whose first bytes are wrong would otherwise hide a sound
+  object of the bucket. A body from the store ends the flight with that error, after the event (§2).
+- If `Open` fails for another reason, the flight ends with that error, also for a body from the tier.
+  Then there is no `Drop`, no record and no `GET`. The store's body would meet the same fault.
 - **After step 4, the answer decides, and not the `ctx`.** A flight can be abandoned, or the
   layer closed, while the `GET` runs. If a good, damaged, too long or absent object is
   reported all the same, it has its normal event, record, offer and place in the cache. The
@@ -451,7 +477,7 @@ section succeeds ADR 0051 §2 and §3 for format 3 and answers #228 for blocks.
 | What | Bound |
 |---|---|
 | One body | `MaxBody` of its kind, refused before it is read whole |
-| One plaintext | never longer than its body. Nothing is compressed (ADR 0062 §12) |
+| One plaintext | the limit of its kind (§3). A compressed body can be much shorter than its plaintext, so the expansion stops at that limit (ADR 0073 §5) |
 | All fetches at once | `Fetches` and `FetchBytes` (§9) |
 | What is remembered | the cache (§6) and block knowledge (§7) |
 
@@ -529,19 +555,18 @@ The cache carries ADR 0004 over, with five revisions.
    - **`put` always returns a slice whose capacity equals its length.** It is the entry that
      was present, the new entry, or the exact slice of a block that was not stored. `Fetch`
      returns that slice.
-   - **Who can promise.** `Store` can, for its own copy of the plaintext (§8). A fetch can in
-     an encrypted filesystem, where `Open` returns new memory.
-   - **A plain fetch makes its own copy first.** A plain `Open` returns the body itself, and
-     no contract says that nobody else holds the reply of a `Get`. So in a plain
-     filesystem the flight copies the body into an exact slice, and gives that copy to
-     `Open`. The bytes that were checked are then the bytes that are cached. The rule is
-     the same for a body from the tier (§10), which may keep its own. The flight knows the
-     mode from `Sealer.Config().Encrypted`.
-   - **A body above `MaxBody` is not copied.** It goes to `Open` as it is, which refuses it
-     with `seal.ErrCorrupt`. Only a tier, or a store that ignores the limit, can give one, and
+   - **Who can promise.** `Store` can, for its own copy of the plaintext (§8). A fetch can,
+     since `Open` returns new memory in both modes (ADR 0062 §13, invariant 4).
+   - **A flight makes no copy of its own.** It gives `Open` the body as it came, from the store
+     or from the tier (§10). No contract says that nobody else holds those bytes. But `Open`
+     checks the bytes that it returns, and not the ones that it was given. So the bytes that were
+     checked are the bytes that are cached.
+   - **A body above `MaxBody`** is refused by `Open` before it copies anything, with
+     `seal.ErrCorrupt`. Only a tier, or a store that ignores the limit, can give one, and
      its length is then somebody else's choice.
-   - **What it saves.** An encrypted fetch and every `Store` save the copy that ADR 0004
-     makes. A plain fetch still makes one. The SHA-256 of the same bytes costs more.
+   - **What it saves.** Every `Store` and every fetch save the copy that ADR 0004 makes. In a plain
+     filesystem, `Open` makes one of its own for a block that is not compressed. The SHA-256 of
+     the same bytes costs more.
 5. **A budget of 0 caches nothing.** ADR 0004 §2 reads 0 or less as 256 MiB, and so does
    `--cache` today. ADR 0069 decides what the mount gives to `New` for `--cache 0`. The
    cache needs no special case, since every charge is above 0.
@@ -585,7 +610,7 @@ object, and damage seen through one kind must be known for the other.
 |---|---|---|---|
 | `Stored`: this mount's `PUT` succeeded | `Known` | `Known` | `Known` |
 | `Verified`: a fetch from the store passed every check | `Known` | `Known` | `Suspect` |
-| `VerifyFailed`: a fetch from the store found damage | `Suspect` | `Suspect` | `Suspect` |
+| `VerifyFailed`: a fetch from the store found damage, or a form that strata does not know (§2) | `Suspect` | `Suspect` | `Suspect` |
 | `GetNotFound`: a fetch from the store found no object | `Suspect` | `Suspect` | `Suspect` |
 | `Forgotten`: the entry is removed | none | `Unknown` | none |
 | `Overflowed`: see below | `Suspect` | none | none |
@@ -659,13 +684,23 @@ the layer logs one `Error` at the first overflow. The knowledge itself logs noth
 marks the one event that moved the count from 0 to 1, and the layer logs after the lock is
 released (§9).
 
+**One case has no such record.** If a body in a form that strata does not know causes the first
+overflow, the layer writes nothing (§2). A later overflow from real damage is not the first, so
+this mount never writes the record. No state is added for that:
+
+- Each damaged or missing block still has a record of its own (§10).
+- `SuspectUnrecorded` in `Stats` still shows the overflow.
+- The behaviour after the overflow is the same.
+
 **Why not simply evict `Suspect`.** With the unconditional `PUT` it would be nearly
 harmless, since an `Unknown` block is uploaded too. With `HEAD` on, it would lose the
 repair: the next write would find the damaged object and skip. The rule above is right for
 both settings and costs one counter.
 
 **Who can grow it.** Any client that reads or writes can fill `Known`, up to its bound.
-`Suspect` grows only where the bucket is damaged. A client that reads much can push useful
+`Suspect` grows where the bucket is damaged, where a block is missing, and where a body has a form that
+strata does not know. In a read-only mount of a filesystem of a higher level, the last can be
+many sound blocks. The bound holds for them too. A client that reads much can push useful
 entries out of `Known`. That costs uploads, which the same client could cause by writing.
 
 **Order.** The events of one key are applied one at a time under one leaf lock. A fetch
@@ -695,7 +730,10 @@ the mount's code sets it. No operator can set it in v0.3, by the owner's decisio
 When it is on:
 
 - The block is sealed first. The `HEAD` skips the upload only if the object has exactly
-  the length of the sealed body. A shorter object is uploaded again.
+  the length of the sealed body. A shorter object is uploaded again. So is a good one that a
+  build with another compressor stored with another length. That upload is not needed, and does
+  no harm. The comparison is not loosened, since the length is all that a `HEAD` shows against an
+  object that was cut (ADR 0073 §11).
 - It fires no event. The block stays `Unknown`, and the next `Store` of it asks again.
 - **After the `HEAD`, `Store` looks at the knowledge once more**, and asks the function again.
   A fetch can have found damage while `Store` waited for its slot or for the `HEAD`. The block
@@ -730,7 +768,9 @@ its own for that reason.
 4. Read `plaintext` once, into a copy of its own. Call `Seal` with that copy and
    `want.Name`. `Seal` copies it again, names that copy, and refuses a name that is not
    `want.Name` (§2). An error of `Seal` ends the `Store`, as §2's table says. That error is the
-   result even if `ctx` has ended or the layer has closed by then.
+   result even if `ctx` has ended or the layer has closed by then. If `Seal` succeeded, ask
+   `CompressFaults`. If the count is not 0 and its first fault has this kind and name, log
+   `block could not be compressed`, unless this layer has logged it before (§10).
 5. Ask with `HEAD` if the function says so. Then look at the knowledge again, and ask the
    function again.
 6. `PUT` the body. On success, do these in order: fire `Stored`, log `block repaired` if it
@@ -826,8 +866,10 @@ So the store and the tier can hold the body while the cache holds the copy.
 times, and can return an error for one that took effect. Both are treated alike:
 
 - No event fires. The block stays `Unknown` or `Suspect`, so the next `Store` uploads it.
-- The second upload writes the same bytes, because `Seal` is a pure function. A late
-  `PUT` that lands after everything else also writes the same bytes.
+- The second upload writes a body that opens to the same plaintext, because every body that `Seal`
+  makes for a name does, in each release that knows its form (ADR 0062 §13, invariant 1). The same holds for a late `PUT` that lands
+  after everything else. The bytes are mostly the same too, but nothing relies on that: another
+  build can compress one block differently (ADR 0073 §11).
 - `Store` returns the error, so the consistency point does not swap. Its other blocks
   stay `Known`, and the next point does not upload them again.
 
@@ -899,17 +941,30 @@ ends. Without a bound, a client that reads one block again and again while its f
 would make the layer's memory grow. The cost is small. If the kept requests all end and no
 demand waits, the flight is abandoned although a further call wanted it.
 
-**The memory that a flight reserves** is twice the `MaxBody` of its kind: once for the
-body, and once for the plaintext. In a plain filesystem the plaintext is the flight's own
-copy of the body (§6). The memory is reserved before the `GET` is sent, for the largest
-size, since the true size is the server's to say. The flight returns it when it
+**The memory that a flight reserves** is counted in units of the `MaxBody` of its kind:
+
+- **Two units**, one for the body and one for the plaintext.
+- **A third unit in an encrypted filesystem that compresses**, for the text between the decryption
+  and the expansion.
+- **131,072 bytes more in every filesystem that compresses**, for the state of the decoder.
+
+ADR 0073 §10 has the buffers and the figures. The flight knows the two settings from
+`Sealer.Config()`. The memory is reserved before the `GET` is sent, for the largest
+size, since the true size is the server's to say, and so is the size of the plaintext of a
+compressed body. The flight returns it when it
 ends. A block that needs more than all of `FetchBytes` starts alone, when no other flight
 holds memory. Otherwise a filesystem with very large chunks could never read.
 
-**The memory that an upload reserves** is also twice the `MaxBody` of its kind, from
-`UploadBytes`: once for `Store`'s copy of the plaintext, and once for the body that `Seal`
-returns (§8). `Seal`'s own copy is that body, since `Seal` encrypts in place (ADR 0062
-§4, case 5). An upload that needs more than all of `UploadBytes` starts alone, as a fetch
+**The memory that an upload reserves** comes from `UploadBytes`:
+
+- **Twice the `MaxBody` of its kind** with `compression none`: once for `Store`'s copy of the
+  plaintext, and once for the body that `Seal` returns (§8). `Seal`'s own copy is that body, since
+  `Seal` encrypts in place (ADR 0062 §4, case 5).
+- **Three times `MaxBody`, and 1,376,256 bytes,** in a filesystem that compresses. `Seal` then has a
+  buffer for the compressed body beside its copy, and the state of the encoder. That holds for
+  every kind, also for one that `Seal` does not compress (ADR 0073 §10).
+
+An upload that needs more than all of `UploadBytes` starts alone, as a fetch
 does.
 
 **An upload has a slot and memory, and nothing else here.** `Store` runs in its caller's
@@ -1061,7 +1116,11 @@ type Tier interface {
 	Get(ctx context.Context, r Ref, max int64) ([]byte, bool)
 
 	// Put offers a body. It returns soon, does not wait for slow I/O, and may
-	// ignore the offer. It may keep body, and never changes it.
+	// ignore the offer. It may keep body, and never changes it. A body that is kept
+	// holds cap(body) bytes of memory, which can be far more than len(body), and the
+	// layer no longer counts them. So a tier that keeps a body after Put returns
+	// either keeps a copy of exact length in its place, or charges cap(body) to a
+	// bound of its own.
 	Put(r Ref, body []byte)
 
 	// Drop removes the entry of r. It returns soon, and does not wait for slow I/O.
@@ -1074,10 +1133,17 @@ type Tier interface {
   layer calls `Drop`, counts it, and fetches from the store. The caller does not notice.
 - The layer offers each body that a fetch from the store verified, and each that a `Store`
   uploaded.
-- **A fetch offers the very slice that `Objects.Get` returned**, and never the copy of §6. So
+- **A fetch offers the very slice that `Objects.Get` returned.** `Open` returned new memory (§6). So
   the tier and the memory cache share no memory, in either mode. A tier that broke its contract
   could then change only its own entry, which the check of the next hit finds. Nothing would
   find a change of a cache entry. The same holds for a store that changes its reply later.
+- **What a kept body costs.** The reservation of §9 ends with the flight or the `Store`, so it does
+  not cover what a tier keeps. The capacity matters in both cases:
+  - A compressed body that `Store` offers lies in a buffer of up to 7/8 of its plaintext, however
+    short it is (ADR 0073 §10). A queue that counts `len(body)` could hold many times its bound.
+  - A body that a fetch offers is the store's reply, which can have spare capacity too.
+- **`Store` makes no exact copy for the tier.** Only a tier that keeps the body needs one, and it can
+  drop the offer first. ADR 0072 chooses between the copy and the charge.
 - **A tier that breaks these rules holds its flight's slot**, and `Close` waits for it. The
   layer cannot stop a method that does not return.
 - **Neither the sealer nor the log handler may call a method of the `Layer`** either. A flight
@@ -1104,6 +1170,7 @@ type Stats struct {
 	SuspectUnrecorded            int64
 	CacheDataBytes               int64
 	CacheMetaBytes               int64
+	CompressFaults               int64
 }
 
 type PrefixStats struct {
@@ -1146,7 +1213,8 @@ type PrefixStats struct {
   long, it counts in `Missing` or `Damaged` as always. `PutErrors` counts a `PUT` whose error
   the leader returns as the store's own (§8). A `PUT` that was cut counts in `Puts` only.
 - `Damaged` and `Missing` count the answers of a `GET`, and so the events `VerifyFailed` and
-  `GetNotFound`. If `Open` failed for another reason, neither counts.
+  `GetNotFound`. The one exception is a body in a form that strata does not know, which fires
+  `VerifyFailed` and counts in neither (§2). If `Open` failed for another reason, neither counts.
 - `StoreJoins` counts the calls of `Store` that joined another, once each, however often a
   call starts again. It rises in the hold in which the call first joins, before the call
   waits. So a test can wait for it (§21).
@@ -1158,7 +1226,7 @@ type PrefixStats struct {
   that joined and then started again can count in `StoreJoins` and in one of the others.
   `ErrChanged` has no counter.
 - Each `Tier.Get` counts in at most one place. `TierHits` counts a body that passed every
-  check, `TierDamaged` one that failed a check, and `TierMisses` an answer of false. If `Open`
+  check, `TierDamaged` one that failed a check or has a form that strata does not know, and `TierMisses` an answer of false. If `Open`
   failed for another reason, none counts. Without a tier, all three stay 0.
 
 **Which count follows from which outcome** of the scheduler (§19):
@@ -1189,6 +1257,9 @@ type PrefixStats struct {
 - `KnownEntries`, `SuspectEntries`, `SuspectUnrecorded`, `CacheDataBytes` and `CacheMetaBytes`
   are values of the moment. `Stats` calls `counts` of the knowledge once and `bytes` of the
   cache once (§18). The bytes include the 256 of each entry.
+- `CompressFaults` is the count that `Sealer.CompressFaults` gives at that moment: how many times a
+  block was stored as it is because the compressor failed (ADR 0073 §9). The sealer keeps it, so
+  it also counts a `Seal` that did not go through this layer. No other code calls `Seal`.
 
 **How they are read.** There is no new flag and no listener. The mount calls `Stats` and
 logs one record, `block layer counters`:
@@ -1211,12 +1282,14 @@ applies to each:
 | `block failed verification` | `Error` | a fetch from the store found damage |
 | `block missing` | `Error` | a fetch from the store found no object |
 | `block repaired` | `Info` | an upload removed a recorded `Suspect` entry (§7). After an overflow, an ordinary upload also goes from `Suspect` to `Known`, and is not logged |
-| `too many damaged blocks to remember` | `Error` | the first overflow of §7, once for each mount |
-| `local cache entry failed verification` | `Warn` | a body from the tier failed a check |
+| `too many damaged blocks to remember` | `Error` | the first overflow of §7, once for each mount. If a body in a form that strata does not know caused that overflow, never in this mount (§7) |
+| `local cache entry failed verification` | `Warn` | a body from the tier failed a check, or has a form that strata does not know (§4) |
 | `block fetch panicked` | `Error` | the code of a flight panicked, or called `runtime.Goexit` (§9) |
+| `block could not be compressed` | `Error` | the compressor failed on the block of this `Store`, and it is the first such block of the sealer (§8, ADR 0073 §9). This `Store` uploads it as it is. Once for each `Layer` |
 
 - **The keys.** A record about a failed block has `key`, `kind` and `err`. The `err` is the
-  cause, as in the `Err` of an `*Error`. `block repaired` has `key` and `kind`.
+  cause, as in the `Err` of an `*Error`. `block repaired` and `block could not be compressed` have
+  `key` and `kind`.
   `too many damaged blocks to remember` has none. §9 says what `block fetch panicked` holds.
 - **`block repaired`** has the key and the kind of the `want` of the `Store` that made the
   `PUT`. It is written directly after `Stored` has fired, with no lock held. The `Repaired` of
@@ -1320,8 +1393,10 @@ All but `--cache` are constants that the mount gives to `New`, because nothing s
 that an operator needs to set one. For `HeadData` and `HeadMeta` this is the owner's
 decision O3 (§17).
 
-**At the default chunk size**, the slots bind before the memory: 32 fetches reserve at
-most 64 MiB. `FetchBytes` matters only for larger chunks.
+**At the default chunk size**, the slots bind before the memory. 32 fetches reserve at
+most 64 MiB with `compression none`. With `deflate` they reserve 68 MiB in a plain filesystem and 100
+MiB in an encrypted one. 32 uploads reserve 64 MiB, or 138 MiB with `deflate`. So `FetchBytes` and
+`UploadBytes` matter only for larger chunks.
 
 **How the 64 KiB block is judged.** By the owner's decision O4 (§17), the block stays if,
 on both stores, the median `GET` of 64 KiB takes at most twice the median
@@ -1383,7 +1458,9 @@ comparable:
   not exact: v0.2.3 asks once for each chunk and then remembers it without a bound, and
   this layer asks again.
 - Before the release, the owner can repeat it with a build in which `HeadData` is on. No
-  flag sets it (O3). `SkippedHead` / `Heads` is then the answer.
+  flag sets it (O3). `SkippedHead` / `Heads` is then the answer, if the same build stored the blocks.
+  Another build can compress a block to another length, and its `HEAD` then skips nothing. In that
+  case, use `HeadsFound` / `Heads` (ADR 0073 §11).
 
 ### 14. State machines, policies and TLA+
 
@@ -1397,8 +1474,9 @@ comparable:
 | The join of `Store` (§8) | No named state (ADR 0018 §2). For each key there is an entry or none. Its result is a value that is fixed before the entry's channel is closed, once |
 | `uploadStep` and `headAnswer` (§21) | Values that a pure function takes and returns. Nothing keeps one |
 | The two `HEAD` settings | Values that never change after `New` |
+| `Layer.faultLogged`: whether the record of the first compression fault was written | No. It is a flag, and ADR 0073 §15 exempts it (E21) |
 
-**No exemption is granted**, and `docs/adr/exemptions.md` gains no row. No transition here
+**This ADR grants no exemption.** ADR 0073 §15 grants the one in the last row. No transition here
 is security-relevant: none says what a caller may do.
 
 **Nothing here decides who may act.** The layer knows no caller. The upload decision is a
@@ -1437,7 +1515,8 @@ exists, since a `Layer` needs a sealer. Whether a mount may write is the backend
 Tests use a fake of `Objects` that records each call, can hold a call until the test lets
 it go, and can fail, cut, alter or lengthen a reply. It can also apply a `PUT` and return
 an error. Every concurrent test runs under `-race`. Unless a row says otherwise, each
-property is shown with both sealers.
+property is shown with both sealers, and with `compression none`. ADR 0073 §16 has the properties of
+a filesystem that compresses. Its rows 21 to 25 belong to this layer.
 
 | # | Property | The defect it catches |
 |---|---|---|
@@ -1447,11 +1526,11 @@ property is shown with both sealers.
 | 3 | The stored key and body equal the golden vectors G4, G5 and G6 of ADR 0062 §14 | a layer that changes what the sealer made |
 | 4 | One byte over the limit, a zero name and an invalid kind give `ErrInvalid` with no request | a hole that is fetched, or a block that nothing can read back |
 | **Verification** | | |
-| 5 | A change of any one byte of a stored body gives `ErrDamaged`, never bytes, and is not cached. Every byte is tried in bodies of at most 64 bytes. At the limit, the first, the middle and the last are | unverified data that is served |
+| 5 | A change of any one byte of a stored body gives `ErrDamaged`, never bytes, and is not cached. In a plain body that is compressed, a change can also give the right plaintext, since deflate ignores some bits. It never gives other bytes. Every byte is tried in bodies of at most 64 bytes. At the limit, the first, the middle and the last are | unverified data that is served |
 | 6 | A body that is cut or made longer gives `ErrDamaged`. One that is far too long is not read whole: each `Get` carries exactly `MaxBody` of the kind as its `store.MaxBytes`, for each kind | a memory bound that is checked after the read, or not given to the store at all |
 | 7 | Missing, damaged, too long and a store failure are told apart as §2's table says, by the error, the event and the record | a store that is down and is reported as lost data |
 | 8 | Encrypted: a block that is asked for as another kind is damaged, on a cold cache and after the right kind was read | a cache that is keyed by the name alone |
-| 9 | Plain: an `indirect` block that is asked for as a `dirent` is returned | a later change of §3's contract that nobody notices |
+| 9 | Plain: an `indirect` block that is asked for as a `dirent` is returned, and so is a compressed block of any kind that is asked for as another kind of the same prefix | a later change of §3's contract that nobody notices |
 | 10 | After a failed `Fetch`, the next one asks the store again and can succeed | a failure that is remembered |
 | **The cache** | | |
 | 11 | A later change of the caller's buffer or of the store's reply does not change a cached block | a cache that shares memory |
@@ -1483,7 +1562,7 @@ property is shown with both sealers.
 | **Uploads** | | |
 | 35 | Each cell of §8's table, by the requests that are made, for data and for metadata, each with the other's option set the other way. Each cell of §21's table, by the function | a decision that is made somewhere else |
 | 36 | Two `Store`s of one block at once make one `PUT`. If the first caller cancels, the second still stores the block | a block that is reported as stored and is not |
-| 37 | A `PUT` that fails and stores nothing, one that takes effect and returns an error, and one that fails after `ctx` has ended: each fires no event and caches nothing. Each is followed by a second `PUT` at the next `Store`, with equal bytes | an unknown outcome that is taken for success |
+| 37 | A `PUT` that fails and stores nothing, one that takes effect and returns an error, and one that fails after `ctx` has ended: each fires no event and caches nothing. Each is followed by a second `PUT` at the next `Store`, with a body that opens to the same plaintext | an unknown outcome that is taken for success |
 | 38 | With `HEAD` on: an object of another length is uploaded again, a `HEAD` error leads to a `PUT`, and a block that was found is asked for again at the next `Store` | a `HEAD` that is believed too much |
 | 39 | The block is `Unknown`, and no other `Store` of it runs. Bytes that do not have the name `want` then give `ErrChanged` and `seal.ErrNameMismatch`, with no request and no change of knowledge | a parent that names one thing and a bucket that holds another |
 | 40 | `Store` through `ReadOnly`: an `Unknown` block gives `store.ErrUnsupported` and no event. A `Known` one gives nil, and so does one that a `HEAD` finds. The reader sees no write in any of them | a read-only mount that writes |
@@ -1498,7 +1577,7 @@ property is shown with both sealers.
 | 47 | Encrypted: G10 of ADR 0062 §14, stored under `P1`'s name as `data`, gives `ErrDamaged` and `seal.ErrCorrupt`, fires `VerifyFailed`, and is not cached | a fetch that trusts the tag alone |
 | 48 | A test sealer changes the caller's buffer when its `Seal` is called, before it seals. It does so in the goroutine of the `Store`, so the test has no race. The `Store` succeeds, and the cached plaintext, the stored body and the name all belong to the bytes that `Store` read | cached bytes that differ from the bytes that were named |
 | 49 | A `Seal` error that does not wrap `seal.ErrNameMismatch` is returned as it is, not as `ErrChanged`, with no request | a fault that looks like a changed buffer |
-| 50 | An `Open` error that does not wrap `seal.ErrCorrupt` is returned as §2's table says. It fires no event, and nothing is logged, cached or offered. For a body from the tier, there is also no `Drop` and no `GET` | a fault of the process that marks a sound block `Suspect` |
+| 50 | An `Open` error that wraps neither `seal.ErrCorrupt` nor `seal.ErrNewer` is returned as §2's table says. It fires no event, and nothing is logged, cached or offered. For a body from the tier, there is also no `Drop` and no `GET` | a fault of the process that marks a sound block `Suspect` |
 | **The flight and `New`** | | |
 | 51 | A flight that is abandoned before its `GET` makes none. If it is abandoned while the `GET` runs, an answer still has its event, record, offer and place in the cache, and any other error fires nothing | a cancellation that is taken for damage, or damage that is forgotten |
 | 52 | A logger that panics on every record changes no result | a good block that is reported as a panic |
@@ -1633,8 +1712,9 @@ from here on. It fires `Stored` and writes `block repaired`. Its tests use the n
 | 45, 46 | What a `Store` does at `StopPrefetch` and at `Close` |
 | 52 | A logger that panics on `block repaired` changes no result |
 
-With P7 the block layer is complete, and so is phase 1 but for what §13 measures. Every
-property of §15 is then shown by a test. These stay open:
+With P7 the block layer is complete, but for compression, and so is phase 1 but for what §13
+measures. Every property of §15 is then shown by a test. Compression comes with the three pull requests of
+ADR 0073 §18, which also change some of P6's and P7's tests. These stay open:
 
 - what only review can show (§15);
 - the record `block layer counters` and its times (§10), which ADR 0069 wires;
@@ -1645,9 +1725,11 @@ property of §15 is then shown by a test. These stay open:
 governs is written. ADRs 0062 and 0063 are both Accepted, so each PR may start once the
 PRs that it waits for have merged. The owner's decision O5 let P1 start before that (§17).
 
-**What this ADR relies on in ADR 0062.** `Seal` is a pure function of the filesystem, the
-kind and the plaintext (ADR 0062 §13, invariant 1). If a later ADR changed that, a second
-upload would write other bytes, and §8 would have to be decided again.
+**What this ADR relies on in ADR 0062.** Every body that `Seal` makes for a filesystem, a kind and a
+name opens to the one plaintext with that name (ADR 0062 §13, invariant 1). So one valid body can
+replace another at any time. The first text relied on more: that `Seal` is a pure function, and that a
+second upload writes the same bytes. It said that §8 must be decided again if that changes. ADR 0073
+changed it, and its §11 decided §8 again: the decision stays, on the new basis.
 
 ### 17. The owner's decisions of 2026-12-21
 
@@ -2059,8 +2141,8 @@ var errFetchPanicked error
 - **`New` uses only what `resolved` returned.** So a test of `resolved` sees every default, and
   a test through the three fields sees that each number arrives.
 - **The 256 waiting prefetches are a constant**, and not an option (§13).
-- **The memory of a flight** is twice `Sealer.MaxBody` of the kind (§9). A test sees it in
-  `counts`.
+- **The memory of a flight** follows from `Sealer.MaxBody` of the kind and from `Sealer.Config()`
+  (§9, ADR 0073 §10). A test sees it in `counts`. The same holds for an upload.
 - **A sealer in a test can embed a real one** and change one method. So the layer asks the
   sealer itself for `Config`, `MaxBody`, `Name` and `Open`, and looks at no concrete type.
 - **What a test compares.** The errors with `errors.Is` and `errors.As`, and the fields of the
@@ -2131,14 +2213,12 @@ Each is my judgement. The owner's decisions are in *Context*.
 3. **`Store` takes the name that the caller expects**, and passes it to `Seal` as `want`.
    ADR 0062 §13's fifth invariant asks a consistency point to do so. I put it in one
    place.
-4. **What `Open` may return, in plain mode.** ADR 0062 §13's fourth invariant says that
-   `Open` does not change `body`, and that the result can share memory with `body`. So
-   this layer changes neither the body nor the result. In a plain filesystem it gives
-   `Open` an exact copy of the body, so the result is the layer's own memory (§6). The
-   tier may keep the body, and never changes it (§10). I chose the copy over a promise by
+4. **`Open` returns new memory in both modes.** ADR 0062 §13's fourth invariant says so since
+   2026-12-24. Before, a plain `Open` could return the body itself, and this layer made the
+   copy. The copy moved into `Open`, because a compressed body needs none (ADR 0073 §10). The
+   tier may keep the body, and never changes it (§10). I chose a copy over a promise by
    `Objects` and `Tier` that a reply is given away. No store makes that promise today, and
-   ADR 0004 records what a shared buffer did to the cache (#46). An encrypted `Open` is
-   read as one that returns new memory, since the invariant names only the plain mode.
+   ADR 0004 records what a shared buffer did to the cache (#46).
 5. **Plain mode does not detect a wrong kind of metadata** (§3). It follows from a name that
    is the bare SHA-256. The decoders' magic covers it. For an inode-file block, ADR 0065 §2 does.
 6. **The decoded form is at most 8 times the plaintext, plus 4 KiB** (§5). The factor is
@@ -2175,13 +2255,14 @@ Each is my judgement. The owner's decisions are in *Context*.
    was not measured. It does not shrink after repairs, so it can keep its few MiB.
 9. **The behaviour at the `Suspect` bound** (§7), and that it lasts until the mount ends.
    That a repeated failure counts again is also mine. To count blocks, the layer would have
-   to remember them, and there is no room.
+   to remember them, and there is no room. That an overflow from an unknown form has no record, and
+   takes the place of the one record, is the session's ruling of 2026-12-25.
 10. **`HEAD` compares the length** (§8). Nothing asked for it. It is free, and finds an
     object that is cut.
 11. **32 and 32 slots, 256 MiB and 256 MiB, 256 waiting prefetches** (§9, §13). Fetches and
     uploads together can reach 64 requests. "Half of the store's concurrency" is read as
     half of the fetch slots.
-12. **A reservation counts the body and the plaintext** (§9). Go can use more for a short
+12. **A reservation counts the buffers of ADR 0073 §10, and no others** (§9). Go can use more for a short
     time. In Go 1.27.4, `io.ReadAll` collects pieces and then copies them into one slice. So
     at the end of a read it holds the body about twice, before the plaintext exists. Memory
     that is already garbage is not counted either. The real peak can therefore pass the
@@ -2205,12 +2286,12 @@ Each is my judgement. The owner's decisions are in *Context*.
     0069 is the ADR of the cutover, so I give the text to it.
 21. **`seal.ErrNameMismatch`, its name and its text** (§2). ADR 0062 §13 lets this ADR add
     to the interface, and names no error for the refusal.
-22. **`Store` copies `plaintext` before `Seal` copies it again** (§2, §8). In plain mode the
-    body holds the same bytes, so a cache of the body could save that copy. I keep one
-    rule for both modes, at the cost of one copy of each block that is uploaded.
-23. **An upload reserves twice `MaxBody`, and one larger than `UploadBytes` starts alone**
-    (§9). The first was implied by *Consequences*, and the second by the rule for fetches.
-    I state both.
+22. **`Store` copies `plaintext` before `Seal` copies it again** (§2, §8). In plain mode a
+    body that is not compressed holds the same bytes, so a cache of the body could save that copy. I
+    keep one rule for all cases, at the cost of one copy of each block that is uploaded.
+23. **What an upload reserves, and that one larger than `UploadBytes` starts alone**
+    (§9). The first was twice `MaxBody`, as *Consequences* implied. ADR 0073 §10 makes it three times in a
+    filesystem that compresses. The second follows from the rule for fetches.
 24. **The status** (*Status*). This ADR named its own condition for acceptance, and the
     condition is met. The changes of 2026-12-22 bring it in line with ADR 0062 as it was
     accepted. They also settle what Assumptions 21 to 23 record, which ADR 0062 leaves to
@@ -2260,9 +2341,10 @@ Each is my judgement. The owner's decisions are in *Context*.
     `HeadData` and `HeadMeta` are fields with no effect.
 41. **The steps of a flight, and one look at its `ctx`** (§4). A look after the `GET` would
     throw away a true answer. A look before the tier would save little.
-42. **An `Open` that fails without `seal.ErrCorrupt` ends the flight**, also for a body from the
+42. **An `Open` that fails for a fault of this process ends the flight**, also for a body from the
     tier (§4). The alternative was to go on to the store. The same call would then fail again,
-    after a paid `GET`.
+    after a paid `GET`. A body with an unknown form is another case since 2026-12-25: the tier's copy is
+    dropped and the store decides, and the store's body fires `VerifyFailed` (§2, §4).
 43. **A closed layer is judged before an invalid argument** (§2). §12 says that every later
     `Fetch` gives `ErrClosed`. Either order is harmless, since an invalid `Ref` is a fault in
     strata.
@@ -2271,13 +2353,13 @@ Each is my judgement. The owner's decisions are in *Context*.
 45. **`Name` checks the limit itself** (§2), so the number 65,536 stands in `internal/block` as
     well as in `internal/seal`. ADR 0062's sealer exports no limit of a plaintext, and no error
     for one that is too long. A test at the limit and one byte above it finds a difference.
-46. **A body above `MaxBody` is not copied** (§6).
-47. **The tier is offered the store's reply, and not the checked copy** (§10). §6 says that
-    nobody promises that the reply is unshared. For the cache, that is a reason to copy. For
-    the tier it is none, since its bodies are checked at each hit.
+46. **A body above `MaxBody` is not copied** (§6). `Open` checks the length first.
+47. **The tier is offered the store's reply** (§10). §6 says that
+    nobody promises that the reply is unshared. For the cache, that is why `Open` returns new memory.
+    The tier does not need it, since its bodies are checked at each hit.
 48. **The contracts of `Tier` and `Objects`** (§2, §10), and that the layer adds no timeout. A
     timeout could free the caller, but not the goroutine and the memory of the method that
-    hangs.
+    hangs. That the tier, and not `Store`, pays for the capacity of a kept body is my choice too.
 49. **The keys of the records, and which failures have one** (§10). A handler that calls
     `runtime.Goexit` is not covered: it ends the flight as a panic does (§9).
 50. **How a cancelled `GET` and a `Tier.Get` count** (§10).
@@ -2369,7 +2451,8 @@ Each is my judgement. The owner's decisions are in *Context*.
 - A burst of small reads of one chunk costs one `GET`.
 - The memory of this layer has a bound, whatever a client asks and whatever the bucket
   holds. At the defaults it is about 256 MiB of cache, 64 MiB of fetches, 64 MiB of uploads
-  and 57 MiB of knowledge. After many small blocks, the cache can keep about a third more
+  and 57 MiB of knowledge. With compression, the fetches take up to 100 MiB and the uploads up to 138
+  MiB (§13). After many small blocks, the cache can keep about a third more
   than its budget (§6). The cache and the knowledge are measured (Assumptions 7 and 8). The
   others are derived, and leave out what Assumption 12 says.
 - **What a client can still do.** A small random read on a cold cache costs several metadata
@@ -2392,7 +2475,8 @@ Each is my judgement. The owner's decisions are in *Context*.
 
 - **The README's text on versioned buckets.** ADR 0069, at the cutover (§17, O1).
 - **What is prefetched, and when.** ADR 0071.
-- **The flash cache's policies, files and sizes.** ADR 0072.
+- **The flash cache's policies, files and sizes**, and whether its write queue copies a body or
+  charges its capacity (§10). ADR 0072.
 - **The order of a consistency point, its fan-out and the order of a shutdown.** ADR 0068.
 - **The largest `depth`, and each format's decoder.** ADRs 0064 to 0067.
 - **How a block's error becomes a `vfs` error.** The backend, in ADRs 0064 and 0069.

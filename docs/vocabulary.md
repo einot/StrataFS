@@ -925,7 +925,7 @@ reaches the package yet, so no event fires in a running strata.
 | `Suspect` | state | `blockSuspect` | none | a fetch failed verification or found no object, and no upload of it by this mount has succeeded since. Also every key that has no entry, once a failure had no room | exists, as of `e0a20d5` |
 | `Stored` | event | `blockStored` | none | this mount's `PUT` succeeded: every state to `Known` | exists, as of `e0a20d5` |
 | `Verified` | event | `blockVerified` | none | a fetch from the store passed every check: `Unknown` and `Known` to `Known`; `Suspect` stays | exists, as of `e0a20d5` |
-| `VerifyFailed` | event | `blockVerifyFailed` | none | a fetch from the store found damage: every state to `Suspect` | exists, as of `e0a20d5` |
+| `VerifyFailed` | event | `blockVerifyFailed` | none | a fetch from the store found damage: every state to `Suspect`. From part C3 of ADR 0073 §18, also a body in a form that strata does not know | exists, as of `e0a20d5`; the second cause is reserved, ADR 0073 |
 | `GetNotFound` | event | `blockGetNotFound` | none | a fetch from the store found no object: every state to `Suspect` | exists, as of `e0a20d5` |
 | `Forgotten` | event | `blockForgotten` | none | the bound or `Forget` removed the entry: `Known` to `Unknown`. Only the knowledge fires it | exists, as of `e0a20d5` |
 | `Overflowed` | event | `blockOverflowed` | none | a key without an entry is looked at while a failure is unrecorded: `Unknown` to `Suspect`. Only the knowledge fires it | exists, as of `e0a20d5` |

@@ -39,12 +39,17 @@ the snapshot table and the last paragraph; the row of ADR 0067 in §9; two bulle
 *Consequences*; and the bullet on a field that fences older writers. The active root is now
 beside the 16 retained roots, and not one of them. The snapshot table is outside `fsinfo`,
 which holds a reference to it. No decision of the owner changed.
+**Revised:** 2026-12-25 — for ADR 0073, compression (#278). The owner added it to v0.3 on
+2026-12-23. §1 and §9 each gain a row for it. It lands after ADR 0066 and ADR 0067, and before any
+code writes a filesystem of format 3 for a user, since it changes the bytes of every block and of
+the configuration object. §4 says what a second upload of a block can now change. *Context* counts
+one ADR more. No earlier decision moved.
 **Issue:** #15; with #9, #14, #16, #17, #18, #54, #106, #111 and #153
 
 ## Context
 
 **What forced a decision now.** v0.3 begins the redesign of `docs/DESIGN.md`
-(#15). Twelve ADRs, 0061 to 0072, settle it, and about twenty pull requests
+(#15). Thirteen ADRs, 0061 to 0073, settle it, and about twenty pull requests
 build it. Each later ADR needs one base to cite: what v0.3 holds and leaves
 out, what bucket it writes, what it does with an old bucket, and what it keeps
 for v0.4. This ADR is that base.
@@ -111,7 +116,7 @@ records them except ADR 0042 §4, which records the fifth. §2 records all nine.
   2 high, 6 medium and 8 low findings in it on 2026-11-06, and review stopped
   there. Two questions to the owner were left open. D9 and D10 answer them.
 
-**What this constrains.** ADRs 0062 to 0072. `docs/DESIGN.md` §11, §14, §15
+**What this constrains.** ADRs 0062 to 0073. `docs/DESIGN.md` §11, §14, §15
 and §16 now. §3, §4, §5, §7, §9 and §13 later, through the ADRs §9 names, and
 §8 through the v0.4 sweeper ADR. The README at the cutover and at the release. It changes no code, no test, nothing in
 `internal/vfs` and nothing in `docs/tla/`.
@@ -126,6 +131,7 @@ and §16 now. §3, §4, §5, §7, §9 and §13 later, through the ADRs §9 names
 |---|---|---|
 | Phase 1, the block layer | Typed blocks, prefix routing, verify on fetch, the memory cache, block knowledge (ADRs 0040 and 0048), a bounded known set (#106, #201), the upload policy (§4), read bounds, the fetch scheduler with single-flight, counters, and throughput probes in `cmd/strata-measure`, outside the releases | 0063 |
 | Encryption and the config object | #17 and #54, designed into phase 1 | 0062 |
+| Compression | #278: deflate, chosen at creation, on by default without encryption and off with it | 0073 |
 | Phase 2, file trees | The codec of `docs/DESIGN.md` §4, the chunker interface with fixed 1 MiB chunks, a new `MaxFileSize`, the leaf iterator | 0064 |
 | Phase 3a, the inode file and handles | Allocation, generation, handle encoding, link counts, the create verifier | 0065 |
 | Phase 3b, directories | Keyed-hash order, hash cookies, the reserved name `.snapshot` | 0066 |
@@ -300,8 +306,11 @@ so that v0.4 does not have to rebuild them:
 ### 4. The upload policy
 
 **The semantics stay.** Storing a block is idempotent. A second upload of the
-same block changes nothing that strata reads. Only the object's `LastModified`
-moves.
+same block leaves, under the same key, a body that opens to the same plaintext.
+Its bytes and its length can differ if another build compressed the block. No
+content that strata reads depends on them. With a `HEAD` before the `PUT`,
+another length only causes an upload that is not needed (ADR 0073 §11). The
+object's `LastModified` moves.
 
 **How a mount learns that a block is present is a policy.** Its default:
 
@@ -518,6 +527,7 @@ an item to another ADR of this table by saying so.
 | 0070 | Admin commands on format 3 (the successor to ADR 0046): `info`; `verify` with and without the key, which never reads the flash cache; `snapshots` retired or showing the retained roots; `BREAKING:` output | none |
 | 0071 | Read-ahead and prefetch | §7 |
 | 0072 | The local flash cache and its three flags | §7 |
+| 0073 | Compression (#278), which lands after 0066 and 0067: the form of a stored body, the key of a compressed block, the `compression` line of the configuration object, the defaults and the warning, the reader's bounds, and memory | §3, §4, §13 |
 
 The ADR for content-defined chunking (#18) takes the next free number after its
 measurement, in any release. The v0.4 ADRs for snapshots and the sweeper follow

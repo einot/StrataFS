@@ -55,7 +55,11 @@ decided on 2026-12-24 for a level that only rises, and ADR 0067 §1 has it. Corr
 bullets of §9, §12, one row of *The test surface*, three places of §15, Assumption 25, *Now hard to change* and the duty of
 ADR 0067. A node of a version that this release does not know is no longer damage: its error matches `seal.ErrNewer`, and not
 `ErrMalformed`. The shape of the tree, the format, the vectors and the four decisions of 2026-12-23 did not change.
-**Issue:** #15 (phase 2), with #18, #111, #260 and #266
+**Revised:** 2026-12-25 — for ADR 0073, which puts one byte before each stored block and adds
+compression. The figures of §9 change: at 16 MiB, 7 chunks can be fetched at once and not 8. The cap of
+16 MiB stays. A span and every size of this ADR count bytes before compression. No decision, name or
+vector changed.
+**Issue:** #15 (phase 2), with #18, #111, #260, #266 and #278
 
 ## Context
 
@@ -1102,7 +1106,8 @@ least 4,096 bytes, and this is checked before its child is fetched:
 | Bytes of sound leaves | 1 MiB + 2·`S` |
 | Bytes of leaves that lie about their length | 8 × `MaxBody`, since the first one ends the read |
 
-With the cap of §9, the last row is at most 128 MiB for one read in a plain filesystem.
+With the cap of §9, the last row is about 128 MiB for one read in a plain filesystem. That counts stored
+bytes. A compressed leaf can be short in the bucket, and its plaintext is within the same limit (ADR 0073 §5).
 
 **What one splice can cost, whatever the bucket holds.** Each step of a join doubles the range, so a
 level has at most 21 steps. With a depth of at most 3, each step fetches at most two nodes, and there are at most two levels below the
@@ -1168,24 +1173,24 @@ one later needs what another version byte needs (§1).
 An encrypted filesystem keeps the range of ADR 0062 §6. No key protects a plain
 configuration object, so whoever can write the bucket can raise its value.
 
-A fetch reserves twice the largest body from `FetchBytes`, 256 MiB (ADR 0063 §9). All of
-this is derived, for a plain filesystem:
+A plain fetch reserves twice the largest body from `FetchBytes`, 256 MiB (ADR 0063 §9). With compression
+it reserves 128 KiB more. The largest body is one byte longer than the chunk (ADR 0073 §3). All of
+this is derived, for a plain filesystem with either compression:
 
 | `max-chunk` | Fetches at once | Prefetches at once | Chunks in the cache's data share, 192 MiB | One chunk at 100 Mbit/s |
 |---|---|---|---|---|
 | 1 MiB | 32 | 16 | 191 | 0.08 s |
-| 4 MiB | 32 | 16 | 47 | 0.34 s |
-| **16 MiB** | **8** | **4** | **11** | **1.3 s** |
-| 32 MiB | 4 | 2 | 5 | 2.7 s |
-| 64 MiB | 2 | 1 | 2 | 5.4 s |
-| 128 MiB | 1 | 0 | 1 | 11 s |
-| above 128 MiB | 1, alone | 0 | 0 or 1 | more than 11 s |
+| 4 MiB | 31 | 15 | 47 | 0.34 s |
+| **16 MiB** | **7** | **3** | **11** | **1.3 s** |
+| 32 MiB | 3 | 1 | 5 | 2.7 s |
+| 64 MiB | 1 | 0 | 2 | 5.4 s |
+| 128 MiB or more | 1, alone | 0 | 0 or 1 | 11 s or more |
 
-- **An encrypted body is 16 bytes longer.** So one fetch fewer fits where the memory binds: 31 at
-  4 MiB, 7 at 16 MiB and 1 at 64 MiB.
+- **An encrypted filesystem without compression** has the same numbers. With compression, a fetch there
+  reserves three times the largest body: 21 fetches at 4 MiB, and 5 at 16 MiB (ADR 0073 §10).
 - **Why 16 MiB.** It is a choice. A `READ` is at most 1 MiB, so it touches at most 2 chunks of 1 MiB or more. At 16 MiB
-  the whole mount can fetch 8 chunks at once. So 4 cold reads that each cross the edge of a chunk run side by side. At 32 MiB it is
-  2 such reads, and at 64 MiB 1. A read of 4 KiB already fetches 4,096 times too much. Larger chunks save few
+  the whole mount can fetch 7 chunks at once. So 3 cold reads that each cross the edge of a chunk run side by side. At 32 MiB
+  only 1 such read does, and at 64 MiB its two chunks come one after the other. A read of 4 KiB already fetches 4,096 times too much. Larger chunks save few
   requests: at 16 MiB, a file of 1 TiB is 65,536 `GET`s.
 - **The cap cannot be raised later without a new format number.** A release of v0.3 calls a plain
   configuration object above its cap damaged. It reads that object before `fsinfo`, so a new level
@@ -1193,9 +1198,11 @@ this is derived, for a plain filesystem:
 - **So 16 MiB and not 4 MiB.** Both keep the memory within `FetchBytes`, and the default stays 1
   MiB. A cap that is too low can be corrected only by a new format, and a new copy of the files. A
   cap that is too high costs parallel fetches, and only for those who chose large chunks. There is one exception: a plain
-  filesystem whose configuration object somebody else raised to the cap. This is why the cap exists. At 16 MiB, 8
+  filesystem whose configuration object somebody else raised to the cap. This is why the cap exists. At 16 MiB, 7
   fetches still run at once, and the memory stays bounded.
-- **Uploads** have the same numbers, from `UploadBytes`.
+- **Uploads** have the numbers of fetches with `compression none`, from `UploadBytes`. With compression, an upload
+  reserves three times the largest body and about 1.3 MiB (ADR 0073 §10). That is 19 uploads at 4 MiB, and 5
+  at 16 MiB.
 - **What `--chunk-size` allows today** is 4 KiB to almost 4 GiB, with 1 MiB as the default.
 - **What a user with a larger chunk must do.** The larger value exists only in format 2, and
   format 2 is not mounted by v0.3. The user copies the files into a new filesystem anyway.
@@ -2313,8 +2320,8 @@ doubling grid is 9, and that of the fixed grid is 3.
   true at 4 KiB chunks, where the tree holds only 8 TiB.
 - **A cap of 4 MiB.** All 32 fetches could run. It takes a choice from users with large files on a
   fast line, and only a new format can give it back (§9).
-- **A cap of 32 or 64 MiB.** The whole mount can then fetch 4 or 2 chunks at once. So only 2 cold reads that cross the edge
-  of a chunk run side by side, or 1 (§9).
+- **A cap of 32 or 64 MiB.** The whole mount can then fetch 3 chunks or 1 at once. So at most 1 cold read that crosses the
+  edge of a chunk runs at a time (§9).
 - **A Go interface for the chunker**, as ADR 0061 §9 says. See §3.
 - **`Splice` that stores while it goes.** It would hold less memory. The names would not be known
   before the first upload, which breaks #111's hook. `Check` could not come first.

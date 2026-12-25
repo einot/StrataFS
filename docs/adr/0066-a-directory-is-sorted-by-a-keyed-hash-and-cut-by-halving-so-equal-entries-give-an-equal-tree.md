@@ -15,6 +15,7 @@ decide*. §13, O1, gains a later note, and its own text stays. An older release 
 can read record 1. A block of a version that this release does not know is no longer damage: its error matches `seal.ErrNewer`, and not
 `ErrMalformed`. No byte of the format changes, and the quotations of the owner stay as they were. Two places of §11 came later, with part P1 of
 ADR 0067: what `Splice` does with a lost block, and the list of what `Check` judges, which now names a listed block that does not decode.
+**Revised:** 2026-12-25 — §10 no longer says that ADR 0073 is not accepted. Its answer stands: `dirent` blocks are not compressed.
 **Issue:** #15 (phase 3)
 
 ## Context
@@ -674,8 +675,8 @@ ADR 0062 §11 lists what somebody sees who reads the bucket without the key. For
 
 Padding would hide the lengths. The owner has decided that nothing is padded (ADR 0062 §11), and this ADR follows that.
 
-**Compression.** ADR 0073, which is not yet accepted, asks for one line on `dirent` blocks in a plain filesystem. They are not
-compressed. Nothing here depends on that ADR.
+**Compression.** ADR 0073 asks for one line on `dirent` blocks in a plain filesystem. They are not compressed. Nothing here
+depends on that ADR.
 
 ### 11. The package
 
