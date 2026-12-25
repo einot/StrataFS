@@ -9,6 +9,21 @@ allows a divergence: an old copy from before a restore or a removal. The protoco
 **Clarified:** 2026-12-24, before part P3 — §4, §8, §12 and §13 say what the tests of `internal/fsinfo` found open: the
 bounds of a retained epoch, the epoch of `Next`, a wrong `Point`, the label, and what an error says. No byte of the format
 changed.
+**Clarified:** 2026-12-25, before part P5 — §7 to §10 and §12 to §14 say what `internal/volume` leaves open: the requests
+of `Open`, what each refusal matches, what `Swap`, `Settle` and `Refresh` return, the way without conditional writes, an
+ended context, the idle read, the log, and that a divergence is remembered (E20). P5 is cut into P5a and P5b. Each answer
+is my judgement, unless it cites another place. No byte of the format and no verdict changed. §11 says that TLC has run.
+After a review of the same day: a bucket that does not exist (§7), a long key (§7), the attempt of the second write (§8),
+what stands beside `ErrDiverged` (§8), and a `Refresh` in doubt, which reads at once (§9). ADR 0068 no longer logs the level.
+**Revised:** 2026-12-25, before part P6 — §6 to §8, §10 and §12 to §14 say how a creation judges a bucket and how each step
+ends, with every text. One rule changed. With `--allow-unconditional-root`, §6 said that steps 6 and 8 "each read first", and
+§10 and E19 said that a write "follows a read". Now each write is conditional first, and an unconditional one follows only a
+501 and a read that finds nothing. After one that is not confirmed, creation names another bucket. No byte of the format and
+no verdict changed. P6 is cut into P6a and P6b. Each answer is my judgement, unless it cites another place.
+After a review of the same day: `ErrConfigTaken`, and what is said of the key file after each error (§6, §12); a
+`strata-config` that the listing does not show, blocks behind 18 foreign keys, and the key of 64 zeros (§6).
+On the same day the owner decided that a key longer than 1,024 bytes is cut in a message (O5, §7). The exact form of the cut
+is still my judgement. The other answers are as they were.
 
 ## Context
 
@@ -568,26 +583,65 @@ shows it.
 
 **Record 1** is an empty directory: mode 0755, the owner of `--uid` and `--gid`, `nlink` 2, `change`
 1, its own parent, and a random generation. `atime`, `mtime`, `ctime` and `btime` come from one
-reading of the clock.
+reading of the clock, after step 6. The `time` of the first `fsinfo` is the same reading.
 
-**How step 2 judges the bucket.** It reads `strata-config`, looks for `root` and `fsinfo` by their
-keys, and lists the first 18 keys of the bucket. So a bucket of any size costs four small requests.
-With start blocks, it costs at most 16 more. The first row that fits decides:
+**How step 2 judges the bucket.** It makes these requests in this order, and stops at the first that decides:
+
+1. `Get` of `strata-config`, at most 1,024 bytes. One that is damaged, of another format, or does not agree is named only
+   after requests 2 and 3, and then no other request follows.
+2. `Head` of `root`.
+3. `Head` of `fsinfo`.
+4. `List` of the whole bucket, at most 18 keys.
+5. A fetch of each listed block that can be a start block (below), in the order of the listing. There are at most 16.
+
+Without `strata-config`, two more kinds of request can follow the listing. No fetch comes before them:
+
+- **If the listing has 18 keys or more and none is a block**, foreign keys can hide the blocks. So strata lists `b/` and then `m/`,
+  with at most 1 key each, as §7 does. It stops at the first that gives a key.
+- **Before strata says that `strata-config` is missing from a bucket that holds data**, it asks for it once more with `Head`.
+
+So a bucket without `strata-config` costs at most 7 requests, and every other one at most 20, whatever its size. The first row
+that fits decides:
 
 | The bucket holds | Without `--resume` | With `--resume` |
 |---|---|---|
-| nothing, or the directory does not exist | creates | refused: there is no creation to resume |
-| `root` | refused: format 2 | refused: format 2 |
-| `fsinfo` | refused: a filesystem is there | refused: the creation finished, so mount it |
-| `strata-config` that is damaged, of another format, or does not agree | refused. With `--generate-key`, a sound and encrypted one gets text 5 | refused |
+| nothing, or the directory does not exist | creates | refused, with text 8 |
+| `root` | refused: format 2 (§7) | the same |
+| `fsinfo`, and `strata-config` in any state | refused, with text 6 | refused, with text 7 |
+| `fsinfo` or a block, and no `strata-config` | refused: data without `strata-config` (§7), or text 11 | the same |
+| only foreign objects | refused, and one is named (§7) | the same |
+| `strata-config` that is damaged, of another format, or does not agree | refused, with the text of §7. With `--generate-key`, a sound one gets text 5 if it is encrypted, and text 10 if it is plain | refused, with the text of §7 |
 | `strata-config` that agrees, alone | refused, with text 1 | finishes the creation |
 | `strata-config` that agrees, and only *start blocks*, at most 16 | refused, with text 2 | finishes the creation |
-| `strata-config` that agrees, and more than 16 blocks, of which the first 16 are start blocks | refused, with text 3 | refused, with text 3 |
-| anything else | refused, and one key is named. For a block beside a `strata-config` that agrees, with text 4 | the same |
+| `strata-config` that agrees, and more than 16 blocks that can be start blocks, of which the first 16 are | refused, with text 3 | the same |
+| anything else, beside a `strata-config` that agrees | refused, and one key is named. For a block, with text 4. For a foreign object, with the text of §7 | the same |
 
 *Agrees* is ADR 0062 §9's. With `--generate-key` there is no key yet, so no `strata-config` agrees. A
 `--chunk-size` or `--compression` that is given and differs from `strata-config` is refused with
-`--resume`.
+`--resume`. That comes last, only where `--resume` would otherwise finish the creation. For `--chunk-size` it is text 9.
+
+**What the listing decides.** A listed `root` or `fsinfo` comes first, and so does a listed `strata-config` that request 1
+did not find. strata has just asked for it, and it was not there. That is text 11, since every other text would say that
+the object is missing. After that:
+
+- **Without `strata-config`**, a block outweighs a foreign object, as in §7. If the listing is empty, nothing is there.
+- **With one that agrees**, strata takes the keys in the order of the listing. It stops at the first that makes it refuse,
+  and names that key, as ADR 0039, Assumption 6 has it. So the start blocks before a foreign key are fetched first:
+
+| The key | What follows |
+|---|---|
+| `strata-config` | The next key |
+| Begins with `b/`, or with `m/` and does not go on with exactly 64 lowercase hexadecimal digits, or goes on with 64 zeros, which name no block (ADR 0062 §3) | Text 4, without a fetch |
+| `m/` and 64 such digits, after 16 start blocks | Text 3, without a fetch |
+| `m/` and 64 such digits | A fetch. A start block: the next key. Damaged, newer, or another block: text 4. Not there any more: text 11. Another error: the text of §7 for a failed read, where *K* is the key |
+| Any other | The text of §7 for `strata-config` and a foreign object |
+
+If no key makes strata refuse, but `strata-config` is not in the listing, that is text 11 with `strata-config` as *KEY*. It comes
+before texts 1, 2 and 9, and before strata accepts the bucket. Else `--resume` would store `fsinfo` in a bucket without
+`strata-config`.
+
+**A failed request ends the judgement**, with the text of §7 and no guess. So does an ended context, which strata also looks
+at after each fetch. A listing that gives "not found" is a bucket that does not exist, and no empty one.
 
 The texts, where *B* is the name of the store. *C* is `a strata-config that was made with this key`, or
 with `--no-encryption`, `a strata-config of a filesystem that is not encrypted`:
@@ -599,9 +653,17 @@ with `--no-encryption`, `a strata-config of a filesystem that is not encrypted`:
 | 3 | `B holds the blocks of more than 16 interrupted creations; use another bucket` |
 | 4 | `B holds strata-config and the block "KEY", which no interrupted creation leaves, but no fsinfo; it may be a filesystem that lost its fsinfo, so strata create does not write to it` |
 | 5 | `B already holds a strata-config, so no key file was made; if a creation was interrupted here, finish it with "strata create --resume" and its key file, without --generate-key; if none was, strata-config was copied from another filesystem` |
+| 6 | `B already holds a strata filesystem, so nothing was created; mount it to use it` |
+| 7 | `B holds strata-config and fsinfo, so its creation finished; mount it` |
+| 8 | `B holds nothing, so there is no creation to resume; leave out --resume to make a filesystem` |
+| 9 | `B: strata-config has a chunk size of N KiB, and --chunk-size asks for M KiB; leave out --chunk-size to finish this creation` |
+| 10 | `B already holds the strata-config of a filesystem that is not encrypted, so no key file was made` |
+| 11 | `B: one request found "KEY", and another did not; if something else is writing to the bucket, run the command again when it has ended; if not, look at that object` |
 
 Text 1 keeps the owner's rule R2 and both ways on of ADR 0062 §9. Text 2 does not advise a deletion,
-since the bucket holds more than one object.
+since the bucket holds more than one object. Text 11 does not say that the bucket changed. A directory lists a symbolic link
+that leads nowhere, and a read does not find it, so that text can come at every run. None of these errors matches an error
+that a package of strata exports.
 
 **A start block** is what step 7 stores: a block under `m/` that opens as an inode-file block, whose
 record 1 is a sound, empty directory with `change` 1, and whose other 255 records are zero. Each
@@ -631,14 +693,120 @@ directory it is atomic only within one process (ADR 0013, Assumption 5). So two 
 directory must not run at once, and `strata create --help` says so. On an S3 store, only one can write
 `strata-config`. The other reads it back, finds other bytes, and is refused. Two runs with `--resume`
 can both reach step 8. Only one writes `fsinfo`. The other reads an `fsinfo` of another writer, and says
-that another run finished the creation.
+that the filesystem was created.
 
-**A store without conditional writes** answers step 6 with 501. Then nothing was written, and creation
-stops. The error names `--check` and `--allow-unconditional-root`. It says that the bucket was not
-written. If this run made a key file, it says to use that file without `--generate-key`.
+**How step 6 ends.** It sends one conditional write. Whatever the reply is, one read of `strata-config` decides, by its
+bytes:
 
-With `--allow-unconditional-root`, steps 6 and 8 each read first, write only if nothing is there, and
-read back. The operator then promises that nobody else writes the bucket (ADR 0021).
+| The read gives | What follows |
+|---|---|
+| The bytes of this run | Step 7 |
+| Other bytes, or an object that is too long | Text 12 |
+| No object, after a 501 | Text 16. With `--allow-unconditional-root`, the `Put` below |
+| No object, after any other reply | Text 13 |
+| An error, so it decides nothing | Text 14 |
+
+**Step 7** stores the block through the block layer, which is the only code that stores one (ADR 0063 §8). If that fails, or
+the block cannot be made, creation stops with text 17.
+
+**How step 8 ends.** If `First`, `Encode` or `SealFsinfo` gives an error, creation stops with text 19, and no request is sent.
+A reply with an ETag ends the step, and no read follows. After every other reply, one read of `fsinfo` decides, by the table
+of §8 with no base:
+
+| The verdict | What follows |
+|---|---|
+| `Ours` | The filesystem is created |
+| `Theirs`, also for a higher level | Text 18 |
+| `Unchanged`, so there is no object, after a 501 | Text 22. With `--allow-unconditional-root`, the `Put` below |
+| `Unchanged`, after any other reply | Text 19 |
+| None | Text 20 |
+
+**With `--allow-unconditional-root`**, each of the two writes is conditional first. Only after a 501, and a read that finds
+nothing, strata writes the same bytes with `Put`, and reads again. The operator promises that nobody else writes the bucket
+(ADR 0021). The second read decides:
+
+| The second read gives | The `Put` gave no error | It gave one |
+|---|---|---|
+| The object of this run | goes on | goes on |
+| Another object | Text 12 or 18 | Text 15 or 21 |
+| No object, or an error | Text 15 or 21 | Text 15 or 21 |
+
+- **Why texts 15 and 21 name another bucket.** Nothing makes a `Put` fail because an object is there. So one that got no reply
+  can land at any later time, and replace what a later run made. Run 1 sends its `strata-config`, and finds none. Run 2 makes
+  a whole filesystem with another one. Then the write of run 1 lands. Nothing opens until somebody puts the right
+  `strata-config` back.
+- **The risk that stays.** strata cannot see that a second run follows such a stop. The S3 client also sends a `Put` again
+  after a lost reply, so an earlier try can land although a later one was confirmed. For `strata-config` that changes nothing,
+  since the bytes are the same, unless somebody put another one there. A saved copy of `strata-config` repairs the case above. §8
+  says what a late `fsinfo` does. The help of the flag names both risks.
+
+**The context is looked at before each write**, that of the flag included. If it has ended, nothing is sent, and creation stops
+with the "not stored" text of that step: 13, 17 or 19. If it ends in a write, the read is sent all the same, and fails.
+
+**The texts of a creation that stops.** *E* is the errors of this step, with `: ` before each. It is empty if there was none.
+They stand in the order in which they came:
+
+1. The error of the conditional write.
+2. The error of the `Put`.
+3. The error of the ended context that stopped a write.
+4. The error of the last read, only if that read decided nothing. It keeps its text of §7, with its own `B: `.
+
+In step 7, *E* is the error of the block layer, or the one that kept the block from being made. If `First`, `Encode` or
+`SealFsinfo` fails in step 8, *E* is that error. A read that finds no object adds nothing. Neither does one that finds
+another object: other bytes, a `strata-config` that is too long, another writer, or a level above 1.
+
+| # | Text | It matches |
+|---|---|---|
+| 12 | `B: another run of strata create has written strata-config, so this run stopped and wrote nothing; if no other run is active, finish that creation with "strata create --resume", and for an encrypted filesystem with the key file of that run`. If this run sent a `Put`, ` and wrote nothing` is left out | `ErrConfigTaken` |
+| 13 | `B: strata-config was not stored; run the command again`*E* | `ErrNotStored` |
+| 14 | `B: it is not known whether strata-config was stored; run "strata create --resume", and if that finds nothing, run this command again`*E* | `ErrInDoubt`, `ErrConfigStored` |
+| 15 | `B: it is not known whether strata-config was stored, and that write can still replace a later strata-config; make the filesystem in another, empty bucket`*E* | `ErrInDoubt` |
+| 16 | `B: the store does not support conditional writes, so nothing was written; see "strata --check" and --allow-unconditional-root` | `ErrNotStored`, `store.ErrUnsupported` |
+| 17 | `B: the first block was not stored; run "strata create --resume" to finish the creation`*E* | `ErrNotStored`, `ErrConfigStored` |
+| 18 | `B: the filesystem was created, by this run or by another; mount it, and keep a copy of strata-config, and of the key file if the filesystem is encrypted` | `ErrConfigStored` |
+| 19 | `B: fsinfo was not stored; run "strata create --resume" to finish the creation`*E* | `ErrNotStored`, `ErrConfigStored` |
+| 20 | `B: it is not known whether fsinfo was stored; run "strata create --resume", which finishes the creation or says to mount the filesystem`*E* | `ErrInDoubt`, `ErrConfigStored` |
+| 21 | `B: it is not known whether fsinfo was stored, and that write can still replace a later fsinfo; make the filesystem in another, empty bucket`*E* | `ErrInDoubt` |
+| 22 | `B: the store does not support conditional writes, so fsinfo was not stored; to finish the creation, run "strata create --resume --allow-unconditional-root"` | `ErrNotStored`, `ErrConfigStored`, `store.ErrUnsupported` |
+
+- **Each also matches the errors in its *E***.
+- **Texts 12, 16, 18 and 22 have no *E*.** They match exactly what the table lists, and not the error that the store gave.
+  Texts 16 and 22 wrap `store.ErrUnsupported` itself.
+- **Text 18 names no other run as a fact.** After a lost reply, a mount can store a point before the read. Its `fsinfo` has
+  another writer, although this run made the filesystem.
+- **After text 13 a conditional write can still land.** The next run then finds a `strata-config` that agrees, or its own
+  write is refused. Neither replaces anything.
+- **A `strata-config` that cannot be made**, for example for a wrong `max-chunk`, gives `B: ` and the error of `NewPlainConfig`
+  or `NewKeyedConfig`, before any write. An error of `UnlockPlain` or `UnlockKeyed` has the text of §7. A new
+  `strata-config` is unlocked before the first write, so such an error leaves the bucket as it was.
+
+**A key file is never called useless, and strata never deletes one that was written whole.** Run 1 makes the key file and
+`strata-config`. Run 2 then uses both with `--resume`, and finishes first. Run 1 gets text 18, and its key file is the only
+key of the filesystem. So once a run has made its key file, `strata create` adds this to every error that follows, also to one
+of step 5, and to a refusal of the judgement after step 5 (§12):
+
+- always: `the key file "PATH" stays; keep it, since it can be the key of a filesystem in this bucket`;
+- if the error matches `ErrConfigStored`: `; to finish a creation here, use it with --resume and without --generate-key`;
+- if it matches `ErrConfigTaken`: nothing more;
+- if it matches neither: `; for another try, use it without --generate-key`.
+
+**`ErrConfigStored`** says that `--resume` with the key file of this run is a way on. The run took the `strata-config` that was
+there, or the read of step 6 showed its own, or that read decided nothing after a conditional write. Four texts do not match it,
+although a `strata-config` is in the bucket or can still get there:
+
+- Text 12, since the `strata-config` that is there is not of this run. It matches `ErrConfigTaken`.
+- Text 13, since the read found nothing that `--resume` could finish. If the write lands late, the next run names `--resume`.
+- Text 15, since `--resume` can find nothing, and would then advise to make a new filesystem in this bucket.
+- Text 21, since `--resume` can finish the creation, and the late `Put` can then replace the `fsinfo` of a filesystem that is
+  in use (§8).
+
+Text 16 does not match it either. There the store refused the write, and the read found nothing.
+
+After texts 15 and 21 the way on is another bucket. The key file can be used there too, since `id` keeps two filesystems with
+one key apart (ADR 0062 §2). One key file for each filesystem is still the advice of that section.
+
+**`ErrConfigTaken`** is only for text 12. Two runs with `--generate-key` can each have a key file. The one that stops does not
+check which key made the `strata-config` that is there. Text 12 names the key file of the other run, so no other advice follows.
 
 **What it prints** on standard output, in the style of `strata info`:
 
@@ -684,31 +852,75 @@ step 6 in detail:
 (§12).
 
 Nothing is written before the first point. An `fsinfo` without an ETag is refused, also for a
-read-only mount (ADR 0020 §2).
+read-only mount (ADR 0020 §2). That is judged in step 5, before step 6.
 
-**What each refusal says.** *B* is the name of the store. Each is one line of ASCII, and no refusal
-writes anything:
+**The requests.** An `Open` that succeeds makes three, in this order: `Get` of `strata-config`, `Head` of `root`, and
+`GetWithETag` of `fsinfo`. Each request gets the context of the call. The two reads get their limit by
+`store.WithMaxBytes`, which every backend obeys. A longer object is damage, as if the bytes had come.
 
-| Case | Text |
-|---|---|
-| Nothing is there | `B holds no filesystem; make one with "strata create"` |
-| `root` is there | `B holds a strata filesystem of bucket format 2, and this release reads format 3; make a new filesystem in another, empty bucket with "strata create", and copy the files into it as the README says` |
-| Data without `strata-config` | `B holds strata data but no strata-config; restore strata-config from your copy` |
-| Only foreign objects | `B holds no strata filesystem, but it holds "KEY", which strata did not write` |
-| `strata-config` is damaged | `B: strata-config is damaged; restore it from your copy` |
-| No key, a needless key or a wrong key | The text of `policy.OpenFilesystem` |
-| `strata-config` alone | `B holds strata-config and nothing else; if its creation was interrupted, "strata create --resume" finishes it; if not, strata-config was copied from another filesystem` |
-| `strata-config` and a block | `B holds strata-config and blocks but no fsinfo; if its creation was interrupted, "strata create --resume" finishes it; if not, fsinfo was lost` |
-| `strata-config` and a foreign object | `B holds strata-config but no fsinfo, and it holds "KEY", which strata did not write` |
-| `strata-config` or `fsinfo` of another format | The text of `UnknownFormatError`, after the name of the object |
-| `fsinfo` is damaged or of another filesystem | `B: ` and the error of `OpenFsinfo` or of the payload |
-| A higher level, for a writable mount | `B: ` and the text of `LevelError` (§1) |
-| The active root is newer | `B: ` and the text of the `*VersionError` (§3) |
-| No ETag | `B returned no ETag for fsinfo, so strata cannot tell one version of it from another` |
-| Record 1, also if it is newer | `B: the root directory cannot be read: ` and the reason |
+**Finding out what is there** (ADR 0062 §9) stops at the first request that decides:
+
+| | If `strata-config` is missing | If `fsinfo` is missing |
+|---|---|---|
+| 1 | `Head` of `root`: format 2 | Step 4 looked for `root` |
+| 2 | `Head` of `fsinfo`: data without `strata-config` | |
+| 3 | `List` of `b/`, at most 1 key: the same | The same `List`: `strata-config` and a block |
+| 4 | `List` of `m/`, at most 1 key: the same | The same `List`: `strata-config` and a block |
+| 5 | `List` of the whole bucket, at most 2 keys: the first foreign object is named. Without one, nothing is there | The same `List`. Without a foreign object, `strata-config` is alone |
+
+**An object is missing only if its `Get`, `Head` or `GetWithETag` gives an error that matches `store.ErrNotFound`.** Every
+other error of these three ends `Open`, also an ended context. So does every error of a `List`, also one that matches
+`store.ErrNotFound`. `Open` starts no other request then, and does not guess what is there.
+
+- **Why a `List` differs.** The S3 client gives `store.ErrNotFound` for every 404, so also for a bucket that does not exist.
+  In such a bucket each object looks missing, and only the `List` shows that something else is wrong. A mistyped name must
+  not lead to the advice to create a filesystem.
+
+**What each refusal says.** *B* is the name of the store, and for a `store.ReadOnly` that of the store in it. *KEY* is
+quoted by `strconv.QuoteToASCII`, here and in §6. Each is one line of ASCII, but for the text of an error of the store. No
+refusal writes anything.
+
+- **Of a key longer than 1,024 bytes, only the first 1,024 bytes are quoted**, and `...` follows the closing quote. These are
+  bytes of the key itself, before quoting. The quoted text can be longer, since `\xff` stands for one byte. The owner decided
+  the cut on 2026-12-25 (O5). For the commands of format 3 it replaces one point of ADR 0039, Assumption 6: that a key is not
+  truncated. S3 permits no longer key, so only a hostile server or a local directory has one. ADR 0039 did not cut a key, for
+  that same limit. But nothing makes a server obey it, and a long key could flood the log. (*Source:*
+  <https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-keys.html>, read on 2026-12-25: "a maximum length of 1,024
+  bytes".)
+
+The refusals:
+
+| Case | Text | The error matches |
+|---|---|---|
+| Nothing is there | `B holds no filesystem; make one with "strata create"` | none |
+| `root` is there | `B holds a strata filesystem of bucket format 2, and this release reads format 3; make a new filesystem in another, empty bucket with "strata create", and copy the files into it as the README says` | none |
+| Data without `strata-config` | `B holds strata data but no strata-config; restore strata-config from your copy` | none |
+| Only foreign objects | `B holds no strata filesystem, but it holds "KEY", which strata did not write` | none |
+| `strata-config` is damaged or too long | `B: strata-config is damaged; restore it from your copy` | `seal.ErrConfigDamaged` |
+| No key, a needless key or a wrong key | `B: ` and the text of `policy.OpenFilesystem` | that error |
+| Another error of `UnlockKeyed` or `UnlockPlain` | `B: ` and its text | that error |
+| `strata-config` alone | `B holds strata-config and nothing else; if its creation was interrupted, "strata create --resume" finishes it; if not, strata-config was copied from another filesystem` | none |
+| `strata-config` and a block | `B holds strata-config and blocks but no fsinfo; if its creation was interrupted, "strata create --resume" finishes it; if not, fsinfo was lost` | none |
+| `strata-config` and a foreign object | `B holds strata-config but no fsinfo, and it holds "KEY", which strata did not write` | none |
+| `strata-config` or `fsinfo` of another format | `B: strata-config: ` or `B: fsinfo: `, and the text of `UnknownFormatError` | `*seal.UnknownFormatError` |
+| `fsinfo` is damaged or of another filesystem | `B: ` and the error of `OpenFsinfo` or of the payload | that error: `seal.ErrCorrupt`, `fsinfo.ErrDamaged`, or for a newer record at a known level `*inode.VersionError` |
+| `fsinfo` is too long | `B: fsinfo is too long: the stored bytes are damaged or altered` | `seal.ErrCorrupt` |
+| A higher level, for a writable mount | `B: ` and the text of `LevelError` (§1) | `*fsinfo.LevelError` |
+| The active root is newer | `B: ` and the text of the `*VersionError` (§3) | `*inode.VersionError` |
+| No ETag | `B returned no ETag for fsinfo, so strata cannot tell one version of it from another` | none |
+| A read of *K*, which is `strata-config`, `root` or `fsinfo`, fails | `B: K cannot be read: ` and the error | the error of the store, or of the context |
+| A listing fails with an error that matches `store.ErrNotFound` | `B: the store answers "not found" to a listing; make sure that the bucket exists, and that its name and --endpoint are right` | `store.ErrNotFound` |
+| A listing fails with another error | `B: the objects cannot be listed: ` and the error | the error of the store, or of the context |
+| Record 1, also if it is newer | `B: the root directory cannot be read: ` and the reason | the reason (§12) |
+
+- **`none`** means no error value or type that a package of strata exports. The caller has only the text, and needs no more.
+- **An `Open` that fails logs nothing**, and returns a nil `*Volume`. One that succeeds logs the warning of §1 if it is
+  due, and the line of §5 if the reference to the snapshot table is not zero.
 
 The table of ADR 0061 §5 stays true, with one limit. An `fsinfo` of version 3 is mounted or read only
-if it passes steps 6 to 9. `strata create` uses the first five rows of the texts where they fit.
+if it passes steps 6 to 9. `strata create` uses these rows of the texts, where §6 says so: `root`, data without
+`strata-config`, only foreign objects, the four rows of a `strata-config` or a key that is refused, `strata-config` and a
+foreign object, a read that fails, and the two of a listing. So a bucket that does not exist is no empty bucket for it.
 
 **The filesystem id for clients**, `Attr.FSID`, is the first 8 bytes of SHA-256 over `strata/3/fsid`
 and the 32 bytes of `id`, as a big-endian number. 0 becomes 1. A replica that is promoted keeps it.
@@ -746,8 +958,8 @@ settles it, as ADR 0022 decided for format 2. The first row that fits decides:
 | This mount's `writer`, and an `epoch` above the base's | `Earlier` | Takes it as the base. The point was not stored |
 | Anything else | `Theirs` | It diverges, and logs the writer's label and epoch |
 
-- **The read runs at once**, and again before the next attempt if the mount is still in doubt. No
-  attempt is sent in doubt.
+- **The read runs at once**, and again before the next attempt and at each `Refresh` (§9) if the mount is still
+  in doubt. No attempt is sent in doubt.
 - **`Older` is the owner's rule R4.** Somebody put an old `fsinfo` back, or the store answered with an
   old copy, as geo-replication can. Neither shows a second writer. So the points fail until a read
   shows something else, and no old state is written over.
@@ -758,10 +970,12 @@ settles it, as ADR 0022 decided for format 2. The first row that fits decides:
   durable is lost. The mount refuses new changes, and goes on answering reads. ADR 0068 has the mode and its statuses.
   For a higher level the log says to start a release that knows it, or to mount with `--read-only`.
 - **A creation that fails after `Unchanged`** may still have a write under way. If that lands later,
-  `strata create --resume` finds `fsinfo` and says to mount it.
+  `strata create --resume` finds `fsinfo` and says to mount it. If `--resume` wrote its own `fsinfo` first, the late write is
+  refused, since it is conditional.
 - **A creation whose read decides nothing** fails with `ErrInDoubt`, and the status is 1. The error
   says that it is not known whether `fsinfo` was stored. It names `strata create --resume`, which
   finishes the creation or says to mount the filesystem.
+- **After the `Put` of the flag** a creation that is not confirmed names another bucket in both cases (§6).
 
 **`Earlier` settles #141 within one mount.** An attempt *a* times out. The read shows the base. Then *a*
 lands late. The next attempt *b* gets a 412, and the read shows *a*. ADR 0022 took that for a second
@@ -783,11 +997,80 @@ writer. The `writer` is random and drawn for each mount, so now it is known to b
 - **On a store without conditional writes.** There, a late write can replace a newer `fsinfo`. The mount
   sees it as `Older`. A mount that starts then takes the older state. This is what
   `--allow-unconditional-root` risks.
+- **A late `Put` of `fsinfo` by a creation** is the worst case of that. `--resume` has finished the creation, and a mount has
+  stored points. Then the write lands, with epoch 1 and an empty root directory. A mount that runs sees `Older` and stores
+  nothing more. A new mount shows an empty filesystem, and its first point follows that one. The blocks stay, since v0.3
+  deletes none, but only a copy of the lost `fsinfo` leads to them. So text 21 of §6 does not name `--resume`.
 
 **That flag, in format 3.** Only after a 501, strata reads `fsinfo`. Only after `Unchanged` it writes
 the attempt with `Put`, and reads again. The point is stored only if that read gives `Ours`. After
 `Earlier` it does not send this attempt. It was made from the old base, so it would replace the earlier
 root and leave it out of the retained roots. The point is made again on the new base.
+
+- **The `Put` sends the same bytes**, so the same attempt with the same epoch. The first read ended the doubt, so it is
+  sent in `Known`. The mount is in doubt again after it, whatever `Put` answered. The second read decides alone.
+- **The attempt is open again from the moment that the `Put` is sent.** So the second read is judged with it. Without it,
+  the read of a point that was stored would give `Earlier`, and not `Ours`. It stays open if that read gives `Older` or
+  decides nothing.
+- **A crash before the `Put` takes effect** leaves the base. A crash after it leaves the attempt, which the next mount
+  loads. A lost reply changes nothing, since no reply of `Put` is trusted.
+- **Without the flag, a 501 is a reply like any other.** One read follows, since the store can have done what it refused.
+  No `Put` is sent.
+
+**What `Swap` does, in its order:**
+
+1. On a read-only `Volume` it returns `ErrInvalid`. After a divergence it returns the error of that divergence. Neither
+   sends a request.
+2. In doubt, it reads once. If the doubt does not end, it returns the error of the table below. After `Ours`,
+   `Unchanged` or `Earlier` it goes on, with the new base.
+3. It makes the attempt with `Next`, and seals it. If no epoch is left it returns `ErrNoEpoch`, and for every other refusal
+   of `Next` `ErrInvalid`. If the sealer fails, it returns `ErrNotStored` beside that error. No write is sent.
+4. If the context has ended, it returns `ErrNotStored` beside the error of the context. No write is sent, no epoch is
+   used, and the mount stays `Known`. The same check comes before the `Put` of the flag.
+5. It sends the attempt. From here on, its epoch counts as used.
+
+**What the call returns.** *Beside* means that one error matches both, by `errors.Is` or `errors.As`:
+
+| What happened | `Swap` | `Settle` |
+|---|---|---|
+| The reply has an ETag | nil | |
+| The read gives `Ours` | nil | nil |
+| `Unchanged` or `Earlier` | `ErrNotStored` | nil |
+| `Older` | `ErrInDoubt` beside `ErrOlder` | the same |
+| The read decides nothing | `ErrInDoubt` beside the error of the read | the same |
+| `Theirs` | `ErrDiverged`, and beside a `*fsinfo.LevelError` for a higher level | the same |
+
+- **`ErrDiverged` has only that `LevelError` beside it**, and never the error of the write. It is remembered and returned
+  again, and a later call has no such write.
+- **`ErrNotStored` and `ErrInDoubt` of a `Swap` are also beside the error of its write**, if this call sent one and it gave
+  an error: a 412 or a 409 is `store.ErrPrecondition`, a 501 is `store.ErrUnsupported`. With the flag, they are beside the
+  error of each of its two writes that gave one. After a 501 without the flag, the text contains
+  `this mount may not write fsinfo unconditionally` (ADR 0021 §2). It stands beside these two errors only.
+- **The error of a read** is the one that `Open` gives for the same fault (§7), so a read without an ETag has one too. It is
+  there only if the read decided nothing.
+- **nil from `Settle` does not say which verdict it was.** If a call leaves neither a doubt nor a divergence, `Info().Active`
+  is the root that the last reply or read showed. The caller compares it with the root of the point that was in doubt.
+- **An error of `Swap` matches exactly one** of `ErrNotStored`, `ErrInDoubt`, `ErrDiverged`, `ErrNoEpoch` and `ErrInvalid`.
+  Their other words are not fixed.
+- **The settling read gets the context of the call**, as in ADR 0022 §3. If that context ended during the write, the read is
+  sent all the same and fails, and the mount stays in doubt. A later call with another context settles it. No request
+  outlives its call.
+
+**What `Volume` keeps after each verdict:**
+
+| Verdict | The base | Its ETag | The attempt |
+|---|---|---|---|
+| A reply with an ETag | The attempt | The reply's | Closed |
+| `Ours`, `Earlier` | What the read gave | The read's | Closed |
+| `Unchanged` | Stays | The read's | Closed. If it lands later, it is `Earlier`. The `Put` of the flag opens it again (above) |
+| `Older`, or none | Stays | Stays | Stays open, if one was |
+| `Theirs` | Stays | Stays | No longer matters |
+
+**`LastEpoch`** is the highest epoch of the base that was loaded, of each attempt that was sent, whatever became of it, and
+of each `fsinfo` that a read gave.
+
+**After a divergence** `Volume` remembers it (§10). `Swap`, `Settle` and `Refresh` then return the same error again and
+send no request. If a later read could answer, an old copy could give `Unchanged` and permit a write.
 
 ### 9. What a running mount reads again
 
@@ -810,14 +1093,96 @@ finds only if the epoch is higher than its own.
   (§3). If it is a directory, everything below it is hidden too. If it is the root directory, the mount stays at its
   old root.
 - **What it costs:** 1,440 `GET`s of 5 KB a day, derived.
+- **W is at least 3,600 s (§4), so W/2 is never below 60 s.** The interval is 60 s for every filesystem.
+
+What `Refresh` returns for each row of the table. `Volume` writes the log lines, and the caller need not:
+
+| Row | `Refresh` returns |
+|---|---|
+| 1 | true, nil |
+| 2 | false, nil |
+| 3 | false, `ErrOlder` |
+| 4, no object | false, an error that matches `store.ErrNotFound` |
+| 4, the rest | false, the error that `Open` gives for the same fault (§7) |
+| 5 | true, nil. The caller finds the fault |
+
+If more than one row fits, row 4 decides first, since it is judged as in `Open`. Then the first row that fits decides. An
+error of `Refresh` on a read-only mount changes nothing. The next call reads again.
+
+**The epoch and the level that are compared are those of the last `fsinfo` that `Refresh` accepted**, which `Info` returns.
+That holds also if the caller could not serve it (row 5). If somebody then puts back an `fsinfo` with a lower epoch, it is
+refused, although it can be newer than the root that is served. The mount goes on with its root, and a remount takes the
+`fsinfo` that is there. A rollback that is refused is worth more than this rare repair.
 
 **A writable mount** is a reader too. If it has neither read nor written `fsinfo` for W/4, it reads it
 once and takes the verdict of §8, without an attempt unless one is open (§10). W/4 leaves time to try
 again within W/2. So an idle mount learns of a second writer, or of a raised level, within 6 hours by default.
 The read must not run beside an attempt.
 
+- **`Refresh` measures the time**, with `Options.Now`. The caller calls it every `RefreshEvery`, 60 s, for both kinds of
+  mount. In `Known`, before W/4, it returns false and nil, and sends no request.
+- **In doubt, the read is due at once**, so each call of `Refresh` reads, until the doubt ends:
+  - A mount in doubt does not know if its last point is stored. Its changes wait in memory, and a client whose call
+    that point covers has no nil for it. W/4 is 6 hours by default, which is too long for both.
+  - A next point settles too. But none comes if a block of it cannot be stored, or if an idle read brought the doubt.
+  - It costs one `GET` a minute, as much as a read-only mount. The errors in the log come as often as there.
+  - A read is permitted at any time in doubt, also in `FsinfoSwap.tla`. It sends no attempt, so no property depends on
+    when it runs.
+- **What counts as contact, in `Known`,** is a read that `Open` accepted or that gave a verdict, and a write whose reply had an
+  ETag. Its time is that before the request. A read that decides nothing does not count, so the next call tries again.
+- **The time is that of the wall clock**, without Go's monotonic reading, which can stop while a computer sleeps (*Sources of
+  §9*, below). If the clock went back, the read is due.
+- **What it returns:**
+
+| Verdict | `Refresh` returns |
+|---|---|
+| `Unchanged` | false, nil |
+| `Ours`, `Earlier` | true, nil |
+| `Older`, `Theirs` | false, and the error that `Settle` gives (§8) |
+| None, in doubt | false, and the error that `Settle` gives |
+| None, in `Known` | false, and the error of the read. It matches no error of §8, since the mount still knows its base |
+
+*Sources of §9:* <https://pkg.go.dev/time>, read on 2026-12-24 through a tool that summarises a page: "On some systems the
+monotonic clock will stop if the computer goes to sleep", and `Round(0)` strips that reading.
+
 **A mount that diverged** reads `fsinfo` no more. Its files can fail with `vfs.ErrIO` after W, once v0.4
 deletes blocks.
+
+**What `internal/volume` logs.** The messages are fixed, since ADR 0055 limits each message by its text. Each is written each
+time that its case happens, unless the table says otherwise:
+
+| Case | Level | Message | Fields |
+|---|---|---|---|
+| A level above the known one is first held by a read-only mount, once for each level | `Warn` | `B: ` and `LevelWarning` (§1) | |
+| The reference to the snapshot table is first seen not to be zero, once | `Info` | `B: the filesystem has snapshots, which this release of strata does not show` | |
+| `Ours` | `Info` | `a write of fsinfo whose outcome was in doubt was stored` | `epoch` |
+| `Unchanged` that ends a doubt | `Warn` | `fsinfo is still the one this mount holds, so the doubt is over; the next point uses the ETag just read` | `our_epoch`, `held_etag`, `etag` |
+| `Earlier` | `Warn` | `an earlier write of fsinfo by this mount was stored late; the next point follows it` | `our_epoch`, `their_epoch` |
+| `Older` | `Error` | `fsinfo is older than the one this mount holds; the mount stores nothing until a read shows something else` | `our_epoch`, `their_epoch`, `writer` |
+| `Theirs`, an `fsinfo` | `Error` | `another writer has written this bucket; mount it again to go on` | `our_epoch`, `their_epoch`, `writer` |
+| `Theirs`, no object | `Error` | `fsinfo is gone; this mount stores nothing more` | `our_epoch` |
+| `Theirs`, a higher level | `Error` | `the level of the filesystem was raised; this mount stores nothing more` | `our_epoch`, `err`: the `LevelError`, which has both levels and the ways on |
+| No verdict, in doubt | `Error` | `fsinfo is in doubt, and the read that would settle it decided nothing` | `our_epoch`, `err` |
+| No verdict, in `Known` | `Warn` | `fsinfo could not be read again` | `our_epoch`, `err` |
+| A 501, with the flag | `Warn` | `the store lacks conditional writes; concurrent mounts are unsafe` | |
+| A 501, without the flag | `Error` | `the store does not support conditional writes, and this mount may not write fsinfo unconditionally` | `our_epoch` |
+| No epoch is left | `Error` | the text of `ErrNoEpoch` | `our_epoch` |
+| A read-only mount, row 3 | `Error` | `fsinfo is not newer than the one this mount holds; the mount keeps its root` | `our_epoch`, `their_epoch`, `our_level`, `their_level`, `writer` |
+| A read-only mount, row 4 | `Error` | `fsinfo could not be used; the mount keeps its root` | `our_epoch`, `err` |
+| The machine refuses an event | `Error` | `fsinfo knowledge: illegal transition` | `machine`, `from`, `event`, `err` (ADR 0014 §9) |
+
+- **`our_epoch`** is that of the base, which `Info` returns. For a read-only mount that is the last `fsinfo` that it accepted,
+  and its caller can still serve an older root. `our_level` is of the same `fsinfo`. On the line of `Earlier` it is that of
+  the old base, since `Info` gives the new one by then.
+- **`their_epoch`** is that of what the read gave, and `writer` its label, which is printable
+  ASCII (§4). An `Unchanged` in `Known` logs nothing.
+- **On the way with the flag**, `Unchanged` before the `Put` and `Ours` after it log nothing. They are the normal case there.
+  That `Unchanged` logs nothing also if the context has ended, so that the `Put` is not sent.
+- **`err`** is the whole text of an error. For a read that failed or decided nothing, it is what `Open` would say, with *B*.
+  For a read-only mount, it is the error that `Refresh` returns. For a higher level, it is the text of the `LevelError` alone.
+- **No line holds** a key, a payload, the bytes of an object, a `writer` or an `attempt` of §4, or the `id` of the
+  filesystem. The one exception is the label of an `fsinfo`, which the field `writer` of the table holds. It is text from the
+  object. It is at most 64 bytes, and `fsinfo.Decode` permits only bytes from 0x20 to 0x7e in it (§4).
 
 **`info`** reads `fsinfo` once and ends long before W/2, so it need not read again. **`verify`** can run
 longer. It reads `fsinfo` again at least every W/2. It may call a missing block damage only if the
@@ -846,6 +1211,15 @@ succeeds V2 of the vocabulary:
   open. It fires the `Probe` events as such, and never `SwapUnknown`, which has no edge from there.
 - It is not security-relevant (ADR 0018 §5), for the reasons of ADR 0022: it stops the mount's own
   writes, and changes what no caller may do.
+- **An event that the table refuses is a fault of strata.** It is logged (§9), and the call returns `ErrInDoubt` beside it.
+  After a reply with an ETag the point is stored, so there the call goes on and returns nil, as ADR 0022 §4 has it.
+- **A read-only `Volume` stays in `Known`** and fires no event.
+
+**That a mount has diverged is exempt from the state rule**, as E20. The mount mode of ADR 0068 has the state `Diverged`, and
+does not exist yet. `Volume` must refuse all the same (§8), so it keeps the error of the divergence in one field, `diverged`.
+The field is set once, on `Theirs`, and nothing clears it. A table would refuse nothing, as for E17. A third state of the
+machine above would be a second copy of the mount mode, and `FsinfoSwap.tla` keeps the two apart. In its terms, `diverged` is
+the `"Diverged"` of `mode[m]`.
 
 **The level needs no machine in v0.3.** No code of v0.3 moves it: a point copies it. The release that
 brings the raise adds the first code that does. Its ADR decides how the state rule holds there.
@@ -853,8 +1227,9 @@ brings the raise adds the first code that does. Its ADR decides how the state ru
 **Creation is exempt from the state rule**, as E19. It has steps that depend on what came before. But
 its state is in the bucket and not in memory. Each run judges it anew, by one pure function over the
 table of §6. A machine in memory would hold a second copy that can be wrong. The run itself is a
-straight line, which is E9's reason (ADR 0014 §1, item 9). Each write in it is conditional, or follows
-a read under `--allow-unconditional-root`.
+straight line, which is E9's reason (ADR 0014 §1, item 9). Each write of `strata-config` and of `fsinfo` in it is
+conditional first. An unconditional one follows only a 501 and a read that finds nothing, under
+`--allow-unconditional-root`.
 
 **Nothing here is a policy.** The judgement of the bucket, of the formats and of the level gives every
 operator the same answer, and turns on what the bucket holds. ADR 0062 §10 says the same of its
@@ -862,7 +1237,7 @@ checks. The key gate stays `policy.OpenFilesystem`.
 
 ### 11. The TLA+ specification
 
-**A new module, `docs/tla/FsinfoSwap.tla`, comes before the code of the swap** (part P5). ADR 0061 §9
+**A new module, `docs/tla/FsinfoSwap.tla`, comes before the code of the swap** (part P5b). ADR 0061 §9
 names only the two modules of ADR 0068. `ConsistencyPoint.tla` can then take a swap as one step
 that has the properties below, and does not have to model lost replies again.
 
@@ -899,7 +1274,8 @@ that has the properties below, and does not have to model lost replies again.
   diverges, although nobody wrote after its base. It writes nothing more, and a remount ends it.
 - **A mount that was restarted has a new `writer`.** So its earlier run counts as another writer.
 
-**The controls**, which must fail. I found each route by hand, and TLC has not run:
+**The controls**, which must fail. I found each route by hand. TLC then violated each of these properties in the session's
+run of 2026-12-24 (`docs/tla/manifest.tsv`):
 
 | Without | Violated | The route |
 |---|---|---|
@@ -1105,7 +1481,8 @@ The rest of this contract. The tests of P3 found these points open, and each ans
 | The retained root of epoch 6 is newer | `the retained root of epoch 6: ` |
 
 **The package `internal/volume`** is the filesystem as objects in a bucket: creation, opening, the
-swap and the refresh. It imports `store`, `seal`, `block`, `tree`, `inode`, `fsinfo` and `fsm`.
+swap and the refresh. It imports `store`, `seal`, `block`, `tree`, `inode`, `fsinfo` and `fsm`, and for the type of record 1
+`vfs`.
 
 ```go
 // Objects is all that this package may ask of a bucket. Every store.Store is one.
@@ -1124,7 +1501,7 @@ type Options struct {
 	Key                *seal.Key // the caller destroys it once Open returned, also with an error
 	ReadOnly           bool
 	AllowUnconditional bool
-	Label              string
+	Label              string           // any string. fsinfo.Next cuts and cleans it
 	Log                *slog.Logger
 	Now                func() time.Time // nil for time.Now
 }
@@ -1132,77 +1509,115 @@ type Options struct {
 // Open does steps 2 to 8 of §7. The mode comes from Encrypted, and never from a nil
 // key (ADR 0062 §10). If Encrypted is true, it calls seal.UnlockKeyed, and a nil Key
 // gives seal.ErrNoKey. If it is false, it calls seal.UnlockPlain, and a Key that is
-// not nil gives ErrInvalid. Both errors come before the first request.
+// not nil gives ErrInvalid. Both errors come before the first request. So does
+// ErrInvalid for nil Objects or a nil Log, which is judged before the key.
 //
 // For a level above fsinfo.KnownLevel, it returns a *fsinfo.LevelError unless
 // ReadOnly is true. With ReadOnly it logs fsinfo.LevelWarning once at Warn. An active
-// root whose record is newer gives an *inode.VersionError in both modes.
+// root whose record is newer gives an *inode.VersionError in both modes, unless the
+// level was refused first.
 func Open(ctx context.Context, o Options) (*Volume, error)
 
 // RootDirectory is step 9. It returns record 1 of at, or an error if that is not a
 // sound directory.
 func RootDirectory(ctx context.Context, f *inode.File, c inode.Codec, at inode.FileRecord) (inode.Record, error)
 
-// Volume holds the base of one mount. Its methods are safe for concurrent use, but
-// only one of Swap, Settle and Refresh may run at a time.
+// Volume holds the base of one mount. Its methods are safe for concurrent use. Only
+// one of Swap, Settle and Refresh runs at a time: a second call waits for the first,
+// also if the context of the second ends. The other methods never wait for a request.
+// There is nothing to close.
 type Volume struct{ /* unexported */ }
 
+// Sealer works also after the Key was destroyed, for as long as the caller holds it.
 func (v *Volume) Sealer() seal.Sealer
-func (v *Volume) Info() *fsinfo.Info // the base. Nobody may change it
+
+// Info is the base, and nobody may change it. During a Swap, and in doubt, it is
+// still the old base. An Info that was returned never changes.
+func (v *Volume) Info() *fsinfo.Info
 
 // Swap makes one attempt. nil means that the point is stored. In doubt, it settles
-// first, and writes nothing if that fails.
+// first, and writes nothing if that fails. §8 has every step and every error. On a
+// read-only Volume it returns ErrInvalid.
 func (v *Volume) Swap(ctx context.Context, active inode.FileRecord, change uint64) error
 
-// Settle ends a doubt, or returns ErrInDoubt or ErrDiverged. Without a doubt it
-// does nothing.
+// Settle ends a doubt with one read, or returns ErrInDoubt or ErrDiverged (§8).
+// Without a doubt it returns nil and sends no request, also on a read-only Volume.
 func (v *Volume) Settle(ctx context.Context) error
 
-// Refresh reads fsinfo again (§9). It reports whether the base moved to a new root.
-// It does not look at record 1. The caller does, with RootDirectory, before it
-// serves the new root.
+// Refresh reads fsinfo again (§9), on a writable Volume only in doubt or after W/4. It reports
+// whether the base is now another fsinfo. It does not look at record 1. The caller of
+// a read-only Volume does, with RootDirectory, before it serves the new root.
 func (v *Volume) Refresh(ctx context.Context) (bool, error)
 
-// RefreshEvery is how often §9 asks for a Refresh.
+// RefreshEvery is how often the caller calls Refresh: 60 s, for both kinds (§9).
 func (v *Volume) RefreshEvery() time.Duration
 
 var (
 	ErrNotStored = errors.New("the point was not stored")              // try again
 	ErrInDoubt   = errors.New("it is not known what fsinfo holds")      // try again
 	ErrDiverged  = errors.New("another writer has written this bucket") // for good; beside a *fsinfo.LevelError if the level is too high
-	ErrOlder     = errors.New("fsinfo is older than the one this mount holds") // beside ErrInDoubt
+	ErrOlder     = errors.New("fsinfo is older than the one this mount holds") // beside ErrInDoubt. Alone for a read-only mount (§9)
+	ErrNoEpoch   = errors.New("fsinfo has the last epoch, so this filesystem can store nothing more; copy its files into a new one") // for good
 	ErrInvalid   = errors.New("invalid argument")                      // a fault of the caller
+
+	// Only of Run (§6), and never both. ErrConfigStored: a way on is --resume, with the key
+	// file of this run. Not every stop with a strata-config in the bucket matches it.
+	// ErrConfigTaken: the strata-config that is there is not of this run.
+	ErrConfigStored = errors.New("strata-config is in the bucket, or can be")
+	ErrConfigTaken  = errors.New("another run has written strata-config")
 )
 
 type CreateOptions struct {
 	Objects            Objects
 	Encrypted          bool
 	Resume             bool
-	MaxChunk           uint32 // 0 is the default, or what strata-config says with Resume
+	MaxChunk           uint32 // bytes. 0 is the default of 1 MiB, or what strata-config says with Resume
 	UID, GID           uint32
 	AllowUnconditional bool
-	Label              string
-	Now                func() time.Time
+	Label              string           // any string. fsinfo.First cuts and cleans it
+	Now                func() time.Time // nil for time.Now
 }
 
-// JudgeCreation does step 2 of §6, and writes nothing. If Encrypted is false, a key
-// that is not nil gives ErrInvalid. If it is true, a nil key means that the key is not
-// made yet. A creation that is resumed has its key, so with Resume a nil key gives
-// seal.ErrNoKey. Both errors come before the first request.
+// Creation is a bucket that JudgeCreation accepted. It never changes. Each Run is a run
+// of its own, with a new writer, attempt and generation.
+type Creation struct{ /* unexported */ }
+
+// JudgeCreation does step 2 of §6, and writes nothing. nil Objects give ErrInvalid. If
+// Encrypted is false, a key that is not nil gives ErrInvalid. If it is true, a nil key
+// means that the key is not made yet. A creation that is resumed has its key, so with
+// Resume a nil key gives seal.ErrNoKey. These come before the first request, in this
+// order.
 func JudgeCreation(ctx context.Context, o CreateOptions, key *seal.Key) (*Creation, error)
 
 // Run does steps 6 to 8. It judges key as JudgeCreation does, but if Encrypted is
-// true, a nil key always gives seal.ErrNoKey.
+// true, a nil key always gives seal.ErrNoKey. With Resume it unlocks the strata-config
+// that JudgeCreation read, with this key. Beside an error the Config is zero.
 func (c *Creation) Run(ctx context.Context, key *seal.Key) (seal.Config, error)
 ```
 
+- **What a creation returns.** `JudgeCreation` returns a nil `*Creation` beside an error. Neither it nor `Run` logs
+  anything. `ErrNotStored` and `ErrInDoubt` of `Run` are about the step that §6 names, and their own words are not in the text.
+- **No request outlives the call**, that of a fetch included. A fetch goes through the block layer, which gives it a
+  context of its own (ADR 0063 §9). Every other request has the context of the call, or one made from it.
 - ADR 0073 adds the compression to `CreateOptions` and to `seal.Config`.
 - A missing local directory has no `Objects`. `cmd/strata` handles that case itself: without
-  `--resume` it makes the directory after step 4, and then calls `JudgeCreation`.
+  `--resume` it makes the directory after step 4, and then calls `JudgeCreation`. If step 4 made a key, that call gets it. With a
+  nil key, a refusal could say that no key file was made. The texts about the key file (§6) follow an error of either.
 - `Swap` sends an attempt only while the machine of §10 is `Known`. It asks nothing about the mount
-  mode, which its caller holds.
+  mode, which its caller holds. It refuses by itself after a divergence (§10, E20).
 - `Swap`, `Settle` and `Refresh` never return the `*fsinfo.LevelError` alone. It is always beside
   `ErrDiverged`, and only on a writable mount.
+- **`ErrInvalid` and `seal.ErrNoKey` for a wrong argument are returned as they are**, without a wrapper.
+- **`RootDirectory`** returns the zero `Record` beside an error. A nil `f`, a zero `Codec`, and an `at` that `inode.File`
+  refuses give `ErrInvalid`. Every other error is `the root directory cannot be read: ` and the reason, which it wraps. It
+  has no name of the store, so the caller puts `B: ` before it:
+
+| Record 1 | The error matches |
+|---|---|
+| Is free, that is, all zero | `inode.ErrDamaged`. The reason is `inode record 1 is free: damaged inode record` |
+| Is damaged, or is no directory | `*inode.RecordError` |
+| Is newer | `*inode.VersionError` |
+| Cannot be fetched, also because its block is missing, or the context ended | The error of `inode.File`, such as one that matches `block.ErrMissing` |
 
 ### 13. How the design is verified
 
@@ -1239,7 +1654,7 @@ stores the block under its right name. No code of v0.3 outside the tests can mak
 | 7 | `PayloadLevel` for the levels 1, 2 and 2^32 − 1, each followed by random bytes: the level. For 0 to 3 bytes, and for level 0: `ErrDamaged` | A payload that is read before the level |
 | 8 | At level 2: any reserved byte, 0 to 1,000 added bytes, a newer `active` and a newer retained root are accepted, and every other rule holds. `Encode` and `Next` give `ErrInvalid`. At level 1, an added byte and a reserved byte that is not 0 give `ErrDamaged`, and a newer record gives its `*VersionError` | A v0.3 release that calls a newer payload damaged, or writes one |
 | 9 | The level, and `Snapshots` of random bytes, are the same after 20 calls of `Next` | A level or a reference that is dropped or altered |
-| 10 | `Next` over 40 points: the epochs, the order and the number of the retained roots for `keep` 1, 16 and 64, and `change` that never falls. A `LastEpoch` below the base's epoch and one with no epoch left, a wrong `Point`, and the label, as §12 says | A lost or doubled root, an epoch that is used twice, or an `Info` that cannot be stored |
+| 10 | `Next` over 70 points, so that roots leave with `keep` 64 too: the epochs, the order and the number of the retained roots for `keep` 1, 16 and 64, and `change` that never falls. A `LastEpoch` below the base's epoch and one with no epoch left, a wrong `Point`, and the label, as §12 says | A lost or doubled root, an epoch that is used twice, or an `Info` that cannot be stored |
 | 11 | `Judge` over every combination of equal and other `writer`, `attempt` and epoch, with and without a base, and with a nil `got`. With a `got` of level 2 it is `Theirs` in each of them | A verdict in the wrong order |
 | 12 | Fuzz `Decode`: no panic, and the memory bound of ADR 0063 §5. At level 1, `Encode` gives the same bytes back | A second encoding, or a hostile count |
 | 13 | The texts of `LevelError` and `LevelWarning`, for the levels 2 and 2^32 − 1 | A text that names the wrong level |
@@ -1252,16 +1667,18 @@ stores the block under its right name. No code of v0.3 outside the tests can mak
 | 15 | The vectors V3 to V5 | Another construction |
 
 **Creation, opening and the swap**, in `internal/volume`, against a store in memory that can lose a
-reply, delay a write, answer 501, 412, 409 or no ETag, and give an old version:
+reply, delay a write, answer 501, 412, 409 or no ETag, and give an old version. That store is a helper of the tests, and no
+code of strata. It is a whole `store.Store`, obeys `store.WithMaxBytes`, and records each request in order. The clock is
+`Options.Now`:
 
 | # | Test | Finds |
 |---|---|---|
-| 16 | Each cell of the table in §6, with the texts 1 to 5, and that a refusal writes nothing. A sound, encrypted `strata-config` without `root` and `fsinfo`, and `JudgeCreation` with `Encrypted`, a nil key and no `Resume`, as for `--generate-key`: text 5. `JudgeCreation` with `Encrypted`, `Resume` and a nil key gives `seal.ErrNoKey`, and `Run` with `Encrypted` and a nil key too. Neither sends a request. Without `Encrypted`, a key gives `ErrInvalid`, also without a request | A creation over data, or a plain filesystem from a lost key |
+| 16 | Each cell of the table in §6, with the texts 1 to 11, the requests in their order and with their limits, and that a refusal writes nothing. A sound, encrypted `strata-config` without `root` and `fsinfo`, and `JudgeCreation` with `Encrypted`, a nil key and no `Resume`, as for `--generate-key`: text 5. `JudgeCreation` with `Encrypted`, `Resume` and a nil key gives `seal.ErrNoKey`, and `Run` with `Encrypted` and a nil key too. Neither sends a request. Without `Encrypted`, a key gives `ErrInvalid`, also without a request | A creation over data, or a plain filesystem from a lost key |
 | 17 | A creation that is cut before and after each write. Each result has the way on that §6 gives, and the finished filesystem opens. The vector V6: the test calls the function that builds the first block and `active` in step 7, with R1 as the record | #196, or another first block |
-| 18 | `--resume` with 16 and with 17 start blocks; with one that has a second record, `change` 2, a newer record 1, or another kind; with a `b/` block. 17 blocks of directories that were used, and no `fsinfo`: text 4, and not text 3 | A lost filesystem that is hidden, or one that its operator is told to empty |
+| 18 | `--resume` with 16 and with 17 start blocks; with one that has a second record, `change` 2, or a newer record 1; with a `b/` block. A block of another kind: in an encrypted filesystem, the bytes of a start block that are sealed as `KindDirent`; in a plain one, where the kind enters neither the name nor the body, a block with real directory content. 17 blocks of directories that were used, and no `fsinfo`: text 4, and not text 3 | A lost filesystem that is hidden, or one that its operator is told to empty |
 | 19 | Two creations at once, at each interleaving of their writes | Two filesystems in one bucket |
-| 20 | A lost reply for each write of a creation, and a store that answers 501, with and without the flag. The write of `fsinfo` gets no reply, and the read finds no object: creation fails and names `--resume`. The write then lands, and `--resume` says to mount the filesystem. The write gets no reply, and the read fails: creation fails with `ErrInDoubt` and names `--resume`. That finishes the creation if `fsinfo` was not stored, and says to mount the filesystem if it was | A creation that fails after it succeeded, or that has no way on |
-| 21 | Each refusal of §7, with its text, for both kinds of mount. The requests are counted: one read of `fsinfo`. At level 2, a writable `Open` gives a `*fsinfo.LevelError`, also if the rest of the payload does not decode, and a read-only one succeeds and logs the warning once. A newer active root is refused read-only too. With `Encrypted` and a nil key, `Open` gives `seal.ErrNoKey` on a plain bucket too. Without `Encrypted`, a key gives `ErrInvalid`. Neither of these two sends a request | A wrong order, a body and an ETag from two reads, a planted plain bucket that opens because a key was lost, or an older release that writes |
+| 20 | A lost reply for each write of a creation, and a store that answers 501, with and without the flag. Without the flag, the write of `fsinfo` gets no reply, and the read finds no object: creation fails and names `--resume`. The write then lands, and `--resume` says to mount the filesystem. The write gets no reply, and the read fails: creation fails with `ErrInDoubt` and names `--resume`. That finishes the creation if `fsinfo` was not stored, and says to mount the filesystem if it was | A creation that fails after it succeeded, or that has no way on |
+| 21 | Each refusal of §7, with its text, for both kinds of mount. A foreign key of 1,024 bytes is quoted whole, and one of 1,025 is cut. The requests are counted: one read of `fsinfo`. At level 2, a writable `Open` gives a `*fsinfo.LevelError`, also if the rest of the payload does not decode, and a read-only one succeeds and logs the warning once. A newer active root is refused read-only too. With `Encrypted` and a nil key, `Open` gives `seal.ErrNoKey` on a plain bucket too. Without `Encrypted`, a key gives `ErrInvalid`. Neither of these two sends a request | A wrong order, a body and an ETag from two reads, a planted plain bucket that opens because a key was lost, or an older release that writes |
 | 22 | Each row of §8's table. An `fsinfo` of level 2 comes between the load and a swap, and in an idle read, with a higher and with a lower epoch, and with a rest that does not decode: the mount diverges, the error matches `ErrDiverged` and holds the `*fsinfo.LevelError`, and no later call writes | A verdict that does the wrong thing, or a level that falls |
 | 23 | #141: a write that lands after the settling read. The mount does not diverge, and the next point holds every change. The same on a store that answers 501, with the flag: after `Earlier` no `Put` is sent for that attempt, and the next `fsinfo` has the earlier root among its retained ones | A mount that takes itself for another writer, or a retained root that is lost |
 | 24 | The same after a restart: the new mount diverges, and a third one loads the state | A late write that is lost without notice |
@@ -1269,6 +1686,34 @@ reply, delay a write, answer 501, 412, 409 or no ETag, and give an old version:
 | 26 | Each row of the first table of §9 but the last, which ADR 0068 tests, and the idle read of a writable mount. A read-only mount that finds level 2 in three reads, each with a higher epoch, moves three times and logs the warning once. A second idle read after `Older`: with `Older` again the mount stays in doubt, and with `Unchanged` the doubt ends. No transition is illegal | A reader that stops, or goes back, or an idle read that fires `SwapUnknown` in doubt |
 | 27 | A `store.Store` whose `Delete` fails the test, under every test above | A `Delete` |
 | 28 | `RootDirectory` for a free, damaged, newer and missing record 1, and for a file | A mount without a root |
+| 37 | The requests of `Open`, in order and with their limits: for a success, and for each case of *Finding out what is there*. Each request in turn fails, or finds an ended context: the error of §7, and no other request. A bucket that does not exist, so that every request gives `store.ErrNotFound`, the `List` too. An `Open` that fails logs nothing | A guess after a failed read, advice to create a filesystem in a mistyped bucket, or a listing without a bound |
+| 38 | Each reply of `PutIfMatch` with each result of the read, for a `Swap` and for a `Settle` after it: the errors of §8, exactly one of the five, what stands beside it, what `Info` gives, and the next `Swap`. The replies: an ETag, none, 412, 409, 404, 501 with and without the flag, another error that did and did not take effect | An error that says the wrong thing, or a base with the wrong ETag |
+| 39 | The way with the flag: a point that is stored gives nil. Cut before and after each request, with a lost reply and a failure of the `Put`. The epochs and the attempts of all that was sent. No `Put` without the flag, and none after any verdict but `Unchanged` | A `Put` over another root |
+| 40 | A context that ended before a `Swap`: no write, `ErrNotStored`, and `Known`. One that ends in the write: `ErrInDoubt`, and a later `Settle` with another context ends the doubt. A base with the last epoch: `ErrNoEpoch`. An `active` that is not valid, and `Swap` on a read-only `Volume`: `ErrInvalid`, and no write | A doubt without a cause, or one that never ends |
+| 41 | The edges of `fsinfoStates`, compared with the table of §10, and the texts of the states and the events | A transition that nobody decided |
+| 42 | `Info`, `Sealer` and `RefreshEvery` while a `Swap` waits for its reply: they return, with the old base. A `Refresh` that starts then sends no request before the `Swap` returned. A `Settle` that starts then waits for the `Swap` too. Of two calls of `Refresh` at once on a read-only mount, the second waits for the first. Calls of all methods at once, under the race detector | A lock that is held during a request, or a read beside an attempt |
+| 43 | The idle read at one nanosecond before W/4, at W/4, after a clock that went back, after a failed read, and after a `Swap`. In doubt, each `Refresh` reads, with a clock that stands still. Each log line of §9, with its level and its fields, but for the refused event, which no store can cause. No line of the whole test run holds a byte string that §9 forbids | A mount that never looks, one that stays in doubt for hours, or a secret in the log |
+| 44 | What each write that was sent holds: `change` from the caller and from the base, `time`, `label` and `active`, an `attempt` for each `Swap`, and a `writer` for each `Volume` | An attempt that says the wrong thing, or two that look the same |
+
+**Cases that tests 16 to 20 must have.** Each comes from a review of the plan of P6, and names the wrong implementation that
+it catches:
+
+| Test | Case | The wrong implementation |
+|---|---|---|
+| 19 | Run 1 makes the key, and stores `strata-config`. Run 2 finishes with `--resume` and the same key. Run 1 gets text 18, which matches `ErrConfigStored`, and the filesystem opens with that key | One that says that the key of run 1 opens nothing |
+| 20 | `errors.Is` with `ErrConfigStored` and with `ErrConfigTaken`, for each of the texts 12 to 22, as the table of §6 has them | One that sends the operator to `--resume` in an empty bucket, or to a new `strata-config` beside one that is there |
+| 19 | Two runs, each with a key of its own. The one that stops gets text 12, which matches `ErrConfigTaken` and not `ErrConfigStored`. While there is no `fsinfo`, `--resume` with its key is refused with `policy.ErrKeyMismatch`. With one, text 7 comes first | One that advises `--resume` with the wrong key file |
+| 20 | The flag, a 501, a `Put` of `strata-config` without a reply, and a read that finds nothing, or fails, or finds other bytes: text 15. A second run makes a filesystem, the `Put` lands, and `Open` fails. With the copy of `strata-config` put back, it opens. The same for `fsinfo` with text 21, after which `--resume` finishes the creation. After the late `Put`, a running mount that has stored at least one point gives `ErrOlder`. One that has stored none gives `ErrDiverged`, since the epochs are equal and the writer is another. A new `Open` gives epoch 1 | One that gives text 13 or 19, and so advises to make the second filesystem there |
+| 19, 20 | Text 12 with and without ` and wrote nothing` | One that says that it wrote nothing after a `Put` |
+| 19 | `fsinfo` gets no reply but lands, a mount stores a point, and then the read runs: text 18 | One that says that another run made the filesystem |
+| 17 | The write of the first block fails, and a context that ended before each of the three writes: texts 13, 17 and 19, beside the error, and no write is sent after the end | One that gives a bare error of the block layer, without the bucket and the way on |
+| 16 | `strata-config` and `fsinfo` appear between requests 1 and 3: text 11, and not the advice to restore `strata-config`. The same for a block in the listing | One that trusts the first read |
+| 16 | `--resume` with another `--chunk-size`, and a bucket that is refused for another reason too: that reason, and not text 9. Alone, text 9 with both numbers in KiB | One that compares the chunk size first, or prints bytes |
+| 16, 18 | A key that the listing gives at every run, and that no read finds: text 11 each time. The same for a start block that is gone before its fetch | One that says that the bucket changed, or that goes on without the object |
+| 16, 18 | A foreign key before and after 2 start blocks: 0 and 2 fetches. A foreign key before a `b/` block, and after it: the first is named | One that names another key than the first |
+| 16, 18 | `strata-config` is removed between request 1 and the listing, alone and beside a start block, with and without `--resume`: text 11 with `strata-config` | One that stores `fsinfo` in a bucket without `strata-config` |
+| 16 | Without `strata-config`, 18 foreign keys that sort before `b/`, and a block under `b/` or `m/`: data without `strata-config`, after 6 or 7 requests. Without a block, the first foreign key after 6 | One that says that a lost filesystem is no strata filesystem |
+| 18 | The key `m/` and 64 zeros: text 4, and no fetch | One that gives an error of the block layer |
 
 **The command**, in `cmd/strata`:
 
@@ -1276,7 +1721,7 @@ reply, delay a write, answer 501, 412, 409 or no ETag, and give an old version:
 |---|---|---|
 | 29 | Every error of the command line in ADR 0062 §9 and here has status 2, and opens no bucket. A `--key-file` in the bucket's directory, in a directory below it, and in one that reaches it through a symbolic link: refused, and no file is made. In a directory beside it: accepted | A late refusal, or a key beside its data |
 | 30 | `--chunk-size` 16384 and 16385 for a plain, 32768 and 32769 for an encrypted filesystem | A filesystem that nobody can mount |
-| 31 | The output of §6 for both modes, with the owner of the root directory, and no byte of the key in it. After a failed write of the key file, that file is gone | A key on the terminal, or a short key file |
+| 31 | The output of §6 for both modes, with the owner of the root directory, and no byte of the key in it. After a failed write of the key file, that file is gone. With `--generate-key`, the directory of the bucket cannot be made: the key file is still there, and the error names it with the texts of §6 | A key on the terminal, a short key file, or a key file that no message mentions |
 | 32 | `S3://b`, `s3:/b`, `gs://b`, `http://h/b` and `FILE:///d` are refused by each command. `./s3:/b`, `/a:/b`, `a b:/c` and `file:///d` are paths | #189 |
 | 33 | ADR 0062 §14, properties 9, 10 and 18 to 21 | |
 
@@ -1352,14 +1797,24 @@ standard library. They agree.
 | P2 | The upper length and `FilesystemID`, in `internal/seal` | `coder` | V3 to V5 | 14, 15 |
 | P3 | `internal/fsinfo` | `coder` | P1, V1 and V2 | 5 to 13 |
 | P4 | `docs/tla/FsinfoSwap.tla` and its configurations | `architect` | | the model checks |
-| P5 | `internal/volume`: `Open`, `Swap`, `Settle`, `Refresh` and the machine | `coder` | P1 to P4 | 21 to 28 |
-| P6 | `internal/volume`: creation | `coder` | P5, V6 | 16 to 20 |
-| P7 | `strata create` in `cmd/strata`, not yet in the list of commands | `coder` | P6, ADR 0073 | 29 to 31, 33 |
+| P5a | `internal/volume`, the read-only half: `Open`, `RootDirectory`, `Sealer`, `Info`, `RefreshEvery`, and `Refresh` of a read-only mount | `coder` | P1 to P3 | 21, 28, 37, and what 25, 26 and 27 say of `Open` and of a read-only mount |
+| P5b | `internal/volume`, the writable half: the machine, `Swap`, `Settle`, and `Refresh` of a writable mount | `coder` | P4, P5a | 22 to 24, 38 to 44, and the rest of 25 to 27 |
+| P6a | `internal/volume`: `JudgeCreation`, and the start block, both made and judged | `coder` | P5b, V6 | 16 without `Run`, 18, and V6 of 17 |
+| P6b | `internal/volume`: `(*Creation).Run` | `coder` | P6a | 19, 20, and the rest of 16 and 17 |
+| P7 | `strata create` in `cmd/strata`, not yet in the list of commands | `coder` | P6b, ADR 0073 | 29 to 31, 33 |
 | P8 | #189 in `parseBucketSpec` | `junior-coder` | | 32 |
 
 - P1, P2, P4 and P8 can run at the same time. They share no file. In `internal/seal`, P1 changes `seal.go`, and
   P2 changes `fsinfo.go` and `config.go`.
 - P3 waits for P1, since it returns the version of a newer record.
+- **P5 has two parts.** Between them, `Refresh` of a writable `Volume` returns `ErrInvalid`, and `Swap` and `Settle` do not
+  exist. Nothing uses the package yet.
+- **After the code of P5b is committed, `architect` writes the rows of `FsinfoSwap`** in `docs/tla/trace.tsv` for all but the
+  creation, and the `Checked against` line of the module with that commit. The rows of the creation follow P6b.
+- **P6 has two parts.** Between them, a `*Creation` has no `Run`. No test pins the bytes of a `strata-config`, since ADR 0073
+  adds a line to it.
+- **P7 has the texts about the key file** (§6). The help of `--allow-unconditional-root` says that a write that got no reply can
+  still land, that it can replace a later `strata-config` or `fsinfo`, and that a saved copy of `strata-config` repairs the first.
 - **P1 changes tests that exist:**
   - Those of `internal/tree` and `internal/dir` say that the error of every rule matches `ErrMalformed`. For
     `RuleVersion` that is no longer so.
@@ -1381,9 +1836,9 @@ standard library. They agree.
 - **`docs/DESIGN.md`**: §3 has the limit of `fsinfo`, the level and the payload. §4 has the version of a record
   and what is newer. §5 has `Earlier`, `Older` and a raised level. §6 has the snapshot table by
   reference. §8 names the retained roots, and its safety rule 3 covers what is newer. §15 and §16 follow.
-- **`docs/vocabulary.md`** gains V14 for the machine of §10, and `Newer` in V13, with parts P1 and P5.
+- **`docs/vocabulary.md`** gains V14 for the machine of §10, and `Newer` in V13, with parts P1 and P5b.
   The names of `FsinfoSwap.tla` come with P4 (ADR 0013 §5).
-- **`exemptions.md`** has E19.
+- **`exemptions.md`** has E19 and E20.
 - **The ADRs that *Revisions* names** are revised.
 - **`CHANGES` and the README** gain nothing now.
 
@@ -1391,7 +1846,7 @@ standard library. They agree.
 
 On 2026-12-24 the session put four questions to the owner, with the recommendations of the text before this
 one. The owner answered in one message. None of the four is open. Two additions of the session are not confirmed yet
-(*What the session added*).
+(*What the session added*). O5 is a later question, of 2026-12-25.
 
 ### O1. What an older strata may still do with a newer filesystem
 
@@ -1434,6 +1889,17 @@ Lock? The recommendation was no.
 
 **What follows:** §2. Each comes with a later level. A filesystem that v0.3 made has the Unix style. To get the Windows
 style, a user makes a new filesystem and copies.
+
+### O5. A long key in a message
+
+**The question**, of 2026-12-25: "May strata cut an object name longer than 1,024 bytes in an error message?" The session gave
+the reason. S3 allows no longer name, so only a faulty or hostile store sends one, and it could flood the log. It also
+reminded the owner that they had confirmed whole names on 2026-12-09 (ADR 0039, Assumption 6).
+
+**The answer:** "Yes, cut it".
+
+**What follows:** the rule for a long key in §7, which §6 uses too. That exactly the first 1,024 bytes stay, and that `...`
+stands after the closing quote, is my judgement. The answer covers nothing else: Assumption 35 is still not confirmed.
 
 ### What the session added
 
@@ -1482,7 +1948,7 @@ and did not name them. Both stay:
 
 | ADR | Duty |
 |---|---|
-| 0068 | Call `Swap` only after every `Store` has returned nil. Run `Swap`, `Settle` and `Refresh` one at a time, under the lock that orders points. Diverge on `ErrDiverged`, and log the level if a `*fsinfo.LevelError` is beside it. After `Earlier`, make the next tree from a root whose blocks are stored, with every change since that root. After a `Refresh` of a read-only mount that reports a new root, call `RootDirectory` on it before the read view moves. If that fails, keep the old view, log at `Error`, and try again at the next refresh, also if `Refresh` then reports no new root. Test that with a record 1 that is newer, one that is damaged and one that is missing (§9). Judge a freed number (ADR 0065 §6) against every `fsinfo` that can be in the bucket, a late attempt included. `ConsistencyPoint.tla` takes the swap as §11 says |
+| 0068 | Call `Swap` only after every `Store` has returned nil. Run `Swap`, `Settle` and `Refresh` one at a time, under the lock that orders points. Call `Refresh` every `RefreshEvery` on both kinds of mount, also in doubt (§9). In doubt, call `Settle` before the next point is made. When a doubt ends by any of the three, `Info().Active` says if the point in doubt is stored (§8), and only then are its calls answered. Diverge on `ErrDiverged`. `Volume` has then logged why, the level included (§9). After `Earlier`, make the next tree from a root whose blocks are stored, with every change since that root. After a `Refresh` of a read-only mount that reports a new root, call `RootDirectory` on it before the read view moves. If that fails, keep the old view, log at `Error`, and try again at the next refresh, also if `Refresh` then reports no new root. Test that with a record 1 that is newer, one that is damaged and one that is missing (§9). Judge a freed number (ADR 0065 §6) against every `fsinfo` that can be in the bucket, a late attempt included. `ConsistencyPoint.tla` takes the swap as §11 says |
 | 0069 | Add `create` to the list of commands. Remove the flags that move to it from the mount: `--chunk-size`, `--uid`, `--gid`. `BREAKING:` lines. The README: creation, `--resume`, the copy from format 2 which §7's text points to, and the promise of ADR 0045 with levels. Map every error that matches `seal.ErrNewer` to `vfs.ErrIO`, and log one record that names the version, under the limit of ADR 0055. Never fall back to a part of a newer record, its mode bits included. A test that serves a filesystem with a newer file, a newer directory and a newer leaf |
 | 0070 | `info` shows the level, W, K and the retained roots, and says of a newer root that it cannot be read. Both commands show the warning of §1. `verify` follows §9. It names what is newer as not checked, and never as damage, and the snapshot table too. Its exit status must not say that all is well then. Its rewind, if it gets one, keeps `change`, the level and the epoch rule |
 | 0073 | The compression line, `CreateOptions`, `seal.Config`, and the warning. An unknown form of a body gives an error that matches `seal.ErrNewer`, and neither `seal.ErrCorrupt` nor `block.ErrDamaged`. The name is checked before the form. A later method is a new form, and no new value in `strata-config`. A later form keeps the form byte in its place, and its stored body is never longer than the `MaxBody` that level 1 has for that kind (§3) |
@@ -1492,8 +1958,8 @@ and did not name them. Both stay:
 ## Revisions
 
 These texts changed on 2026-12-24, when this ADR was accepted. A row that is marked with a part, such as "with part P1",
-came later, with that part of §14. Each of those ADRs has a dated note that names the places. No quotation of the owner
-changed. An older dated note is history, so none was changed either.
+came later, with that part of §14. A row that is marked with a date came on that date. Each of those ADRs has a dated note
+that names the places. No quotation of the owner changed. An older dated note is history, so none was changed either.
 
 | Where | New text |
 |---|---|
@@ -1585,6 +2051,7 @@ changed. An older dated note is history, so none was changed either.
 | 0036 §1, the last paragraph | Add: "ADR 0067 §6 replaces this: such a spec is refused." |
 | 0036, *What this does not decide*, the bullet on a spec in another scheme | Add: "ADR 0067 §6 now refuses `S3://b`, `s3:/b` and `gs://b`, for every command and whatever the format of the bucket." |
 | 0039 §1, after the table | Add: "ADR 0067 §6 replaces the implicit creation for format 3." |
+| 0039, Assumption 6, on 2026-12-25 | Add: "For the commands of format 3, a longer key is cut, which the owner decided on 2026-12-25. ADR 0067 §7 says how. The code of format 2 still quotes the whole key." |
 
 ## Assumptions
 
@@ -1638,6 +2105,19 @@ Each is my judgement, unless it says that it is the session's. The owner's decis
 30. **The warning is one record in the log** (§1), because the log goes to standard error. A second, plain line would say it
     twice.
 31. **A lower level at a higher epoch is refused by a read-only mount** (§9). No correct release makes one.
+32. **`ErrConfigStored`, and that texts 12, 13, 15, 16 and 21 do not match it** (§6). After text 13 a conditional write can still
+    land. But the text says to run the command again, and that run then names `--resume` if it is needed. After text 16 nothing is
+    there to resume. After texts 15 and 21 a `Put` can still land, and `--resume` could lead to a filesystem in this bucket that the
+    `Put` then replaces. That text 12 has an error of its own, `ErrConfigTaken`, is the session's ruling. The name is mine.
+33. **One rule for a `Put` that gave an error** (§6): only the object of this run confirms it. So another object then gives
+    text 15 or 21, and not 12 or 18. The write can still replace that object.
+34. **strata asks again for `strata-config` before every text that says it is missing beside data** (§6), and not only beside
+    `fsinfo`. A listing of 18 keys can end before `strata-config`. It can also end before the blocks, so strata then lists `b/` and
+    `m/`. A `strata-config` that request 1 found and the listing does not show is text 11. The last two are the session's rulings.
+35. **A listed `root`, `fsinfo` or `strata-config` comes before the first key that is refused** (§6). It is the one exception to
+    the order of the listing. The other texts say that there is no `fsinfo`, which would be false. This departs from ADR 0039,
+    Assumption 6, by which the first key that the store lists is named. The owner confirmed that one on 2026-12-09. The owner has
+    not confirmed this exception.
 
 ## Alternatives considered
 

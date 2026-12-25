@@ -1029,12 +1029,41 @@ returns the bare name for both.
 of the four modules, a Go keyword or predeclared identifier, or a TLA+ reserved word. V6 has
 `Release` as an action of its spec, which does not hold this machine.
 
+## V14. Fsinfo knowledge
+
+Whether a mount knows what `fsinfo` holds. Go types `fsinfoState` and `fsinfoEvent`, in
+`internal/volume/knowledge.go`. Table `fsinfoStates`, named `"fsinfoKnowledge"`, which is the `machine`
+value in log lines and the `Machine` of an `fsm.IllegalError`. Field `Volume.fsinfoKnowledge`, an
+`*fsm.Machine[fsinfoState, fsinfoEvent]` under the mutex of the `Volume` (ADR 0067 §10). TLA+
+`fsinfoKnowledge[m]`, in `FsinfoSwap.tla` (V15). It is format 3's successor to V2, which stays until ADR 0069
+removes the code that it names.
+
+Every entry is reserved, ADR 0067, until part P5b of ADR 0067 §14 is on the branch.
+
+| Name | Kind | Go | TLA+ | Meaning | Status |
+|---|---|---|---|---|---|
+| `Known` | state | `fsinfoKnown` | `"Known"` | the mount holds the `fsinfo` that is its base, and its ETag, as the last reply or read gave them | reserved |
+| `InDoubt` | state | `fsinfoInDoubt` | `"InDoubt"` | a write left its outcome unknown, or a read did not show the base. No attempt is sent | reserved |
+| `SwapOK` | event | `fsinfoSwapOK` | `SwapOK(m, raise)` | `Known` to `Known`: the reply of a write gave an ETag | reserved |
+| `SwapUnknown` | event | `fsinfoSwapUnknown` | `SwapUnknown(m)` | `Known` to `InDoubt`: any other reply of a write, or an idle read with a verdict other than `Unchanged` | reserved |
+| `ProbeOurs` | event | `fsinfoProbeOurs` | `ProbeOurs(m, i)` | `InDoubt` to `Known`: the read showed the open attempt | reserved |
+| `ProbeUnchanged` | event | `fsinfoProbeUnchanged` | `ProbeUnchanged(m, i)` | `InDoubt` to `Known`: the read showed the base | reserved |
+| `ProbeEarlier` | event | `fsinfoProbeEarlier` | `ProbeEarlier(m, i)` | `InDoubt` to `Known`: the read showed an earlier attempt of this mount | reserved |
+
+`Older`, `Theirs` and a read that decides nothing fire no event of their own (ADR 0067 §10). `Volume.diverged` says that a
+read gave `Theirs`. It is no machine (E20). Until ADR 0068 brings the mount mode, it is what `"Diverged"` in `mode[m]`
+stands for.
+
+**Checked against rule 1.** The bare names are UpperCamel ASCII letters. V2 has all but `ProbeEarlier`, for another
+machine, and no module holds both.
+
 ## V15. Fsinfo swap
 
-`docs/tla/FsinfoSwap.tla`, for ADR 0067 §1, §6, §8, §9 and §11. No code performs its actions yet:
-`internal/volume` comes with parts P5 and P6 of ADR 0067 §14. V14 is kept for the Go machine
-`"fsinfoKnowledge"` of ADR 0067 §10, which part P5 brings with its Go names. Every name here is
-reserved, ADR 0067, unless its entry says otherwise.
+`docs/tla/FsinfoSwap.tla`, for ADR 0067 §1, §6, §8, §9 and §11. With part P5a of ADR 0067 §14, `internal/volume`
+performs two of its actions. `Open` performs `Load`, and `Refresh` of a read-only mount performs `Refresh`. The
+other actions of a mount come with part P5b, and those of a creation with part P6. The rows of
+`docs/tla/trace.tsv` follow after P5b, and those of a creation after P6b. V14 has the Go machine
+`"fsinfoKnowledge"` of ADR 0067 §10. Every name here is reserved, ADR 0067, unless its entry says otherwise.
 
 **Two machines.** The module holds the states of two machines (rule 3):
 
@@ -1116,7 +1145,7 @@ changed: `"Create"`, `"Swap"`, `"Restore"` and `"Remove"`. The verdicts of ADR 0
 **Properties.** `TypeOK`, and the eight of ADR 0067 §11: `OneCreation`, `EpochRises`, `NoLostPoint`,
 `NoSelfDivergence`, `ReaderNeverBack`, `InDoubtWritesNothing`, `LevelNeverFalls` and `OlderNeverWrites`.
 
-**Fixes.** Each is a rule of ADR 0067, and no code has it yet:
+**Fixes.** Each is a rule of ADR 0067. The list after the table says which of them have code:
 
 | Member | What the rule does |
 |---|---|
@@ -1127,6 +1156,13 @@ changed: `"Create"`, `"Swap"`, `"Restore"` and `"Remove"`. The verdicts of ADR 0
 | `CopyLevel` | a point has the level of its base (§1, §8) |
 | `RefuseHigherLevel` | a writable mount refuses, at its load, a level that its release does not know (§1, §7) |
 | `SettleFirst` | no attempt is sent in doubt (§8) |
+
+With part P5a of ADR 0067 §14:
+
+- **`ReaderEpochCheck` and `RefuseHigherLevel` have code**, in `internal/volume`: the first in `Refresh`, the second in `Open`.
+- **`EarlierVerdict` and `CopyLevel` have only their decision**, in `internal/fsinfo`: the first in `Judge`, the second in
+  `Next`. No mount calls either before part P5b.
+- **`SwapIfMatch`, `SettleFirst` and `CreateIfNone` have no code.** The first two come with part P5b, the third with part P6.
 
 **Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four
 modules, a Go keyword or predeclared identifier, or a TLA+ reserved word. Actions and events are unique

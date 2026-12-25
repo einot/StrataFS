@@ -554,6 +554,7 @@ make this check.
   4. Only then does it write `strata-config` with `PutIfMatch` (§6). So no filesystem
      exists whose key is not on disk. If that write fails, the key file stays, and a
      second run uses it without `--generate-key`.
+     ADR 0067 §6 says when that run needs `--resume`, and when it needs another bucket.
   5. It prints the path, and says that the data cannot be read without the file.
 
 Without `--generate-key`, a missing `F` is refused, and the error names the flag. An
