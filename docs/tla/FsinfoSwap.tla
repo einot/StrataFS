@@ -1,7 +1,7 @@
 ----------------------------- MODULE FsinfoSwap -----------------------------
 \* How fsinfo, the one object of format 3 that strata writes more than once,
 \* is created, swapped, settled after a doubt and read again (ADR 0067
-\* sections 1, 6, 8, 9 and 11). It is written before the code, as ADR 0013
+\* sections 1, 6, 8, 9 and 11). It was written before the code, as ADR 0013
 \* sections 1 and 8 ask. It must show:
 \*   - that one creation makes the filesystem (OneCreation);
 \*   - that each swap raises the epoch (EpochRises) and never lowers the level
@@ -13,11 +13,22 @@
 \*   - that a mount in doubt sends nothing (InDoubtWritesNothing);
 \*   - and that a release stores no level that it does not know
 \*     (OlderNeverWrites).
-\* docs/vocabulary.md, V15, gives every name.
+\* docs/tla/trace.tsv gives the Go symbols that perform each action at the
+\* commit below, and docs/vocabulary.md, V15, gives every name.
 \*
-\* Checked against no code: none exists yet. internal/volume, parts P5 and P6
-\* of ADR 0067 section 14, brings it. The rows of docs/tla/trace.tsv and the
-\* commit for this line arrive with that code.
+\* Checked against 2d29693.
+\* Revised: 2026-12-25 -- comments only. The first trace pass, made by reading
+\*   internal/volume and internal/fsinfo at 2d29693. The module came before
+\*   that code, and until now this place said so. No action, variable,
+\*   property or configuration moved.
+\*
+\* Without a Go symbol, and so without a row
+\*   - Init: the bucket and the mounts before the first step.
+\*   - Crash: the process ends, at any point.
+\*   - Land: the store applies a write that strata no longer waits for.
+\*   - Restore and Remove: somebody outside strata changes the bucket.
+\* The code never raises the level, so it performs the four attempts of a swap
+\* only with raise FALSE. TRUE is for a release that knows level 2.
 \*
 \* Scope
 \*   - The creations in Creators. Those in Resumers run with --resume.
@@ -138,8 +149,10 @@ CONSTANTS
   MaxRuns,     \* bound: the runs of one mount, so its crashes plus one
   MaxMeddles   \* bound: the restores and the removals, together
 
-\* What the Fixes members mean. Each is a rule of ADR 0067, and no code has it
-\* yet:
+\* What the Fixes members mean. Each is a rule of ADR 0067, and the code has all
+\* seven at 2d29693. The comments of the MustHold configurations say that no
+\* code has them yet. They are from before the code, and stay as they are,
+\* since a configuration on main changes only by a flip (ADR 0013 section 7).
 \*   EarlierVerdict: an fsinfo of this mount's own writer, with an epoch above
 \*     that of the base, becomes the base (section 8). Without it, it is
 \*     Theirs.

@@ -915,8 +915,8 @@ reserved, ADR 0063, until it was on the branch. Each was confirmed, by reading, 
 `internal/block/knowledge.go`. That file declares the two types, the nine constants with the
 `String` values that the table gives, `blockStates` with the 14 edges of ADR 0063 §7, and
 `knowledge`. The `Layer` fires `Verified`, `VerifyFailed` and `GetNotFound` through it, in
-`internal/block/fetch.go`, and `Stored` in `internal/block/store.go`. Nothing imports the
-package yet, so no event fires outside its tests.
+`internal/block/fetch.go`, and `Stored` in `internal/block/store.go`. No command of strata
+reaches the package yet, so no event fires in a running strata.
 
 | Name | Kind | Go | TLA+ | Meaning | Status |
 |---|---|---|---|---|---|
@@ -947,8 +947,8 @@ reserved, ADR 0063, until it was on the branch. Each was confirmed, by reading, 
 `internal/block/flight.go`. That file declares the two types, the eleven constants with the
 `String` values that the table gives, `flightPhases` with the 12 edges of ADR 0063 §9,
 `flight`, and the `pool` that makes every `Fire`. The `scheduler`, in
-`internal/block/scheduler.go`, calls the pool under its mutex. Nothing imports the package
-yet, so nothing fires an event outside its tests.
+`internal/block/scheduler.go`, calls the pool under its mutex. No command of strata reaches the
+package yet, so no event fires in a running strata.
 
 | Name | Kind | Go | TLA+ | Meaning | Status |
 |---|---|---|---|---|---|
@@ -976,8 +976,8 @@ Every entry exists as of `86fc67c`, coder's commit for PR P5 of ADR 0063 §16, h
 reserved, ADR 0063, until it was on the branch. Each was confirmed, by reading, in
 `internal/block/scheduler.go`. That file declares the two types, the five constants with the
 `String` values that the table gives, `layerPhases` with the 6 edges of ADR 0063 §12, and
-the `scheduler`, which makes every `Fire`. Nothing imports the package yet, so nothing fires
-an event outside its tests.
+the `scheduler`, which makes every `Fire`. No command of strata reaches the package yet, so no
+event fires in a running strata.
 
 | Name | Kind | Go | TLA+ | Meaning | Status |
 |---|---|---|---|---|---|
@@ -1000,11 +1000,11 @@ an `fsm.IllegalError`. The state is what the bytes of the record say, and no fie
 machine is built for each step (ADR 0065 §6). No TLA+ spec models it.
 
 Every entry but `Newer` exists as of `9e51eec`, coder's commit for PR P1 of ADR 0065 §14, having
-been reserved, ADR 0065, until it was on the branch. `Newer` comes with part P1 of ADR 0067 §14.
+been reserved, ADR 0065, until it was on the branch. `Newer` came later, with part P1 of ADR 0067 §14.
 Each was confirmed, by reading, in `internal/inode/life.go`. That file declares the two types, the
 seven constants with the `String` values that the table gives, `recordStates` with the 3 edges of
-ADR 0065 §6, and `Codec.step`, which makes every `Fire`. Nothing imports the package yet, so
-nothing fires an event outside its tests.
+ADR 0065 §6, and `Codec.step`, which makes every `Fire`. No command of strata reaches the package
+yet, so no event fires in a running strata.
 
 **No event is legal in `Damaged` or in `Newer`**, and none leads to them (ADR 0065 §6, ADR 0067
 §3). The machine refuses each event there with an `fsm.IllegalError`. So no step changes or frees
@@ -1038,17 +1038,21 @@ value in log lines and the `Machine` of an `fsm.IllegalError`. Field `Volume.fsi
 `fsinfoKnowledge[m]`, in `FsinfoSwap.tla` (V15). It is format 3's successor to V2, which stays until ADR 0069
 removes the code that it names.
 
-Every entry is reserved, ADR 0067, until part P5b of ADR 0067 §14 is on the branch.
+Every entry exists as of `15606aa`, the commit of part P5b of ADR 0067 §14 on `main`, having been
+reserved, ADR 0067, until then. Each was confirmed, by reading, in `internal/volume/knowledge.go`
+at `2d29693`. That file declares the two types, the seven constants with the `String` values that
+the table gives, `fsinfoStates` with the 5 edges of ADR 0067 §10, and `(*Volume).fire`, which makes
+every `Fire`. Nothing imports the package yet, so nothing fires an event outside its tests.
 
 | Name | Kind | Go | TLA+ | Meaning | Status |
 |---|---|---|---|---|---|
-| `Known` | state | `fsinfoKnown` | `"Known"` | the mount holds the `fsinfo` that is its base, and its ETag, as the last reply or read gave them | reserved |
-| `InDoubt` | state | `fsinfoInDoubt` | `"InDoubt"` | a write left its outcome unknown, or a read did not show the base. No attempt is sent | reserved |
-| `SwapOK` | event | `fsinfoSwapOK` | `SwapOK(m, raise)` | `Known` to `Known`: the reply of a write gave an ETag | reserved |
-| `SwapUnknown` | event | `fsinfoSwapUnknown` | `SwapUnknown(m)` | `Known` to `InDoubt`: any other reply of a write, or an idle read with a verdict other than `Unchanged` | reserved |
-| `ProbeOurs` | event | `fsinfoProbeOurs` | `ProbeOurs(m, i)` | `InDoubt` to `Known`: the read showed the open attempt | reserved |
-| `ProbeUnchanged` | event | `fsinfoProbeUnchanged` | `ProbeUnchanged(m, i)` | `InDoubt` to `Known`: the read showed the base | reserved |
-| `ProbeEarlier` | event | `fsinfoProbeEarlier` | `ProbeEarlier(m, i)` | `InDoubt` to `Known`: the read showed an earlier attempt of this mount | reserved |
+| `Known` | state | `fsinfoKnown` | `"Known"` | the mount holds the `fsinfo` that is its base, and its ETag, as the last reply or read gave them | exists, as of `15606aa` |
+| `InDoubt` | state | `fsinfoInDoubt` | `"InDoubt"` | a write left its outcome unknown, or a read did not show the base. No attempt is sent | exists, as of `15606aa` |
+| `SwapOK` | event | `fsinfoSwapOK` | `SwapOK(m, raise)` | `Known` to `Known`: the reply of a write gave an ETag | exists, as of `15606aa` |
+| `SwapUnknown` | event | `fsinfoSwapUnknown` | `SwapUnknown(m)` | `Known` to `InDoubt`: any other reply of a write, or an idle read with a verdict other than `Unchanged` | exists, as of `15606aa` |
+| `ProbeOurs` | event | `fsinfoProbeOurs` | `ProbeOurs(m, i)` | `InDoubt` to `Known`: the read showed the open attempt | exists, as of `15606aa` |
+| `ProbeUnchanged` | event | `fsinfoProbeUnchanged` | `ProbeUnchanged(m, i)` | `InDoubt` to `Known`: the read showed the base | exists, as of `15606aa` |
+| `ProbeEarlier` | event | `fsinfoProbeEarlier` | `ProbeEarlier(m, i)` | `InDoubt` to `Known`: the read showed an earlier attempt of this mount | exists, as of `15606aa` |
 
 `Older`, `Theirs` and a read that decides nothing fire no event of their own (ADR 0067 §10). `Volume.diverged` says that a
 read gave `Theirs`. It is no machine (E20). Until ADR 0068 brings the mount mode, it is what `"Diverged"` in `mode[m]`
@@ -1059,11 +1063,12 @@ machine, and no module holds both.
 
 ## V15. Fsinfo swap
 
-`docs/tla/FsinfoSwap.tla`, for ADR 0067 §1, §6, §8, §9 and §11. With part P5a of ADR 0067 §14, `internal/volume`
-performs two of its actions. `Open` performs `Load`, and `Refresh` of a read-only mount performs `Refresh`. The
-other actions of a mount come with part P5b, and those of a creation with part P6. The rows of
-`docs/tla/trace.tsv` follow after P5b, and those of a creation after P6b. V14 has the Go machine
-`"fsinfoKnowledge"` of ADR 0067 §10. Every name here is reserved, ADR 0067, unless its entry says otherwise.
+`docs/tla/FsinfoSwap.tla`, for ADR 0067 §1, §6, §8, §9 and §11. `internal/volume` performs its actions as of
+`2d29693`, and `docs/tla/trace.tsv` gives the Go symbols of each. `Init`, `Crash`, `Land`, `Restore` and `Remove`
+have none. `Init` is the bucket and the mounts before the first step, and no code of strata performs the other
+four. V14 has the Go machine `"fsinfoKnowledge"` of ADR 0067 §10. The
+members of `Fixes` exist, as the list after their table says. Every other name here is the module's own, and is
+reserved, ADR 0067, unless another section has it.
 
 **Two machines.** The module holds the states of two machines (rule 3):
 
@@ -1145,7 +1150,7 @@ changed: `"Create"`, `"Swap"`, `"Restore"` and `"Remove"`. The verdicts of ADR 0
 **Properties.** `TypeOK`, and the eight of ADR 0067 §11: `OneCreation`, `EpochRises`, `NoLostPoint`,
 `NoSelfDivergence`, `ReaderNeverBack`, `InDoubtWritesNothing`, `LevelNeverFalls` and `OlderNeverWrites`.
 
-**Fixes.** Each is a rule of ADR 0067. The list after the table says which of them have code:
+**Fixes.** Each is a rule of ADR 0067. The list after the table says where its code is:
 
 | Member | What the rule does |
 |---|---|
@@ -1157,12 +1162,17 @@ changed: `"Create"`, `"Swap"`, `"Restore"` and `"Remove"`. The verdicts of ADR 0
 | `RefuseHigherLevel` | a writable mount refuses, at its load, a level that its release does not know (§1, §7) |
 | `SettleFirst` | no attempt is sent in doubt (§8) |
 
-With part P5a of ADR 0067 §14:
+All seven exist as of `2d29693`. Each was confirmed by reading. The code is in `internal/volume`, unless the list says
+otherwise:
 
-- **`ReaderEpochCheck` and `RefuseHigherLevel` have code**, in `internal/volume`: the first in `Refresh`, the second in `Open`.
-- **`EarlierVerdict` and `CopyLevel` have only their decision**, in `internal/fsinfo`: the first in `Judge`, the second in
-  `Next`. No mount calls either before part P5b.
-- **`SwapIfMatch`, `SettleFirst` and `CreateIfNone` have no code.** The first two come with part P5b, the third with part P6.
+- **`EarlierVerdict`**: `Judge` in `internal/fsinfo` decides it, and `(*Volume).probe` makes that `fsinfo` the base.
+- **`ReaderEpochCheck`**: `(*Volume).refreshReadOnly`.
+- **`SwapIfMatch`**: `(*Volume).send`. `(*Volume).sendUnconditionally` writes without a condition, only under
+  `--allow-unconditional-root` and after a 501. The module leaves that out.
+- **`CreateIfNone`**: `(*Creation).storeFsinfo`, with the same exception.
+- **`CopyLevel`**: `(*Info).Next` in `internal/fsinfo`.
+- **`RefuseHigherLevel`**: `namedObjects.readFsinfo`, which `Open` calls.
+- **`SettleFirst`**: `(*Volume).Swap`.
 
 **Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four
 modules, a Go keyword or predeclared identifier, or a TLA+ reserved word. Actions and events are unique

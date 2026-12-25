@@ -1,5 +1,4 @@
 #spec	action	file	symbol	locks	decided
-# FsinfoSwap has no row yet, since no code performs its actions. Its rows come with internal/volume, parts P5 and P6 of ADR 0067 section 14.
 CommitProtocol	Init	internal/blobfs/fs.go	New	none	ADR 0011 section 3; ADR 0021 section 2; ADR 0014 section 7
 CommitProtocol	GetRoot	internal/blobfs/commit.go	FS.loadOrInit	none: New runs it before the FS is shared	ADR 0011 section 1; ADR 0020 section 2; ADR 0038 section 3; ADR 0038 section 4
 CommitProtocol	GetRoot	internal/blobfs/commit.go	decodeRootPointer	none: a pure function of its arguments	ADR 0038 section 3; ADR 0046 section 7
@@ -141,3 +140,28 @@ NfsDurability	FinalCommit	internal/blobfs/commit.go	FS.Close	commitMu, from afte
 NfsDurability	FinalCommit	cmd/strata/main.go	finalCommit	none of its own: FS.Close takes commitMu	ADR 0016 section 3; ADR 0033 section 6
 NfsDurability	FinalCommit	cmd/strata/main.go	stopServing	none: it returns once the drain has ended and the committer has stopped, or at its bound, before finalCommit calls FS.Close	ADR 0033 section 3; ADR 0033 section 6
 NfsDurability	Exit	cmd/strata/main.go	main	none	ADR 0016 section 2
+FsinfoSwap	PutConfig	internal/volume/judge.go	JudgeCreation	none: it shares nothing with another call	ADR 0067 section 6
+FsinfoSwap	PutConfig	internal/volume/create.go	Creation.storeConfig	none: a Creation never changes	ADR 0067 section 6
+FsinfoSwap	Resume	internal/volume/judge.go	JudgeCreation	none: it shares nothing with another call	ADR 0067 section 6
+FsinfoSwap	CreateOK	internal/volume/create.go	Creation.storeFsinfo	none: a Creation never changes	ADR 0067 section 6; ADR 0067 section 8
+FsinfoSwap	CreateReplyLost	internal/volume/create.go	Creation.storeFsinfo	none: a Creation never changes	ADR 0067 section 6; ADR 0067 section 8
+FsinfoSwap	CreateRefused	internal/volume/create.go	Creation.storeFsinfo	none: a Creation never changes	ADR 0067 section 6; ADR 0067 section 8
+FsinfoSwap	CreateLate	internal/volume/create.go	Creation.storeFsinfo	none: a Creation never changes	ADR 0067 section 6; ADR 0067 section 8
+FsinfoSwap	CreateProbeOurs	internal/volume/create.go	namedObjects.settleFsinfo	none: it is called by a Creation, which never changes	ADR 0067 section 6; ADR 0067 section 8
+FsinfoSwap	CreateProbeUnchanged	internal/volume/create.go	namedObjects.settleFsinfo	none: it is called by a Creation, which never changes	ADR 0067 section 6; ADR 0067 section 8
+FsinfoSwap	CreateProbeTheirs	internal/volume/create.go	namedObjects.settleFsinfo	none: it is called by a Creation, which never changes	ADR 0067 section 6; ADR 0067 section 8
+FsinfoSwap	CreateProbeFailed	internal/volume/create.go	namedObjects.settleFsinfo	none: it is called by a Creation, which never changes	ADR 0067 section 6; ADR 0067 section 8
+FsinfoSwap	Load	internal/volume/open.go	Open	none for its reads; Volume.turn, which it takes after them, and Volume.mu inside it, for the base; the Volume is not shared yet	ADR 0067 section 1; ADR 0067 section 7
+FsinfoSwap	SwapOK	internal/volume/swap.go	Volume.send	Volume.turn, held by Swap; no Volume.mu around the write; Volume.mu, which it takes before the write to open the attempt, and after it once for the Fire and once for the new base	ADR 0067 section 8; ADR 0067 section 10
+FsinfoSwap	SwapReplyLost	internal/volume/swap.go	Volume.send	Volume.turn, held by Swap; no Volume.mu around the write; Volume.mu, which it takes before the write to open the attempt, and after it for the Fire of fsinfoSwapUnknown	ADR 0067 section 8; ADR 0067 section 10
+FsinfoSwap	SwapRefused	internal/volume/swap.go	Volume.send	Volume.turn, held by Swap; no Volume.mu around the write; Volume.mu, which it takes before the write to open the attempt, and after it for the Fire of fsinfoSwapUnknown	ADR 0067 section 8; ADR 0067 section 10
+FsinfoSwap	SwapLate	internal/volume/swap.go	Volume.send	Volume.turn, held by Swap; no Volume.mu around the write; Volume.mu, which it takes before the write to open the attempt, and after it for the Fire of fsinfoSwapUnknown	ADR 0067 section 8; ADR 0067 section 10
+FsinfoSwap	SwapUnknown	internal/volume/swap.go	Volume.send	Volume.turn, held by Swap; Volume.mu, which it takes for the Fire	ADR 0067 section 8; ADR 0067 section 10
+FsinfoSwap	SwapUnknown	internal/volume/swap.go	Volume.probe	Volume.turn, held by Refresh, whose idle read alone begins in Known; Volume.mu, which it takes for the Fire	ADR 0067 section 9; ADR 0067 section 10
+FsinfoSwap	ProbeOurs	internal/volume/swap.go	Volume.probe	Volume.turn, held by Swap, Settle or Refresh; no Volume.mu around its read; Volume.mu, which it takes once for the Fire and once for the new base	ADR 0067 section 8; ADR 0067 section 9; ADR 0067 section 10
+FsinfoSwap	ProbeUnchanged	internal/volume/swap.go	Volume.probe	Volume.turn, held by Swap, Settle or Refresh; no Volume.mu around its read; Volume.mu, which it takes once for the Fire, if the mount was in doubt, and once for the ETag of the base	ADR 0067 section 8; ADR 0067 section 9; ADR 0067 section 10
+FsinfoSwap	ProbeEarlier	internal/volume/swap.go	Volume.probe	Volume.turn, held by Swap, Settle or Refresh; no Volume.mu around its read; Volume.mu, which it takes once for each Fire and once for the new base	ADR 0067 section 8; ADR 0067 section 9; ADR 0067 section 10
+FsinfoSwap	ProbeOlder	internal/volume/swap.go	Volume.probe	Volume.turn, held by Swap, Settle or Refresh; no Volume.mu around its read; Volume.mu, which it takes for the Fire of fsinfoSwapUnknown, if the mount was Known	ADR 0067 section 8; ADR 0067 section 9; ADR 0067 section 10
+FsinfoSwap	ProbeTheirs	internal/volume/swap.go	Volume.probe	Volume.turn, held by Swap, Settle or Refresh; no Volume.mu around its read; Volume.mu, which it takes for the Fire of fsinfoSwapUnknown, if the mount was Known, and then in diverge	ADR 0067 section 8; ADR 0067 section 9; ADR 0067 section 10
+FsinfoSwap	Diverge	internal/volume/swap.go	Volume.diverge	Volume.turn, held by Swap, Settle or Refresh; Volume.mu, which it takes to set Volume.diverged	ADR 0067 section 8; ADR 0067 section 10
+FsinfoSwap	Refresh	internal/volume/refresh.go	Volume.refreshReadOnly	Volume.turn, held by Refresh; no Volume.mu around its read; Volume.mu, which it takes for the new base	ADR 0067 section 9

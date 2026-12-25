@@ -377,8 +377,8 @@ offset size field
 
 **The retained roots** follow at 644. They are the roots before the active one, the
 newest first. Each is its `epoch` (8), its `time` (8), and the inode file's own record of
-it (256). The epochs descend strictly, and all are below `epoch`. At level 1 they end the
-payload. A later level can add bytes after them.
+it (256). The epochs descend strictly. All are at least 1 and below `epoch`. At level 1 the
+retained roots end the payload. A later level can add bytes after them.
 
 ### The level of a filesystem
 
