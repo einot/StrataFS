@@ -1,9 +1,9 @@
 // Package volume is a filesystem of format 3 as objects in a bucket. It opens one,
-// finds its root directory, and reads fsinfo again while a mount runs. Nothing uses it
-// yet.
+// finds its root directory, stores a point by a swap of fsinfo, and reads fsinfo again
+// while a mount runs. It cannot create one yet, and nothing uses it yet.
 //
-// So far it only reads. A Volume of a writable mount can be opened, and cannot store a
-// point.
+// A write of fsinfo that has no usable reply is a doubt, and one read settles it. In doubt
+// a mount writes nothing. A mount that has met another writer writes nothing more.
 //
 // It reaches the bucket only through Objects, which has no Delete. It starts no
 // goroutine, and holds no lock that its short methods need while a request runs or a
@@ -17,7 +17,7 @@
 // ASCII. What the store says beside the objects, such as the text of an error, is passed
 // on as it is.
 //
-// Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §1, §3, §7, §9, §12
+// Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §1, §3, §7, §8, §9, §10, §12
 package volume
 
 import (
@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"strata/internal/fsinfo"
+	"strata/internal/fsm"
 	"strata/internal/seal"
 	"strata/internal/store"
 )
@@ -77,26 +78,36 @@ var (
 )
 
 // Volume holds the base of one mount. Its methods are safe for concurrent use. Only
-// one Refresh runs at a time: a second call waits for the first, also if the context of
-// the second ends. The other methods never wait for a request. There is nothing to
-// close.
+// one of Swap, Settle and Refresh runs at a time: a second call waits for the first,
+// also if the context of the second ends. The other methods never wait for a request.
+// There is nothing to close.
 type Volume struct {
-	bucket   namedObjects
-	sealer   seal.Sealer
-	readOnly bool
-	log      *slog.Logger
+	bucket             namedObjects
+	sealer             seal.Sealer
+	log                *slog.Logger
+	now                func() time.Time
+	readOnly           bool
+	allowUnconditional bool
+	writer             fsinfo.ID // drawn for this Volume, so that it knows its own late writes
+	label              string
 
-	// turn is held by the one call that may read fsinfo, from its request to its last
-	// line in the log. It is taken before mu, never after it.
+	// turn is held by the one call that may read or write fsinfo, from its first look at
+	// the fields to its last line in the log. It is taken before mu, never after it.
 	turn         sync.Mutex
 	warnedLevel  uint32 // under turn: the highest level that was warned of, or 0
 	snapshotsLog bool   // under turn: the line about the snapshots was logged
 
-	// mu guards the base. It is never held during a request or a call of the log, so
-	// Info does not wait for either.
-	mu   sync.Mutex
-	base *fsinfo.Info // replaced, and never changed, since Info gives it away
-	etag string       // of base, from the same response
+	// The fields below are written with both turn and mu held, so either is enough to
+	// read them. mu is never held during a request or a call of the log, so Info does not
+	// wait for either.
+	mu              sync.Mutex
+	fsinfoKnowledge *fsm.Machine[fsinfoState, fsinfoEvent]
+	base            *fsinfo.Info // replaced, and never changed, since Info gives it away
+	etag            string       // of base, from the last reply or read that showed it
+	attempt         *fsinfo.Info // the last one that was sent, until its outcome is known; else nil
+	lastEpoch       uint64       // the highest that this mount has used or read
+	contact         time.Time    // before the last request that showed what fsinfo holds
+	diverged        error        // set once, and then the result of every call (exemption E20)
 }
 
 // Sealer works also after the Key was destroyed, for as long as the caller holds it.
@@ -104,16 +115,17 @@ func (v *Volume) Sealer() seal.Sealer {
 	return v.sealer
 }
 
-// Info is the base, and nobody may change it. An Info that was returned never changes.
+// Info is the base, and nobody may change it. During a Swap, and in doubt, it is
+// still the old base. An Info that was returned never changes.
 func (v *Volume) Info() *fsinfo.Info {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.base
 }
 
-// RefreshEvery is how often the caller calls Refresh: 60 s, for both kinds of mount. A
-// read-only mount has to read within half of the window, and the least window that
-// fsinfo can hold is an hour (ADR 0067 §9).
+// RefreshEvery is how often the caller calls Refresh: 60 s, for both kinds (ADR 0067 §9).
 func (v *Volume) RefreshEvery() time.Duration {
+	// A read-only mount has to read within half of the window, and the least window that
+	// fsinfo can hold is an hour.
 	return time.Minute
 }
