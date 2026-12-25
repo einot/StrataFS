@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 )
 
 // plainText is all that a plain sealer prints.
@@ -20,11 +21,16 @@ const plainFsinfoLeast = fsinfoHeaderLen + sha256.Size
 // plaintext, and a name is the SHA-256 of it. That finds accidental damage, and
 // claims nothing against anyone who can write the bucket (ADR 0062 §1, §3).
 //
-// It never changes after UnlockPlain makes it, which is what makes it safe for
-// concurrent use.
+// Its config and digest never change after UnlockPlain makes it, and orderOnce
+// guards the rest, which is what makes it safe for concurrent use.
 type plainSealer struct {
 	config Config
 	digest [32]byte // SHA-256 of the whole configuration object
+
+	// order is the order key, which the first DirHash derives. Only orderKey
+	// touches the two. It is public, so it is not behind a function (ADR 0066 §1).
+	orderOnce sync.Once
+	order     [32]byte
 }
 
 var (
@@ -112,6 +118,9 @@ func (s *plainSealer) Open(k Kind, name Name, body []byte) ([]byte, error) {
 // digest is of the copy, so the object is whole even if payload changes
 // meanwhile. It draws nothing (ADR 0062 §5, §13).
 func (s *plainSealer) SealFsinfo(payload []byte) ([]byte, error) {
+	if err := checkFsinfoPayload(len(payload), plainFsinfoLeast); err != nil {
+		return nil, err
+	}
 	object := make([]byte, 0, plainFsinfoLeast+len(payload))
 	object = s.fsinfoHeader().appendTo(object)
 	object = append(object, payload...)
@@ -131,6 +140,21 @@ func (s *plainSealer) OpenFsinfo(object []byte) ([]byte, error) {
 		return nil, fmt.Errorf("the digest of fsinfo does not match: %w", ErrCorrupt)
 	}
 	return bytes.Clone(object[fsinfoHeaderLen:end]), nil
+}
+
+// DirHash hashes the name under a key that everybody who can read the
+// configuration object can compute, so here the order hides nothing (ADR 0066 §1).
+func (s *plainSealer) DirHash(name string) uint64 {
+	return dirHash(mac(s.orderKey(), []byte(name)))
+}
+
+// orderKey is the key of DirHash, made from the public id once for each sealer
+// (ADR 0066 §1). Nobody may change what it returns.
+func (s *plainSealer) orderKey() []byte {
+	s.orderOnce.Do(func() {
+		s.order = mac(s.config.ID[:], []byte(labelOrderKey))
+	})
+	return s.order[:]
 }
 
 // fsinfoHeader is the header of every fsinfo of this filesystem.

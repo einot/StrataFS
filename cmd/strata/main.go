@@ -469,7 +469,7 @@ func envCredentials() store.Credentials {
 // with a nil error (ADR 0036 §1).
 type bucketRef struct {
 	s3Bucket string // the bucket's name, for an s3:// spec
-	localDir string // the directory's path, as given, for any other spec
+	localDir string // the directory's path, for a spec that is neither s3:// nor refused (ADR 0067 §6)
 }
 
 // parseBucketSpec reads --bucket's value. It is pure, so that a refused spec
@@ -478,7 +478,9 @@ type bucketRef struct {
 // An s3:// spec names a whole bucket: strata has no key prefix, so anything
 // after the name, a lone trailing slash included, is refused rather than
 // dropped, which used to mount the bucket's root in place of the filesystem
-// asked for. Any other spec is a local directory, kept verbatim after one
+// asked for. A spec that begins like a URL of any other scheme than file:// is
+// refused, so that a mistyped s3:// does not quietly become a directory
+// (ADR 0067 §6). Any other spec is a local directory, kept verbatim after one
 // leading file:// (ADR 0036 §1).
 func parseBucketSpec(spec string) (bucketRef, error) {
 	if name, ok := strings.CutPrefix(spec, "s3://"); ok {
@@ -490,11 +492,31 @@ func parseBucketSpec(spec string) (bucketRef, error) {
 		}
 		return bucketRef{s3Bucket: name}, nil
 	}
+	// Judged on the value as given, not on what is left after file://, so that
+	// file:// can still name a directory whose name looks like a URL.
+	if !strings.HasPrefix(spec, "file://") && beginsLikeURL(spec) {
+		return bucketRef{}, fmt.Errorf("--bucket %q begins like a URL, and strata knows only s3:// and file://; for a directory with such a name, give ./%s", spec, spec)
+	}
 	dir := strings.TrimPrefix(spec, "file://")
 	if dir == "" {
 		return bucketRef{}, fmt.Errorf("--bucket %q names no directory", spec)
 	}
 	return bucketRef{localDir: dir}, nil
+}
+
+// beginsLikeURL reports whether spec starts with a scheme and ":/": an ASCII
+// letter, then ASCII letters, digits, '+', '-' or '.'. One slash is enough, so
+// that s3:/b is caught too.
+func beginsLikeURL(spec string) bool {
+	for i := 0; i < len(spec); i++ {
+		switch c := spec[i]; {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z':
+		case i > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'):
+		default:
+			return i > 0 && strings.HasPrefix(spec[i:], ":/")
+		}
+	}
+	return false
 }
 
 // modeConflict refuses --read-only together with --check: the probe is made of

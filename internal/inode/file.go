@@ -45,8 +45,13 @@ type FileRecord struct {
 }
 
 // DecodeFile returns the zero FileRecord and a *RecordError for a raw that breaks
-// a rule of ADR 0065 §3. The first such rule is the one in the error.
+// a rule of ADR 0065 §3. The first such rule is the one in the error. Before any
+// rule it judges the version, and returns a *VersionError for one that this release
+// does not know (ADR 0067 §3).
 func DecodeFile(raw *Raw) (FileRecord, error) {
+	if v := versionOf(raw); v != 0 {
+		return FileRecord{}, &VersionError{File: true, Version: v}
+	}
 	be := binary.BigEndian
 	r := FileRecord{
 		Tree: tree.Root{
@@ -65,7 +70,8 @@ func DecodeFile(raw *Raw) (FileRecord, error) {
 }
 
 // brokenFileRule returns the first rule of ADR 0065 §3 that raw breaks, or 0. r is
-// raw decoded. The error is that of CheckRoot, for RuleFileTree only.
+// raw decoded, and of version 0. The error is that of CheckRoot, for RuleFileTree
+// only.
 func brokenFileRule(raw *Raw, r *FileRecord) (Rule, error) {
 	size := r.Tree.Size
 	switch {
@@ -172,8 +178,8 @@ func NewFile(b tree.Blocks, c Codec) (*File, error) {
 // and fetches nothing. It returns ErrInvalid for a number above MaxNumber, and for
 // an at that Encode refuses and that is not the zero FileRecord.
 //
-// It judges no record, so a damaged one is returned as it is. An error of the tree
-// is returned unchanged. After an error the Raw is zero.
+// It judges no record, so a damaged or a newer one is returned as it is. An error of
+// the tree is returned unchanged. After an error the Raw is zero.
 func (f *File) Read(ctx context.Context, at FileRecord, n Number) (Raw, error) {
 	// n is compared before it is multiplied, since the product can wrap.
 	if n > MaxNumber || !at.isValid() {

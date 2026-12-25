@@ -74,6 +74,9 @@ that `PutIfMatch` is one attempt under the client's timeout. It is now one
 attempt under the progress limit, and `do` cancels it, not the client. The
 residual stands as written, and Assumption 30 gains a sentence saying so.
 Nothing else changed.
+**Revised:** 2026-12-24 — cross-reference only: ADR 0067 §8 decides the swap for
+format 3, where the residual of Assumption 30 is settled within one mount.
+Assumption 30 gains a sentence saying so. For format 2 everything here stands.
 **Issue:** #5
 
 ## Context
@@ -1839,7 +1842,8 @@ Each is mine unless it says otherwise.
     outside the model. Since ADR 0054, the limit is 30 s without progress,
     and `(*S3).do` cancels the request through its own context; a `PUT`
     already sent can still apply after the call returned, so this residual
-    stands. The route: a swap of `K2a` with `If-Match E(K1)`
+    stands. ADR 0067 §8 settles this for format 3 within one mount.
+    The route: a swap of `K2a` with `If-Match E(K1)`
     outlives the timeout, so the root is in doubt; the read shows `K1`
     unchanged, the mount takes `E(K1)` and is `Known`; the delayed `PUT`
     then applies, its condition still holding; the next swap, `K2b` with

@@ -28,12 +28,27 @@ a chunker can change on an existing filesystem. That holds only if ADR 0067 adds
 required features (its §3). §12 says that encryption does not change the fanout of 1638.
 That stands, but ADR 0064 §1 changes it: 1638 at level 0 and 1310 above. No label, no golden
 vector and no decision of the owner changed.
-**Revised:** 2026-12-24 — for ADR 0073, which adds compression. It replaces the part of §12
+**Revised:** 2026-12-24 — for ADR 0066. §2 gains the label
+`strata/3/dir-order`, as it allows a later ADR to add one, and §13 the method `DirHash`. §8 names
+`orderKey` among the keys that a sealer keeps. §14 says that G1 does not hold it, and property 12
+covers it too. No other label, no golden vector and no decision of the owner changed.
+**Revised:** 2026-12-24, second — for ADR 0067. The note of 2026-12-23 says that a chunker
+can change on an existing filesystem only if ADR 0067 adds a field of required features. That
+holds, with a new level (ADR 0067 §1). Corrected in place: §5, the upper limit of `fsinfo`;
+§6, the bullet on a later chunker; §7, the row of a fork; §8, step 3 of `--generate-key`; §9,
+two rows of the table of steps 5 and 6, a sentence below the table of `strata create`, and the
+errors of the command line; §11, the rollback and the fork; §12, the payload of `fsinfo`; §13,
+invariant 11; and one bullet of *What this does not decide*. An `fsinfo` whose epoch is below
+the one of a writable mount now leaves that mount in doubt, and does not make it diverge. No
+byte of the envelope, no label, no golden vector and no decision of the owner changed.
+**Revised:** 2026-12-25 — one bullet of *What this does not decide*. It still named the size
+limit of `fsinfo` as open, which §5 has had since the note above. Nothing else changed.
+**Revised:** 2026-12-25, second — for ADR 0073, which adds compression. It replaces the part of §12
 that said "Nothing is compressed in format 3". Every body now begins with a form byte (§3), and a
 compressed block has a key that also depends on its exact text (§2, §4). The configuration object
 has a seventh line, `compression` (§6). §1 and §8 to §14 follow. The bytes of the format, and so
-many golden vectors, changed. Format 3 is not released. The session computed the new values (§14).
-No key, name or `A` that existed before changed. D5 describes blocks that are
+many golden vectors, changed. Format 3 is not released. The session computed the new values on
+2026-12-24 (§14). No key, name or `A` that existed before changed. D5 describes blocks that are
 not compressed, and *Context* says what differs for the others. The other decisions of the owner did
 not move.
 **Issue:** #17 and #54; with #15 and #278
@@ -91,7 +106,8 @@ and its entry says so. The others are not reopened.
     an encrypted filesystem may compress. The key of such a block comes from its name and from a
     keyed hash of the exact text that is encrypted, and not from its name alone. And a second upload
     by another build can have other bytes. It opens to the same plaintext, so deduplication and the
-    idempotent upload still work.
+    idempotent upload still work. On 2026-12-25 the owner decided the first of the two, with the words
+    "Keep it" (ADR 0073, *Context*).
 - **D6.** No data key is wrapped. A new key means a new filesystem and a copy.
 - **D7.** The key file holds 32 random bytes. It is not a passphrase.
 - **D8.** `strata create` needs `--key-file F` or `--no-encryption`.
@@ -182,14 +198,16 @@ key = HKDF-Expand(PRK, info = label, L = 32)
 | `nameKey[inode-file]` | `strata/3/name/inode-file` | the same, for `inode-file` blocks |
 | `nameKey[dirent]` | `strata/3/name/dirent` | the same, for `dirent` blocks |
 | `bodyKey` | `strata/3/body` | HKDF-Expand of each block's own key (§3, ADR 0073 §4) |
+| `orderKey` | `strata/3/dir-order` | HMAC over a name, for its place in a directory (ADR 0066 §1) |
 | `formKey` | `strata/3/form` | HMAC over the exact text of a compressed block (ADR 0073 §4) |
 
 - **The `3` is the bucket format.** A later format uses other labels, so it never
   derives a key of format 3.
 - **No key has two uses.** `PRK`, `bodyKey` and `fsinfoKey` are inputs of HKDF-Expand
   only.
-- **A later ADR that needs a key** adds a label to this table. ADR 0066 may do so for
-  the order of a directory. No code derives a key by another route.
+- **A later ADR that needs a key** adds a label to this table. ADR 0066 did so for
+  the order of a directory, and ADR 0073 for compressed blocks. No code derives a key by another route. A plain filesystem has
+  no secret, so its `orderKey` is public: ADR 0066 §1 makes it from `id`.
 - **Go.** `hkdf.Extract(sha256.New, K, id)`, then
   `hkdf.Expand(sha256.New, prk, label, 32)`. Both are in the standard library since
   Go 1.24.
@@ -243,8 +261,10 @@ same `A`.
 it says both. It does this, in this order:
 
 1. Refuse the name of 32 zero bytes, which is a hole. Refuse a body that is longer than
-   the limit of §12, and one that is shorter than 1 byte, or 17 bytes in encrypted mode.
-   Refuse a form that this filesystem does not have.
+   the limit of §12, and one that is shorter than 1 byte, in both modes. Refuse a form that
+   this filesystem does not have. A form that strata does not know is damage only if the rest
+   of the body is sound (ADR 0073 §5). Refuse a body that is shorter than the least length of
+   its form. For form 0 in encrypted mode that is 17 bytes.
 2. Open the rest of the body with `blockKey`, the zero nonce and `A`. A bad tag is damage. In
    form 1, then expand it, within the bounds of ADR 0073 §5.
 3. Compute the name of the plaintext and compare it with the name asked for. A
@@ -255,7 +275,8 @@ In plain mode the fetch does the same, without a key and a tag. There, a body of
 valid empty block, and a body of 0 bytes is damage. ADR 0073 §5 has all of the steps for both forms.
 
 **The sealer's `Open` makes all of these checks itself** (§13), and makes the checks of
-step 1 before it hashes or decrypts anything. A fetch also gives the limit of step 1 to
+step 1 before it hashes or decrypts anything. Only the test of a form that strata does not
+know does both within step 1. A fetch also gives the limit of step 1 to
 `store.WithMaxBytes`, so that a longer body is not read whole. That is an earlier bound,
 and does not replace the check in `Open`.
 
@@ -396,7 +417,7 @@ The first part that fails decides the error of `OpenFsinfo` (§13):
 
 So an object below the least length is damaged, whatever format it names. Nothing is
 verified before step 4, so an `fsinfo` that names another format may have been altered
-too. Until ADR 0067 sets the upper limit, `OpenFsinfo` checks the least length only.
+too. The upper limit is 65,536 bytes (ADR 0067 §4).
 
 ### 6. The configuration object
 
@@ -420,7 +441,7 @@ check <64 lowercase hex characters>
 |---|---|
 | `format` | The bucket format, the same number as in `fsinfo`. There is no separate version of this object |
 | `encryption` | `aes-256-gcm`, which names all of §2 to §5, or `none` |
-| `compression` | `none` or `deflate`. ADR 0073 §6 gives the defaults and the warning, and its §7 says what happens with a word that a build does not know |
+| `compression` | `none` or `deflate`. ADR 0073 §6 gives the defaults and the warning. There is never a third word: a later method comes with a new level (ADR 0073 §7) |
 | `max-chunk` | The largest plaintext of a `data` block, in bytes. v0.3's fixed chunker cuts at it. A multiple of 1,024 from 4,096 to 4,294,966,272, which are the values that `--chunk-size` takes today. In a plain object it is also at most a cap, by the owner's decision R3. ADR 0064 proposes the cap's value |
 | `id` | The 32 bytes of §2 as 64 lowercase hex characters. A plain filesystem has one too, so that `fsinfo` is bound to its configuration object in both modes |
 | `check` | Encrypted: `HMAC-SHA-256(checkKey, C)`. Plain: `SHA-256(C)`. `C` is every byte before the `check` line, the line feed of the `id` line included |
@@ -456,13 +477,10 @@ In an encrypted filesystem the key protects the line.
    included. Then encode the parsed values again and compare. If the bytes differ, or
    `max-chunk` is out of range, the object is damaged. So one configuration has one
    encoding, and no spacing, order or repeated line is open to interpretation. An
-   `encryption` value that is not one of the two words is damage too. So is a `compression`
-   value that is not well formed (ADR 0073 §7). A well-formed word that this build does not know
-   is encoded again like the others, and is not yet refused.
+   `encryption` value that is not one of the two words is damage too, and so is such a
+   `compression` value (ADR 0073 §7).
 5. Compare `check`, with `hmac.Equal`. The `check` of a plain object needs no key, so
    every function that decodes a plain object compares it.
-6. If the `compression` word is not known, refuse with `ErrUnknownCompression`. The functions that
-   unlock ask the policy of §10 first.
 
 **One function judges `max-chunk`**, and it takes the mode. The decoder uses it, and so
 does the code that makes an object. So strata never writes an object that a mount would
@@ -485,7 +503,8 @@ These stay elsewhere:
 - W and K, which ADR 0061 §7 puts in `fsinfo`;
 - the owner of the root directory, which is in its inode;
 - a later chunker's other parameters, which are policy (ADR 0001). A chunker may
-  change on an existing filesystem if no chunk exceeds `max-chunk`.
+  change on an existing filesystem if no chunk exceeds `max-chunk`, with a new level
+  (ADR 0067 §2).
 
 **It must not be lost.** Without `id`, the key file opens nothing. The `fsinfo` header
 repeats `id` in the clear for that reason, so that a later tool could rebuild the
@@ -516,7 +535,7 @@ for `strata create` only, by the owner's decision R6.
 | Puts the `strata-config` of another filesystem into an empty bucket, before `strata create` | `strata create` refuses, and says that the object may have been copied (§9). An operator who gives `--resume` accepts it |
 | Moves a body to another name, or from one kind to another | The key and the associated data differ, so the tag fails |
 | Puts back an earlier `fsinfo` of this filesystem | A running mount refuses it, since its epoch is lower (§11). **Nothing** stops a new mount. That is rollback |
-| Puts in the `fsinfo` and blocks of a copy of this bucket that was mounted and written apart, a fork | **Nothing** stops a new mount. A running mount refuses it only if its epoch is lower. A writable one diverges at its next swap (§11) |
+| Puts in the `fsinfo` and blocks of a copy of this bucket that was mounted and written apart, a fork | **Nothing** stops a new mount. A running mount refuses it if its epoch is lower, and a writable one then stays in doubt and writes nothing. Otherwise a writable one diverges at its next swap (§11; ADR 0067 §8) |
 
 `fsinfo` binds the configuration object in three ways: its keys are derived from `id`,
 its header holds the object's digest, and the header is part of its associated data.
@@ -574,10 +593,12 @@ make this check.
   2. It creates `F` with one `open` that has `O_CREAT`, `O_EXCL` and mode 0600. That
      open fails if anything exists at `F`, a symbolic link included, whatever the link
      points to. strata never checks for `F` first and creates it after.
-  3. It writes 32 bytes from `crypto/rand`, and syncs the file and its directory.
+  3. It writes 32 bytes from `crypto/rand`, and syncs the file and its directory. If the
+     write or the sync returns an error, strata removes the file that it made.
   4. Only then does it write `strata-config` with `PutIfMatch` (§6). So no filesystem
      exists whose key is not on disk. If that write fails, the key file stays, and a
      second run uses it without `--generate-key`.
+     ADR 0067 §6 says when that run needs `--resume`, and when it needs another bucket.
   5. It prints the path, and says that the data cannot be read without the file.
 
 Without `--generate-key`, a missing `F` is refused, and the error names the flag. An
@@ -598,8 +619,8 @@ and the AES and GCM objects inside a sealer, which hold round keys:
   or GCM object that it keeps. No other field of the two structs holds key material, or a
   pointer to it. `fmt` prints a function as an address, and never looks behind it. So a
   copy of either struct holds no byte of a key.
-- A sealer keeps the four name keys, `bodyKey`, `formKey` and `fsinfoKey`. It does not keep
-  `K`, `PRK` or `checkKey`.
+- A sealer keeps the four name keys, `bodyKey`, `formKey`, `fsinfoKey` and `orderKey`. It
+  does not keep `K`, `PRK` or `checkKey`.
 - The types that hold it also implement `fmt.Formatter` and `slog.LogValuer`, and print a
   fixed text. `Format` and `LogValue` have value receivers on `Key` and on the struct of
   the encrypted sealer, so a dereferenced value prints the fixed text too. They take no
@@ -685,9 +706,6 @@ Step 4, when `strata-config` is there. What else the bucket holds makes no diffe
 | is plain | goes on to step 5 | refused: a key was given and the filesystem is not encrypted | the same |
 | is encrypted | refused: encrypted, give `--key-file` | goes on to step 5 | refused: the key is not this filesystem's, or `strata-config` was altered |
 
-Where this table says that the mount goes on to step 5, it is refused if the object names a compression
-that this build does not know (ADR 0073 §7). The error says that a newer release is needed.
-
 §6 stops at the first of its steps that refuses, so the first two rows never both fit.
 The last two rows are about an object that neither of them fits. The `check` of a plain
 object involves no key, so both columns with a key say the same there.
@@ -697,11 +715,11 @@ Steps 5 and 6, when step 4 lets the mount go on. Both modes are alike:
 | The bucket holds, beside `strata-config` | Result |
 |---|---|
 | `root`, whatever else it holds | refused: format 2 |
-| no `root`, and an `fsinfo` that passes §5 | **mounts** |
+| no `root`, and an `fsinfo` that passes §5 | **mounts**, if it also passes ADR 0067 §7, steps 7 to 9 |
 | no `root`, and an `fsinfo` that fails §5 | refused: `fsinfo` is damaged, has another format, which is named, or belongs to another configuration object. The first step of §5 that fails gives the reason |
 | no `root` and no `fsinfo`, but a block | refused: `fsinfo` is missing, so creation did not finish or `fsinfo` was lost |
 | only foreign objects | refused: `fsinfo` is missing, and the bucket holds an object that is not strata's, which is named |
-| nothing | refused: creation did not finish, run `strata create --resume` |
+| nothing | refused: the creation was interrupted, and `strata create --resume` finishes it, or the object was copied from another filesystem (ADR 0067 §7) |
 
 **A wrong key and an altered object look the same**, because the check is one value.
 The error gives both reasons.
@@ -729,11 +747,14 @@ were made with one key file (§2).
 *Agrees* means that §6 accepts the object, and that its mode is the option's. With
 `--key-file`, the key's `check` must match too.
 
+ADR 0067 §6 adds rows for a bucket that also holds start blocks, and pins the texts.
+
 These are errors of the command line (status 2), found before the bucket is opened:
 
 - neither `--key-file F` nor `--no-encryption`, or both;
 - `--generate-key` without `--key-file`, or together with `--resume`. A creation that
-  is resumed already has its key file.
+  is resumed already has its key file;
+- a `--key-file` inside the directory of a local bucket (ADR 0067 §6).
 
 `strata create` judges the bucket before it makes a key file, and makes the key file
 before it writes `strata-config` (§8).
@@ -742,7 +763,7 @@ before it writes `strata-config` (§8).
 
 - Run `strata create --resume` with the same option and the same key file. It reads
   the `id`, the `compression` and the `max-chunk` that are there. A `--chunk-size` that is
-  given and differs is refused, and so is a choice of compression that differs.
+  given and differs is refused, and so is a `--compression` that is given and differs.
 - Delete `strata-config` with a tool of the store, and start again. The refusal says
   this, and says that the listing showed no other object. strata does not delete it
   (ADR 0061 §3).
@@ -804,7 +825,7 @@ work in this order, and stop at the first refusal:
    `NewKey` did not make.
 2. Take the `Key`'s lock for reading. If the `Key` is spent, return `ErrKeySpent`.
 3. `NewKeyedConfig` judges `maxChunk` (§6), and then the compression. `UnlockKeyed` takes the steps
-   of §6, compares `check`, and asks the policy. Then it refuses a compression that it does not know.
+   of §6, compares `check`, and asks the policy.
 4. Make one AES-256-GCM object. If Go refuses, return an error.
 
 With a live `Key`, `UnlockKeyed` gives these errors. Each matches no other error that
@@ -816,8 +837,7 @@ With a live `Key`, `UnlockKeyed` gives these errors. Each matches no other error
 | has another format: step 3 of §6 refuses it | `*UnknownFormatError` |
 | is plain | `policy.ErrKeyNotUsed` |
 | is encrypted, and its `check` does not match | `policy.ErrKeyMismatch` |
-| is encrypted, its `check` matches, and it names a compression that this build does not know | `ErrUnknownCompression` |
-| is encrypted, its `check` matches, and its compression is known | none. The result is a sealer |
+| is encrypted, and its `check` matches | none. The result is a sealer |
 
 **Why step 4.** Under `GODEBUG=fips140=only`, Go refuses `cipher.NewGCM`. Without this
 step, `strata create` could write a `strata-config` for a filesystem that the same process
@@ -928,13 +948,14 @@ these tests gives each group of users its own filesystem.
   writable, refuses an `fsinfo` whose epoch is below the one it holds, by the owner's
   decision R4. ADR 0067 builds the check. On a store with conditional writes, a running
   writable mount also notices at its next swap. The ETag differs, so the store refuses
-  the swap. One read then shows neither the mount's attempt nor the state that it
-  descends from, and the mount diverges (ADR 0022 §3). A new mount does not notice a
-  rollback, as the owner ruled before.
+  the swap. One read then shows an epoch below its own. The mount stays in doubt and
+  writes nothing (ADR 0067 §8). A new mount does not notice a rollback, as the owner
+  ruled before.
 - **Put in a fork.** W can put in the `fsinfo` and the blocks of a copy of this bucket
   that was mounted and written apart. That is not an earlier state, so it is not a
   rollback, and its epoch can be higher. A new mount accepts it. A running writable
-  mount diverges at its next swap.
+  mount diverges at its next swap. If the epoch of the fork is below its own, it stays
+  in doubt and writes nothing (ADR 0067 §8).
 - **Probe which blocks are live.** W can delete or damage a block, and watch for its
   fetch, or for the upload that repairs it (ADR 0040). So W learns which blocks are in
   use.
@@ -973,7 +994,7 @@ file bytes, as before.
 |---|---|---|---|
 | A `data` block | `max-chunk`, 1 MiB by default | 1,048,577 | 1,048,593 |
 | A metadata block | 65,536 | 65,537 | 65,553 |
-| `fsinfo`, payload of *n* bytes | ADR 0067 | *n* + 104 | *n* + 120 |
+| `fsinfo`, payload of *n* bytes, which has no form byte | *n* is at most 18,052 at level 1, and at most 65,416 at a later one (ADR 0067 §4) | *n* + 104 | *n* + 120 |
 
 The stored size at most is the read limit that a fetch passes to `store.WithMaxBytes`.
 
@@ -1004,8 +1025,7 @@ those before it, and says why.
 ### 13. The interface that the block layer gets
 
 ADR 0063 places this in a package and may add to it. It may not weaken an invariant. ADR 0073 §14 adds
-the type `Compression`, a field of that type in both configs, the method `CompressFaults` and the error
-`ErrUnknownCompression`.
+the type `Compression`, a field of that type in both configs, and the method `CompressFaults`.
 
 ```go
 // Kind is what a block holds. The zero Kind is not valid.
@@ -1118,6 +1138,10 @@ type Sealer interface {
 	// SealFsinfo and OpenFsinfo convert between a payload and the fsinfo object.
 	SealFsinfo(payload []byte) ([]byte, error)
 	OpenFsinfo(object []byte) ([]byte, error)
+
+	// DirHash is the hash of a name in a directory, from 1 to 2^56-1 (ADR 0066
+	// §1). It accepts every string.
+	DirHash(name string) uint64
 }
 
 // ErrCorrupt is wrapped by the error of Open and OpenFsinfo for bytes that this
@@ -1151,7 +1175,7 @@ it says bucket format 4, and this build reads only format 3; nothing in it is ve
 **The invariants:**
 
 1. Every body that `Seal` makes for a filesystem, a kind and a name opens to the one plaintext
-   that has this name, in every process and release of format 3. In form 0, equal inputs give equal
+   that has this name, in every process and release of format 3 that knows its form. In form 0, equal inputs give equal
    bodies. In form 1, two builds can give two bodies, each under its own key (ADR 0073 §4, §11).
 2. No function seals under a name that it was given. `Seal` takes `want` only to
    compare it with the name of its own copy.
@@ -1179,9 +1203,11 @@ it says bucket format 4, and this build reads only format 3; nothing in it is ve
 11. A wrong argument is a fault of the caller, and says nothing about the bucket. Its
     error matches no error that this package exports. These are the cases: an invalid
     kind, a plaintext above the limit, a name of 32 zero bytes given to `Open` or to
-    `Seal`, a `maxChunk` or a `Compression` that `NewPlainConfig` or `NewKeyedConfig` refuses, and
-    a slice of another length than 32 given to `NewKey`. So `Seal` gives `ErrNameMismatch` (ADR 0063
-    §2) only for arguments that it accepts. A missing or spent `Key` has its own errors.
+    `Seal`, a `maxChunk` or a `Compression` that `NewPlainConfig` or `NewKeyedConfig`
+    refuses, a slice of another length than 32 given to `NewKey`, and a payload of
+    `SealFsinfo` that would give an object above `MaxFsinfoObject` (ADR 0067 §4). So `Seal`
+    gives `ErrNameMismatch` (ADR 0063 §2) only for arguments that it accepts. A missing or
+    spent `Key` has its own errors.
 12. No error repeats a byte of a configuration object, an `fsinfo`, a body or a
     plaintext. Its text is constant, except for numbers that strata parsed or counted.
 13. `SealFsinfo` and `OpenFsinfo` return bytes that share no memory with their argument.
@@ -1193,6 +1219,9 @@ it says bucket format 4, and this build reads only format 3; nothing in it is ve
     a rule of ADR 0073 §5 or a wrong name makes `Open` give `ErrCorrupt`. If Go refuses to derive a
     key, or to make an AES or GCM object, the error matches no error that this package exports. So
     no block is marked as damaged for it.
+17. In both modes, a body in a form that this release does not know gives an error that matches
+    `ErrNewer` (ADR 0067 §3) and not `ErrCorrupt`, unless ADR 0073 §5 shows that only its first byte
+    is wrong.
 
 **How a missing key prints.** `Format` and `LogValue` of the zero `Key` give `key`, as for
 any other. For a nil `*Key`, neither method can run. `fmt` prints its own text, `<nil>`.
@@ -1203,7 +1232,7 @@ A length is compared as an `int64`. `max-chunk` can be larger than an `int` on a
 platform.
 
 When `Open` fails with an error that wraps `ErrCorrupt`, the block layer fires
-`VerifyFailed` for that block (ADR 0040 §2). An error of `OpenFsinfo` fires nothing
+`VerifyFailed` for that block (ADR 0040 §2). It does so for `ErrNewer` too (ADR 0063 §2). An error of `OpenFsinfo` fires nothing
 there, because `fsinfo` is not a block.
 
 ### 14. How the design is verified
@@ -1253,7 +1282,7 @@ save nothing. `Open` accepts them (ADR 0073 §5).
 
 | Vector | What is computed |
 |---|---|
-| G1 | `PRK` and the eight keys of §2, for `K` and `id` |
+| G1 | `PRK` and the keys of §2 except `orderKey`, which are eight, for `K` and `id`. The vector of `orderKey` is K1 in ADR 0066 §12 |
 | G2 | The encrypted configuration object with `compression none`, all 238 bytes, its `check` and its SHA-256 |
 | G3 | The plain configuration object with `compression none`, all 231 bytes, its `check` and its SHA-256 |
 | G4 | For `P0` and `P1` as each of the four kinds: the name, `A`, `blockKey` and the body, in form 0 |
@@ -1460,8 +1489,9 @@ gives a wrong result.
     targets. No object key, body, request URL or request header holds a marked string,
     its SHA-256, or its hex. The SHA-256 of the plaintext of every block, metadata
     included, is absent from the bucket.
-12. **Key material.** No print of a `Key` or of an encrypted sealer shows a byte of `K` or
-    of a key of G1:
+12. **Key material.** The `orderKey` of a plain filesystem is public, and is not meant here.
+    No print of a `Key` or of an encrypted sealer shows a byte of `K`, of a key of G1, or
+    of `orderKey`, which is K1 of ADR 0066 §12 for the same `K` and `id`:
     - **The prints:** `fmt` with every verb from `!` to `~`, `%p`, `%w` and `%T` included.
       Each is tried with no flag and with `+`, `#`, a space, `0`, `-`, ` #` and `+#`. JSON,
       and `slog`'s text and JSON handlers.
@@ -1476,7 +1506,7 @@ gives a wrong result.
     - **The walk** shows §8's rule directly. It starts from a `*Key`, a `Key`, an encrypted
       sealer and a dereferenced one, and follows every field and pointer by `reflect`. No
       array, slice or string of bytes that it reaches without calling a function holds the
-      first bytes of `K`, `PRK` or a key of G1. So no receiver of the two types can carry
+      first bytes of `K`, `PRK`, a key of G1 or K1. So no receiver of the two types can carry
       key bytes into a panic's traceback. Controls show that the walk finds a bare key, and
       that it stops at a function.
     - **What stays with review:** that no other function takes key material by value, where
@@ -1753,8 +1783,7 @@ the owner, and each of them says how and when the owner settled it. None is stil
   aid. strata makes no claim of FIPS compliance.
 - Without the key, `strata verify` can check little of an encrypted bucket (ADR 0070).
 - Hard to change later: every label, the construction, the configuration object and
-  the envelope. Each is a new format, and so a copy for every user. A new word on the `compression`
-  line is the one exception (ADR 0073 §7).
+  the envelope. Each is a new format, and so a copy for every user.
 
 ## What this does not decide
 
@@ -1762,8 +1791,8 @@ the owner, and each of them says how and when the owner settled it. None is stil
   bucket that holds `strata-config` and blocks but no `fsinfo`. ADR 0067.
 - **What `strata create` does on a store without conditional writes.** ADR 0067. The
   configuration object is never written over.
-- **The payload of `fsinfo`**, its size limit, and whether it has required features. ADR
-  0067. The envelope does not depend on the answer.
+- **The payload of `fsinfo`**, and how a later release adds to it. ADR 0067. The envelope
+  does not depend on the answer. The limit on the size of the whole object is in §5.
 - **Versioned buckets**, refused or advised against. ADR 0063 and the owner.
 - **The package, and the block layer around the sealer.** ADR 0063.
 - **`info` and `verify` without the key.** ADR 0070.

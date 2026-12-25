@@ -151,4 +151,6 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0063](0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md) | The block layer checks every fetch, bounds what it holds, and decides every upload | Accepted |
 | [0064](0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) | A file tree is a doubling grid, so equal bytes give an equal tree | Accepted |
 | [0065](0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md) | A handle is a number and a random generation, and a new inode goes near its directory | Accepted |
+| [0066](0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md) | A directory is sorted by a keyed hash and cut by halving, so equal entries give an equal tree | Accepted |
+| [0067](0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md) | A filesystem has a level that only rises, and `strata create` writes `fsinfo` last | Accepted |
 | [0073](0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) | A block is compressed before it is encrypted, and each body says how it is stored | Accepted |

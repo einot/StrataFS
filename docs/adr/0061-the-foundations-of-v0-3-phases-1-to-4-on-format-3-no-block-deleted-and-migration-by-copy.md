@@ -28,10 +28,22 @@ reference above level 0 is 50 bytes (its §1). No decision moved.
 with one `CREATE` supersedes about 70 KiB in a filesystem of a hundred files, and not
 about 30 KiB, because the inode file now consists of whole blocks (ADR 0065 §1). §3 and
 Assumption 3 are corrected in place. No decision moved.
-**Revised:** 2026-12-24 — for ADR 0073, compression (#278). The owner added it to v0.3 on
-2026-12-23. §1 and §9 each gain a row for it. It is decided before ADR 0066 and ADR 0067, since it
-changes the bytes of every block and of the configuration object. §4 says what a second upload of a
-block can now change. *Context* counts one ADR more. No earlier decision moved.
+**Revised:** 2026-12-24 — cross-references only, for ADR 0066. §7 names its
+error for `.snapshot`. §8 says that its cookie has 56 bits of hash and 7 for collisions, and not 8.
+§10 names the place of the new text on `ReadDir`. No decision moved.
+**Revised:** 2026-12-24, second — for ADR 0067. The first note of 2026-12-23 says that #18
+"can land in any release" only if ADR 0067 adds a field of required features. That holds, with
+a new level (ADR 0067 §1). Corrected in place: in §5, the row of an `fsinfo` of version 3 and
+the bullet on a creation that was cut short; in §7, the first paragraph, the retained roots,
+the snapshot table and the last paragraph; the row of ADR 0067 in §9; two bullets of
+*Consequences*; and the bullet on a field that fences older writers. The active root is now
+beside the 16 retained roots, and not one of them. The snapshot table is outside `fsinfo`,
+which holds a reference to it. No decision of the owner changed.
+**Revised:** 2026-12-25 — for ADR 0073, compression (#278). The owner added it to v0.3 on
+2026-12-23. §1 and §9 each gain a row for it. It lands after ADR 0066 and ADR 0067, and before any
+code writes a filesystem of format 3 for a user, since it changes the bytes of every block and of
+the configuration object. §4 says what a second upload of a block can now change. *Context* counts
+one ADR more. No earlier decision moved.
 **Issue:** #15; with #9, #14, #16, #17, #18, #54, #106, #111 and #153
 
 ## Context
@@ -346,7 +358,7 @@ it refuses.
 |---|---|---|---|---|---|---|
 | nothing | refused, with a hint to run `strata create` | refused | creates format 3 | refused | creates format 2 (ADR 0039) | refused (ADR 0011) |
 | format 2: the object `root` | refused, naming format 2 | refused, naming format 2 | refused | refused, naming format 2 | mounts | mounts |
-| format 3: `fsinfo` of version 3 | mounts | mounts | refused | read | refused, `ErrBucketNotEmpty`, naming an object | refused, `no filesystem` (ADR 0011) |
+| format 3: `fsinfo` of version 3 | mounts, if it also passes ADR 0067 §7, steps 7 to 9 | mounts, if it also passes ADR 0067 §7, steps 7 to 9 | refused | read, if it also passes ADR 0067 §7, steps 7 to 9 | refused, `ErrBucketNotEmpty`, naming an object | refused, `no filesystem` (ADR 0011) |
 | `fsinfo` of another version | refused, naming the version (ADR 0045) | refused, naming the version | refused | refused | as format 3 | as format 3 |
 | other objects only | refused | refused | refused | refused | refused (ADR 0039) | refused |
 
@@ -354,7 +366,7 @@ it refuses.
   holds a configuration object, a mount judges that object and the key first, by the
   owner's rule of 2026-12-13. The refusal then names format 2 only once both are
   accepted.
-- A bucket in which `strata create` was cut short is ADR 0067's to settle.
+- ADR 0067 §6 settles a bucket in which `strata create` was cut short.
   v0.2.x refuses it, as it refuses any bucket that is not empty.
 - The refusal of format 2 names format 2, says that this release reads format
   3, and points to the copy of §6. ADR 0067 pins its text.
@@ -402,14 +414,14 @@ is bounded in practice by a namespace held in memory, so a copy is affordable.
 ### 7. What format 3 reserves for v0.4
 
 Format 3 holds these from v0.3, so that v0.4 can add snapshots and the sweeper
-without a new format. ADR 0045 §2 makes any new field a change of format, and a
-new format would make every user copy again.
+without a new format. Before ADR 0067, ADR 0045 §2 made any new field a change of
+format, and a new format would make every user copy again.
 
-- **K = 16 retained roots.** `fsinfo` holds the 16 most recent committed roots,
-  each as its 256-byte root inode with its epoch. v0.3 writes them: every
-  consistency point adds its root and drops the oldest. They are for rewind,
-  and v0.4's mark starts from them. ADR 0067 fixes their encoding, and ADR 0070
-  decides whether `info` shows them.
+- **K = 16 retained roots.** `fsinfo` holds the active root and the 16 committed
+  roots before it, each as its 256-byte root inode with its epoch. v0.3 writes
+  them: every consistency point adds the root that was active, and drops the
+  oldest (ADR 0067 §4). They are for rewind, and v0.4's mark starts from them.
+  ADR 0067 fixes their encoding, and ADR 0070 decides whether `info` shows them.
 - **W = 24 hours.** A field of `fsinfo`, set when the filesystem is created.
   No v0.3 code changes it. In v0.4 a sweep deletes nothing until W after its
   mark began.
@@ -418,20 +430,18 @@ new format would make every user copy again.
   Every other reader of format 3 that v0.3 ships, `info` and `verify` included,
   does the same, or its ADR says why it need not. v0.4's sweeper then needs
   nothing from v0.3's readers that they do not already do.
-- **An empty snapshot table.** Every `fsinfo` that v0.3 writes holds a table of
-  named snapshots, and v0.3 makes no entry in it. ADR 0067 fixes the table's
-  encoding now, so that v0.4 can fill it. A v0.3 binary never drops or alters an
-  entry it finds there. ADR 0067 decides whether such a binary carries the
-  entries into each `fsinfo` it writes, or refuses to mount the bucket
-  writable.
+- **An empty snapshot table.** Every `fsinfo` holds a reference to a table of
+  named snapshots, which is empty in v0.3. A v0.3 binary copies the reference
+  unchanged (ADR 0067 §5).
 - **`.snapshot` in the root directory.** v0.3 refuses to add the name
   `.snapshot` to the root directory, through `Create`, `CreateExclusive`,
-  `Mkdir`, `Symlink` or `Rename`, and changes nothing. ADR 0066 picks the error.
-  Other directories may hold the name.
+  `Mkdir`, `Symlink` or `Rename`, and changes nothing. ADR 0066 §7 picks the error,
+  `vfs.ErrInval`. Other directories may hold the name.
 
 **What format 3 does not promise.** That v0.4 needs no new format. The sweeper
 ADR inherits 16 open findings (§8). One of them may need a field or a lease in
-`fsinfo` that format 3 does not hold (*What this does not decide*).
+`fsinfo` that format 3 does not hold (*What this does not decide*). ADR 0067 §1
+lets v0.4 add such a field with a new level, and without a copy.
 
 ### 8. What happens to the reclaim draft
 
@@ -443,7 +453,7 @@ The draft is not merged and not revived whole. Its parts go here:
 | The envelope arithmetic (its §1) | `docs/DESIGN.md` §15 |
 | The upload policy (its §9) | §4 of this ADR; the mechanism to ADR 0063 |
 | The rule that nothing is deleted before the sweeper | §3 of this ADR |
-| The 56/8-bit cookie, the zero verifier, and no `NFS3ERR_BAD_COOKIE` for a cookie this server issued (its §8) | ADR 0066 |
+| The 56/8-bit cookie, the zero verifier, and no `NFS3ERR_BAD_COOKIE` for a cookie this server issued (its §8) | ADR 0066, which takes 7 bits in place of the 8, so that bit 63 is clear |
 | The shape of group commit, and that the wait lives in the backend's `vfs` methods (its §6) | ADR 0068 |
 | K and W, and the window as a delay (its §3) | §7 of this ADR, by D10; the encoding to ADR 0067 |
 | The sweeper (its §2, §4, §5 and the sweeper parts of §7) and the #111 mechanism | the v0.4 sweeper ADR |
@@ -511,13 +521,13 @@ an item to another ADR of this table by saying so.
 | 0064 | File trees, phase 2: the codec, walk, splice, holes, changes of depth, the chunker interface, `MaxFileSize` (replacing ADR 0007's), bounds when decoding, the leaf iterator | §4 |
 | 0065 | The inode file and handles: allocation, generation (#107), handle encoding, `nlink` (ADR 0017), the create verifier (ADR 0041), locality of inode numbers | §4, §15 |
 | 0066 | Directories: the `dirent` format, keyed-hash order and its salt, the first-key index, the cookie, the zero verifier, the error for a full hash prefix, name rules (ADRs 0047 and 0052), `.snapshot` refused; `vfs.FS.ReadDir`'s doc comment | §4 |
-| 0067 | `fsinfo` format 3, create and mount: the codec with K, W, the change counter and the snapshot table; one-read load (ADR 0020); the opt-in (ADR 0021); a failed swap settled by one read (ADR 0022); `strata create` and resumable creation (the successor to ADR 0039); the refusal of format 2; the read-only refresh; the writer id and attempt nonce (#141) | §4, §5 |
+| 0067 | `fsinfo` format 3, create and mount: the codec with K, W, the change counter and the snapshot table; one-read load (ADR 0020); the opt-in (ADR 0021); a failed swap settled by one read (ADR 0022); `strata create` and resumable creation (the successor to ADR 0039); the refusal of format 2; the read-only refresh; the writer id and attempt nonce (#141); the spec `FsinfoSwap.tla` | §4, §5 |
 | 0068 | The consistency point and group commit: dirty state, `IN_CP` deferral, truncate atomicity (ADR 0012), the read view (ADR 0005), a later point carrying what an earlier one missed (ADR 0023), the budget (ADR 0003), triggers, shutdown (ADR 0033), group commit and `--async-namespace` (ADR 0042), the re-chunk rule, the state machines, the specs `ConsistencyPoint.tla` and `TreeData.tla`; `vfs.FS.Commit`'s promise | §5, §9 |
 | 0069 | Retiring the proof of concept: the cutover, deleting `internal/blobfs`, retiring `CommitProtocol`'s trace (an ADR 0013 revision), the `NfsDurability` trace again, exemptions E1, E3 to E5, E10, E11, E13 and E15 revoked, scope notes on the ADRs written for `blobfs`, the flags removed | §14, §16 |
 | 0070 | Admin commands on format 3 (the successor to ADR 0046): `info`; `verify` with and without the key, which never reads the flash cache; `snapshots` retired or showing the retained roots; `BREAKING:` output | none |
 | 0071 | Read-ahead and prefetch | §7 |
 | 0072 | The local flash cache and its three flags | §7 |
-| 0073 | Compression (#278), decided before 0066 and 0067: the form of a stored body, the key of a compressed block, the `compression` line of the configuration object, the defaults and the warning, the reader's bounds, and memory | §3, §4, §13 |
+| 0073 | Compression (#278), which lands after 0066 and 0067: the form of a stored body, the key of a compressed block, the `compression` line of the configuration object, the defaults and the warning, the reader's bounds, and memory | §3, §4, §13 |
 
 The ADR for content-defined chunking (#18) takes the next free number after its
 measurement, in any release. The v0.4 ADRs for snapshots and the sweeper follow
@@ -556,6 +566,8 @@ declares:
 - no real entry has the cookie 0, 1 or 2;
 - `.` and `..`, where a backend synthesises them, come first, with the cookies
   1 and 2 (`vfs.DirEntry.Cookie`'s doc comment).
+
+The comment on `vfs.FS.ReadDir` states both kinds of verifier since ADR 0066 (its §6).
 
 ### 11. What changes in `docs/DESIGN.md` now
 
@@ -671,22 +683,19 @@ Each is my judgement. The owner's decisions are in *Context* and §2.
 - Existing users must copy their files once to move to v0.3, and the copy needs
   `--allow-root` on both mounts to keep owners.
 - No release mounts the other format, and none writes to it.
-- v0.4 can add snapshots and the sweeper to format 3 without a new format,
-  unless the sweeper ADR finds a field it needs.
+- v0.4 can add snapshots and the sweeper to format 3 without a new format. A
+  field that the sweeper ADR needs comes with a new level (ADR 0067 §1).
 - The conformance suite tests both backends against one contract until the
   cutover.
-- Hard to change later: W, once readers rely on it; the snapshot table's
-  encoding; the version number 3.
+- Hard to change later: W, once readers rely on it; the 256 bytes of the
+  reference to the snapshot table (ADR 0067 §5); the version number 3.
 
 ## What this does not decide
 
 - **Encryption's design.** ADR 0062's.
 - **The text of the refusal of format 2.** ADR 0067's.
-- **Whether `fsinfo` needs a field that fences older writers.** For example, a
-  set of required features that a reader refuses when it finds one it does not
-  know. It would let v0.4 keep a v0.3 writer off a bucket that a sweeper uses,
-  without a new format. ADR 0067 decides it, with the owner's reading of ADR
-  0045 §2.
+- **Whether `fsinfo` needs a field that fences older writers.** ADR 0067 §1
+  decides it: the level.
 - **What strata does on a versioned bucket.** ADR 0063 and the README.
 - **A rewind tool** that makes a retained root the active one again (#221's
   successor).

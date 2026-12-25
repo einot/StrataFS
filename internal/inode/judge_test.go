@@ -4,11 +4,13 @@ package inode_test
 // of the states and the rules, and what a RecordError wraps (§12).
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
 	"testing"
 
+	"strata/internal/dir"
 	"strata/internal/inode"
 	"strata/internal/tree"
 )
@@ -32,9 +34,27 @@ func wantDamaged(t *testing.T, c inode.Codec, what string, n inode.Number, raw i
 	if !errors.Is(err, inode.ErrDamaged) {
 		t.Errorf("%s: the error %v does not match ErrDamaged, want every *RecordError to wrap it (ADR 0065 §12)", what, err)
 	}
-	if (re.Err != nil) != (re.Rule == inode.RuleTree) {
-		t.Errorf("%s: Err of the *RecordError with rule %v is %v, want an error for RuleTree and nil for the others (ADR 0065 §12)",
-			what, re.Rule, re.Err)
+	usedIsSize := bytes.Equal(raw[offSize:offSize+8], raw[offUsed:offUsed+8])
+	switch {
+	case re.Rule == inode.RuleTree:
+		if re.Err == nil {
+			t.Errorf("%s: Err of the *RecordError with rule Tree is nil, want the error of tree.CheckRoot (ADR 0065 §12)", what)
+		}
+	case re.Rule == inode.RuleDirectory && usedIsSize:
+		if !errors.Is(re.Err, dir.ErrMalformed) {
+			t.Errorf("%s: Err of the *RecordError with rule Directory is %v, want the error of dir.CheckRoot, which matches dir.ErrMalformed (ADR 0065 §12, ADR 0066 §11)",
+				what, re.Err)
+		}
+	case re.Rule == inode.RuleDirectory:
+		if re.Err != nil {
+			t.Errorf("%s: Err of the *RecordError with rule Directory is %v, want nil for a used that is not the size (ADR 0065 §12, ADR 0066 §11)",
+				what, re.Err)
+		}
+	default:
+		if re.Err != nil {
+			t.Errorf("%s: Err of the *RecordError with rule %v is %v, want nil for a rule without a CheckRoot (ADR 0065 §12, ADR 0066 §11)",
+				what, re.Rule, re.Err)
+		}
 	}
 	if given != raw {
 		t.Errorf("%s: Judge as record %d changed the bytes: %s", what, n, diff(given, raw))
@@ -389,7 +409,9 @@ func TestJudgeNamesTheFirstFault(t *testing.T) {
 
 // TestJudgeSingleBits covers test 4 of ADR 0065 §15. No valid type has one of
 // the bits 3 to 15, no valid mode one of 12 to 15, and no valid depth one of 2
-// to 15. No bit of flags and attrs can be set.
+// to 15. No bit of flags and attrs can be set. flags has the bits 0 to 11 of its two
+// bytes. The bits 12 to 15 are the version of the record (ADR 0067 §3), which
+// TestBitsOfVersionAndFlags covers.
 func TestJudgeSingleBits(t *testing.T) {
 	c := newCodec(t)
 	for _, v := range append(vectors(), emptyFile()) {
@@ -401,14 +423,15 @@ func TestJudgeSingleBits(t *testing.T) {
 			what  string
 			off   int
 			first int
+			last  int
 			rule  inode.Rule
 		}{
-			{"type", offType, 3, inode.RuleType},
-			{"mode", offMode, 12, inode.RuleMode},
-			{"depth", offDepth, 2, depthRule},
-			{"flags", offFlags, 0, inode.RuleReserved},
+			{"type", offType, 3, 15, inode.RuleType},
+			{"mode", offMode, 12, 15, inode.RuleMode},
+			{"depth", offDepth, 2, 15, depthRule},
+			{"flags", offFlags, 0, 11, inode.RuleReserved},
 		} {
-			for bit := f.first; bit < 16; bit++ {
+			for bit := f.first; bit <= f.last; bit++ {
 				raw := v.raw
 				raw[f.off+1-bit/8] ^= 1 << (bit % 8)
 				wantDamaged(t, c, fmt.Sprintf("%s, with bit %d of %s set", v.what, bit, f.what), v.number, raw, f.rule)
@@ -425,7 +448,8 @@ func TestJudgeSingleBits(t *testing.T) {
 	}
 }
 
-// TestStateString covers State.String of ADR 0065 §12.
+// TestStateString covers State.String of ADR 0065 §12, and StateNewer of ADR 0067
+// §12, whose value is 4.
 func TestStateString(t *testing.T) {
 	for _, tc := range []struct {
 		state inode.State
@@ -434,8 +458,10 @@ func TestStateString(t *testing.T) {
 		{inode.StateFree, "Free"},
 		{inode.StateUsed, "Used"},
 		{inode.StateDamaged, "Damaged"},
+		{inode.StateNewer, "Newer"},
 		{0, "State(0)"},
-		{4, "State(4)"},
+		{4, "Newer"},
+		{5, "State(5)"},
 		{255, "State(255)"},
 	} {
 		if got := tc.state.String(); got != tc.want {

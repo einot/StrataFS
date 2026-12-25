@@ -1,7 +1,7 @@
-// This test's own derivation of every value of ADR 0062 §2, §3, §5 and §6, with
-// Go's standard library alone. strata gives nobody a derived key, and has no hook
-// for a test that would (ADR 0062 §14). golden_test.go compares this derivation
-// with the golden vectors, and the other tests compare strata with it.
+// This test's own derivation of every value of ADR 0062 §2, §3, §5 and §6 except
+// orderKey, with Go's standard library alone. strata gives nobody a derived key, and
+// has no hook for a test that would (ADR 0062 §14). golden_test.go compares this
+// derivation with the golden vectors, and the other tests compare strata with it.
 package seal_test
 
 import (
@@ -60,7 +60,7 @@ func expand(key []byte, info string) []byte {
 	return primitive(hkdf.Expand(sha256.New, key, info, 32))
 }
 
-// derived holds PRK and the seven keys of ADR 0062 §2.
+// derived holds PRK and the keys of ADR 0062 §2 except orderKey, which are seven.
 type derived struct {
 	prk, check, fsinfo, body []byte
 	names                    map[seal.Kind][]byte

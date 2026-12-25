@@ -20,13 +20,19 @@ const keyedText = "encrypted sealer"
 // fsinfo (ADR 0062 §3, §5).
 const gcmTagLen = 16
 
-// The labels of ADR 0062 §2, §3 and §5. The 3 in each is the bucket format, so a
-// later format never derives a key of this one. The last three are completed by a
-// kind, by a kind and a name, and by the random bytes of one fsinfo.
+// The labels of ADR 0062 §2, §3 and §5, and of ADR 0067 §7. The 3 in each is the
+// bucket format, so a later format never derives a key of this one. The last three
+// are completed by a kind, by a kind and a name, and by the random bytes of one
+// fsinfo.
 const (
 	labelCheckKey  = "strata/3/check"
 	labelFsinfoKey = "strata/3/fsinfo"
 	labelBodyKey   = "strata/3/body"
+	labelOrderKey  = "strata/3/dir-order"
+
+	// This one derives no key. It goes before the id in the hash of
+	// Config.FilesystemID, which is public, and a plain filesystem uses it too.
+	labelFilesystemID = "strata/3/fsid"
 
 	labelNameKey = "strata/3/name/"
 	labelBlock   = "strata/3/block/"
@@ -39,6 +45,7 @@ type sealerKeys struct {
 	names  [KindDirent + 1][]byte // by Kind; the zero Kind has none
 	body   []byte
 	fsinfo []byte
+	order  []byte
 }
 
 // keyedSealer is the Sealer of an encrypted filesystem. A name is a keyed hash of
@@ -161,6 +168,9 @@ func (s *keyedSealer) Open(k Kind, name Name, body []byte) ([]byte, error) {
 // included, because fsinfo has no name that could give each payload its own key
 // (ADR 0062 §5).
 func (s *keyedSealer) SealFsinfo(payload []byte) ([]byte, error) {
+	if err := checkFsinfoPayload(len(payload), keyedFsinfoLeast); err != nil {
+		return nil, err
+	}
 	object := make([]byte, 0, keyedFsinfoLeast+len(payload))
 	object = s.fsinfoHeader().appendTo(object)
 	object = object[:keyedFsinfoStart]
@@ -192,6 +202,12 @@ func (s *keyedSealer) OpenFsinfo(object []byte) ([]byte, error) {
 		return nil, fmt.Errorf("the tag of fsinfo does not match: %w", ErrCorrupt)
 	}
 	return payload, nil
+}
+
+// DirHash hashes the name under the order key, so only a holder of the key file
+// can compute the order of a directory (ADR 0066 §1).
+func (s *keyedSealer) DirHash(name string) uint64 {
+	return dirHash(mac(s.keys().order, []byte(name)))
 }
 
 // fsinfoHeader is the header of every fsinfo of this filesystem.
@@ -256,6 +272,9 @@ func newSealerKeys(prk []byte) (*sealerKeys, error) {
 	if keys.fsinfo, err = expand(prk, labelFsinfoKey); err != nil {
 		return nil, err
 	}
+	if keys.order, err = expand(prk, labelOrderKey); err != nil {
+		return nil, err
+	}
 	return keys, nil
 }
 
@@ -290,7 +309,9 @@ func keyedCheck(prk, covered []byte) ([32]byte, error) {
 }
 
 // mac is the HMAC-SHA-256 of b. It makes a hash for each call, since one is not
-// safe for concurrent use. Its result is a name or a check, and so public.
+// safe for concurrent use. Its result is never a secret key: it is the name of a
+// block, a check, the digest of a name in a directory, or the order key of a plain
+// filesystem, which is public (ADR 0066 §1).
 func mac(key, b []byte) [32]byte {
 	h := hmac.New(sha256.New, key)
 	h.Write(b)

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 
+	"strata/internal/dir"
 	"strata/internal/tree"
 	"strata/internal/vfs"
 )
@@ -20,7 +21,7 @@ const (
 	atimeAt      = 36
 	mtimeAt      = 44
 	ctimeAt      = 52
-	flagsAt      = 60 // reserved
+	flagsAt      = 60 // the version in the upper 4 bits; the other 12 are reserved
 	depthAt      = 62
 	rootAt       = 64
 	changeAt     = 96
@@ -33,19 +34,25 @@ const (
 	// then a 1 if there is one.
 	verifierLen = 8
 
-	// In the inline bytes of a directory: the number of its parent.
+	// In the inline bytes of a directory: the number of its parent, the number of
+	// its entries, and then the entries of a small one (ADR 0066 §2).
 	parentLen = 8
+	countLen  = 4
 
 	maxMode   = 0o7777
 	maxTarget = 4096 // bytes of a symlink's target
 )
 
-// The fields end where the record does. If tree.InlineSize changes, the layout
-// has to change too, and this stops the build.
-var _ = [1]struct{}{}[Size-inlineAt-tree.InlineSize]
+// The fields end where the record does. If tree.InlineSize or dir.InlineSize
+// changes, the layout has to change too, and this stops the build.
+var (
+	_ = [1]struct{}{}[Size-inlineAt-tree.InlineSize]
+	_ = [1]struct{}{}[Size-inlineAt-parentLen-countLen-dir.InlineSize]
+)
 
-// Record is a used record. It is comparable. It has no field for the reserved
-// bytes, because a record with one that is not zero is not used but damaged.
+// Record is a used record. It is comparable. It has no field for the version and the
+// reserved bits, because a record with one that is not zero is not used but newer or
+// damaged.
 //
 // Exclusive and Verifier are state without a table: only the step that makes an
 // object sets them, and one event clears them, which is legal from either value
@@ -58,10 +65,20 @@ type Record struct {
 	BTime               int64 // when the object was made; Change keeps it
 	Change              uint64
 	NLink               uint32
-	Tree                tree.Root // Inline is content only, and zero for a directory
+	Tree                tree.Root // Inline is content only. Zero for a directory
+	Dir                 dir.Root  // of a directory, and zero for everything else
 	Exclusive           bool      // Verifier holds a create verifier
 	Verifier            [8]byte   // zero if Exclusive is false
 	Parent              Number    // of a directory, and 0 for everything else
+}
+
+// Used is the bytes that the object counts for in the totals of the file. For a
+// directory they are those of its entries (ADR 0066 §2).
+func (r *Record) Used() uint64 {
+	if r.Type == vfs.TypeDir {
+		return r.Dir.Size
+	}
+	return r.Tree.Used
 }
 
 // ClearVerifier removes the create verifier. ADR 0041 §3 says which calls do so.
@@ -81,31 +98,39 @@ func (r *Record) raw() Raw {
 	be.PutUint16(raw[modeAt:], uint16(r.Mode))
 	be.PutUint32(raw[uidAt:], r.UID)
 	be.PutUint32(raw[gidAt:], r.GID)
-	be.PutUint64(raw[sizeAt:], r.Tree.Size)
-	be.PutUint64(raw[usedAt:], r.Tree.Used)
+	be.PutUint64(raw[usedAt:], r.Used())
 	be.PutUint64(raw[atimeAt:], uint64(r.ATime))
 	be.PutUint64(raw[mtimeAt:], uint64(r.MTime))
 	be.PutUint64(raw[ctimeAt:], uint64(r.CTime))
-	be.PutUint16(raw[depthAt:], uint16(r.Tree.Depth))
-	copy(raw[rootAt:changeAt], r.Tree.Name[:])
 	be.PutUint64(raw[changeAt:], r.Change)
 	be.PutUint32(raw[nlinkAt:], r.NLink)
 	be.PutUint64(raw[btimeAt:], uint64(r.BTime))
 
 	inline := raw[inlineAt:]
+	if r.Type == vfs.TypeDir {
+		be.PutUint64(raw[sizeAt:], r.Dir.Size)
+		be.PutUint16(raw[depthAt:], uint16(r.Dir.Depth))
+		copy(raw[rootAt:changeAt], r.Dir.Name[:])
+		be.PutUint64(inline, uint64(r.Parent))
+		be.PutUint32(inline[parentLen:], r.Dir.Count)
+		copy(inline[parentLen+countLen:], r.Dir.Inline[:])
+		return raw
+	}
+
+	be.PutUint64(raw[sizeAt:], r.Tree.Size)
+	be.PutUint16(raw[depthAt:], uint16(r.Tree.Depth))
+	copy(raw[rootAt:changeAt], r.Tree.Name[:])
 	copy(inline, r.Tree.Inline[:])
 	if r.Exclusive {
 		copy(inline[:verifierLen], r.Verifier[:])
 		inline[verifierLen] = 1
 	}
-	if r.Type == vfs.TypeDir {
-		be.PutUint64(inline, uint64(r.Parent))
-	}
 	return raw
 }
 
 // decode reads the fields of raw and judges nothing. What the inline bytes mean
-// depends on the type, and for a file also on the size.
+// depends on the type, and for a file also on the size. The used of a directory
+// has no place in the Record, so only the judge sees one that is not the size.
 func decode(raw *Raw) Record {
 	be := binary.BigEndian
 	r := Record{
@@ -120,24 +145,27 @@ func decode(raw *Raw) Record {
 		BTime:      int64(be.Uint64(raw[btimeAt:])),
 		Change:     be.Uint64(raw[changeAt:]),
 		NLink:      be.Uint32(raw[nlinkAt:]),
-		Tree: tree.Root{
-			Size:  be.Uint64(raw[sizeAt:]),
-			Used:  be.Uint64(raw[usedAt:]),
-			Depth: uint32(be.Uint16(raw[depthAt:])),
-		},
 	}
-	copy(r.Tree.Name[:], raw[rootAt:changeAt])
+	size := be.Uint64(raw[sizeAt:])
+	depth := uint32(be.Uint16(raw[depthAt:]))
 
 	inline := raw[inlineAt:]
-	switch {
-	case r.Type == vfs.TypeDir:
+	if r.Type == vfs.TypeDir {
 		r.Parent = Number(be.Uint64(inline))
-	case r.Type == vfs.TypeReg && r.Tree.Size == 0:
+		r.Dir = dir.Root{Size: size, Count: be.Uint32(inline[parentLen:]), Depth: depth}
+		copy(r.Dir.Name[:], raw[rootAt:changeAt])
+		copy(r.Dir.Inline[:], inline[parentLen+countLen:])
+		return r
+	}
+
+	r.Tree = tree.Root{Size: size, Used: be.Uint64(raw[usedAt:]), Depth: depth}
+	copy(r.Tree.Name[:], raw[rootAt:changeAt])
+	if r.Type == vfs.TypeReg && size == 0 {
 		// CheckRoot wants zeros here, so these bytes are kept from it and only
 		// RuleVerifier judges them.
 		copy(r.Verifier[:], inline[:verifierLen])
 		r.Exclusive = inline[verifierLen] == 1
-	default:
+	} else {
 		copy(r.Tree.Inline[:], inline)
 	}
 	return r
@@ -158,15 +186,27 @@ func NewCodec(data tree.Layout) (Codec, error) {
 	return Codec{data: data}, nil
 }
 
+// versionOf is the version of a record that is not all zero, or of the inode file's
+// own record: the upper 4 bits of byte 60 (ADR 0067 §3). This release writes 0, and
+// knows no other.
+func versionOf(raw *Raw) uint8 {
+	return raw[flagsAt] >> 4
+}
+
 // Judge says what raw is as the record of n. The Record is valid only for
-// StateUsed. StateDamaged comes with a *RecordError. For n above MaxNumber it
-// returns the zero State and ErrInvalid.
+// StateUsed. StateDamaged comes with a *RecordError, and StateNewer with a
+// *VersionError. For n above MaxNumber it returns the zero State and ErrInvalid.
 func (c Codec) Judge(n Number, raw *Raw) (State, Record, error) {
 	if c == (Codec{}) || n > MaxNumber {
 		return 0, Record{}, ErrInvalid
 	}
 	if *raw == (Raw{}) {
 		return StateFree, Record{}, nil
+	}
+	// This comes before every rule, since another version can give each other byte
+	// another meaning.
+	if v := versionOf(raw); v != 0 {
+		return StateNewer, Record{}, &VersionError{Number: n, Version: v}
 	}
 	r := decode(raw)
 	if rule, err := c.brokenRule(n, raw, &r); rule != 0 {
@@ -176,8 +216,9 @@ func (c Codec) Judge(n Number, raw *Raw) (State, Record, error) {
 }
 
 // brokenRule returns the first rule of ADR 0065 §2 that raw breaks as the record
-// of n, or 0. r is raw decoded, and raw is not all zero. The error is that of
-// CheckRoot, for RuleTree only.
+// of n, or 0. r is raw decoded, and raw is of version 0 and not all zero. The error
+// is that of the layout's CheckRoot for RuleTree, or that of dir.CheckRoot for
+// RuleDirectory.
 func (c Codec) brokenRule(n Number, raw *Raw, r *Record) (Rule, error) {
 	isDir := r.Type == vfs.TypeDir
 	switch {
@@ -198,7 +239,7 @@ func (c Codec) brokenRule(n Number, raw *Raw, r *Record) (Rule, error) {
 	case !onlyZeros(raw[flagsAt:depthAt]) || !onlyZeros(raw[attrsAt:inlineAt]):
 		return RuleReserved, nil
 	case isDir:
-		return brokenDirRule(n, raw, r), nil
+		return brokenDirRule(n, raw, r)
 	}
 
 	if err := c.data.CheckRoot(r.Tree); err != nil {
@@ -221,17 +262,21 @@ func (c Codec) brokenRule(n Number, raw *Raw, r *Record) (Rule, error) {
 	return 0, nil
 }
 
-// brokenDirRule is the part of brokenRule that only a directory has.
-func brokenDirRule(n Number, raw *Raw, r *Record) Rule {
+// brokenDirRule is the part of brokenRule that only a directory has. The rules of
+// what it holds are those of ADR 0066 §9.
+func brokenDirRule(n Number, raw *Raw, r *Record) (Rule, error) {
 	// The root directory is its own parent, and no other directory is.
 	if r.Parent == 0 || r.Parent > MaxNumber || (n == Root) != (r.Parent == n) {
-		return RuleParent
+		return RuleParent, nil
 	}
-	// Until ADR 0066 says what a directory holds, all of the rest is zero.
-	if r.Tree != (tree.Root{}) || !onlyZeros(raw[inlineAt+parentLen:]) {
-		return RuleDirectory
+	// r has only the size, so the bytes are compared. CheckRoot cannot see this.
+	if binary.BigEndian.Uint64(raw[usedAt:]) != r.Dir.Size {
+		return RuleDirectory, nil
 	}
-	return 0
+	if err := dir.CheckRoot(r.Dir); err != nil {
+		return RuleDirectory, err
+	}
+	return 0, nil
 }
 
 // onlyZeros reports whether every byte of b is zero.

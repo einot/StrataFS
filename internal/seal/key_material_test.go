@@ -31,15 +31,23 @@ type secret struct {
 	key  []byte
 }
 
-// secrets are K, and PRK and the seven keys of G1.
+// secrets are K, PRK and the seven keys of G1, and the orderKey of an encrypted
+// filesystem for the same K and id, which is K1 of ADR 0066 §12. It panics if the
+// orderKey that it derives is not K1, since a search for a wrong key finds nothing.
 var secrets = sync.OnceValue(func() []secret {
+	const k1 = "7d5542b34497b18699645f5f4e14219c3727dbe5739e50cafadc9aa310f0ced9"
 	d := goldenKeys()
+	order := expand(d.prk, "strata/3/dir-order")
+	if got := hex.EncodeToString(order); got != k1 {
+		panic("this test derives the orderKey " + got + ", want K1 of ADR 0066 §12, " + k1)
+	}
 	list := []secret{
 		{"K", goldenKey()},
 		{"G1.PRK", d.prk},
 		{"G1.checkKey", d.check},
 		{"G1.fsinfoKey", d.fsinfo},
 		{"G1.bodyKey", d.body},
+		{"K1.orderKey", order},
 	}
 	for _, k := range allKinds {
 		list = append(list, secret{"G1.nameKey." + kindWords[k], d.names[k]})

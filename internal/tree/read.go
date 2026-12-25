@@ -285,16 +285,33 @@ func (t *Trees) readLeaf(ctx context.Context, l leafPlace, ps pieces) error {
 
 // readLeaves reads the leaves, at most leafWorkers at once.
 func (t *Trees) readLeaves(ctx context.Context, leaves []leafPlace, ps pieces) error {
-	return runCrew(ctx, len(leaves), func(ctx context.Context, i int) error {
+	return Each(ctx, len(leaves), func(ctx context.Context, i int) error {
 		return t.readLeaf(ctx, leaves[i], ps)
 	})
 }
 
-// runCrew calls do for each i from 0 to n-1, with min(n, leafWorkers) workers.
-// The caller's goroutine is one of them, so a call for one block starts none. It
-// returns after every goroutine that it started has ended. After a failure, not
-// every i was done (ADR 0064 §5, §12).
-func runCrew(ctx context.Context, n int, do func(ctx context.Context, i int) error) error {
+// Each calls do once for each i from 0 to n-1, and returns nil if they all do.
+// It has min(n, 8) workers, which take the i in ascending order, so do must be
+// safe for that many calls at once. The caller's goroutine is one of the workers,
+// so an n of 1 starts no goroutine. n must not be negative.
+//
+// No goroutine that Each started outlives it, whether it returns or panics. So it
+// waits for every call of do that has begun, also after a failure.
+//
+// The first error in time ends the work: no further i is taken, the ctx that the
+// running calls were given is cancelled, and Each returns that error as it is.
+// Later errors are dropped, and some i may never have been done.
+//
+// Each does not look at ctx itself. A ctx that ends stops the work only if do
+// returns an error for it, so if do needs no ctx, Each succeeds after ctx has
+// ended. Unless n is 1, the ctx of do is also cancelled when Each returns.
+//
+// A panic in do stops the others in the same way, and goes on in the caller's
+// goroutine with the same value once they have ended. It comes before any error.
+// If do calls runtime.Goexit in a goroutine that Each started, that is an error;
+// in the caller's own goroutine it goes on after the wait (ADR 0064 §5, §12; ADR
+// 0066 §11).
+func Each(ctx context.Context, n int, do func(ctx context.Context, i int) error) error {
 	switch n {
 	case 0:
 		return nil
@@ -324,7 +341,7 @@ func runCrew(ctx context.Context, n int, do func(ctx context.Context, i int) err
 	return c.err
 }
 
-// crew is the workers of one runCrew, and what they tell each other. It is never
+// crew is the workers of one Each, and what they tell each other. It is never
 // started twice.
 type crew struct {
 	count  int             // the blocks

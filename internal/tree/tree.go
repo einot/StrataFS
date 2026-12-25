@@ -21,6 +21,7 @@ import (
 	"strconv"
 
 	"strata/internal/block"
+	"strata/internal/seal"
 )
 
 // The numbers of the format (ADR 0064 §1, §2, §9). Another value of any of them
@@ -36,7 +37,8 @@ const (
 // The errors of this package (ADR 0064 §12). All but ErrMalformed are returned
 // as they are, without a wrapper.
 var (
-	// ErrMalformed is wrapped by every *MalformedError.
+	// ErrMalformed is wrapped by every *MalformedError but that of RuleVersion,
+	// which wraps seal.ErrNewer (ADR 0067 §3).
 	ErrMalformed = errors.New("malformed tree")
 
 	// ErrLayout is the result of Splice for a sound tree that is not on the
@@ -66,7 +68,8 @@ const (
 	RuleLength Rule = iota + 1
 	// RuleMagic refuses a block that is not a node.
 	RuleMagic
-	// RuleVersion refuses a version that this release does not know.
+	// RuleVersion refuses a version that this release does not know. That is not
+	// damage (ADR 0067 §3).
 	RuleVersion
 	// RuleLevel refuses a level other than the one that the walk expects.
 	RuleLevel
@@ -132,29 +135,44 @@ func (r Rule) String() string {
 
 // MalformedError says which rule a block or a root breaks. The block is what
 // its name says, so this is not damage that the block layer could repair (ADR
-// 0064 §12).
+// 0064 §12). For RuleVersion it is no damage at all (ADR 0067 §3).
 type MalformedError struct {
-	Ref  block.Ref // the zero Ref for a root, and from DecodeNode
-	Rule Rule
+	Ref     block.Ref // the zero Ref for a root, and from DecodeNode
+	Rule    Rule
+	Version uint8 // what the block says, for RuleVersion; else 0
 }
 
-// Error holds the rule and, if there is a Ref, the key and the kind. It holds no
-// byte of a plaintext, since the text goes into the log.
+// Error holds the rule and, if there is a Ref, the key and the kind. For
+// RuleVersion it holds the version in place of the rule, and does not say that
+// the block is malformed. It holds no other byte of a plaintext, since the text
+// goes into the log.
 func (e *MalformedError) Error() string {
+	if e.Rule == RuleVersion {
+		what := "the block"
+		if e.Ref != (block.Ref{}) {
+			what = fmt.Sprintf("%s (%s)", e.Ref.Key(), e.Ref.Kind)
+		}
+		return fmt.Sprintf("%s has version %d, which this release of strata does not know", what, e.Version)
+	}
 	if e.Ref == (block.Ref{}) {
 		return fmt.Sprintf("malformed tree: rule %s", e.Rule)
 	}
 	return fmt.Sprintf("malformed tree: %s (%s): rule %s", e.Ref.Key(), e.Ref.Kind, e.Rule)
 }
 
-// Unwrap returns ErrMalformed.
+// Unwrap returns seal.ErrNewer for RuleVersion, and ErrMalformed for every other
+// rule.
 func (e *MalformedError) Unwrap() error {
+	if e.Rule == RuleVersion {
+		return seal.ErrNewer
+	}
 	return ErrMalformed
 }
 
-// malformed is the error for a broken rule where no Ref is known. Its result is
-// an error and not a *MalformedError, so that no caller can turn a nil pointer
-// into an error that is not nil.
+// malformed is the error for a broken rule where no Ref is known. It is not for
+// RuleVersion, whose error also needs the version. Its result is an error and not a
+// *MalformedError, so that no caller can turn a nil pointer into an error that is
+// not nil.
 func malformed(r Rule) error {
 	return &MalformedError{Rule: r}
 }

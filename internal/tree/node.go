@@ -159,8 +159,8 @@ func (l Layout) DecodeNode(plaintext []byte, want Expect) (Node, error) {
 	if string(plaintext[:versionAt]) != nodeMagic {
 		return Node{}, malformed(RuleMagic)
 	}
-	if plaintext[versionAt] != nodeVersion {
-		return Node{}, malformed(RuleVersion)
+	if v := plaintext[versionAt]; v != nodeVersion {
+		return Node{}, &MalformedError{Rule: RuleVersion, Version: v}
 	}
 	if int(plaintext[levelAt]) != want.Level {
 		return Node{}, malformed(RuleLevel)

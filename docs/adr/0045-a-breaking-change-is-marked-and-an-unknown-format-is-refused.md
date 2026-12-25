@@ -7,10 +7,12 @@ output lines and exit statuses of the admin commands to §1's first promise. Tha
 holds from the release that first has a command. ADR 0046 is Accepted. §1 gains a
 sentence pointing there. The promise about the bucket format and the
 flags did not change.
-**Revised:** 2026-12-24 — for ADR 0073 §7. The rule that every change of the format gets a new
-version number gains one exception, in §1 and §2: a new word on the `compression` line of format 3's
-configuration object. The refusal did not change. Every release that reads format 3 refuses a word
-that it does not know, and writes nothing.
+**Revised:** 2026-12-24 — for ADR 0067, on the owner's decision of that day,
+which ADR 0067 quotes. From format 3 on, a filesystem has a level, and every
+later release reads what an earlier one wrote. So the promise is stronger for
+format 3. Corrected in place: two bullets of §1 and one sentence after them, the
+first bullet of §2, and *Consequences*. What §1 says of format 2 and of the flags
+did not change, and the owner's decision of 2026-12-12 stays as it was given.
 **Issue:** none; it is part of preparing v0.1.0
 
 ## Context
@@ -43,31 +45,32 @@ Any release may make a breaking change. These hold for every release:
 - **Breaking changes are marked.** `CHANGES` marks every breaking change to the
   bucket format or to a flag with `BREAKING:`.
 - **Unknown formats are refused.** A change to the bucket format gets a new
-  version number, with the one exception of §2. A release that does not know a
-  bucket's format refuses to mount the bucket, and writes nothing to it. The same
-  holds for a release that does not know the bucket's compression.
+  version number, or from format 3 on a new level (ADR 0067 §1). A release that
+  does not know a bucket's format refuses it, and writes nothing to it. A release
+  that does not know the level of a filesystem can at most read it, and says so.
+- **From format 3 on, a later release supports what an earlier one wrote.** It
+  reads every level from 1, also mixed in one filesystem. It writes at the level
+  that the filesystem has. Only a command of the operator raises the level, and
+  nothing lowers it (ADR 0067 §1).
 
 Nothing else is promised. In particular, there is no promise that a later
 release reads format 2, or that a flag keeps its name, its meaning or its
-default.
+default. The owner's rule of 2026-12-24 is in ADR 0067.
 
-README.md, *Compatibility*, gives the user the same promise. ADR 0069 adds the
-exception there, when it writes the README's text for v0.3. No release before
-v0.3 reads format 3, so the README is right until then.
+README.md, *Compatibility*, gives the user the same promise.
 
 ADR 0046 §5 extends the first promise to the output lines and exit statuses of
 the admin commands, from the release that first has one.
 
 ### 2. What it asks of the code
 
-- **Any change to what a bucket holds is a change of format**, an optional field
-  included. An older release would mount a format-2 bucket with a new field,
-  ignore the field, and drop it at its next commit, with no error. A new version
-  number makes it refuse instead.
-  - **One exception, in format 3.** A new word on the `compression` line of the configuration object
-    keeps the version number (ADR 0073 §7). Each release that reads format 3 reads that line first,
-    and refuses a word that it does not know. It writes nothing. So the danger above does not exist
-    there.
+- **In format 2, any change to what a bucket holds is a change of format**, an
+  optional field included. An older release would mount a format-2 bucket with a
+  new field, ignore the field, and drop it at its next commit, with no error. A
+  new version number makes it refuse instead. **From format 3 on, a change can
+  come with a new level** (ADR 0067 §1). An older release then only reads. A
+  change that it would misread carries a new version, which it refuses. Any other
+  change to what a bucket holds is still a change of format.
 - **A converted bucket keeps no root pointer of version 1 or 2.** If a release
   converts a bucket to a format that does not use the object `root`, it must not
   leave the old root pointer there. An older release would mount the old
@@ -101,10 +104,12 @@ Each is my judgement and not the owner's decision.
 
 ## Consequences
 
-- The project can change the format and the flags in any release.
+- The project can change the flags in any release, and the format too, as long as
+  every later release still reads format 3.
 - A user must read `CHANGES` before each upgrade, and needs another copy of the
-  files outside strata. A later release may not mount the bucket.
-- A new field needs a new format version.
+  files outside strata. A later release may not mount a bucket of format 2. From
+  format 3 on, every later release reads it (ADR 0067 §1).
+- A new field needs a new format version, or from format 3 on a new level.
 
 ## What this does not decide
 

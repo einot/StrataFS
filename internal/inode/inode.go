@@ -15,12 +15,15 @@
 // file return it as it is, and their caller has to judge it.
 //
 // Spec: docs/adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md §1, §2, §3, §4, §5, §6, §7, §8, §11, §12
+// Spec: docs/adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md §2, §9, §11
 package inode
 
 import (
 	"errors"
 	"fmt"
 	"strconv"
+
+	"strata/internal/seal"
 )
 
 // Number is an inode number. 0 is no object (ADR 0065 §1).
@@ -65,6 +68,8 @@ var (
 
 // Rule names one check of a record. The order of the constants is that of the
 // tables of ADR 0065 §2 and §3, which is also the order in which they are judged.
+// All of them are for version 0: the version is judged before them, and is no rule
+// (ADR 0067 §3).
 type Rule uint8
 
 const (
@@ -92,8 +97,8 @@ const (
 	RuleTarget
 	// RuleParent refuses a parent that the directory cannot have.
 	RuleParent
-	// RuleDirectory refuses other fields of a directory that are not zero. ADR
-	// 0066 will say what they can hold.
+	// RuleDirectory refuses a directory whose used is not its size, and one whose
+	// root dir.CheckRoot refuses (ADR 0066 §9).
 	RuleDirectory
 
 	// The rules below are those of the inode file's own record (§3), which
@@ -144,11 +149,15 @@ func (r Rule) String() string {
 	return ruleNames[r]
 }
 
-// RecordError is damage: a record that is not zero and breaks a rule.
+// RecordError is damage: a record of version 0 that is not zero and breaks a rule.
 type RecordError struct {
 	Number Number // 0 for a rule of ADR 0065 §3
 	Rule   Rule
-	Err    error // of CheckRoot, for RuleTree and RuleFileTree only
+
+	// Err is the error of the layout's CheckRoot for RuleTree and RuleFileTree, and
+	// that of dir.CheckRoot for RuleDirectory. It is nil for a directory whose used
+	// is not its size, and for every other rule.
+	Err error
 }
 
 // Error holds the number and the rule. It holds no byte of the record, since the
@@ -170,4 +179,26 @@ func (e *RecordError) Unwrap() []error {
 		return []error{ErrDamaged}
 	}
 	return []error{ErrDamaged, e.Err}
+}
+
+// VersionError is the error for a record of a version that this release does not
+// know. It wraps seal.ErrNewer, and does not match ErrDamaged (ADR 0067 §3).
+type VersionError struct {
+	Number  Number
+	File    bool  // the inode file's own record; Number is then 0
+	Version uint8 // 1 to 15
+}
+
+// Error holds the number and the version, and no other byte of the record.
+func (e *VersionError) Error() string {
+	what := "the record of the inode file"
+	if !e.File {
+		what = fmt.Sprintf("inode record %d", uint64(e.Number))
+	}
+	return fmt.Sprintf("%s has version %d, which this release of strata does not know", what, e.Version)
+}
+
+// Unwrap returns seal.ErrNewer.
+func (e *VersionError) Unwrap() error {
+	return seal.ErrNewer
 }

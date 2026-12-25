@@ -45,6 +45,11 @@ package tree_test
 //	splice_workers_test.go  test 41
 //	splice_golden_test.go   the golden roots T1 to T11, and the depths of test 32
 //
+// Those for a node of a version that strata does not know are by ADR 0067 §3 and §12.
+// Of its §13, test 34 is in rules_test.go, and test 35 in package tree itself:
+//
+//	newer_test.go  each call that reads nodes, over a tree with one such node
+//
 // No test of this package may call t.Parallel: TestDecodeNodeAllocates counts
 // the allocations of the whole process, and the tests of ReadAt, Walk, Check and
 // Splice count their goroutines.
@@ -262,8 +267,38 @@ func wantRule(t *testing.T, err error, rule tree.Rule) {
 	if m.Ref != (block.Ref{}) {
 		t.Errorf("the Ref is %v, want the zero Ref (ADR 0064 §12)", m.Ref)
 	}
-	if !errors.Is(err, tree.ErrMalformed) {
-		t.Errorf("errors.Is(%v, ErrMalformed) = false, want true (ADR 0064 §12)", err)
+	wantSort(t, err)
+}
+
+// wantSort checks which of the two errors a *MalformedError matches, by its rule:
+// seal.ErrNewer for RuleVersion, and ErrMalformed for every other rule. Its Version
+// is then 0 (ADR 0064 §12, ADR 0067 §3 and §12).
+func wantSort(t *testing.T, err error) {
+	t.Helper()
+	var m *tree.MalformedError
+	if !errors.As(err, &m) || m == nil {
+		t.Errorf("the error is %v, want a *MalformedError (ADR 0064 §12)", err)
+		return
+	}
+	newer := m.Rule == tree.RuleVersion
+	if got := errors.Is(err, seal.ErrNewer); got != newer {
+		t.Errorf("errors.Is(%v, seal.ErrNewer) = %v, want %v for the rule %v (ADR 0067 §12)", err, got, newer, m.Rule)
+	}
+	if got := errors.Is(err, tree.ErrMalformed); got == newer {
+		t.Errorf("errors.Is(%v, ErrMalformed) = %v, want %v for the rule %v (ADR 0067 §12)", err, got, !newer, m.Rule)
+	}
+	if !newer && m.Version != 0 {
+		t.Errorf("the error %v of the rule %v has the Version %d, want 0 (ADR 0067 §12)", err, m.Rule, m.Version)
+	}
+}
+
+// wantVersion checks that a *MalformedError with RuleVersion has the version that the
+// block p says (ADR 0067 §12).
+func wantVersion(t *testing.T, err error, p []byte) {
+	t.Helper()
+	var m *tree.MalformedError
+	if errors.As(err, &m) && m != nil && m.Rule == tree.RuleVersion && m.Version != p[4] {
+		t.Errorf("the error %v has the Version %d, want that of the block, %d (ADR 0067 §12)", err, m.Version, p[4])
 	}
 }
 
@@ -298,5 +333,6 @@ func refused(t *testing.T, l tree.Layout, p []byte, want tree.Expect, rule tree.
 	t.Helper()
 	n, err := l.DecodeNode(p, want)
 	wantRule(t, err, rule)
+	wantVersion(t, err, p)
 	wantZeroNode(t, n)
 }

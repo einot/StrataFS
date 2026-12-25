@@ -133,7 +133,7 @@ them, and two objects that are not blocks:
 | Kind | Contents | Key |
 |---|---|---|
 | `data` | raw file bytes | prefix `b/` |
-| `indirect` | array of block references | prefix `m/` |
+| `indirect` | array of block references, of a file or of a directory's index | prefix `m/` |
 | `inode-file` | a run of packed inode records | prefix `m/` |
 | `dirent` | a run of directory entries | prefix `m/` |
 | `fsinfo` | the root; the one mutable object | `fsinfo` |
@@ -253,7 +253,8 @@ key = HKDF-Expand(PRK, info = label, L = 32)
 | `fsinfoKey` | `strata/3/fsinfo` |
 | `nameKey[kind]`, one for each kind of block | `strata/3/name/` ‖ kind |
 | `bodyKey` | `strata/3/body` |
-| `formKey` | `strata/3/form` |
+| `orderKey`, for the order of a directory (section 4) | `strata/3/dir-order` |
+| `formKey`, for a compressed block | `strata/3/form` |
 
 The `3` is the bucket format. The kinds are the words of the table above: `data`,
 `indirect`, `inode-file` and `dirent`.
@@ -293,9 +294,13 @@ plaintext under a name that it was given.
 gives the reasons, and what a reader accepts:
 
 - **A filesystem compresses or not from its creation**, as the configuration object says. With
-  `compression none`, a body of form 1 is damage. An unknown form is always damage.
+  `compression none`, a body of form 1 is damage.
+- **A form that strata does not know is newer, and not damage** (*The level of a filesystem*
+  below). There is one exception. If the rest of the body is sound in a form that the filesystem
+  has, only the first byte is wrong, and that is damage.
 - **What a writer compresses.** `data` blocks, and in a plain filesystem `inode-file` blocks
-  too. An encrypted filesystem never compresses metadata. A block is stored in form 1 only if
+  too. `indirect` and `dirent` blocks are never compressed. An encrypted filesystem compresses
+  only `data`. A block is stored in form 1 only if
   that saves at least an eighth. A reader accepts both forms for every kind.
 - **What a reader checks.** The compressed bytes give exactly the length that is named, and then
   end. The length is at most the largest plaintext of the kind.
@@ -328,7 +333,7 @@ check <64 lowercase hex characters>
 |---|---|
 | `format` | The bucket format. Every later format keeps the first two lines, so that a release can name a format it does not know |
 | `encryption` | `aes-256-gcm` or `none` |
-| `compression` | `none` or `deflate`. A new plain filesystem gets `deflate` unless the operator asks for `none`. An encrypted one gets `none` unless the operator asks for `deflate`, and a warning then comes first. A later release can add a word, and an older one then refuses the filesystem and says that a newer release is needed ([ADR 0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) §6, §7) |
+| `compression` | `none` or `deflate`. A new plain filesystem gets `deflate` unless the operator asks for `none`. An encrypted one gets `none` unless the operator asks for `deflate`, and a warning then comes first. There is never a third word: a later method is a new form of a body, and comes with a new level ([ADR 0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) §6, §7) |
 | `max-chunk` | The largest plaintext of a `data` block in bytes, a multiple of 1,024 from 4,096 to 4,294,966,272. In a plain object it is at most 16,777,216, because no key protects the value there ([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) §9) |
 | `id` | 32 random bytes, in both modes |
 | `check` | Encrypted: HMAC-SHA-256(`checkKey`, `C`). Plain: SHA-256(`C`). `C` is every byte before this line |
@@ -341,8 +346,11 @@ only an encrypted filesystem whose `check` matches. Without one, it opens only a
 plain filesystem. Any mismatch is refused, with nothing written.
 
 `strata create` refuses a bucket that already holds `strata-config`, unless the
-operator gives `--resume`. The operator keeps a copy of `strata-config` as well as
-the key file.
+operator gives `--resume`. With `--resume`, the bucket may also hold blocks that an
+interrupted creation left, and nothing else
+([ADR 0067](adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md)
+§6). `strata create` writes `fsinfo` last. The operator keeps a copy of `strata-config`
+as well as the key file.
 
 ### The `fsinfo` envelope
 
@@ -375,15 +383,82 @@ body   = AES-256-GCM(key = msgKey, nonce = 12 zero bytes, plaintext = payload, a
 ```
 
 A reader refuses an `fsinfo` whose `encryption`, `id` or `config` is not that of
-the configuration object it read.
+the configuration object it read. The whole object is at most 65,536 bytes.
+
+### The payload of `fsinfo`
+
+[ADR 0067](adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md)
+gives the reasons for this section. All integers are big-endian.
+
+**The fixed part:**
+
+```
+offset size field
+0      4    level      of the filesystem, from 1; v0.3 writes 1 and knows only 1
+4      8    epoch      1 to 2^63-1
+12     8    time       signed nanoseconds since 1970
+20     8    change     the counter of change attributes, 1 to 2^63-1; it never falls
+28     4    window     W in seconds, at least 3,600; a new filesystem has 86,400
+32     1    keep       K, 1 to 64; a new filesystem has 16
+33     1    retained   how many retained roots follow, 0 to keep
+34     1    labelLen   0 to 64
+35     1    reserved   zero at level 1
+36     16   writer     random, new for each mount; not all zero
+52     16   attempt    random, new for each attempt to write fsinfo; not all zero
+68     64   label      names the writer in a log: bytes 0x20 to 0x7e, then zeros
+132    256  active     the inode file's own record of the active root (section 4)
+388    256  snapshots  the reference to the snapshot table; all zero is an empty table
+```
+
+**The retained roots** follow at 644. They are the roots before the active one, the
+newest first. Each is its `epoch` (8), its `time` (8), and the inode file's own record of
+it (256). The epochs descend strictly. All are at least 1 and below `epoch`. At level 1 the
+retained roots end the payload. A later level can add bytes after them.
+
+### The level of a filesystem
+
+The level says which formats a filesystem can hold inside bucket format 3. A reader
+judges it before any other byte of the payload. Level 0 is damage.
+
+**A release that finds a higher level than it knows can only read.** It refuses a
+writable mount. A read-only mount works, and warns that some data may be unreadable. If the
+release cannot read all that leads to the record of the root directory, a read-only mount is
+refused too. The reader skips the reserved byte and what follows the retained roots. All
+other fields keep their place and their meaning at every level.
+
+**What a release does not know is an error, and never wrong data or damage.** Each later
+change that an older reader would misread carries a new version. An inode record and a
+block of a tree hold one. In the body of a block, the first byte is the form, and an unknown
+form does the same. A later form keeps that byte in its place, and its body is never longer
+than the largest body of its kind at level 1. What follows the byte is never what follows it in
+a sound body of an earlier form for the same name, since an older reader would call that damage.
+An object with such a version or form gives `NFS3ERR_IO`.
+
+**The level only rises.** One swap of `fsinfo` raises it (section 5), and only a command of
+the operator does that. Every point copies the level, and so does a rewind. If a level
+defines a new version of a structure, every such structure that a point stores after the
+raise has that version, also one that needs nothing of it. Old ones stay as they are, and
+every later release reads them. A new form of a body is not a new version in this sense.
+The ADR of that level says which bodies get it. A block keeps its form until equal content is
+stored again. A body in a new form can then replace the old one, also under a file or a retained
+root that nobody touched, and an older release can no longer read the block there. v0.3 has no
+command to raise the level.
+
+A change that no older reader could recognise needs a new bucket format. ADR 0067 §1
+lists such changes.
+
+### The id that clients see
+
+`Attr.FSID` is the first 8 bytes of SHA-256 over `strata/3/fsid` and `id`. 0 becomes 1.
 
 ## 4. The tree
 
 ```
 fsinfo  (mutable, key "fsinfo", compare-and-swapped)
   ├── active root inode ────────┐
-  ├── snapshot[0..n] root inodes│   each 256 bytes, inline
-  └── superblock fields         │
+  ├── retained root inodes ─────┤   the 16 roots before it, each 256 bytes, inline
+  ├── snapshot table reference  │   256 bytes; the table is in blocks of its own
+  └── level and other fields    │
                                 ▼
                          inode file  (a regular file)
                                 │
@@ -478,7 +553,8 @@ entry   0      32   hash      the child's name (section 3), or 32 zero bytes: a 
 The body is `16 + 40 × count` bytes at level 0 and `16 + 50 × count` above. Blocks
 are not padded, so any block can be short, and `count` must agree with the body's
 length. With `used` and `shape`, the writer can decide whether two blocks fit in one
-before it fetches them. A reader refuses a block that is not what its entry says.
+before it fetches them. A reader refuses a block that is not what its entry says. A block
+with another `version` is refused too, but it is not damage (section 3).
 
 **The doubling grid.** An indirect block covers a range of the file that is as long
 as possible while its entries still fit. The lengths of ranges double, so a dense
@@ -535,9 +611,8 @@ A split or a join moves entries only between those blocks. Every other block sta
 it is.
 
 Regular files and the inode file are on this grid. A directory is a file too (§3.2),
-but its blocks have different lengths. ADR 0066, which
-[ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md)
-§9 names and which is not yet written, decides the tree of a directory.
+but its blocks have different lengths and are found by name. It has a tree of its own, which
+*Directories* below gives.
 
 ### Inode record (256 bytes)
 
@@ -551,7 +626,7 @@ offset size field
 20     8    size            logical length in bytes
 28     8    used            bytes of data, before compression; holes count nothing
 36     24   atime/mtime/ctime, each a signed count of nanoseconds since 1970
-60     2    flags           reserved, zero
+60     2    version, flags  the upper 4 bits are the version, 0; the other 12 are flags, reserved, zero
 62     2    depth           levels of indirection below this inode
 64     32   root            hash of this file's top block
 96     8    change          version stamp; changes whenever this inode does
@@ -559,7 +634,7 @@ offset size field
 108    8    btime           when the object was made, in the same unit as ctime
 116    32   attrs           reserved, zero; for the hash of a block of attributes
 148    108  inline          file data or symlink target when it fits; a directory's
-                            parent in its first 8 bytes
+                            parent, its number of entries, and the entries if they fit
 ```
 
 All integers in the record are big-endian, as in an indirect block.
@@ -574,8 +649,12 @@ at its end. So it never has to read its old last block to grow.
 
 **A free record is 256 zero bytes.** When an object is gone, its record becomes zero.
 Its number can be used again once a stored consistency point holds the removal. Before
-that, an entry in the bucket can still name the number. Every other record describes an
-object, and must be sound:
+that, an entry in the bucket can still name the number.
+
+**The version of any other record is judged first.** v0.3 knows only version 0. A record
+of another version is not damage. It has an error of its own, and nothing changes or
+frees it. 15 is kept free, to say later that the version is somewhere else. A record of
+version 0 describes an object, and must be sound:
 
 - `type` is 1, 2 or 5, `mode` is at most 07777, and `generation` is not 0;
 - `nlink` is at least 1, and at least 2 for a directory;
@@ -737,9 +816,9 @@ reserved as zeros**, since a time that was not stored can never be found later.
 for the hash of one block that holds all attributes of the object. No release of v0.3
 writes either field. One that is not zero is damage, because a writer that ignored it
 would drop it at the next change of the record. A later release can use them in an
-existing filesystem only if it first keeps v0.3 away from it. ADR 0067, which is not
-yet written, decides if that is allowed, and how: by a new format number in `fsinfo`
-alone, which v0.3 refuses, or by a field of required features.
+existing filesystem. The operator first raises its level (section 3), and each record that
+is written after that has a new version. So v0.3 gives an error for such an object, and
+never serves it without its access rules.
 
 **The create verifier lives in `inline` while the file is empty.** An
 EXCLUSIVE `CREATE` stores the client's eight-byte verifier with the regular
@@ -758,8 +837,8 @@ byte keeps the all-zero verifier distinct from none.
 **A directory's parent lives in `inline`.** Bytes 0–7 hold the number of the directory
 that holds its one name. The root directory names itself. `LOOKUP` of `..` and the
 check that a directory is not moved into its own subtree read it. A walk upward must
-end also if the parents form a loop, which is damage. ADR 0066 decides bytes 8–107,
-and they are zero until then.
+end also if the parents form a loop, which is damage. *Directories* below gives bytes
+8–107, and what `size`, `used`, `depth` and `root` are in a directory.
 
 ### Handles
 
@@ -777,7 +856,7 @@ offset size field
 | Another length or another form | `NFS3ERR_BADHANDLE` |
 | Number 0, a number above 2^39 − 1, or one past the end of the inode file | `NFS3ERR_STALE` |
 | A free record, or another generation | `NFS3ERR_STALE` |
-| A damaged record, a free record 1, or a block that cannot be fetched | `NFS3ERR_IO` |
+| A damaged record, a record of an unknown version, a free record 1, or a block that cannot be fetched | `NFS3ERR_IO` |
 
 A failure of the store or damage never gives `NFS3ERR_STALE`, because a client drops an
 object for it. The form leaves room for a handle of a file in a snapshot.
@@ -800,23 +879,76 @@ strata offers a number only in a block that it has read or begun.
 
 ### Directories
 
-A directory is a file whose blocks are `dirent` blocks: entries sorted by name,
-each `{name_len, inode, type, name}`. A lookup binary-searches the block index,
-so a directory of a million entries costs two or three GETs rather than a scan.
-`name` is the bytes that the client sent, as a symlink target is in the inode
-record or a chunk, and names are compared and sorted byte by byte. Nothing in
-the format changes or interprets them. strata still refuses to add a name or a
-target that is not valid UTF-8, until a decision lifts that
-([ADR 0047](adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md)).
+[ADR 0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md)
+gives the reasons, the costs and the rules of damage for what follows.
 
-Directory entries are variable-length, so a `dirent` block is as long as the
-entries packed into it and no longer. That works only because a reference
-carries its span: a layout where position implied offset would force every
-`dirent` block but the last to be padded to 64 KiB, and a directory's `size`
-would stop meaning anything. This is the reason the span layout would be right
-even if issue #18 were closed tomorrow with fixed chunking kept forever. Blocks of
-different lengths do not fit the slots of the doubling grid, so ADR 0066 decides the
-shape of a directory's tree.
+**The order.** Entries are sorted by a keyed hash of the name, and not by the name:
+
+```
+digest = HMAC-SHA-256(orderKey, name)
+hash   = the first 7 bytes of digest, big-endian; if that is 0, then 1
+cookie = hash × 128 + c
+```
+
+`orderKey` is one key for the filesystem. In an encrypted one it is the key of section 3. In a
+plain one it is HMAC-SHA-256(`id`, `strata/3/dir-order`), which is public. `c` is from 0 to 127
+and tells names with one hash apart. A new name gets the lowest free one, and keeps its cookie
+as long as it exists. A 129th name with one hash is refused.
+
+`READDIR` returns the entries above the cookie that it is given, in this order. So a listing
+goes on correctly after any change. The verifier is always zero, and strata never answers
+`NFS3ERR_BAD_COOKIE`. `.` has the cookie 1 and `..` has 2, and neither is stored.
+
+**An entry** has 18 bytes and the name:
+
+```
+offset size field
+0      8    cookie
+8      8    number      the inode number, 2 to 2^39 − 1
+16     1    type        1, 2 or 5, as in the record
+17     1    length      1 to 255
+18     …    name
+```
+
+`name` is the bytes that the client sent, as a symlink target is in the inode record or a
+chunk. Names are compared byte by byte. Nothing in the format changes or interprets them.
+strata still refuses to add a name or a target that is not valid UTF-8, until a decision
+lifts that ([ADR 0047](adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md)).
+
+**A `dirent` block** holds up to 65,520 bytes of entries, packed, after a header of 16 bytes:
+ASCII `SDIR`, the version 1, the level 0, two bytes with the number of entries, and 8 zero
+bytes. It is not padded.
+
+**The index** is made of `indirect` blocks with a format of their own. The header is the same,
+but with ASCII `SDIX`, the level from 1 to 3, and the number of children, at most 1,260:
+
+```
+child   0      32   name     the child's name (section 3)
+        32     7    start    the first hash of its range
+        39     1    bits     its range has 2^bits hashes, 0 to 56
+        40     2    nodes    the number of children in it; 0 for a dirent block
+        42     6    bytes    the bytes of all entries below it
+        48     4    count    the number of all entries below it
+```
+
+**The shape.** A *range* is the hashes from *j* × 2^*b* to (*j* + 1) × 2^*b* − 1. Each
+`dirent` block holds a longest range whose entries fit in it. Each index block holds a longest
+range that touches at most 1,260 blocks of the level below. A range without entries has no block. The
+levels end where one block holds all hashes. So equal entries give an equal tree, whatever
+happened before. A block with another shape is damage. One with another version is not
+damage (section 3).
+
+A change rewrites one `dirent` block and the index above it: 2 blocks at a million entries, and
+3 at 10^8. A block that becomes too full is replaced by its two halves, and two halves that
+fit in one are joined. A lookup reads as many blocks as a change writes.
+
+**In the record**, `size` and `used` are both the bytes of all entries. `depth` is the level of
+the top block, and `root` its name. `inline` bytes 8–11 hold the number of entries, so `RMDIR`
+reads no block. If all entries have at most 96 bytes, they are in `inline` bytes 12–107, and
+there is no block. An empty directory has zeros in all these fields.
+
+**The name `.snapshot`** cannot be added to the root directory. The call fails with
+`NFS3ERR_INVAL` (section 6).
 
 This replaces the PoC's inline `map[string]uint64`, which forced the entire
 directory to be rewritten — and re-serialized into the global snapshot — on
@@ -859,9 +991,17 @@ A consistency point is:
 2. **Hash bottom-up.** Make each changed file's new tree from its old one and the
    change. Compute hashes leaves first, so each parent is hashed only once its
    children's names are final. This pass uploads nothing, but it can fetch old
-   indirect blocks, and at most one leaf of each file. For the inode file, it also
-   fetches each old block in which a record changes. So it can wait, and it can
-   fail. A second piece of code then compares the new tree with the old tree and the
+   indirect blocks, and at most one leaf of each file. There are two exceptions. For
+   the inode file, it also fetches each old block in which a record changes. For a
+   directory, it fetches each old `dirent` block in which a name changes, and those
+   that a smaller directory must join with it. So it can wait, and it can
+   fail. If a block that a change needs is lost, the point leaves out that change, with
+   those that must be stored together with it, and stores the others. The changes that
+   were left out wait for a later point
+   ([ADR 0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md)
+   §10,
+   [ADR 0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md)
+   §8). A second piece of code then compares the new tree with the old tree and the
    change, before the first block of that file is stored
    ([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md)
    §6).
@@ -892,6 +1032,18 @@ doubt, and one read of it, body and ETag together, settles whether the swap
 took effect, nothing changed, or another mount wrote, before the mount
 writes `fsinfo` again
 ([ADR 0022](adr/0022-a-failed-root-swap-is-settled-by-one-read-of-the-root-pointer.md)).
+The read can also show an earlier attempt of this same mount, which landed late. Its
+random `writer` shows that. The mount takes that `fsinfo` as its base, and makes the
+point again. An `fsinfo` with an epoch below the mount's is refused, and leaves the
+mount in doubt. One with a level that the release does not know (section 3) is another
+writer's, so the mount writes no more
+([ADR 0067](adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md)
+§8).
+
+A read-only mount reads `fsinfo` again every 60 s, and at least every W/2. It moves only
+to a root with a higher epoch, and only if it can read the root directory there. A
+writable mount that has neither read nor written `fsinfo` for W/4 reads it once, and
+learns of a second writer or a raised level in that way.
 
 Steps 2 to 4 hold no lock on the namespace, which is what step 1 exists
 for: the content a consistency point will write is fixed when it is sealed, and
@@ -911,9 +1063,14 @@ carrying only what it missed
 
 ## 6. Snapshots
 
-Creating one copies the active root inode into the `fsinfo` snapshot table under
-a name. That is 256 bytes and no I/O beyond the consistency point that carries
-it, precisely as §3.4 describes. Deleting one removes its entry.
+Creating one copies the active root inode into the snapshot table under a name, much
+as §3.4 describes. The table is in blocks of its own, and `fsinfo` holds one reference
+to it, so the size of `fsinfo` does not depend on the number of snapshots. The cost is
+one or two small blocks, in the consistency point that carries them. Deleting one
+removes its entry. v0.4 defines the table. v0.3 writes an empty reference, and copies
+one that it finds unchanged
+([ADR 0067](adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md)
+§5).
 
 Because the paper's snapshots are user-visible through NFS (§2.1), and because
 ours cost the same, the filesystem exposes them the same way:
@@ -925,7 +1082,7 @@ ours cost the same, the filesystem exposes them the same way:
 
 `.snapshot` is synthesized at lookup: it does not exist in any directory block,
 it appears in no READDIR listing, and each child resolves to a root inode from
-the `fsinfo` table, mounted read-only. Recovering a file becomes `cp`, with no
+the snapshot table, mounted read-only. Recovering a file becomes `cp`, with no
 administrator involved — which was the paper's motivation for exposing them at
 all.
 
@@ -985,8 +1142,9 @@ far too sparse to index by number.
 The equivalent question here is "may this object be deleted?", answered by
 **mark-and-sweep over reachable hashes**:
 
-- **Mark.** From every root in `fsinfo` — active plus every snapshot — walk the
-  tree and record reachable hashes.
+- **Mark.** From every root — the active one, each retained one, and every
+  snapshot — walk the tree and record reachable hashes. Mark the blocks of the
+  snapshot table too. If the table cannot be read whole, delete nothing.
 - **Sweep.** List the bucket; delete objects that were not marked.
 
 Two properties make this cheap, and they come directly from content addressing:
@@ -1017,9 +1175,9 @@ Safety rules, all non-negotiable:
    references are invisible to the mark phase and the sweeper will delete data
    that is still in use. Either keep such a bucket append-only, or require every
    consumer to register a root that the mark phase can see.
-3. **Never sweep after a mark that met damage.** A block that is missing or
-   malformed hides what is under it, so the mark is incomplete, and nothing may be
-   deleted on its word.
+3. **Never sweep after a mark that met damage or a version that it does not know.** A
+   block that is missing, malformed or of an unknown version hides what is under it, so
+   the mark is incomplete, and nothing may be deleted on its word.
 
 ---
 
@@ -1091,11 +1249,11 @@ reader:
 | | Proof of concept | v0.3: phases 1 to 4 | With v0.4's phases 5 and 6 |
 |---|---|---|---|
 | Namespace storage | One gzipped JSON document | Merkle tree of 64 KiB blocks | The same |
-| Cost of one create | Rewrite **entire** namespace | Rewrite the root→leaf paths: about 2 blocks in a small filesystem, 4 to 7 at the envelope (section 15) | The same |
+| Cost of one create | Rewrite **entire** namespace | Rewrite the root→leaf paths: about 2 blocks in a small filesystem, 4 to 8 at the envelope (section 15) | The same |
 | Commit cost | O(filesystem) | O(changed paths) | The same |
 | Directory of 1M files | Whole map re-serialized per change | Two or three blocks touched | The same |
 | Metadata cache | Whole-namespace, invalidated per commit | Per-block, never invalidated | The same |
-| Snapshots | None that a user can see | None that a user can see; `fsinfo` keeps the 16 most recent roots | Free; user-visible under `.snapshot/` |
+| Snapshots | None that a user can see | None that a user can see; `fsinfo` keeps the active root and the 16 roots before it | Free; user-visible under `.snapshot/` |
 | Garbage collection | Old namespace snapshots are pruned; chunks leak on delete | None: no block is deleted ([ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md) §3) | Mark-and-sweep, exact |
 | Bucket growth | The newest `--snapshot-retention` snapshots, 10 by default, each the whole namespace, and every chunk ever written | Every block ever written: about 0.2 to 0.4 MiB of superseded metadata per consistency point at the envelope (section 15) | Bounded by live set plus sweep lag |
 | Mount time | Download and parse whole namespace | One GET of `fsinfo` | The same |
@@ -1122,6 +1280,13 @@ Worth stating plainly, because the PoC is better at some things:
 - **Small filesystems pay tree overhead.** A hundred files do not need three
   levels of indirection. The `depth` field means shallow trees stay shallow, but
   there is a floor.
+- **A listing with attributes of a very large directory.** Its entries are not in the
+  order of the inode file. When the records do not fit in the cache, almost each entry
+  can cost a fetch. With the default cache that begins at about 260,000 files, and at
+  about a million if nothing else fills the cache. If the directory changed much, or was
+  filled beside others, it begins earlier
+  ([ADR 0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md)
+  §4).
 - **Implementation complexity is several times larger.** Indirect-block walking,
   splitting and joining indirect blocks, `IN_CP` deferral and
   sweeping are all real code with real edge cases. The PoC fits in a day; this
@@ -1149,9 +1314,12 @@ Encryption does not hide or prevent these
 ([ADR 0062](adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md)
 §11):
 
-- **Sizes, counts and times.** The size of an object that is not compressed shows the
-  size of its plaintext. Objects that were written together show what one consistency
-  point wrote.
+- **Sizes, counts and times.** The size of an object that is not compressed shows
+  the size of its plaintext. Objects that were written together show what one
+  consistency point wrote. The length of a name that is added, removed or renamed shows, as the
+  difference between two `dirent` blocks
+  ([ADR 0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md)
+  §10).
 - **How well data shrinks**, if the filesystem compresses. The size of a compressed block
   helps to tell what a file holds. If a file mixes a secret with text from outsiders, it can
   help them to guess the secret. So an encrypted filesystem compresses only if the operator
@@ -1200,10 +1368,12 @@ conformance suite tests both backends against the `vfs.FS` contract
    [ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md)
    §13 has the whole list.
 3. **Inode file and directories.** Inode file as a regular file, `dirent`
-   blocks, binary-searched lookup.
+   blocks in hash order, lookup through the index of ranges.
    Test: a million-entry directory; verify block touch counts, not just results.
    [ADR 0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md)
-   §15 has the list for the inode file.
+   §15 has the list for the inode file, and
+   [ADR 0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md)
+   §12 that for directories.
 4. **Consistency points.** `IN_CP` marking, bottom-up hashing, ordered upload,
    `fsinfo` CAS.
    Test: kill the process at each step; assert the mount is always consistent
@@ -1288,7 +1458,7 @@ full 64 KiB metadata blocks. None is measured. Sizes are before compression.
 | Inode-file blocks, 256 inodes each | about 3.9 × 10^5, 25.6 GB | yes |
 | The inode file's indirect blocks | 239 at level 0 and 1 at level 1 | yes |
 | Indirect blocks of files and directories, *N* | about 0.66 × 10^6 if a few huge files hold the bytes; about 10^8 if most files are larger than one chunk | yes |
-| `dirent` blocks | at least one for each directory that has entries | no |
+| `dirent` blocks | at least one for each directory whose entries have more than 96 bytes | no |
 
 - **Depth.** The inode file has depth 2. A file of up to 1,638 MiB has depth 1 at
   most, one of up to about 2.05 TiB has depth 2 at most, and depth 3 covers about
@@ -1325,7 +1495,8 @@ consistency point supersedes, when it holds one `CREATE` at the envelope:
 | The inode file's level-0 indirect blocks above them | 64 or 128 KiB |
 | The inode file's level-1 block | about 11.7 KiB |
 | The directory's `dirent` block | up to 64 KiB |
-| The directory's level-0 block, if it has more than one `dirent` block | up to 64 KiB |
+| The directory's index block above it, if it has more than one `dirent` block | up to 64 KiB |
+| The directory's second index block, above about 1.7 million names | about 3 KiB at 10^8 names |
 | **Total** | **about 0.2 to 0.4 MiB** |
 
 The low end is a new inode in its parent's inode-file block, which section 4 tries
@@ -1354,8 +1525,8 @@ has the field already, so nothing in the format depends on the rule.
   for object storage rather than borrowed from backup tools. Adopting it later
   replaces the chunker and the write path's re-chunking rule, and needs a writer of
   its own for the tree. A release without that writer must not write to such a
-  bucket. So it also needs a new format number, or a required feature in `fsinfo` if
-  ADR 0067, which is not yet written, adds a field for one
+  bucket. So it also needs a new level of the filesystem (section 3), and an older
+  release can still read it
   ([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md)
   §3). It does not gate v0.3 (ADR 0061 §1).
 - **Should the inode file be sparse?** *Decided, by
@@ -1433,7 +1604,7 @@ those ADRs do. A long flag now takes two, so read `-bucket` there as `--bucket`.
 | [0042](adr/0042-a-namespace-change-is-answered-before-it-is-committed.md) | A namespace change is answered before it is committed, until the redesign: `CREATE`, `MKDIR`, `SYMLINK`, `REMOVE`, `RMDIR`, `RENAME` and `SETATTR` are answered once the change is in memory, so a crash can undo what was answered within one commit interval plus one commit, and without limit while commits fail, which the README documents; the redesign answers the namespace procedures only after a consistency point that holds them, by group commit, with a flag that opts those procedures alone out of the wait | 5, 9 — a namespace procedure waits for a consistency point; it also adds to the `vfs.FS` contract that a `Commit` that returns nil has made every earlier change durable, which the backend replacing `blobfs` (section 14) implements too |
 | [0043](adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md) | A client's claim to be root is squashed unless the operator allows it: `policy.EffectiveCaller` replaces each uid, gid and supplementary gid of 0 in a call's credential with 65534, and `internal/nfs` asks it in the one place that makes a `vfs.Caller`, unless strata runs with `-allow-root`; peer credentials are not checked, so any local user can still claim any other uid, which the README says first | none — it constrains `internal/nfs` and `cmd/strata`, which section 14 carries over unchanged, and adds to `internal/policy`, which the backend replacing `blobfs` reuses |
 | [0044](adr/0044-a-credential-past-rfc-5531s-bounds-is-refused-and-mount-keeps-no-table.md) | A credential or verifier past RFC 5531's bounds is refused: a body over 400 bytes, a machine name over 255 or more than 16 gids is answered `AUTH_BADCRED`, or `AUTH_BADVERF` for the verifier, before the call is executed; MOUNT keeps no table of clients, so `DUMP` answers an empty list and `UMNTALL` does nothing, and a mount path over 1024 bytes is `GARBAGE_ARGS` | none — it constrains `internal/sunrpc` and `internal/nfs`, which section 14 carries over unchanged |
-| [0045](adr/0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md) | A breaking change is marked, and an unknown bucket format is refused: any release may break the bucket format or a flag, and `CHANGES` marks it `BREAKING:`; any change to the format takes a new version number, and a release refuses a format it does not know and writes nothing; nothing else is promised | 14 — what the redesign may do with a bucket in the PoC's format; otherwise `internal/blobfs`, which section 14 replaces, and `CHANGES` |
+| [0045](adr/0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md) | A breaking change is marked, and an unknown bucket format is refused: any release may break the bucket format or a flag, and `CHANGES` marks it `BREAKING:`; any change to the format takes a new version number, or from format 3 on a new level, and a release refuses a format it does not know and writes nothing; it can at most read a filesystem of a level that it does not know; from format 3 on, every later release reads what an earlier one wrote (ADR 0067); nothing else is promised | 14 — what the redesign may do with a bucket in the PoC's format; otherwise `internal/blobfs`, which section 14 replaces, and `CHANGES` |
 | [0046](adr/0046-admin-commands-read-the-bucket-and-never-write-it.md) | `strata info`, `strata snapshots` and `strata verify` read a bucket, mounted or not, through an interface that cannot write; `snapshots` judges each snapshot by its own key and bytes; `verify` reports each chunk of the current files, or with `--all` of every snapshot, that is missing, has the wrong size or, with `--contents`, the wrong bytes, with the files that use it, and tells damage (exit 3) from not knowing (exit 1); a breaking change to the commands' output or exit statuses is marked `BREAKING:` | 8 — a chunk is deleted only after every snapshot that names it is gone; otherwise `cmd/strata` and `internal/store`, which section 14 carries over unchanged, and `internal/blobfs`, which it replaces |
 | [0047](adr/0047-a-name-that-is-not-valid-utf-8-is-refused.md) | A name or link target that is not valid UTF-8 is refused: `Create`, `CreateExclusive`, `Mkdir`, `Symlink` and `Rename` answer `vfs.ErrInval`, which is `NFS3ERR_INVAL`, for a name they would add, and `Symlink` for its target, since a snapshot's JSON would change the bytes; a call that only looks for such a name answers as for any absent one; the format stays version 2 | 4 — a `dirent` block and an inode record hold a name and a target as bytes; otherwise `internal/blobfs`, which section 14 replaces, and it adds the refusal to the `vfs.FS` contract, which the backend replacing `blobfs` implements too |
 | [0048](adr/0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md) | A write stores again a chunk that a fetch found missing: chunk knowledge gains the event `GetNotFound`, fired with verification on or off when a fetch finds no object, which makes a hash `Suspect` from every state, and a write of a `Suspect` hash uploads it with no `Head`; a mount that holds the hash `Known` and has not seen the loss still uploads nothing, and the README says to restart strata before files are restored | 3 |
@@ -1445,4 +1616,6 @@ those ADRs do. A long flag now takes two, so read `-bucket` there as `--bucket`.
 | [0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md) | `internal/block` is the one way to a block: it verifies every fetch, with no option to turn that off; it refuses a body above its kind's largest size, and a metadata block decodes into at most 8 times its plaintext plus 4 KiB; the cache is keyed by kind and name, and metadata has a share of it; block knowledge is bounded, and a damaged block is never forgotten; `Store` alone decides to upload or to skip, with an unconditional `PUT` by default; concurrent fetches of a block share one `GET`, demand goes before prefetch, and memory is reserved before a `GET`; a local cache is never evidence that a block is in the bucket | 3, 5, 7, 14 — ADRs 0064 to 0072 build on it |
 | [0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) | A node of a file's tree covers the longest range whose entries fit in it, and the lengths of ranges double, so a sparse file has few nodes and a write to one chunk makes at most 9 new nodes, about 192 KiB; equal bytes give an equal tree; an all-zero chunk is a hole; an entry above level 0 also holds the `used`, the number of entries and the two ends of its child; a tree has at most 3 levels of nodes, and a file at most 2^31 chunks; each new tree is checked against the old tree and the change before it is stored; the `max-chunk` of a plain filesystem is at most 16 MiB; `internal/tree` reads, changes, checks and walks trees, holds no state and stores nothing | 3, 4, 5, 7, 8, 12, 14, 15 — ADRs 0065 to 0071 build on it |
 | [0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md) | A handle is 17 bytes, a form, the inode number and a generation of 64 random bits; damage and a failed fetch never give a stale handle; a free record is zero, and its number is used again only where strata already sees it, and only after a stored consistency point holds the removal; every record is judged alone; a new inode goes into its directory's block, else into a block that the directory uses or freed records in, else into a shared or another known block with room, and only then into a new block; the inode file consists of whole blocks; its own record is only in `fsinfo` and holds the totals for FSSTAT; a directory's record holds its parent; every record has its creation time, and reserved space for the hash of a block of attributes, so a file of up to 108 bytes is inline; `internal/inode` holds the codec, the life of a record and the placement | 4, 15 — ADRs 0066 to 0070 build on it |
-| [0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) | A block is named, then compressed with deflate, then encrypted; each stored body begins with a byte that says its form, so that another algorithm can come later; a compressed block's key also depends on a keyed hash of the exact bytes that are encrypted; `compression none` or `deflate` in `strata-config` is fixed at creation, `deflate` by default without encryption and `none` with it, with a warning before the other choice; a word that a release does not know is refused as needing a newer release; an encrypted filesystem never compresses metadata; a block is compressed only if it saves an eighth, and is expanded and compared before it is stored; sizes that a user sees count bytes before compression | 3, 4, 13 — ADRs 0066, 0067, 0069, 0070 and 0072 build on it |
+| [0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md) | A directory is sorted by 56 bits of a keyed hash of the name, and an entry's cookie is that hash and 7 bits that tell equal hashes apart, so a cookie stays good after every change and the verifier is always zero; a leaf holds the longest range of the hash whose entries fit in 64 KiB, and an index block the longest range that touches at most 1,260 blocks below it, so equal entries give an equal tree; entries of up to 96 bytes together are in the record, which also holds their number; a lost block never looks like a missing name or an empty directory, and stops only the changes that need it; `.snapshot` in the root directory is refused with `vfs.ErrInval`; `internal/dir` reads, changes, checks and walks directories, holds no state and stores nothing | 3, 4, 5, 11, 12, 13, 14, 15 — ADRs 0067 to 0071 build on it |
+| [0067](adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md) | `fsinfo` begins with the level of the filesystem, which one swap raises and nothing lowers, so a later release can add something with no new format and no copy; a release that finds a higher level than it knows can only read, and what it does not know is an error, never wrong data or damage; every later release reads every level; `fsinfo` holds the active root, the 16 roots before it, W, K, the counter of `change` and a reference of 256 bytes to a snapshot table outside it, and is at most 65,536 bytes; the upper 4 bits of byte 60 of an inode record are its version; `strata create` is the only way to make a filesystem, writes `strata-config` first and `fsinfo` last, and finishes an interrupted creation with `--resume`; a mount knows its own late write by a random writer id, and refuses an `fsinfo` with a lower epoch | 3, 4, 5, 6, 8, 15 — ADRs 0068 to 0073 build on it |
+| [0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) | A block is named, then compressed with deflate, then encrypted; each stored body begins with a byte that says its form, so that another algorithm can come later; a compressed block's key also depends on a keyed hash of the exact bytes that are encrypted; `compression none` or `deflate` in `strata-config` is fixed at creation, `deflate` by default without encryption and `none` with it, with a warning before `deflate` in an encrypted filesystem; another method comes with a new level, and a form that a release does not know is newer, and not damage; an encrypted filesystem compresses only `data`; a block is compressed only if it saves an eighth, and is expanded and compared before it is stored; sizes that a user sees count bytes before compression | 3, 4, 13 — ADRs 0067, 0069, 0070 and 0072 build on it |
