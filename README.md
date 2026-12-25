@@ -726,12 +726,15 @@ filesystem suite empties its bucket before running, and `go test ./...` runs
 packages in parallel. Both refuse to run against a bucket whose name does not
 contain "test".
 
-CI runs the same commands on every pull request and every push to `main`, on
-Linux (amd64) and macOS (arm64), builds with the Go version `go.mod` declares,
-and runs both live suites and `--check` against a MinIO it builds and starts
-itself. It also mounts strata on Linux (amd64), on a local bucket, with the
-command strata prints, restarts strata under the mount, and runs the smoke test
-below: see [`.github/workflows/ci.yml`](.github/workflows/ci.yml). A change
+CI runs the same commands on Linux (amd64) on every pull request and every push
+to `main`. It builds with the Go version `go.mod` declares, and runs both live
+suites and `--check` against a MinIO it builds and starts itself. It also mounts
+strata on Linux (amd64), on a local bucket, with the command strata prints,
+restarts strata under the mount, and runs the smoke test below: see
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml). On macOS (arm64), CI
+runs the tests after each push to `main`, and not on a pull request
+([`.github/workflows/macos.yml`](.github/workflows/macos.yml)). Run them on a
+Mac yourself if your change can behave differently there. A change
 to `docs/tla/` or `scripts/tla.sh` also runs the TLC model checks
 ([`.github/workflows/tla.yml`](.github/workflows/tla.yml)).
 

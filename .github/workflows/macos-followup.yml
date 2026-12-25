@@ -1,0 +1,187 @@
+# Follows up a run of macos.yml on main that did not pass (ADR 0034 §13). If
+# GitHub had no runner for it, this starts the run again and watches it to its
+# end. If the test failed, or no runner came, this opens an issue or comments on
+# the open one.
+#
+# This workflow has a token that can write. So it checks out no code, uses no
+# action, and gives its script only the run's id from the event.
+name: macos-followup
+
+on:
+  workflow_run:
+    workflows: [macos]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: write
+  checks: read
+  issues: write
+
+jobs:
+  followup:
+    name: macos follow-up
+    # A fork's branch can be named main too, so the run must be of this
+    # repository, and from one of the two events that macos.yml has.
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Start the run again, or report it
+        # Less than the job has, so that the last step can still report.
+        timeout-minutes: 230
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          MAX_RERUNS: '9'
+        run: |
+          title='The macOS test failed or did not run on main'
+          run="repos/$GH_REPO/actions/runs/$RUN_ID"
+
+          # Reads the run as it is now.
+          read_run() {
+            local line
+            line=$(gh api "$run" --jq '"\(.run_attempt) \(.status) \(.conclusion) \(.event) \(.head_sha) \(.triggering_actor.login)"') || return 1
+            read -r attempt status conclusion event sha actor <<< "$line"
+          }
+
+          # Prints the annotations of the attempt's jobs, which say why it ended.
+          annotations() {
+            local id ids
+            ids=$(gh api "$run/attempts/$attempt/jobs" --jq '.jobs[].check_run_url | split("/") | last') || return 1
+            for id in $ids; do
+              gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message' || return 1
+            done
+          }
+
+          # Opens the issue, or comments on it if it is open.
+          report() {
+            local body number
+            printf -v body '%s\n\nRun: %s (attempt %s)\nCommit: %s\n\nWritten by .github/workflows/macos-followup.yml (ADR 0034 §13).' \
+              "$1" "$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$RUN_ID" "$attempt" "$sha"
+            number=$(gh issue list --state open --label bug --label ops --limit 500 --json number,title \
+              --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+            if [ -n "$number" ]; then
+              gh issue comment "$number" --body "$body"
+            else
+              gh issue create --title "$title" --label bug --label ops --body "$body"
+            fi
+          }
+
+          read_run
+          if [ "$status" != completed ]; then
+            echo "attempt $attempt has already started: its end starts a follow-up of its own"
+            exit 0
+          fi
+          if [ "$actor" = 'github-actions[bot]' ]; then
+            echo "a follow-up started attempt $attempt, and still watches it"
+            exit 0
+          fi
+
+          reruns=0
+          while true; do
+            echo "attempt $attempt of $sha ended: $conclusion"
+            if [ "$conclusion" = success ]; then
+              exit 0
+            fi
+
+            # Only a text that names the reason counts. Others, such as the
+            # warning about capacity constraints, can be there before it.
+            reason=unknown
+            for try in 1 2 3 4; do
+              if [ "$try" -gt 1 ]; then
+                sleep 20
+              fi
+              notes=$(annotations) || notes=''
+              case "$notes" in
+                *'was not acquired by Runner of type hosted'*)
+                  reason=no-runner
+                  break
+                  ;;
+                *'The run was canceled by @'*)
+                  reason=person
+                  break
+                  ;;
+                *'Canceling since a higher priority waiting request'*)
+                  reason=replaced
+                  break
+                  ;;
+              esac
+            done
+            case "$reason" in
+              no-runner)
+                ;;
+              person)
+                echo "a person cancelled the run"
+                exit 0
+                ;;
+              replaced)
+                echo "a newer run of the same concurrency group replaced the run"
+                exit 0
+                ;;
+              *)
+                report "The macOS test did not pass. The run ended with the conclusion $conclusion. No annotation says that a runner was missing or that the run was cancelled on purpose."
+                exit 0
+                ;;
+            esac
+
+            # No runner took the job. A newer push has a run of its own, which
+            # tests this commit too. A run started by hand is wanted as it is.
+            if [ "$event" = push ]; then
+              newest=$(gh api "repos/$GH_REPO/actions/workflows/macos.yml/runs?branch=main&event=push&per_page=1" --jq '.workflow_runs[0].id')
+              if [ "$newest" != "$RUN_ID" ]; then
+                echo "run $newest is of a newer push"
+                exit 0
+              fi
+            fi
+            if [ "$reruns" -ge "$MAX_RERUNS" ]; then
+              report "The macOS test did not run. GitHub had no macOS runner for it, and it was started again $reruns times."
+              exit 0
+            fi
+
+            before=$attempt
+            if ! gh api --method POST "$run/rerun" --silent; then
+              report "The macOS test did not run. GitHub had no macOS runner for it, and the run could not be started again."
+              exit 0
+            fi
+            reruns=$((reruns + 1))
+            echo "started the run again ($reruns of $MAX_RERUNS)"
+            while true; do
+              sleep 60
+              if ! read_run; then
+                continue
+              fi
+              if [ "$attempt" -gt "$before" ] && [ "$status" = completed ]; then
+                break
+              fi
+            done
+          done
+      - name: Report that the follow-up stopped early
+        # The step above failed, ran out of time or was cancelled. Nobody else
+        # watches the run, so this uses nothing that the step has set.
+        if: failure() || cancelled()
+        timeout-minutes: 5
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          title='The macOS test failed or did not run on main'
+          runs="$GITHUB_SERVER_URL/$GH_REPO/actions/runs"
+          printf -v body '%s\n\nWatched run: %s\nFollow-up: %s\n\nWritten by .github/workflows/macos-followup.yml (ADR 0034 §13).' \
+            "The follow-up stopped before the macOS test had a result. Nobody watches the run now." \
+            "$runs/$RUN_ID" "$runs/$GITHUB_RUN_ID"
+          # Without the list, a second issue is better than no report.
+          number=$(gh issue list --state open --label bug --label ops --limit 500 --json number,title \
+            --jq "[.[] | select(.title == \"$title\")][0].number // empty") || number=''
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$title" --label bug --label ops --body "$body"
+          fi

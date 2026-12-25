@@ -1,8 +1,8 @@
 # CI for StrataFS (issue #11; ADR 0034): the merge bar's Go commands
-# (CLAUDE.md, "Merge bar") on linux/amd64 and darwin/arm64, a build with the
-# Go version go.mod declares, the live S3 suites against a MinIO built from
-# source, the smoke test on a mount by the Linux kernel's NFS client, and the
-# tripwires of ADR 0034 §8.
+# (CLAUDE.md, "Merge bar") on linux/amd64, a build with the Go version go.mod
+# declares, the live S3 suites against a MinIO built from source, the smoke
+# test on a mount by the Linux kernel's NFS client, and the tripwires of ADR
+# 0034 §8. The same Go commands run on darwin/arm64 in macos.yml.
 name: ci
 
 on:
@@ -60,18 +60,26 @@ jobs:
             echo "no workflow runs scripts/smoke-test.sh on a mount: restore the job, or record in CLAUDE.md's Disabled CI coverage why it is off and remove this step"
             exit 1
           fi
+      - name: The macOS test and its follow-up are still there (ADR 0034)
+        shell: bash
+        run: |
+          # No pull request waits for the macOS test, so nothing else would
+          # notice that it is gone.
+          want() {
+            if ! grep -Eq -- "$2" ".github/workflows/$1"; then
+              echo ".github/workflows/$1 has no line that matches $2: restore it, or record in CLAUDE.md's Disabled CI coverage why the macOS test is off and remove this step"
+              exit 1
+            fi
+          }
+          want macos.yml '^name: macos$'
+          want macos.yml '^ *branches: \[main\]$'
+          want macos.yml '^ *runs-on: macos-'
+          want macos.yml '^ *run: go test -race \./\.\.\.$'
+          want macos-followup.yml '^ *workflows: \[macos\]$'
 
   test:
-    name: test (${{ matrix.target }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            target: linux/amd64
-          - os: macos-15
-            target: darwin/arm64
-    runs-on: ${{ matrix.os }}
+    name: test (linux/amd64)
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,10 +89,10 @@ jobs:
         with:
           go-version: '1.27.x'
           cache: false
-      - name: The runner builds for ${{ matrix.target }}
+      - name: The runner builds for linux/amd64
         shell: bash
         env:
-          WANT: ${{ matrix.target }}
+          WANT: linux/amd64
         run: |
           got="$(go env GOOS)/$(go env GOARCH)"
           if [ "$got" != "$WANT" ]; then
