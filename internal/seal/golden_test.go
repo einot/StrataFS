@@ -222,7 +222,7 @@ func TestDerivedG10IsGolden(t *testing.T) {
 }
 
 func TestEncryptedGoldenConfig(t *testing.T) {
-	want := seal.Config{Encrypted: true, MaxChunk: 1048576, ID: goldenID()}
+	want := seal.Config{Encrypted: true, Compression: seal.CompressionNone, MaxChunk: 1048576, ID: goldenID()}
 	if got := g2Sealer(t).Config(); got != want {
 		t.Errorf("Config() of the sealer of G2.object = %+v, want %+v (ADR 0062 §14)", got, want)
 	}

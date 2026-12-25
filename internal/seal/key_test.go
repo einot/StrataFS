@@ -43,7 +43,7 @@ func checkUnlockKeyedOtherFormat(t *testing.T, what string, object []byte, key *
 func checkNewKeyedConfigRefused(t *testing.T, what string, maxChunk uint32, key *seal.Key, want match) {
 	t.Helper()
 	what = fmt.Sprintf("%s: NewKeyedConfig(%d)", what, maxChunk)
-	object, err := seal.NewKeyedConfig(maxChunk, key)
+	object, err := seal.NewKeyedConfig(maxChunk, seal.CompressionNone, key)
 	checkMatch(t, what+" (§10)", err, want)
 	if object != nil {
 		t.Errorf("%s gave %d bytes beside an error, want nil (ADR 0062 §13, invariant 14)", what, len(object))
@@ -143,7 +143,7 @@ func checkKeyJudgedFirst(t *testing.T, what string, key *seal.Key, want match) {
 func TestNoKey(t *testing.T) {
 	_, err := seal.UnlockKeyed(unhex(t, g2Object), nil)
 	checkMatch(t, "UnlockKeyed with an untyped nil (§13, invariant 9)", err, mNoKey)
-	_, err = seal.NewKeyedConfig(1048576, nil)
+	_, err = seal.NewKeyedConfig(1048576, seal.CompressionNone, nil)
 	checkMatch(t, "NewKeyedConfig with an untyped nil (§13, invariant 9)", err, mNoKey)
 
 	for _, c := range []struct {
@@ -313,7 +313,7 @@ func TestNewKeyedConfig(t *testing.T) {
 		what := fmt.Sprintf("NewKeyedConfig(%d)", maxChunk)
 		var ids [2][32]byte
 		for i := range ids {
-			object, err := seal.NewKeyedConfig(maxChunk, key)
+			object, err := seal.NewKeyedConfig(maxChunk, seal.CompressionNone, key)
 			if err != nil {
 				t.Fatalf("%s: %v, want an object (ADR 0062 §6)", what, err)
 			}
@@ -330,7 +330,7 @@ func TestNewKeyedConfig(t *testing.T) {
 				t.Errorf("%s: the id is 32 zero bytes, want a drawn one (ADR 0062 §13)", what)
 			}
 			s := mustUnlockKeyed(t, object, key)
-			if got, want := s.Config(), (seal.Config{Encrypted: true, MaxChunk: maxChunk, ID: cfg.ID}); got != want {
+			if got, want := s.Config(), (seal.Config{Encrypted: true, Compression: seal.CompressionNone, MaxChunk: maxChunk, ID: cfg.ID}); got != want {
 				t.Errorf("%s: Config() = %+v, want %+v (ADR 0062 §6)", what, got, want)
 			}
 			checkUnlockKeyed(t, what+", with another key", object, other, mKeyMismatch)
@@ -357,7 +357,7 @@ func TestNewKeyedConfigRefusesABadMaxChunk(t *testing.T) {
 // 4294966272.
 func TestNewKeyedConfigErrorText(t *testing.T) {
 	const want = "from 4096 to 4294966272"
-	_, err := seal.NewKeyedConfig(4294967295, newKey(t, goldenKey()))
+	_, err := seal.NewKeyedConfig(4294967295, seal.CompressionNone, newKey(t, goldenKey()))
 	if err == nil {
 		t.Fatal("NewKeyedConfig(4294967295): got no error, want a refusal (ADR 0062 §6)")
 	}

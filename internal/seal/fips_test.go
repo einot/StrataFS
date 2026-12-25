@@ -72,7 +72,7 @@ func fipsChild(t *testing.T) {
 	checkUnlockKeyed(t, "fips140=only, a spent key", g2, key, mKeySpent)
 	checkNewKeyedConfigRefused(t, "fips140=only, a spent key", 1048576, key, mKeySpent)
 
-	object, err := seal.NewPlainConfig(1048576)
+	object, err := seal.NewPlainConfig(1048576, seal.CompressionNone)
 	if err != nil {
 		t.Fatalf("NewPlainConfig under fips140=only: %v, want an object (ADR 0062 §14, property 24)", err)
 	}

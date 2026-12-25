@@ -4,6 +4,7 @@
 // They cover property 17 of ADR 0062 §14, with the cap of ADR 0064 §9 on the
 // max-chunk of a plain object, the part of property 3 about strata-config in
 // plain mode, and of property 8 that UnlockPlain refuses an encrypted object.
+// compression_test.go has the tests of the compression line.
 package seal_test
 
 import (
@@ -54,11 +55,11 @@ func checkPlainAccepted(t *testing.T, what string, object []byte, maxChunk uint3
 	cfg, err := seal.ReadUnverifiedConfig(object)
 	if err != nil {
 		t.Errorf("%s: ReadUnverifiedConfig: %v, want no error (ADR 0062 §6)", what, err)
-	} else if want := (seal.UnverifiedConfig{Encrypted: false, MaxChunk: maxChunk, ID: id}); cfg != want {
+	} else if want := (seal.UnverifiedConfig{Encrypted: false, Compression: seal.CompressionNone, MaxChunk: maxChunk, ID: id}); cfg != want {
 		t.Errorf("%s: ReadUnverifiedConfig = %+v, want %+v (ADR 0062 §6)", what, cfg, want)
 	}
 	s := mustUnlock(t, object)
-	if got, want := s.Config(), (seal.Config{Encrypted: false, MaxChunk: maxChunk, ID: id}); got != want {
+	if got, want := s.Config(), (seal.Config{Encrypted: false, Compression: seal.CompressionNone, MaxChunk: maxChunk, ID: id}); got != want {
 		t.Errorf("%s: Config() = %+v, want %+v (ADR 0062 §6)", what, got, want)
 	}
 	if got, want := s.MaxBody(seal.KindData), int64(maxChunk); got != want {
@@ -73,7 +74,7 @@ func checkEncryptedDecodes(t *testing.T, what string, object []byte, maxChunk ui
 	cfg, err := seal.ReadUnverifiedConfig(object)
 	if err != nil {
 		t.Errorf("%s: ReadUnverifiedConfig: %v, want no error, since it does not verify this check (ADR 0062 §13)", what, err)
-	} else if want := (seal.UnverifiedConfig{Encrypted: true, MaxChunk: maxChunk, ID: id}); cfg != want {
+	} else if want := (seal.UnverifiedConfig{Encrypted: true, Compression: seal.CompressionNone, MaxChunk: maxChunk, ID: id}); cfg != want {
 		t.Errorf("%s: ReadUnverifiedConfig = %+v, want %+v (ADR 0062 §6)", what, cfg, want)
 	}
 	s, err := seal.UnlockPlain(object)
@@ -120,7 +121,7 @@ func TestNewPlainConfig(t *testing.T) {
 		what := fmt.Sprintf("NewPlainConfig(%d)", maxChunk)
 		var ids [2][32]byte
 		for i := range ids {
-			object, err := seal.NewPlainConfig(maxChunk)
+			object, err := seal.NewPlainConfig(maxChunk, seal.CompressionNone)
 			if err != nil {
 				t.Fatalf("%s: %v, want an object (ADR 0062 §6)", what, err)
 			}
@@ -152,7 +153,7 @@ func TestNewPlainConfigRefusesABadMaxChunk(t *testing.T) {
 		0, 1, 1024, 3072, 4095, 4097, 16777217, 16778240, 4294966272, 4294967295,
 	} {
 		what := fmt.Sprintf("NewPlainConfig(%d) (§13, invariant 11)", maxChunk)
-		object, err := seal.NewPlainConfig(maxChunk)
+		object, err := seal.NewPlainConfig(maxChunk, seal.CompressionNone)
 		checkMatch(t, what, err, mNothing)
 		if object != nil {
 			t.Errorf("%s: gave %d bytes, want nil (ADR 0062 §13, invariant 14)", what, len(object))
@@ -163,7 +164,7 @@ func TestNewPlainConfigRefusesABadMaxChunk(t *testing.T) {
 // ADR 0064, "The test surface", pins this text.
 func TestNewPlainConfigErrorText(t *testing.T) {
 	const want = "seal: max-chunk 16778240 is not a multiple of 1024 from 4096 to 16777216"
-	_, err := seal.NewPlainConfig(16778240)
+	_, err := seal.NewPlainConfig(16778240, seal.CompressionNone)
 	if err == nil {
 		t.Fatal("NewPlainConfig(16778240): got no error, want a refusal (ADR 0064 §9)")
 	}
@@ -308,13 +309,13 @@ func nonCanonical(encryption string) []badConfig {
 		"0", "4095", "4097", "3072", "04096", "+4096", "-4096", " 4096", "4096 ",
 		"4_096", "0x1000", "", "4294967296", "99999999999999999999",
 	} {
-		add(fmt.Sprintf("max-chunk %q", n), with(3, "max-chunk "+n+"\n"))
+		add(fmt.Sprintf("max-chunk %q", n), with(4, "max-chunk "+n+"\n"))
 	}
 
 	id := idHex(goldenID())
-	add("upper-case hex in id", with(4, "id "+strings.ToUpper(id)+"\n"))
-	add("an id one digit short", with(4, "id "+id[:63]+"\n"))
-	add("an id one digit long", with(4, "id "+id+"0\n"))
+	add("upper-case hex in id", with(5, "id "+strings.ToUpper(id)+"\n"))
+	add("an id one digit short", with(5, "id "+id[:63]+"\n"))
+	add("an id one digit long", with(5, "id "+id+"0\n"))
 	add("upper-case hex in check", []byte(strings.Join(good, "")+"check "+strings.ToUpper(checkLine[len("check "):])))
 	add("a check one digit short", []byte(valid[:len(valid)-2]+"\n"))
 	add("a check one digit long", []byte(valid[:len(valid)-1]+"0\n"))
@@ -328,7 +329,7 @@ func nonCanonical(encryption string) []badConfig {
 		crlf[i] = strings.TrimSuffix(line, "\n") + "\r\n"
 		add(fmt.Sprintf("CRLF after line %d", i+1), with(i, crlf[i]))
 	}
-	add("CRLF after line 6", []byte(valid[:len(valid)-1]+"\r\n"))
+	add("CRLF after line 7", []byte(valid[:len(valid)-1]+"\r\n"))
 	all := string(withCheck(crlf...))
 	add("CRLF after every line", []byte(all[:len(all)-1]+"\r\n"))
 
@@ -341,16 +342,16 @@ func nonCanonical(encryption string) []badConfig {
 		add(fmt.Sprintf("line %d repeated", i+1), withCheck(slices.Insert(slices.Clone(good), i, line)...))
 		add(fmt.Sprintf("line %d left out", i+1), withCheck(slices.Delete(slices.Clone(good), i, i+1)...))
 	}
-	add("line 6 repeated", []byte(valid+checkLine))
+	add("line 7 repeated", []byte(valid+checkLine))
 	add("a second check line that covers the first", withCheck(valid))
-	add("line 6 left out", []byte(strings.Join(good, "")))
+	add("line 7 left out", []byte(strings.Join(good, "")))
 
 	for i := range len(good) - 1 {
 		lines := slices.Clone(good)
 		lines[i], lines[i+1] = lines[i+1], lines[i]
 		add(fmt.Sprintf("lines %d and %d swapped", i+1, i+2), withCheck(lines...))
 	}
-	add("lines 5 and 6 swapped", append(withCheck(good[:4]...), good[4]...))
+	add("lines 6 and 7 swapped", append(withCheck(good[:5]...), good[5]...))
 	return bad
 }
 

@@ -82,6 +82,12 @@ func chunkText(has, asked uint32) string {
 	return fmt.Sprintf(": strata-config has a chunk size of %d KiB, and --chunk-size asks for %d KiB; leave out --chunk-size to finish this creation", has/1024, asked/1024)
 }
 
+// compressionText is text 23, for the word that strata-config has and the one that is asked
+// for.
+func compressionText(has, asked string) string {
+	return ": strata-config has compression " + has + ", and --compression asks for " + asked + "; leave out --compression to finish this creation"
+}
+
 // changedText is text 11.
 func changedText(key string) string {
 	return ": one request found " + quotedKey(key) + ", and another did not; if something else is writing to the bucket, run the command again when it has ended; if not, look at that object"
@@ -124,19 +130,25 @@ func (f *filesystem) config() []byte {
 	return slices.Clone(f.store.objects[configKey][0].body)
 }
 
-// useChunk gives f a new strata-config with this max-chunk, and the sealer of it. The key
-// stays.
+// useChunk gives f a new strata-config with this max-chunk and compression none, and the
+// sealer of it. The key stays.
 func (f *filesystem) useChunk(size uint32) {
+	f.t.Helper()
+	f.useChunkAndCompression(size, seal.CompressionNone)
+}
+
+// useChunkAndCompression is useChunk with this compression.
+func (f *filesystem) useChunkAndCompression(size uint32, compression seal.Compression) {
 	f.t.Helper()
 	var object []byte
 	var err error
 	if f.key != nil {
-		object, err = seal.NewKeyedConfig(size, newKey(f.t, f.key))
+		object, err = seal.NewKeyedConfig(size, compression, newKey(f.t, f.key))
 	} else {
-		object, err = seal.NewPlainConfig(size)
+		object, err = seal.NewPlainConfig(size, compression)
 	}
 	if err != nil {
-		f.t.Fatalf("a strata-config with a max-chunk of %d: %v, want an object (ADR 0062 §6)", size, err)
+		f.t.Fatalf("a strata-config with a max-chunk of %d and compression %v: %v, want an object (ADR 0062 §6)", size, compression, err)
 	}
 	if f.key != nil {
 		f.sealer, err = seal.UnlockKeyed(object, newKey(f.t, f.key))
@@ -147,8 +159,9 @@ func (f *filesystem) useChunk(size uint32) {
 		f.t.Fatalf("the strata-config with a max-chunk of %d does not open: %v (ADR 0062 §10)", size, err)
 	}
 	c := f.sealer.Config()
-	if c.MaxChunk != size {
-		f.t.Fatalf("the strata-config of this test has a max-chunk of %d, want %d (ADR 0062 §6)", c.MaxChunk, size)
+	if c.MaxChunk != size || c.Compression != compression {
+		f.t.Fatalf("the strata-config of this test has a max-chunk of %d and compression %v, want %d and %v (ADR 0062 §6)",
+			c.MaxChunk, c.Compression, size, compression)
 	}
 	f.log.forbid("the id of the filesystem", c.ID[:])
 	f.store.set(configKey, object)

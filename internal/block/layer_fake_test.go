@@ -90,7 +90,7 @@ func layerTestUnlockKeyed(t *testing.T, object []byte) seal.Sealer {
 
 func layerTestPlainSealer(t *testing.T) seal.Sealer {
 	t.Helper()
-	object, err := seal.NewPlainConfig(layerTestMaxChunk)
+	object, err := seal.NewPlainConfig(layerTestMaxChunk, seal.CompressionNone)
 	if err != nil {
 		t.Fatalf("ADR 0062 §13: NewPlainConfig gives the error %v", err)
 	}
@@ -99,7 +99,7 @@ func layerTestPlainSealer(t *testing.T) seal.Sealer {
 
 func layerTestKeyedSealer(t *testing.T) seal.Sealer {
 	t.Helper()
-	object, err := seal.NewKeyedConfig(layerTestMaxChunk, layerTestKey(t))
+	object, err := seal.NewKeyedConfig(layerTestMaxChunk, seal.CompressionNone, layerTestKey(t))
 	if err != nil {
 		t.Fatalf("ADR 0062 §13: NewKeyedConfig gives the error %v", err)
 	}

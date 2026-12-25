@@ -18,10 +18,10 @@ import (
 
 const (
 	v1SHA256 = "ae1b800838467cfa83701b65ef3d8310b1733eac98217c507544f2678a37814f"
-	v3SHA256 = "6288133903719f8824c8024cd2d32526447f950f8f94b2a51badf432f815b860"
-	v3Tag    = "54f4c4b5e4bf227d215d09ea70f43875"
-	v4SHA256 = "9f68ffc46129858f3f1e0f0b776f6c6d8a8e76828f0ba16b8011339093c19df9"
-	v4Digest = "04252011465fc117ca3430bef8532daa3c28b70eba3904f4f037c26cc9b67fa7"
+	v3SHA256 = "1497369b1b6f70d8803e92d7bcb7e079a98cd843d8e0550a148c99cd3a240d2c"
+	v3Tag    = "8782efb32e65d30eb6b4c8c1c7c434fd"
+	v4SHA256 = "08b200f1c7d73705f11bcb92b88f686ef70f05ff3dad6a31e484ed9529f24bce"
+	v4Digest = "751daaa9ad3f2f0007c4242fdb4fb159a2d889ddecb357144d2dbe010bf65dae"
 
 	v5FilesystemID uint64 = 0x2456824fadd2b110
 )
@@ -134,8 +134,8 @@ func TestFsinfoVectorV4(t *testing.T) {
 	vec67CheckObject(t, "SealFsinfo(V1) in a plain filesystem", mustSealFsinfo(t, s, payload), 1020, v4SHA256, v4Digest)
 }
 
-// V5, and the rule of ADR 0067 §7 for a second id. The mode and the max-chunk are not
-// in the hash, so they do not change the number.
+// V5, and the rule of ADR 0067 §7 for a second id. The mode, the compression and the
+// max-chunk are not in the hash, so they do not change the number.
 //
 // No test reaches the rule that 0 becomes 1: it takes an id for which SHA-256 gives 8
 // zero bytes first, and to find one takes about 2^64 tries. Only review shows it.
@@ -157,9 +157,10 @@ func TestFilesystemID(t *testing.T) {
 	}{
 		{"V5, from G2's object", g2Sealer(t).Config(), v5FilesystemID},
 		{"V5, from G3's object", g3Sealer(t).Config(), v5FilesystemID},
-		{"V5, with another max-chunk", seal.Config{MaxChunk: 4096, ID: goldenID()}, v5FilesystemID},
-		{"another id, plain", seal.Config{MaxChunk: 1048576, ID: other}, derive(other)},
-		{"another id, encrypted", seal.Config{Encrypted: true, MaxChunk: 1048576, ID: other}, derive(other)},
+		{"V5, with another max-chunk", seal.Config{Compression: seal.CompressionNone, MaxChunk: 4096, ID: goldenID()}, v5FilesystemID},
+		{"V5, with deflate", seal.Config{Compression: seal.CompressionDeflate, MaxChunk: 1048576, ID: goldenID()}, v5FilesystemID},
+		{"another id, plain", seal.Config{Compression: seal.CompressionNone, MaxChunk: 1048576, ID: other}, derive(other)},
+		{"another id, encrypted", seal.Config{Encrypted: true, Compression: seal.CompressionNone, MaxChunk: 1048576, ID: other}, derive(other)},
 	} {
 		if got := c.config.FilesystemID(); got != c.want {
 			t.Errorf("%s: FilesystemID() = %#016x, want %#016x (ADR 0067 §7)", c.name, got, c.want)

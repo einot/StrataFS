@@ -6,7 +6,8 @@ package volume
 // The run is a straight line, and its state is in the bucket. So there is no machine for it
 // (ADR 0067 §10, exemption E19).
 //
-// Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §6, §8, §10, §12
+// Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §6, §8, §10, §12;
+// docs/adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md §6, §14
 
 import (
 	"bytes"
@@ -26,6 +27,16 @@ import (
 
 // defaultMaxChunk is the max-chunk of a new filesystem if the operator asks for none.
 const defaultMaxChunk = 1 << 20
+
+// defaultCompression is the compression of a new filesystem if the operator does not say.
+// In an encrypted one the lengths of compressed blocks tell something about the files, so
+// there the operator has to ask for it (ADR 0073 §6).
+func defaultCompression(encrypted bool) seal.Compression {
+	if encrypted {
+		return seal.CompressionNone
+	}
+	return seal.CompressionDeflate
+}
 
 // Run does steps 6 to 8. It judges key as JudgeCreation does, but if Encrypted is
 // true, a nil key always gives seal.ErrNoKey. With Resume it unlocks the strata-config
@@ -78,12 +89,16 @@ func (c *Creation) makeConfig(key *seal.Key) ([]byte, error) {
 	if maxChunk == 0 {
 		maxChunk = defaultMaxChunk
 	}
+	compression := c.options.Compression
+	if compression == 0 {
+		compression = defaultCompression(c.options.Encrypted)
+	}
 	var object []byte
 	var err error
 	if c.options.Encrypted {
-		object, err = seal.NewKeyedConfig(maxChunk, key)
+		object, err = seal.NewKeyedConfig(maxChunk, compression, key)
 	} else {
-		object, err = seal.NewPlainConfig(maxChunk)
+		object, err = seal.NewPlainConfig(maxChunk, compression)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", c.bucket.name, err)

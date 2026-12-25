@@ -232,18 +232,24 @@ func newRunBucket(t *testing.T, encrypted bool) *runBucket {
 	return b
 }
 
-// newConfig is a new strata-config, which nobody stored.
+// newConfig is a new strata-config with compression none, which nobody stored.
 func (b *runBucket) newConfig(size uint32) []byte {
+	b.t.Helper()
+	return b.newConfigWith(size, seal.CompressionNone)
+}
+
+// newConfigWith is newConfig with this compression.
+func (b *runBucket) newConfigWith(size uint32, compression seal.Compression) []byte {
 	b.t.Helper()
 	var object []byte
 	var err error
 	if b.key != nil {
-		object, err = seal.NewKeyedConfig(size, newKey(b.t, b.key))
+		object, err = seal.NewKeyedConfig(size, compression, newKey(b.t, b.key))
 	} else {
-		object, err = seal.NewPlainConfig(size)
+		object, err = seal.NewPlainConfig(size, compression)
 	}
 	if err != nil {
-		b.t.Fatalf("a strata-config with a max-chunk of %d: %v, want an object (ADR 0062 §6)", size, err)
+		b.t.Fatalf("a strata-config with a max-chunk of %d and compression %v: %v, want an object (ADR 0062 §6)", size, compression, err)
 	}
 	return object
 }
