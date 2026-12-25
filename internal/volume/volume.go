@@ -1,13 +1,15 @@
-// Package volume is a filesystem of format 3 as objects in a bucket. It opens one,
-// finds its root directory, stores a point by a swap of fsinfo, and reads fsinfo again
-// while a mount runs. It cannot create one yet, and nothing uses it yet.
+// Package volume is a filesystem of format 3 as objects in a bucket. It creates one,
+// opens one, finds its root directory, stores a point by a swap of fsinfo, and reads
+// fsinfo again while a mount runs. Nothing uses it yet.
 //
 // A write of fsinfo that has no usable reply is a doubt, and one read settles it. In doubt
-// a mount writes nothing. A mount that has met another writer writes nothing more.
+// a mount writes nothing. A mount that has met another writer writes nothing more. A
+// creation writes fsinfo last, and each run of it judges the bucket anew.
 //
-// It reaches the bucket only through Objects, which has no Delete. It starts no
-// goroutine, and holds no lock that its short methods need while a request runs or a
-// line is logged.
+// It reaches the bucket only through Objects, which has no Delete. It starts no goroutine
+// of its own, and holds no lock that its short methods need while a request runs or a line
+// is logged. A creation uses the block layer, which starts one for each fetch, and closes
+// it before it returns.
 //
 // Its input is hostile: whoever can write the bucket, or answers for it, chooses what
 // every read gives. No error and no line of the log holds the encryption key or the id of
@@ -17,7 +19,7 @@
 // ASCII. What the store says beside the objects, such as the text of an error, is passed
 // on as it is.
 //
-// Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §1, §3, §7, §8, §9, §10, §12
+// Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §1, §3, §6, §7, §8, §9, §10, §12
 package volume
 
 import (
@@ -75,6 +77,12 @@ var (
 
 	// ErrInvalid is a fault of the caller, and says nothing about the bucket.
 	ErrInvalid = errors.New("invalid argument")
+
+	// Only of Run (§6), and never both. ErrConfigStored: a way on is --resume, with the key
+	// file of this run. Not every stop with a strata-config in the bucket matches it.
+	// ErrConfigTaken: the strata-config that is there is not of this run.
+	ErrConfigStored = errors.New("strata-config is in the bucket, or can be")
+	ErrConfigTaken  = errors.New("another run has written strata-config")
 )
 
 // Volume holds the base of one mount. Its methods are safe for concurrent use. Only

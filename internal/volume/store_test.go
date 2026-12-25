@@ -182,6 +182,9 @@ type fakeStore struct {
 	// does not fail the test.
 	noBucket, putAllowed bool
 
+	// putUnder permits Put for the keys with this prefix, unless it is empty.
+	putUnder string
+
 	// heldStays says that a write may still be held back when the test ends.
 	heldStays bool
 }
@@ -286,6 +289,14 @@ func (s *fakeStore) allowPut() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.putAllowed = true
+}
+
+// allowPutUnder permits Put for the keys with this prefix. For every other key, Put still
+// fails the test.
+func (s *fakeStore) allowPutUnder(prefix string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.putUnder = prefix
 }
 
 // scriptWrites adds scripts for the next writes, one for each.
@@ -522,7 +533,7 @@ func (s *fakeStore) list(r request) ([]store.ObjectInfo, error) {
 
 func (s *fakeStore) Put(ctx context.Context, key string, data []byte) error {
 	s.mu.Lock()
-	allowed := s.putAllowed
+	allowed := s.putAllowed || s.putUnder != "" && strings.HasPrefix(key, s.putUnder)
 	s.mu.Unlock()
 	if !allowed {
 		s.t.Errorf("the store was asked to put %q unconditionally, want no such request here (ADR 0067 §7, §8)", key)
