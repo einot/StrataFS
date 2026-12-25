@@ -1,0 +1,53 @@
+# The merge bar's Go commands on darwin/arm64 (ADR 0034 §13). They run after a
+# push to main and by hand, and not on a pull request, because GitHub often has
+# no macOS runner for a long time. macos-followup.yml starts a run again that got
+# no runner, and opens an issue if the test fails. A release needs a run that
+# passed on its exact commit (ADR 0034 §14).
+name: macos
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  test:
+    name: test (darwin/arm64)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: The runner builds for darwin/arm64
+        shell: bash
+        env:
+          WANT: darwin/arm64
+        run: |
+          got="$(go env GOOS)/$(go env GOARCH)"
+          if [ "$got" != "$WANT" ]; then
+            echo "this runner builds for $got, but the job is for $WANT"
+            exit 1
+          fi
+      - name: go build ./...
+        run: go build ./...
+      - name: go vet ./...
+        run: go vet ./...
+      - name: go test -race ./...
+        run: go test -race ./...
+      - name: go test -tags purego ./internal/seal (Go's generic AES and GCM, ADR 0062 §14)
+        run: go test -tags purego ./internal/seal

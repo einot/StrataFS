@@ -268,7 +268,15 @@ entry is deleted until the thing is genuinely running again. Prefer a
 tripwire that fails the build when the condition is met over a note that
 relies on someone remembering.
 
-Nothing is switched off at present. `ci.yml`'s `lint` job fails if the line
+**The macOS test on pull requests**, off since 2026-12-25 by the repo owner's
+decision (ADR 0034 §13). `test (darwin/arm64)` runs in `macos.yml` after each
+push to `main`, and blocks no merge. The merge bar on the owner's Mac takes
+its place before a merge. Condition for switching it back on: when 30 pushes
+to `main` in a row got a macOS runner at the first attempt, the session
+proposes it to the owner. `ci.yml`'s `lint` job fails if the test or its
+follow-up disappears from its workflow file.
+
+Nothing else is switched off. `ci.yml`'s `lint` job fails if the line
 that runs the Linux mount smoke is removed from every workflow (ADR 0034 §8).
 It does not notice a job or step that is kept but switched off by a condition,
 or whose failure is ignored: that needs an entry here, made by hand.
@@ -278,6 +286,14 @@ or whose failure is ignored: that needs an entry here, made by hand.
 Before merging, the full suite must pass: `gofmt -l .` (must print nothing), `go vet ./...`, `go test -race ./...`. Run those
 commands so a failing one is actually visible — piping each to `tail`
 hides its exit status and will report a red gate as green.
+
+Run the bar on a Mac with an arm64 processor: `go env GOOS GOARCH` must print
+`darwin` and `arm64`. No pull request gets a macOS test on GitHub (ADR 0034
+§10), so this run is the only one before the merge. Also run
+`go test -tags purego ./internal/seal`. Run all of it before you open a pull
+request, and again if the code changes. For a pull request of another person,
+run it before the merge, and only after `reviewer` has reported on that
+commit: a test runs with the owner's rights on the owner's machine.
 
 Before a fix lands, run its new tests against the code without the fix
 and record which fail; re-run if a test changes. A test that passes
@@ -300,7 +316,12 @@ own pull requests once all of these hold:
 - for a PR with code or tests, `reviewer` has reported, and each of its
   findings is fixed or skipped with the reason given in the PR body;
 - every `supervisor` pairing is done, with no stop outstanding;
-- no status check on the PR is pending or failing.
+- no status check on the PR is pending or failing. The macOS test is not a
+  check of the PR, so do not wait for it.
+
+Before each merge, look for the open issue "The macOS test failed or did not
+run on main". If it reports a real failure, tell the owner and fix it next. It
+blocks no merge.
 
 A PR that changes only governance docs the session owns needs no review.
 Merge with `gh pr merge --squash --match-head-commit <sha>`. Never enable
@@ -319,6 +340,13 @@ audit covers everything since the last release that was audited. If there is
 none, it covers the whole tree. Each finding is fixed, or skipped with the
 reason recorded, before the session asks for the release tag. `reviewer` still
 reviews each pull request, security included.
+
+**The full cycle before a release.** By the repo owner's decision of
+2026-12-25, every job of `ci.yml`, `macos.yml` and `tla.yml` must have passed
+on GitHub on exactly the commit that gets the tag. After the audit's fixes
+have merged, the session starts all three on `main` and checks every job as
+ADR 0034 §14 says. A run on another commit does not count, and neither does a
+local run. If a fix is needed, the cycle starts again on the new commit.
 
 ## Supervisor agent
 

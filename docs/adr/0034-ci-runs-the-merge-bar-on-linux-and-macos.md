@@ -23,6 +23,15 @@ first version. Nothing else moved.
 step to the job `test`, on both targets: `go test -tags purego ./internal/seal`,
 directly after `go test -race ./...`. §3's table lists it, and §3 gains two
 sentences about it. No other job, check name, runner or timeout moved.
+**Revised:** 2026-12-25 — in place, by the owner's decision of that day (*Context*,
+decision 3): a merge no longer waits for the macOS test on GitHub. The test moves
+from `ci.yml` to a workflow of its own, which runs after each push to `main`. A second
+workflow runs it again when GitHub had no runner, and opens an issue when it fails.
+Before each release, every job must pass on GitHub on the release commit. §13 and §14
+are new. §1 to §5, §8 and §10 change, and so do Assumptions 10 and 19, *Alternatives
+considered*, *Consequences* and *Sources*. Assumptions 20 to 32 are new. *Context*
+before decision 3, §11 and §12 stay as the record of the first version. The title
+stays: CI still runs the merge bar's commands on both platforms.
 **Issue:** #11
 
 ## Context
@@ -60,6 +69,32 @@ ADR claims any approval beyond them.
    - **Q3** is moot: the repository is public, so macOS runner minutes are
      free. **Q5:** `go.mod` stays at `go 1.24`. **Q6** is moot: the session's
      token already has the `workflow` scope.
+3. On 2026-12-25, about the macOS test. The owner asked: "those macos tests on github
+   runnders take too much valuable time. Is it possible to make them optional
+   somehow, so that they will be eventually run (and we'll notice then if there's
+   something wrong) and let the merge be run before it completes? You could test the
+   macos locally on my laptop before creating the merge request?" The session
+   proposed four points:
+   - The macOS test leaves the required checks and the pull requests. It runs only on
+     `main`.
+   - The session runs the full suite on the owner's Mac (arm64) before it opens a pull
+     request, and again if the code changes, plus
+     `go test -tags purego ./internal/seal`. For pull requests of other people it does
+     so before the merge.
+   - On `main` the test is run again automatically when no machine was available, and
+     an issue is opened if it really fails.
+   - A green macOS run on the exact commit is required before each release.
+
+   The owner answered: "Yes set it up. I still want to run the full test cycle before a
+   release on Github."
+
+**What the macOS job cost.** Measured by the session on 2026-12-25. The job runs for 3
+to 4 minutes, but often waits 5 minutes or more for a runner. When GitHub finds none, it
+cancels the job after 15 minutes. The job then has no runner name and no steps, and the
+annotation "The job was not acquired by Runner of type hosted even after multiple
+attempts". In 14 of the last 30 runs on `main` it ended that way, and nothing ran it
+again. One of the 30 was a real failure: `TestS3NegativeLimitSetsNone` in
+`internal/store`, on `d277983`, a test that compared two clocks.
 
 **What the suites need.** Read at `37be4f6`, the commit the planning pass read.
 
@@ -128,36 +163,45 @@ and changes no repository setting, so it leaves CodeQL as it was.
 
 ## Decision
 
-### 1. Two workflows
+### 1. Four workflows
 
-- **`.github/workflows/ci.yml`**: jobs `lint`, `test` (a matrix of two),
-  `gomod`, `s3` and `mount`.
+- **`.github/workflows/ci.yml`**: jobs `lint`, `test`, `gomod`, `s3` and `mount`.
 - **`.github/workflows/tla.yml`**: job `tlc`.
+- **`.github/workflows/macos.yml`**, since 2026-12-25: job `test`, on macOS.
+- **`.github/workflows/macos-followup.yml`**, since 2026-12-25: job `followup` (§13).
 
-Both run on `push` to `main`, on every `pull_request` whatever its base, so a
-stacked PR is checked too, and on `workflow_dispatch`. `tla.yml`'s `push` and
-`pull_request` are filtered to the paths `docs/tla/**`, `scripts/tla.sh` and
+`ci.yml` and `tla.yml` run on `push` to `main`, on every `pull_request` whatever its
+base, so a stacked PR is checked too, and on `workflow_dispatch`. `tla.yml`'s `push`
+and `pull_request` are filtered to the paths `docs/tla/**`, `scripts/tla.sh` and
 `.github/workflows/tla.yml`, which are ADR 0013 §10's trigger, the runner that
-CLAUDE.md's merge bar adds to it, and the workflow itself. Neither workflow
-uses `pull_request_target`, `workflow_run` or any other trigger.
+CLAUDE.md's merge bar adds to it, and the workflow itself.
+
+`macos.yml` runs on `push` to `main` and on `workflow_dispatch`, and on no pull request.
+It is a workflow of its own so that a missing macOS runner does not turn the whole `ci`
+run red. `macos-followup.yml` runs on `workflow_run`, when a run of `macos` on `main` has
+completed. It is the only workflow with that trigger. No workflow uses
+`pull_request_target` or any other trigger.
 
 ### 2. Go versions
 
-- `lint`, `test`, `s3` and `mount` use `go-version: '1.27.x'`, the major release the
-  owner's machine runs, taking its patch releases as they come.
+- `lint`, both `test` jobs, `s3` and `mount` use `go-version: '1.27.x'`, the major
+  release the owner's machine runs, taking its patch releases as they come.
 - `gomod` uses `go-version-file: go.mod`, so `go 1.24` today, and runs
   `go build ./...` and `go vet ./...`, which compiles the tests too. A build
   with 1.27 can call standard-library API newer than the version `go.mod`
   declares, and this job is what catches it.
-- `ci.yml` sets `GOTOOLCHAIN: local` for every job, so `go` never switches
-  toolchain on its own. The one exception is §6's build of MinIO, which names
-  its toolchain. `tla.yml` runs no `go` command, so it sets none.
+- `ci.yml` and `macos.yml` set `GOTOOLCHAIN: local` for every job, so `go` never
+  switches toolchain on its own. The one exception is §6's build of MinIO, which names
+  its toolchain. `tla.yml` and `macos-followup.yml` run no `go` command, so they set
+  none.
 
-### 3. The jobs of `ci.yml`
+### 3. The jobs of `ci.yml` and `macos.yml`
+
+`test (darwin/arm64)` is the job of `macos.yml`. All the others are jobs of `ci.yml`.
 
 | Check name | Runner | Steps | Timeout |
 |---|---|---|---|
-| `lint` | `ubuntu-24.04` | `gofmt -l .` must print nothing; `go list -m all` must print exactly `strata` (§8); the mount-smoke tripwire (§8) | 10 min |
+| `lint` | `ubuntu-24.04` | `gofmt -l .` must print nothing; `go list -m all` must print exactly `strata` (§8); the mount-smoke tripwire (§8); the macOS tripwire (§8) | 10 min |
 | `test (linux/amd64)` | `ubuntu-24.04` | assert `go env GOOS`/`GOARCH` is `linux/amd64`; `go build ./...`; `go vet ./...`; `go test -race ./...`; `go test -tags purego ./internal/seal` (ADR 0062 §14) | 30 min |
 | `test (darwin/arm64)` | `macos-15` | the same, asserting `darwin/arm64` | 30 min |
 | `build (go.mod go version)` | `ubuntu-24.04` | `go version`; `go build ./...`; `go vet ./...` | 15 min |
@@ -167,8 +211,8 @@ uses `pull_request_target`, `workflow_run` or any other trigger.
 `test`'s commands are the merge bar's, unchanged: no `-p`, `-count` or
 `-shuffle`. The runner labels are pinned versions, not `-latest`, and the
 assertion step fails the job if a label ever comes to mean another platform.
-The matrix has `fail-fast: false`, so one platform's failure does not hide
-the other's result.
+Until 2026-12-25 the two `test` jobs were one matrix job of `ci.yml`. Both kept their
+check names, because the ruleset of `main` requires `test (linux/amd64)` by that name.
 
 Since ADR 0062 §14, `test` also runs `go test -tags purego ./internal/seal`,
 which is not a command of the merge bar. It runs the tests of `internal/seal`
@@ -176,8 +220,15 @@ with Go's generic AES and GCM code.
 
 ### 4. What the workflows may touch
 
-- `permissions: contents: read` at the top of both files, and no job widens
-  it.
+- `permissions: contents: read` at the top of `ci.yml`, `tla.yml` and `macos.yml`, and
+  no job widens it.
+- `macos-followup.yml` has `actions: write`, to run the test again; `checks: read`, to
+  read why a job ended; and `issues: write`, to open an issue or comment on one. It has
+  nothing else, not even `contents: read`. It checks out no code and uses no action. Its
+  scripts get one value from the event, the numeric id of the run. The condition of its
+  job, which no shell sees, also reads the run's conclusion, event and repository. The
+  job runs only for a `push` or a `workflow_dispatch` in this repository, because a
+  fork's branch can be named `main` too.
 - The only actions are `actions/checkout` and `actions/setup-go`, pinned by
   full commit SHA with the tag in a comment: checkout v7.0.1 at
   `3d3c42e5aac5ba805825da76410c181273ba90b1`, setup-go v7.1.0 at
@@ -187,13 +238,15 @@ with Go's generic AES and GCM code.
 - Nothing is cached: every setup-go sets `cache: false`, and no job uses
   `actions/cache`. The module has no dependencies to cache, and a cache is
   something a run could poison for a later one.
-- No secrets. The MinIO credentials in §6 are literals in the workflow, since
-  they guard a server bound to `127.0.0.1` that lives only as long as its
+- No secrets, apart from the job token that GitHub makes for each job, which
+  `macos-followup.yml` uses. The MinIO credentials in §6 are literals in the workflow,
+  since they guard a server bound to `127.0.0.1` that lives only as long as its
   job.
 - No `${{ }}` expression inside a `run:` line takes text from the event.
   Values reach a step through `env:` and are used as quoted shell variables;
-  the only expressions are of matrix values, `runner.temp`, and the
-  concurrency group.
+  the only expressions are of `runner.temp`, the concurrency group, and, in
+  `macos-followup.yml`, the job token, the repository's name, and the triggering run's
+  id.
 - Every multi-line `run:`, and every one with a pipe, sets `shell: bash`, which
   GitHub runs as `bash -eo pipefail`, so a failing command inside a pipe fails
   its step.
@@ -205,11 +258,16 @@ with Go's generic AES and GCM code.
 
 ### 5. Concurrency
 
-Both workflows use the group
+`ci.yml` and `tla.yml` use the group
 `${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number || github.ref }}`
 and cancel a run in progress only on `pull_request`. So a new push to a PR
 cancels that PR's superseded run, every push to `main` is a group of its own
 and keeps its result, and a `workflow_dispatch` is grouped by its ref.
+
+`macos.yml` uses `${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}`
+and never cancels a run in progress. `macos-followup.yml` has no group. A group keeps
+one waiting run and cancels the others, and each cancelled one could be the report of a
+failure.
 
 ### 6. The live S3 suites (`s3 (minio)`)
 
@@ -264,7 +322,7 @@ made.
 
 ### 8. Tripwires
 
-Both are steps of `lint`.
+All three are steps of `lint`.
 
 - **No dependency.** `go list -m all` must print exactly `strata`, so a module
   added to `go.mod` fails CI, since adding one is the owner's decision
@@ -276,6 +334,17 @@ Both are steps of `lint`.
   `run:` line counts, not a comment or another mention. While the job was
   deferred the step also passed as long as the README said that no Linux client
   had been tested; with the job there, that has nothing left to wait for.
+- **The macOS test stays** (§13), since 2026-12-25. No pull request waits for that test,
+  so nothing else would notice that it is gone. The step fails unless each of these
+  lines is there:
+  - in `macos.yml`: the name `macos`, the push trigger's `branches: [main]`, a `runs-on:`
+    line with a macOS runner, and the `run:` line `go test -race ./...`;
+  - in `macos-followup.yml`: `workflows: [macos]`, the name that it follows.
+
+  It does not notice a job or step that is kept but switched off by a condition, or whose
+  failure is ignored. The check before a release (§14) notices a job that is skipped or
+  failed, but not a step that is skipped or whose failure is ignored. Such a change needs
+  an entry in CLAUDE.md's *Disabled CI coverage*, made by hand.
 
 ### 9. The Linux mount smoke (`mount (linux/amd64)`)
 
@@ -348,15 +417,29 @@ read-only, or try a set-id program or a device node.
 ### 10. Which checks block a merge
 
 The session treats every check on a PR as blocking, as CLAUDE.md's merge rule
-already says: `lint`, `test (linux/amd64)`, `test (darwin/arm64)`,
-`build (go.mod go version)`, `s3 (minio)` and `mount (linux/amd64)` on every PR,
-and `tlc full` on a PR that touches its paths. The owner will make the first
-five required checks in branch protection after their first green run
-(decision 2, Q4). `mount (linux/amd64)` came later, so whether it becomes one is
-for the owner to say; this ADR recommends it, after its first green run. `tlc full`
+already says: `lint`, `test (linux/amd64)`, `build (go.mod go version)`,
+`s3 (minio)` and `mount (linux/amd64)` on every PR, and `tlc full` on a PR that
+touches its paths. A ruleset of the repository requires the first five. `tlc full`
 is not made required, because a path-filtered required check never reports on
-a PR outside its paths and holds that PR at "Expected" for good. CI does not
+a PR outside its paths and holds that PR for good. CI does not
 replace the merge bar, which the session still runs.
+
+**`test (darwin/arm64)` blocks no merge**, since 2026-12-25 (*Context*, decision 3). It
+was a required check until then. A pull request without the job never reports that check,
+so the ruleset would hold it for good. That is true first of the pull request that moves
+the job. So `test (darwin/arm64)` leaves the ruleset before that pull request merges,
+when its other checks have passed.
+
+**What takes its place before a merge** is the merge bar on a Mac with an arm64
+processor: `gofmt -l .`, `go vet ./...`, `go test -race ./...`, and
+`go test -tags purego ./internal/seal`.
+
+- For its own pull request, the session runs it before it opens the pull request, and
+  again if the code changes.
+- For a pull request of another person, the session runs it before the merge, and only
+  after `reviewer` has reported on that commit. A test is a program. It runs on the
+  owner's machine with the owner's rights, where a GitHub runner is thrown away after
+  the job.
 
 ### 11. The audit
 
@@ -386,6 +469,124 @@ both live suites run; `tlc full` in 1 min 10 s; and CodeQL passed.
 The state machines and policies rule (ADR 0018) does not reach this: no Go
 code changes, and a workflow holds no state machine and decides no caller's
 permission. No exemption is needed.
+
+### 13. The macOS test after the merge
+
+`macos.yml` runs the test on each push to `main`. `macos-followup.yml` starts when such a
+run has completed on `main` without success. A run that a person started on `main` counts
+too. The follow-up reads the run from GitHub's API, and acts on the first row that fits:
+
+| What it finds | What it does |
+|---|---|
+| The run has already been started again | Nothing. The end of the new attempt starts its own follow-up |
+| The attempt was started by a follow-up | Nothing. That follow-up still watches the run, or its last step has reported that it stopped |
+| The run passed | Nothing |
+| The annotation says that no hosted runner acquired the job, and a newer push to `main` has a run of `macos` | Nothing. The newer run tests a commit that contains this one |
+| The same annotation, and this follow-up has started the run 9 times | It reports that no runner came |
+| The same annotation otherwise | It starts the run again, waits for its end, and reads this table again |
+| The annotation says that a person cancelled the run | Nothing |
+| The annotation says that a newer run of the same concurrency group replaced this one | Nothing. That can happen to a run that a person started, since its group is the ref (§5) |
+| Anything else: a failed test, a timeout, or an end that it does not know | It reports the failure |
+
+- **A report** is an issue with the title "The macOS test failed or did not run on main"
+  and the labels `bug` and `ops`. If an open issue has that title and those labels, the
+  report is a comment on it. The report links the run and names the commit. The follow-up
+  never closes an issue.
+- **The annotation decides, not the empty job.** A job that a person cancels while it
+  waits also has no runner and no steps. So those two facts cannot tell the cases apart.
+- **Only a text that names the reason counts.** A job can have other annotations, and they
+  can come first. One is "Due to capacity constraints, jobs targeting macOS arm64 runners
+  may experience longer queue times." It says nothing about how the job ended. So the
+  follow-up reads the annotations again until it finds a reason that it knows, at most
+  four times in one minute. A failed test is thus reported a minute later.
+- **An unknown end is reported.** If GitHub changes the text of an annotation, the result
+  is an issue too many, and not a failure that nobody sees. "The operation was canceled."
+  alone is an unknown end, since it does not say who or what cancelled the job.
+- **A run that a person started is started again even if `main` has moved.** The cycle
+  before a release (§14) needs a result for that commit.
+- **One follow-up watches the run to its end.** It does not count on GitHub to start a new
+  follow-up after an attempt that the job token started. GitHub's documentation says that
+  events of that token create no workflow run, with exceptions that do not include
+  `workflow_run`. It does not say if the end of such an attempt is such an event. One
+  published test saw no `workflow_run` after a run that the token had dispatched
+  (*Sources*). The design works in both cases, because a follow-up leaves an attempt that
+  another follow-up started.
+- **A follow-up that stops early says so.** The step that watches the run has a time limit
+  below that of the job. If that step fails, runs out of time or is cancelled, a last step
+  makes a report: the follow-up stopped before the test had a result. It links the watched
+  run and the follow-up's own run. It does not name the commit, because it uses nothing
+  that the first step set. If the last step fails too, the red run of the follow-up on
+  `main` is the only sign left.
+- **If GitHub refuses to start the run again**, the follow-up reports that and ends green,
+  so that the last step does not report it a second time.
+- **A person can start the run again while a follow-up watches it.** If that happens
+  between two looks at the run, two follow-ups watch the same attempt. The result can be
+  one comment too many, which is accepted.
+- **It starts the whole run again**, not "the failed jobs". The run has one job, so the
+  two are the same, and GitHub's documentation does not say if a cancelled job counts as
+  a failed one.
+
+The follow-up keeps no state of its own. It reads the state that GitHub holds, and it is
+not Go code. So the state machines and policies rule does not reach it, as §12 says of the
+other workflows.
+
+**What is given up.** A change that fails only on macOS 15, or only on a clean machine, is
+found after the merge and not before it. The owner's Mac runs macOS 27.3.1, and the
+runner is `macos-15`. Until the fix, `main` holds the fault. A release does not (§14).
+CLAUDE.md's *Disabled CI coverage* records that pull requests have no macOS test, and
+the condition for proposing it again.
+
+### 14. The whole cycle before a release
+
+Before each release tag, every job of `ci.yml`, `macos.yml` and `tla.yml` must have passed
+on GitHub on exactly the commit that gets the tag. The session starts the cycle by hand,
+because `tla.yml` runs on a push only if its paths changed. The security audit and its
+fixes come first, since each fix makes a new commit.
+
+1. Find the commit at the head of `main`. This command changes no branch of yours:
+   `git fetch origin && git rev-parse origin/main`.
+2. Make sure that it is the commit to release. A run can start only at the head of a
+   branch or at a tag.
+3. Do not merge anything until step 5 shows the three runs.
+4. Start the three workflows:
+
+   ```bash
+   gh workflow run ci.yml --ref main
+   gh workflow run macos.yml --ref main
+   gh workflow run tla.yml --ref main
+   ```
+
+5. Set `sha` to the full commit id from step 1, and list the jobs. This changes nothing:
+
+   ```bash
+   for w in ci macos tla; do
+     id=$(gh run list --workflow "$w.yml" --commit "$sha" --event workflow_dispatch \
+       --limit 1 --json databaseId --jq '.[0].databaseId')
+     gh run view "$id" --json headSha,jobs \
+       --jq '.headSha as $s | .jobs[] | [$s, .name, .status, .conclusion] | @tsv'
+   done
+   ```
+
+6. When the runs have ended, run step 5 again. Make sure that it prints exactly these
+   seven jobs, each with the commit id of step 1, `completed` and `success`:
+   - `lint`
+   - `test (linux/amd64)`
+   - `build (go.mod go version)`
+   - `s3 (minio)`
+   - `mount (linux/amd64)`
+   - `test (darwin/arm64)`
+   - `tlc full`
+7. Ask the owner for the tag, and put it on that commit. Make sure that
+   `git rev-parse '<tag>^{commit}'` prints the same commit id before the tag is pushed.
+
+If a job failed because of the code or a test, the fix is a new commit, and the cycle
+starts again from step 1. If a job failed for a reason outside the repository, such as a
+missing runner or a download, start it again with `gh run rerun <run id>`. The last attempt
+then counts. Record the reason with the release. The follow-up of §13 starts the macOS test
+again by itself.
+
+A skipped job is not a passed one. When a job is added to a workflow or renamed, the list
+in step 6 changes with it.
 
 ## Assumptions
 
@@ -432,7 +633,8 @@ Each is mine unless it says otherwise. The owner's decisions are in
    as several times the expected duration. After the first run, each is
    roughly ten times or more the time the job took.
 10. **`fail-fast: false`.** Seeing both platforms' results is worth the
-    minutes a cancelled leg would save.
+    minutes a cancelled leg would save. Since 2026-12-25 there is no matrix, and the two
+    jobs are in separate workflows, so neither can cancel the other.
 11. **If `-race` aborts on Linux** with ThreadSanitizer's "unexpected memory
     mapping", the high ASLR entropy of newer kernels is the known cause and
     `sudo sysctl -w vm.mmap_rnd_bits=28` before the tests the known remedy.
@@ -463,7 +665,52 @@ Each is mine unless it says otherwise. The owner's decisions are in
     ADR 0033 §2). They were chosen before any run.
 19. **A tripwire of one line is worth keeping** (§8), though a required check
     would also stop the job from being removed. The requirement is a setting
-    outside the repository, which the owner has not made.
+    outside the repository, which the owner has not made. The ruleset has since made it,
+    as the session reported on 2026-12-25. The tripwire stays, because it is in the
+    repository, where a diff shows a change to it.
+20. **Nine new starts** (§13). With the first attempt that makes ten, and about two and a
+    half hours if no runner comes. With 14 of 30 runs without a runner, ten misses in a row
+    would be rare if they were independent. They probably are not, which is why there is a
+    report at the end.
+21. **The follow-up's times** (§13): it asks GitHub once a minute, reads the annotations up
+    to four times with 20 seconds between, and has 230 minutes for that. The job has 240,
+    which leaves time for the last step and its own limit of 5.
+22. **The annotation texts** (§13). GitHub does not document them, as far as I found.
+    - Confirmed: the session read these with `gh api` at the check runs of real jobs, on
+      2026-12-25. They are the text of a job that got no runner, the capacity warning,
+      `Canceling since a higher priority waiting request for <group> exists`, and
+      `The operation was canceled.`
+    - Not confirmed: "The run was canceled by @" is from recall. If it is wrong, a run that
+      a person cancels opens an issue. The session checks it after the merge, by
+      cancelling a run.
+23. **`triggering_actor` is `github-actions[bot]`** for an attempt that the job token
+    started (§13). The field is documented, and its value here is from recall. If it is
+    wrong, a second follow-up can act beside the first, and the result is one report too
+    many. GitHub allows 50 new starts of a run, which bounds it.
+24. **Two follow-ups at the same moment can open two issues** (§13). That is rare, and
+    costs less than a lost report.
+25. **If the follow-up itself fails**, for example because GitHub's API does, nobody starts
+    it again. Its last step reports that (§13). If GitHub's API still fails then, only the
+    red run shows it, and §14 catches the missing result. A person who cancels the
+    follow-up also gets the report, since the test then has no result.
+26. **The follow-up holds a Linux runner while it waits.** The repository is public, so
+    its minutes are free (decision 2, Q3).
+27. **`reviewer` before a run on the owner's Mac** (§10) is my rule. The owner's decision
+    says only that the run comes before the merge.
+28. **A fresh start of all three workflows before a release** (§14). The runs of the push
+    to `main` tested the same commit, except for TLC. One rule for all three is simpler to
+    check, and it runs the tests once more.
+29. **A failure for a reason outside the repository may be run again** (§14). The owner's
+    decision does not speak of it.
+30. **The follow-up is not in the list of §14.** It tests nothing. A failure of it does not
+    hold a release whose seven jobs passed.
+31. **When the macOS test may come back to pull requests** (§13). My proposal: when 30
+    pushes to `main` in a row got a runner at the first attempt, the session asks the
+    owner. The number is that of the session's sample. The owner set no condition.
+32. **The event has the field `head_repository.full_name`** (§4). The REST API's run object
+    has it, and the page on webhooks does not list the fields of the event's object. If the
+    event lacked it, the follow-up would never run. The session's check after the merge
+    (Assumption 22) also shows that it runs.
 
 ## Alternatives considered
 
@@ -499,12 +746,36 @@ Each is mine unless it says otherwise. The owner's decisions are in
 - **Dropping the mount tripwire** once the job exists. The coverage could then go
   in a diff that says nothing of it (Assumption 19).
 - **Dependabot for the action pins.** The owner declined it (Q7).
+- **The macOS test on pull requests, but not required** (2026-12-25). The merge rule waits
+  for every check on the pull request, so the merge would still wait. With an exception
+  to that rule, a red check on a pull request would mean nothing.
+- **`continue-on-error` on the macOS job.** The run would be green whatever the test did,
+  and nobody would notice a failure.
+- **The macOS job kept in `ci.yml`, for pushes only.** A missing runner would still make
+  the whole `ci` run red, and to start it again would mean a rule for one job of six.
+- **A follow-up that starts the run again and ends**, and counts on its own trigger for the
+  next attempt. It is shorter, but GitHub's documentation gives no ground for it (§13).
+- **A personal access token for the follow-up.** Its events do start workflows, but it is a
+  long-lived secret, and the workflows hold none (§4).
+- **A schedule that looks at the head of `main`.** It needs no follow-up that waits, but it
+  must remember which failures it has reported, and it finds them later.
+- **The push runs as the cycle before a release.** See Assumption 28.
 
 ## Consequences
 
 - Every PR and every push to `main` is built, vetted, format-checked and race
-  tested on `linux/amd64` and `darwin/arm64`. A PR that touches the specs is
+  tested on `linux/amd64`. A PR that touches the specs is
   model-checked in CI as well as by the session.
+- Every push to `main` is built, vetted and race tested on `darwin/arm64` too, after the
+  merge. If GitHub has no runner, only the newest commit is sure to be tried again. A
+  commit between two pushes can stay without a macOS result.
+- No merge waits for a macOS runner. Before a merge, the macOS result is the session's
+  word for a run on the owner's Mac, and GitHub shows no check for it.
+- A fault that shows only on the runner's macOS reaches `main` (§13), but no release (§14).
+- `macos.yml` cannot be tried before it is on `main`, and neither can the follow-up.
+  GitHub starts `workflow_dispatch` and `workflow_run` only for a file on the default
+  branch.
+- A release waits for a macOS runner, for as long as GitHub has none.
 - The live S3 suites and `-check` run against MinIO on every PR, where before
   they ran only when someone set `STRATA_S3_ENDPOINT` by hand.
 - A Linux kernel client mounts strata on every PR, with the printed command, and
@@ -519,9 +790,8 @@ Each is mine unless it says otherwise. The owner's decisions are in
   was measured before the `mount` job.
 - The pins have to be moved by hand: the two action SHAs, `1.27.x`, the
   runner labels, and nothing for MinIO, which is frozen.
-- Hard to change later: the check names, once the owner has made them
-  required in branch protection. Renaming a job then needs the setting
-  changed with it.
+- Hard to change later: the check names that the ruleset requires (§10). Renaming such a
+  job needs the setting changed with it.
 
 ## What this does not decide
 
@@ -632,3 +902,56 @@ Fetched on 2026-12-12 for §9, through the same kind of tool:
   option does not guarantee that umount command does not hang.", which is why it
   runs under `timeout`; and of `-l`: "Detach the filesystem from the file
   hierarchy now". (§9)
+
+Fetched on 2026-12-25 for §13 and §14, through the same kind of tool:
+
+- **Events that trigger workflows**:
+  <https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows>.
+  Of `workflow_run`: "A workflow run is triggered regardless of the conclusion of the
+  previous workflow."; "The `requested` activity type does not occur when a workflow is
+  re-run.", with nothing said there of `completed`; "You can't use `workflow_run` to chain
+  together more than three levels of workflows."; and, of it and of `workflow_dispatch`,
+  "This event will only trigger a workflow run if the workflow file exists on the default
+  branch." (§13, *Consequences*)
+- **The job token**: <https://docs.github.com/en/actions/concepts/security/github_token>:
+  "events triggered by the `GITHUB_TOKEN` will not create a new workflow run, with the
+  following exceptions:", which are `workflow_dispatch`, `repository_dispatch` and, in a
+  state that needs approval, `pull_request`. (§13)
+- **Starting a run again**:
+  <https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs>:
+  a run uses "the same `GITHUB_SHA` (commit SHA) and `GITHUB_REF` (git ref)", "up to 30
+  days after its initial run", and "can be re-run a maximum of 50 times". It does not say
+  if a cancelled job counts as a failed one. The session has seen
+  `gh run rerun <id> --failed` start one. (§13, §14)
+- **Permissions of the API**:
+  <https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps>:
+  `POST …/actions/runs/{run_id}/rerun` needs Actions write, the list of an attempt's jobs
+  Actions read, `GET …/check-runs/{check_run_id}/annotations` Checks read, and a new issue
+  Issues write. (§4)
+- **Workflow syntax**, the page named above, of `permissions`: "If you specify the access
+  for any of these permissions, all of those that are not specified are set to `none`."
+  (§4)
+- **Contexts**:
+  <https://docs.github.com/en/actions/reference/workflows-and-actions/contexts>, of
+  `github.triggering_actor`: "The username of the user that initiated the workflow run. If
+  the workflow run is a re-run, this value may differ from `github.actor`." The REST API's
+  run object has the same field:
+  <https://docs.github.com/en/rest/actions/workflow-runs>. (Assumption 23)
+- **Limits**: <https://docs.github.com/en/actions/reference/limits>: six hours for a job
+  on a GitHub-hosted runner, and 1,000 requests an hour for the job token. (Assumption 21)
+- **Concurrency**:
+  <https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency>:
+  "any existing `pending` job or workflow in the same concurrency group will be canceled",
+  by default. (§5)
+- **Required checks**:
+  <https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks>:
+  for a workflow that is skipped, "Associated checks stay in a "Pending" state and block
+  merging." A check whose job no longer exists is the same case by inference. (§10)
+- **The `gh` commands**: <https://cli.github.com/manual/gh_workflow_run>,
+  <https://cli.github.com/manual/gh_run_list> and
+  <https://cli.github.com/manual/gh_run_view>, for the flags and fields in §14.
+- **Secondhand, one person's test and not GitHub's word**:
+  <https://dev.to/amareswer/trigger-a-workflow-from-another-workflow-4-ways-tested-2hbn>,
+  of 2026-11-25. A `workflow_run` listener did not start, in two tries, after a run that
+  `GITHUB_TOKEN` had dispatched, and did start after the same run started by a person. It
+  did not test a run that was started again. (§13)
