@@ -51,6 +51,12 @@ many golden vectors, changed. Format 3 is not released. The session computed the
 2026-12-24 (§14). No key, name or `A` that existed before changed. D5 describes blocks that are
 not compressed, and *Context* says what differs for the others. The other decisions of the owner did
 not move.
+**Clarified:** 2026-12-25, before part P7 of ADR 0067 — §8 pins the texts about the key file (KF1 to KF12) and
+their status. It says how the mode is 0600 under every umask, and when strata removes its own file. §14 says
+which tests have properties 9, 10 and 18 to 21. Two checks of §8 are new. strata judges a key file that it has
+just made before it writes a byte into it. It refuses every key file on a system that does not say who owns it.
+Assumptions 43 to 46 record what is my judgement. No other check of §8, no byte of the format and no decision of
+the owner changed.
 **Issue:** #17 and #54; with #15 and #278
 
 ## Context
@@ -576,6 +582,28 @@ read it.
 - **Not checked:** access control lists, and the directories above the file. On
   macOS, `mode & 0o077` says nothing about an access control list. The README says so.
 
+**The texts.** *PATH* is the path as it was given, quoted by `strconv.QuoteToASCII`. *R* is the
+system's reason: the text of the `Err` of a `*fs.PathError`, and of the whole error if it is no
+such error. The checks run in this order, and the first that refuses gives the text:
+
+| # | Case | Text |
+|---|---|---|
+| KF1 | It cannot be opened, looked at or read | `the key file PATH cannot be read: R` |
+| KF2 | It is not a regular file | `the key file PATH is not a regular file, and a key file must be one` |
+| KF3 | Its owner is another user | `the key file PATH belongs to uid N; it must belong to uid M, which strata runs as, or to root` |
+| KF4 | Its mode is too open | `the key file PATH has mode 0644, and only its owner may have access; run chmod 600 PATH` |
+| KF5 | It is too short | `the key file PATH has N bytes, and a key file has exactly 32` |
+| KF6 | It is too long | `the key file PATH has more than 32 bytes, and a key file has exactly 32` |
+| KF7 | `strata create`: all bytes are equal | `the key file PATH holds 32 equal bytes; a key is 32 random bytes` |
+| KF8 | `strata create`: each byte is text, as below | `the key file PATH holds only text; a key is 32 random bytes` |
+
+- **The mode in KF4** is the nine permission bits, as four octal digits.
+- **KF1 matches the system's error.** So `errors.Is` finds `fs.ErrNotExist` for a missing file.
+- **The status is 1**, and not 2. The command line is well formed, and the file is at fault (ADR
+  0049 §4).
+- **Where the system does not say who owns a file**, which is any system but a Unix, strata
+  refuses every key file with KF1. *R* is then `this system does not say who owns a file`.
+
 **`strata create` judges the key's content too**, because a bad key is found only then
 at no cost. It refuses a file whose 32 bytes are all equal. It also refuses one where
 each of the 32 bytes is printable ASCII (0x20 to 0x7e), a tab (0x09), a line feed
@@ -592,9 +620,13 @@ make this check.
      and no key file is made.
   2. It creates `F` with one `open` that has `O_CREAT`, `O_EXCL` and mode 0600. That
      open fails if anything exists at `F`, a symbolic link included, whatever the link
-     points to. strata never checks for `F` first and creates it after.
+     points to. strata never checks for `F` first and creates it after. A umask can only
+     take bits away from 0600. strata then sets 0600 on the open file, so that the mode
+     is the same under every umask. It judges the open file as a reader does (KF2 to KF4),
+     so that it never makes a file that it would refuse later.
   3. It writes 32 bytes from `crypto/rand`, and syncs the file and its directory. If the
-     write or the sync returns an error, strata removes the file that it made.
+     write or the sync returns an error, strata removes the file that it made. The same
+     holds for an error of step 2 after the open.
   4. Only then does it write `strata-config` with `PutIfMatch` (§6). So no filesystem
      exists whose key is not on disk. If that write fails, the key file stays, and a
      second run uses it without `--generate-key`.
@@ -605,6 +637,29 @@ Without `--generate-key`, a missing `F` is refused, and the error names the flag
 operator whose secret store failed to mount would otherwise get a new key on a disk
 that is about to disappear. With the flag, strata makes a good key where a person
 might type a weak one. A mount never makes a key.
+
+`strata create` therefore adds `; to make a new key file, give --generate-key` to KF1, but only
+where that flag can help: nothing at all is at the path, not even a link that leads nowhere, and
+the directory of the path exists. With `--resume` it adds nothing, since the two flags exclude
+each other (§9).
+
+**The texts of a key file that cannot be made**, with status 1:
+
+| # | Case | Text |
+|---|---|---|
+| KF9 | Something is at `F` already | `something is already at PATH, so no key file was made; to use a key file that is there, leave out --generate-key` |
+| KF10 | The open fails in another way | `the key file PATH could not be made: R` |
+| KF11 | A later step fails, and the file was removed | `the key file PATH could not be made, and what was there of it was removed: R` |
+| KF12 | A later step fails, and the file was not removed | `the key file PATH could not be made, and a part of it can still be there; if it is, delete it before the next try: R; R2` |
+
+- *R* is as above. If the open file is refused, it is the whole text of KF2, KF3 or KF4.
+- **strata removes only its own file.** Before the removal it compares what is at the path with the
+  open file, by `os.SameFile` and without following a link. If they differ, it removes nothing. *R2* is
+  then `something else is there now`. Else *R2* is the reason of the failed look or removal. The new
+  file stays open until then, since a file system can give the number of a closed and removed file to
+  the next one.
+- **A directory that cannot be synced is an error**, as the rule for step 3 says. On such a file
+  system the operator makes the key file with another tool.
 
 **Losing the key file loses the data.** No part of the bucket helps, and no one can
 help. `strata create --help`, the output of `strata create` and the README say so.
@@ -1561,6 +1616,16 @@ gives a wrong result.
     plain mode works. The `purego` build leaves this test out, since Go stops a `purego`
     program that starts under that setting.
 
+**Which tests have properties 9, 10 and 18 to 21.** ADR 0067 §13 names the tests by number:
+
+| Property | Where |
+|---|---|
+| 9, the mount's steps and tables | Tests 21 and 37, in `internal/volume` |
+| 9, the table of `strata create` | Test 16, in `internal/volume`, over a store that records its calls. Test 33 shows through the command that a refusal has status 1, writes nothing and leaves no key file |
+| 10 | Test 33, in `cmd/strata`, for each row that a new mount or `strata create` meets. A moved body is property 5. What a running mount does is in tests 22 and 25 |
+| 18 to 20 | Tests 33 and 45, in `cmd/strata`. That a mount does not judge the content is shown on the function that reads the file |
+| 21 | Tests 25 and 26, in `internal/volume`. It is no property of a command |
+
 **What only review can show:** that no code derives a key by another route; that no
 code seals under a name it was given; that `Seal` reads `plaintext` once, and names and
 encrypts its own copy; that every path to a block goes through `UnlockPlain` or
@@ -1704,6 +1769,16 @@ the owner, and each of them says how and when the owner settled it. None is stil
 42. **`NewKey` does not judge or clear its argument** (§13). §8 gives the judgement of the
     content to `strata create`. The buffer belongs to the code that read the key file, so
     that code clears it. That is an effort, as for `K`.
+43. **The words of KF1 to KF12, and that their status is 1** (§8). ADR 0049 §4 gives 2 only to a
+    command line that is refused without a look at anything else.
+44. **The mode is set on the open file, and that file is judged before a byte is written** (§8).
+    Until then, §8 asked only for the mode 0600. On a file system without modes, such as exFAT, strata
+    would otherwise make a filesystem whose key file no later run accepts. That such a file system
+    ignores the mode is from memory, and was not measured.
+45. **What strata removes** (§8): only a file that is still its own. A moment stays between the
+    comparison and the removal. Someone who can use it can write in that directory already.
+46. **strata refuses every key file on a system that does not say who owns it** (§8). strata is
+    built and tested for Linux and macOS.
 
 ## Alternatives considered
 

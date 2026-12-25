@@ -1064,7 +1064,7 @@ machine, and no module holds both.
 ## V15. Fsinfo swap
 
 `docs/tla/FsinfoSwap.tla`, for ADR 0067 §1, §6, §8, §9 and §11. `internal/volume` performs its actions as of
-`2d29693`, and `docs/tla/trace.tsv` gives the Go symbols of each. `Init`, `Crash`, `Land`, `Restore` and `Remove`
+`ea6dd4a`, and `docs/tla/trace.tsv` gives the Go symbols of each. `Init`, `Crash`, `Land`, `Restore` and `Remove`
 have none. `Init` is the bucket and the mounts before the first step, and no code of strata performs the other
 four. V14 has the Go machine `"fsinfoKnowledge"` of ADR 0067 §10. The
 members of `Fixes` exist, as the list after their table says. Every other name here is the module's own, and is

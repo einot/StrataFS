@@ -31,6 +31,12 @@ memory for encrypted chunks, which counts the form byte, the flag `--compression
 §13, tests 16 to 18, 29 and 31, and the vectors V3 and V4, which the session computed again on that day; §14, P6 and P7.
 After a review of the same day: a block can get a new form although nobody touched the file, the retained root or the snapshot that
 holds it (§1, §2, §3), and a later form obeys a third rule (§3). What v0.3 does and the bytes of `fsinfo` did not change.
+**Clarified:** 2026-12-25, before part P7 — §6 and §12 to §14 say what the command `strata create` leaves open: the texts and the
+order of its errors, the help, an interrupt, the seams for its tests, and that no command line reaches it before ADR 0069. ADR 0062
+§8 has the texts of the key file. §10 restates E8 and E19 for the command. One check is wider: a link at `--key-file` that leads into
+the bucket is refused. Two are new: a `--bucket` whose `..` can lead to two directories, and a `--key-file` that ends in a separator.
+The run takes `SIGPIPE`. Each answer is my judgement (Assumptions 37 to 46). §13 says that part C1 of ADR 0073 is on `main`. No byte
+of the format changed.
 
 ## Context
 
@@ -585,6 +591,31 @@ by `os.SameFile`. This happens before anything is written, and is an error of th
 --key-file "PATH" is inside the directory of the bucket, so whoever can read the bucket would have the key; choose another place
 ```
 
+- **The path is taken as the system takes it.** `link/../key` is beside the directory that `link` leads to. So the path is not
+  shortened as text, and a working directory that was reached through a link gives the same answer.
+- **The parent directory** is all of PATH up to its last separator, with that separator, or `.` if there is none. So that of `/key`
+  is `/`, and that of `link/../key` is `link/../`. The sync of ADR 0062 §8 takes the same directory.
+- **Without `--generate-key`, the file that a link at PATH leads to is judged in the same way.** A link outside the bucket to a key
+  inside it is refused. If the system cannot look at PATH, the target needs no judgement, since the read fails in the same way,
+  with KF1. That is so for a missing file, a link that leads nowhere, also into the bucket, and a loop of links. The parent
+  directory of PATH is judged all the same.
+- **If the bucket's directory or the parent directory does not exist**, nothing is inside, and this check passes. A later step names
+  what is missing. Any other error is text 28, with status 1.
+
+**A `--bucket` that leads to two directories is refused.** The local store uses the path in two ways. It opens and makes the
+directory, and begins a listing in it, as the system takes the path. It reads and writes the objects under the path that Go has
+shortened as text. For `link/../b` these can be two directories. The listing would then find the first one empty, and the creation
+would write into the second, which can hold somebody's files, or the key file. To judge only the key file against both would not
+help there.
+
+- **The check** is for a local bucket whose path has an element `..`. It compares the directory that the system finds with the one
+  at the path that `filepath.Clean` gives, by `os.SameFile`. If neither exists, it compares their parents in the same way, and so on
+  upwards. If only one of a pair exists, or if they differ, it refuses. `real/../b` passes if `real` is a directory.
+- **If the system cannot look at the path for another reason** than that nothing is there, the check passes, and step 2 gives the error.
+
+It is an error of the command line, for this command only. The store itself has the fault for every command, and an issue of its own
+follows that.
+
 **No question is asked.** Creation reads nothing from the terminal, so scripts can use it. An
 encrypted filesystem with `--compression deflate` needs the explicit flag, and that is the consent.
 The warning of ADR 0073 §6 goes to standard error before anything is written. It is due exactly if the creation is
@@ -867,6 +898,125 @@ Keep a copy of the key file and of strata-config. Without both, nobody can read 
 For a plain filesystem the third line is missing, and the last is `Keep a copy of strata-config.
 Without it, strata does not open the filesystem.` The status is 0 if the filesystem was created, 1
 if it was refused or failed, and 2 for an error of the command line.
+
+*bucket* and *key-file* are the values as they were given, quoted by `strconv.QuoteToASCII`. The other values come from the
+`seal.Config` that `Run` returned, and from the owner that the run used.
+
+**The errors of the command line**, with status 2. The first that fits is reported, in this order. *N* is the number as given:
+
+| # | Case | Text |
+|---|---|---|
+| 1 | `parseFlags` refuses an argument | That of ADR 0049 §3 |
+| 2 | No `--bucket`, or one that is refused | `--bucket is required`, or the text of ADR 0036 §1 or of #189 below |
+| 3 | Neither `--key-file` nor `--no-encryption` | `give --key-file PATH to make an encrypted filesystem, or --no-encryption to make one that is not encrypted` |
+| 4 | Both | `--key-file and --no-encryption cannot be given together` |
+| 5 | `--generate-key` without `--key-file` | `--generate-key needs --key-file, which says where to make the key file` |
+| 6 | `--generate-key` with `--resume` | `--generate-key cannot be given with --resume: a creation that is resumed has its key file already` |
+| 7 | Another word after `--compression` | As above |
+| 8 | `--chunk-size` below 0, or above the largest | `--chunk-size N is out of range: for a plain filesystem it cannot be negative or more than 16384 KiB`, or `--chunk-size N is out of range: for an encrypted filesystem it cannot be negative or more than 32768 KiB` |
+| 9 | `--chunk-size` 1 to 3 | `--chunk-size N is too small: give at least 4 KiB, or 0 for the default` |
+| 10 | `--uid`, and then `--gid` | Those of ADR 0010 |
+| 11 | A `--key-file` that ends in a separator. *PATH* is quoted by `strconv.QuoteToASCII` | `--key-file PATH names a directory; give the path of a file` |
+| 12 | A `--bucket` that leads to two directories. *V* is the value as given, quoted in the same way | `--bucket V has a ".." that can lead to two different directories; give the path of the directory without ".."` |
+| 13 | A key file inside the bucket | As above |
+
+`--generate-key` without `--key-file` and without `--no-encryption` is case 3. A flag that is on or off and is given as
+`=false` counts as not given. After the text comes the line `Run "strata create --help" to list the flags.`
+
+**A `--chunk-size` or a `--compression` that is not given is 0 in `CreateOptions`.** So `--resume` compares only what the operator
+gave. `--chunk-size 0` asks for no comparison either.
+
+**What the command says beside the texts of `internal/volume`**, with status 1. *B* is the name of the store, and for a directory that
+does not exist, `local:` and its path. *PATH* is the value as given, quoted by `strconv.QuoteToASCII`. *R* is the text of the error:
+
+| # | When | Text |
+|---|---|---|
+| 24 | The context has ended after step 3 | `B: the creation was interrupted, and nothing was written; run the command again: R` |
+| 25 | Step 5 fails | `B: the directory could not be made: R` |
+| 26 | Step 9 fails, so the filesystem exists | `B: the filesystem was created, but the result could not be printed; mount it, and keep a copy of strata-config, and of the key file if the filesystem is encrypted: R` |
+| 27 | Step 3 fails, so nobody can have read the warning | `the warning about compression could not be printed, so nothing was created: R` |
+| 28 | strata cannot look at a directory of the check of case 13 | `strata cannot tell whether --key-file PATH is inside the directory of the bucket, so nothing was created: R` |
+
+- **An error when the bucket is opened** is `bucket: ` and its text, as for `strata info`. A missing credential is one.
+- **`--resume` with a directory that does not exist** is text 8, and no directory is made.
+- **The texts of the key file** are in ADR 0062 §8.
+- **What is said of a key file that this run made** follows the text of the error and `; `. After text 26 it is only the part that
+  is always there.
+- **A directory that step 5 made stays**, whatever follows.
+
+**An interrupt.** `SIGINT` and `SIGTERM` end the context of the run, and do nothing else. strata looks at the context once more after
+step 3, and then says text 24. Steps 4 and 5 are short and are not interrupted. So an interrupt never leaves half a key file. If the
+context ends in step 4 or 5, the next step refuses to write and says text 13, with what is said of the key file. A process that is
+killed can leave any row of the table of cuts above. The status is 1.
+
+**A pipe that nobody reads.** Go ends a program that writes to a broken pipe on descriptor 1 or 2, unless the program has asked for
+`SIGPIPE` (*Sources*). With `strata create … | head -c 0`, the operator would then see neither text 26 nor what is said of the key
+file. So the run takes `SIGPIPE` from the first log line to its end. The signal does not end the context. The write fails, and the
+run goes on as for any other failed write:
+
+- **Standard output is broken:** text 26, on standard error, with status 1.
+- **Standard error is broken:** a log line or an error is lost, and the status says how the run ended. If the warning is due, it
+  cannot be printed. So nothing is created, and the status is 1.
+- **Both are broken**, and no warning is due: the filesystem is created, and the status is 1. No text can say so. The same command
+  run again refuses with text 6, which says that the filesystem is there.
+- **A descriptor that is closed**, as with `>&-`, gives no error at all: Go opens `/dev/null` in its place (*Sources*).
+
+The help and an error of `parseFlags` come before, and behave as in every other command.
+
+**The log.** The first line on standard error is the record `starting` of ADR 0035 §4, also for a refusal of cases 2 to 13. After
+it the command logs only what ADR 0059 §3 and a failed `Destroy` give (ADR 0062 §10). The error is one line of ASCII, after `strata: `
+(ADR 0051 §6).
+
+**The help**, up to the list of the flags:
+
+```text
+strata create - make a filesystem in an empty bucket
+
+It writes to the bucket, and refuses one that already holds something.
+
+Usage:
+  strata create --bucket BUCKET --key-file PATH [--generate-key] [flags]
+  strata create --bucket BUCKET --no-encryption [flags]
+  strata create --bucket BUCKET --resume --key-file PATH [flags]
+  strata create --bucket BUCKET --resume --no-encryption [flags]
+
+The key file holds the key of an encrypted filesystem. If you lose it, you lose
+the data: nothing in the bucket helps, and nobody can help. Keep a copy of the
+key file, and a copy of the object strata-config.
+
+If a creation was interrupted, --resume finishes it. Give the same --key-file or
+--no-encryption, and the same --uid and --gid.
+
+Do not run two creations in one local directory at once.
+
+Exit status:
+  0  the filesystem was created
+  1  the bucket was refused, or the creation failed
+  2  the command line is wrong
+
+With --key-file and --compression deflate:
+
+```
+
+The three paragraphs of the warning of ADR 0073 §6 follow, exactly as they are there, then an empty line, and then the list of the
+flags as for every command (ADR 0049 §5). The descriptions of the flags that the other commands do not have:
+
+| Flag | Description |
+|---|---|
+| `allow-unconditional-root` | `if the store answers a conditional write with HTTP 501, write strata-config and fsinfo without a condition; nothing else may then write to the bucket. A write that got no reply can still land later, and can replace a later strata-config or fsinfo. A saved copy of strata-config repairs the first` |
+| `chunk-size` | ``chunk size in `KiB`, at most 16384 for a plain filesystem and 32768 for an encrypted one; 0 means the default`` |
+| `compression` | `` `METHOD` to compress the data with: none or deflate. The default is deflate for a plain filesystem and none for an encrypted one, for which the text above says what deflate gives away `` |
+| `generate-key` | `make the key file first; there must be nothing at its path` |
+| `gid` | ``owner `GID` of the root directory (-1: the group strata runs as)`` |
+| `key-file` | ``encrypt the filesystem with the key in the file at `PATH`, which holds exactly 32 random bytes`` |
+| `no-encryption` | `make a filesystem that is not encrypted` |
+| `resume` | `finish a creation that was interrupted` |
+| `uid` | ``owner `UID` of the root directory (-1: the user strata runs as)`` |
+
+**Until ADR 0069 no command line reaches `strata create`.** `strata create` and `strata create -h` stay what they are today: status
+2, the text `unknown command "create": the commands are info, snapshots and verify`, and the hint to run `strata --help`.
+`strata help` gives the same for `help`. The help of `strata` does not name `create`. The code is there, and only its tests call it
+(§12).
 
 **`--bucket` refuses a wrong scheme** (#189), for every command. Today `S3://b`, `s3:/b` and `gs://b`
 are taken as paths of a directory, and a mistyped creation would make a filesystem on the local
@@ -1282,6 +1432,15 @@ conditional first. An unconditional one follows only a 501 and a read that finds
 operator the same answer, and turns on what the bucket holds. ADR 0062 §10 says the same of its
 checks. The key gate stays `policy.OpenFilesystem`.
 
+**The command `strata create` adds neither a state nor a policy**, in `cmd/strata`:
+
+- **It is a straight line** over the steps of §6, as `Run` is. That this run made a key file is one fact, set once, and used only for
+  a text. So E19 covers `runCreate` too.
+- **The checks of its command line** judge whether an input is fit to use, and give every operator the same answer. That is E8's
+  reason, so E8 covers them too.
+- **The checks of the key file**, its owner and its mode included, are no policy. ADR 0062 §10 decided that.
+- **The life of the key** is the machine `keyStates` of `internal/seal`. The command destroys the key after its last use.
+
 ### 11. The TLA+ specification
 
 **A new module, `docs/tla/FsinfoSwap.tla`, comes before the code of the swap** (part P5b). ADR 0061 §9
@@ -1671,6 +1830,57 @@ func (c *Creation) Run(ctx context.Context, key *seal.Key) (seal.Config, error)
 | Is newer | `*inode.VersionError` |
 | Cannot be fetched, also because its block is missing, or the context ended | The error of `inode.File`, such as one that matches `block.ErrMissing` |
 
+**The command**, in `cmd/strata`. All of it is unexported, and the tests are in the same package:
+
+```go
+// createEnv is what strata create takes from its surroundings. A test replaces fields.
+type createEnv struct {
+	// open opens the bucket and creates nothing. For a local directory that does not
+	// exist, the error matches fs.ErrNotExist.
+	open  func(ref bucketRef, source bucketFlags) (store.Store, error)
+	now   func() time.Time
+	write func(f *os.File, b []byte) (int, error) // writes the key file
+	sync  func(f *os.File) error                  // syncs the key file, and then its directory
+}
+
+// processCreateEnv is the env of a real run.
+func processCreateEnv() createEnv
+
+// runCreate runs strata create with args, which leave out the word create, and returns
+// the exit status. SIGINT and SIGTERM end the context that it makes from ctx.
+func runCreate(ctx context.Context, args []string, stdout, stderr io.Writer, env createEnv) int
+
+// readKeyFile reads the key file at path (ADR 0062 §8). euid is the effective uid of
+// strata. judge judges the 32 bytes, and must not keep them. nil accepts them all.
+func readKeyFile(path string, euid uint32, judge func(key []byte) error) (*seal.Key, error)
+
+// judgeKeyFile is KF2 to KF4 of ADR 0062 §8. It is pure.
+func judgeKeyFile(path string, mode fs.FileMode, owner, euid uint32) error
+
+// judgeNewKey is KF7 and KF8. Its error is their text from "holds" on.
+func judgeNewKey(key []byte) error
+
+// makeKeyFile makes a key file at path with a new key (ADR 0062 §8), or leaves nothing
+// of its own there, as far as it can.
+func makeKeyFile(path string, env createEnv) (*seal.Key, error)
+
+// parentDir returns path up to and with its last separator, or "." if it has none. It
+// shortens nothing, since link/.. is not the directory that holds link. It is pure.
+func parentDir(path string) string
+```
+
+- **`write` and `sync` are there for the tests**: a failed write, and the order of the syncs and of the first request that writes.
+  They get the open file. For the second `sync` that is the open directory. `write` is called once, with the 32 bytes. A count below
+  32 without an error is `io.ErrShortWrite`.
+- **`parentDir`** gives `/` for `/key`, `.` for `key`, `a/` for `a/key`, `a//` for `a//key`, `link/../` for `link/../key`, and `a/` for
+  `a/`. No `--key-file` that ends in a separator comes so far (§6).
+- **`runCreate` calls `open` once**, and a second time after step 5. It calls it for no command line that is refused, and not before
+  the key file was read.
+- **No function returns the bytes of a key.** `readKeyFile` and `makeKeyFile` clear their buffers, and give only a `*seal.Key`.
+- **The label** of the first `fsinfo` is the name of the host, `/`, and the process id, as the `writer` of format 2 is. `First` cuts
+  it to 64 bytes, and puts `?` for each byte that a label cannot hold.
+- ADR 0069 adds `create` to the list of commands, and calls `runCreate` with `processCreateEnv()`.
+
 ### 13. How the design is verified
 
 *Finds* names the defect that the test would show.
@@ -1774,11 +1984,15 @@ it catches:
 
 | # | Test | Finds |
 |---|---|---|
-| 29 | Every error of the command line in ADR 0062 §9 and here has status 2, and opens no bucket. A `--key-file` in the bucket's directory, in a directory below it, and in one that reaches it through a symbolic link: refused, and no file is made. In a directory beside it: accepted. `--compression` with another word: the text of §6 | A late refusal, or a key beside its data |
+| 29 | Every error of the command line in ADR 0062 §9 and here has status 2, and opens no bucket. A `--key-file` in the bucket's directory, in a directory below it, and in one that reaches it through a symbolic link: refused, and no file is made. In a directory beside it: accepted. `--compression` with another word: the text of §6. `parentDir`, as §12 says. A `--bucket` that leads to two directories: refused, and nothing is made in either | A late refusal, a key beside its data, or a filesystem over data that nobody looked at |
 | 30 | `--chunk-size` 16384 and 16385 for a plain, 32768 and 32769 for an encrypted filesystem | A filesystem that nobody can mount |
 | 31 | The output of §6 for both modes, with the owner of the root directory, and no byte of the key in it. The warning of ADR 0073 §6 stands on standard error exactly if §6 says that it is due, before the first write, and its text is exact. After a failed write of the key file, that file is gone. With `--generate-key`, the directory of the bucket cannot be made: the key file is still there, and the error names it with the texts of §6 | A key on the terminal, a short key file, or a key file that no message mentions |
 | 32 | `S3://b`, `s3:/b`, `gs://b`, `http://h/b` and `FILE:///d` are refused by each command. `./s3:/b`, `/a:/b`, `a b:/c` and `file:///d` are paths | #189 |
-| 33 | ADR 0062 §14, properties 9, 10 and 18 to 21 | |
+| 33 | ADR 0062 §14, properties 9, 10 and 18 to 20, as the table there divides them among the tests. Property 21 is about a running mount: tests 25 and 26 have it | A refused bucket that gets a key file, or a swapped object that opens |
+| 45 | KF1 to KF12 of ADR 0062 §8, each with its text and its order. A failed write, a failed sync of the file and one of the directory: the file is gone. Another file at the path at that moment stays. Mode 0600 under the umasks 0, 0077 and 0777. The content is judged by `strata create`, and not by a reader that gives no `judge` | A key file that nobody can use, one that others can read, or a removal of a file that is not strata's |
+| 46 | The context ends before the judgement, after it, in the sync of the key file, and at the write of `strata-config`, of the first block and of `fsinfo`: the text, the status, what is left, and that the way on of §6 works. `SIGINT` to the process does the same. A failed write of the result: text 26, and the filesystem opens. A failed write of the warning: text 27, and nothing is made. A child process whose standard output, standard error, or both are a pipe that nobody reads | An interrupt that leaves half a key file, or an operator who does not know that the filesystem exists |
+| 47 | Through `runMain`, `create` and `help` are unknown commands, with and without `-h`, and `strata --help` does not name `create`. ADR 0069 changes this test | A command that makes a filesystem which no release can mount |
+| 48 | The help: the text of §6, the warning of ADR 0073 §6, and exactly the flags of §6 | A flag or a warning that nobody can find |
 
 **The vectors.** `seq(a, n)` is ADR 0062 §14's.
 
@@ -1838,8 +2052,9 @@ line to that object. So V3 and V4 changed. G2 and G3 now have `compression none`
 were. The session computed the four values with two programs that share no code, one in JavaScript with OpenSSL, and one in Python
 with its own AES and GHASH. They agree. Both first gave the old V1, V3 and V4, from the objects without the `compression` line.
 
-**Until part C1 of ADR 0073 §18**, the code writes no such line. So the tests in `internal/seal/fsinfo_vectors_test.go` pin the
-old four values until then. V1, V2, V5 and V6 stand, since none of them depends on the configuration object but for `id`.
+**Part C1 of ADR 0073 §18** brought the line into the code. It is on `main` since 2026-12-25 (#306), and the tests in
+`internal/seal/fsinfo_vectors_test.go` pin the four values above. V1, V2, V5 and V6 stand, since none of them depends on the
+configuration object but for `id`.
 
 **`active` of V6**, in both modes. Every byte that is not listed is zero:
 
@@ -1864,7 +2079,7 @@ old four values until then. V1, V2, V5 and V6 stand, since none of them depends 
 | P5b | `internal/volume`, the writable half: the machine, `Swap`, `Settle`, and `Refresh` of a writable mount | `coder` | P4, P5a | 22 to 24, 38 to 44, and the rest of 25 to 27 |
 | P6a | `internal/volume`: `JudgeCreation`, and the start block, both made and judged | `coder` | P5b, V6 | 16 without `Run`, 18, and V6 of 17 |
 | P6b | `internal/volume`: `(*Creation).Run` | `coder` | P6a | 19, 20, and the rest of 16 and 17 |
-| P7 | `strata create` in `cmd/strata`, not yet in the list of commands | `coder` | P6b, and part C1 of ADR 0073 §18 | 29 to 31, 33 |
+| P7 | `strata create` in `cmd/strata`, with the key file, not yet in the list of commands | `coder` | P6b, and part C1 of ADR 0073 §18 | 29 to 31, 33, 45 to 48 |
 | P8 | #189 in `parseBucketSpec` | `junior-coder` | | 32 |
 
 - P1, P2, P4 and P8 can run at the same time. They share no file. In `internal/seal`, P1 changes `seal.go`, and
@@ -1876,6 +2091,9 @@ old four values until then. V1, V2, V5 and V6 stand, since none of them depends 
   creation, and the `Checked against` line of the module with that commit. The rows of the creation follow P6b.
 - **P6 has two parts.** Between them, a `*Creation` has no `Run`. No test pins the bytes of a `strata-config`, since ADR 0073
   adds a line to it.
+- **P7 is one part.** The key file has no user before the command, and the tests of the command need both. The code is in new
+  files of `cmd/strata`: `create.go`, `keyfile.go`, and one file for each answer to who owns a file, `keyfile_unix.go` and
+  `keyfile_other.go`. The commands of ADR 0070 and the mount use the key file later.
 - **P7 needs only C1**, which has the line, the default and text 23. It does not wait for C2 and C3, which change the bodies.
   `create` joins the list of commands only with ADR 0069, and that is after C3. So no user can make a filesystem without the
   form byte.
@@ -2187,6 +2405,23 @@ Each is my judgement, unless it says that it is the session's. The owner's decis
     Assumption 6, by which the first key that the store lists is named. The owner confirmed that one on 2026-12-09. The owner has
     not confirmed this exception.
 36. **The third rule for a later form** (§3). It is the session's ruling of 2026-12-25, after a review. v0.3 cannot enforce it.
+37. **The words of the errors of the command line, of texts 24 to 28 and of the help, and the order of the errors** (§6). So are the
+    `; ` before what is said of the key file, and that text 26 gets only its first part.
+38. **An error of the key file has status 1** (§6), and only a key file inside the bucket has 2, as this ADR already said.
+39. **A link at `--key-file` that leads into the bucket is refused too** (§6), when the file is read. The first text looked only at the
+    parent directory. The reason that it gives holds for the link as well. A hard link cannot be found in this way.
+40. **An interrupt ends the context, and steps 4 and 5 run to their end** (§6). A second signal does nothing more. Every step but
+    the requests is short, and an ended context ends a request.
+41. **A warning that cannot be printed stops the creation** (§6). The owner decided that it is shown before anything is created.
+42. **The warning is above the flags in the help** (§6), and not inside the description of `--compression`. ADR 0073 §6 asks for the
+    exact text in the help of the flag. Its three paragraphs do not fit the one line that ADR 0049 §5 gives a description.
+43. **The seams for the tests** (§12), and that the code is in the binary before a command line can reach it.
+44. **A `--bucket` that leads to two directories is refused** (§6), and not judged twice. A `missing/../b` is refused too, although
+    `missing` could be made. A path without `..` always serves.
+45. **The run takes `SIGPIPE`** (§6), and the help does not, so that `strata create --help | head` ends as in every other command.
+46. **A `--key-file` that ends in a separator is refused** (§6). Linux and macOS probably differ in what an exclusive open of such a
+    path says. That is from memory. The session measured only macOS, on APFS, on 2026-12-25: for a path that does not exist, the open
+    gives `no such file or directory`, and makes nothing. Linux was not measured.
 
 ## Alternatives considered
 
@@ -2259,6 +2494,12 @@ Each is my judgement, unless it says that it is the session's. The owner's decis
   write with `If-None-Match` fails with 412 if the object exists, and succeeds if the current version
   is a delete marker. A write with `If-Match` gives 412 for another ETag, 404 if there is no object,
   and can give 409. §6 and §8 rely on the first, and treat every failure alike.
+- <https://pkg.go.dev/os/signal>, and `src/os/file_unix.go` and `src/runtime/fds_unix.go` of Go's branch `release-branch.go1.24`,
+  read the same way on 2026-12-25. A write to a broken pipe on descriptor 1 or 2 ends the program, unless it called `Notify` for
+  `SIGPIPE`. Then the write fails with `EPIPE`. A descriptor 0, 1 or 2 that is closed at the start becomes `/dev/null`. §6 relies on
+  both. The session measured descriptor 1 on macOS on 2026-12-25, with a small program. Without `signal.Notify`, a write to a broken
+  pipe ends the program by the signal, which is status 141 in the shell. With it, the write returns `broken pipe`, and the program
+  goes on. With the descriptor closed at the start (`>&-`), the writes succeed. Linux was not measured.
 - In this repository, read whole: ADRs 0010, 0011, 0013, 0018 to 0020, 0022, 0036, 0041, 0045 and 0051;
   and `docs/tla/README.md`.
 - Read in part: ADR 0014 (§1 to the start of §5, §7 to §10), 0021, 0039, and 0061 to 0066;

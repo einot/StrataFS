@@ -132,6 +132,17 @@ func execCommand(ctx context.Context, name string, args []string, stdout, stderr
 // the store refuses every write, and the type that it is returned as has none
 // (ADR 0046 §3). It returns a nil interface on every error.
 func openReader(ref bucketRef, source bucketFlags) (store.Reader, error) {
+	s, err := openExisting(ref, source)
+	if err != nil {
+		return nil, err
+	}
+	return store.ReadOnly{Store: s}, nil
+}
+
+// openExisting opens the bucket and creates nothing. For a local directory that
+// does not exist, the error matches fs.ErrNotExist. It returns a nil interface
+// on every error.
+func openExisting(ref bucketRef, source bucketFlags) (store.Store, error) {
 	if ref.localDir != "" {
 		// Not by openStore, whose error names --read-only, a flag that no
 		// command has.
@@ -139,13 +150,9 @@ func openReader(ref bucketRef, source bucketFlags) (store.Reader, error) {
 		if err != nil {
 			return nil, err
 		}
-		return store.ReadOnly{Store: l}, nil
+		return l, nil
 	}
-	s, err := openStore(ref, true, *source.endpoint, *source.region, envCredentials(), *source.pathStyle)
-	if err != nil {
-		return nil, err
-	}
-	return store.ReadOnly{Store: s}, nil
+	return openStore(ref, true, *source.endpoint, *source.region, envCredentials(), *source.pathStyle)
 }
 
 // timeLayout is how the commands print a time, which must be in UTC.
