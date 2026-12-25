@@ -41,6 +41,8 @@ errors of the command line; §11, the rollback and the fork; §12, the payload o
 invariant 11; and one bullet of *What this does not decide*. An `fsinfo` whose epoch is below
 the one of a writable mount now leaves that mount in doubt, and does not make it diverge. No
 byte of the envelope, no label, no golden vector and no decision of the owner changed.
+**Revised:** 2026-12-25 — one bullet of *What this does not decide*. It still named the size
+limit of `fsinfo` as open, which §5 has had since the note above. Nothing else changed.
 **Issue:** #17 and #54; with #15
 
 ## Context
@@ -1651,8 +1653,8 @@ the owner, and each of them says how and when the owner settled it. None is stil
   bucket that holds `strata-config` and blocks but no `fsinfo`. ADR 0067.
 - **What `strata create` does on a store without conditional writes.** ADR 0067. The
   configuration object is never written over.
-- **The payload of `fsinfo`**, its size limit, and how a later release adds to it. ADR
-  0067. The envelope does not depend on the answer.
+- **The payload of `fsinfo`**, and how a later release adds to it. ADR 0067. The envelope
+  does not depend on the answer. The limit on the size of the whole object is in §5.
 - **Versioned buckets**, refused or advised against. ADR 0063 and the owner.
 - **The package, and the block layer around the sealer.** ADR 0063.
 - **`info` and `verify` without the key.** ADR 0070.
