@@ -3,6 +3,8 @@
 **Status:** Accepted, for the owner's three choices of 2026-12-24 and five decisions of 2026-12-25
 (*Context*). The encryption of compressed blocks (§4) still waits for a security review of its own.
 The owner's decision to keep §4 does not replace that review. No code of §4 is written before it.
+This ADR is on `main` since 2026-12-25 (#289), before that review, by the owner's decision of that day
+(*Context*).
 **Date:** 2026-12-24
 **Revised:** 2026-12-25 — for the owner's decisions of that day, and for ADRs 0066 and 0067, which came
 after the first text. §7 is new: another method comes with a new level, and not with a new word. §5
@@ -13,6 +15,8 @@ After a review of the same day: a block keeps its form only until equal content 
 replacement is safe only among forms that every reader knows (§11). A later form obeys a third rule (§3, §5).
 §14 says how a test makes a `compressor`. §18 has the new V3 and V4. The owner confirmed what the word in
 `strata-config` means and that an unknown word is damage (*Context*, §7).
+**Clarified:** 2026-12-25, after part C1 — the *Status* and *Context* record the owner's decision to merge this
+design before the security review of §4. §18 says that C1 is on `main`. No rule and no byte changed.
 **Issue:** #278; with #15
 
 ## Context
@@ -52,6 +56,10 @@ Later on 2026-12-25 the session put two readings of §7 to the owner. The answer
    filesystem then covers later methods as well.
 2. **An unknown word is reported as a damaged `strata-config`**, with the advice to restore it from the copy. The session
    named the risk: the advice misleads if a later release ever breaks the rule that it writes no new word.
+
+On the same day the session asked the owner: "May I merge the compression design before its security review, marked as
+not yet reviewed?" The answer: "Merge the design". It covers the merge of this text and nothing more. The review of §4 is
+still open, and C2 still waits for it (§18).
 
 The owner expects that most users encrypt, and that they store large files, such as videos and
 other big data files. The owner's decision R8 of ADR 0062 stands: nothing is padded.
@@ -411,7 +419,8 @@ If a file holds a secret near text that comes from outsiders, as logs, mailboxes
 If this matters, do not use compression. This cannot be changed later.
 ```
 
-The same text goes into the help of the flag and into the README. ADR 0067 §6 has the command, and
+The same text goes into the help of the flag and into the README. In the help it stands above the list of flags, as
+three paragraphs, and the line of the flag points to it (ADR 0067 §6). ADR 0067 §6 has the command, and
 part P7 of its §14 builds it. ADR 0069 writes the README. ADR 0067 §6 says these things:
 
 - **The flag** is `--compression none|deflate`. Nothing is asked. In an encrypted filesystem the
@@ -915,13 +924,16 @@ must decide again.
 
 | PR | What it holds | Waits for |
 |---|---|---|
-| C1 | The `compression` line, `Compression`, the coders with the compressor of §14, and the choice at creation in `internal/volume`. No body changes yet | nothing. The new values of V3 and V4 are there (below) |
+| C1 | The `compression` line, `Compression`, the coders with the compressor of §14, and the choice at creation in `internal/volume`. No body changes yet | nothing. It is on `main` since 2026-12-25 (#306) |
 | C2 | The form byte and form 1 in both sealers, the test of an unknown form, and the count of faults | C1, and the security review of §4 |
 | C3 | `CompressFaults` in the interface `Sealer`, and the block layer: the reservations, no copy before `Open`, what follows from `ErrNewer`, the count in `Stats` and the record | C2 |
 
-**C1 does not wait for the security review of §4.** It holds nothing of §4: no `formKey`, no `s`, and no
+**C1 did not wait for the security review of §4.** It holds nothing of §4: no `formKey`, no `s`, and no
 body of form 1. The new line is under the `check` of ADR 0062 §6, as every line is. If the review
 changes §4, C1 stays as it is.
+
+**C2 waits for that review.** The owner's decision of 2026-12-25 to merge the design first (*Context*) does not
+change this.
 
 **The files of each part:**
 
@@ -945,15 +957,15 @@ changes §4, C1 stays as it is.
 
 **The golden values.** All values of ADR 0062 §14 stand, and so does K1 of ADR 0066 §12: the key and the id did not
 change. Four values of ADR 0067 §13 did change, because the header of `fsinfo` holds the digest of the configuration object.
-The session computed them again on 2026-12-25, and ADR 0067 §13 has them and says how. The tests on `main` pin the old values
-until C1, in `internal/seal/fsinfo_vectors_test.go`. These are the inputs:
+The session computed them again on 2026-12-25, and ADR 0067 §13 has them and says how. Since C1, the tests on `main` pin the new
+values, in `internal/seal/fsinfo_vectors_test.go`. These are the inputs:
 
 | Value | Inputs |
 |---|---|
 | V3, the SHA-256 of 1,036 bytes, and its last 16 bytes | The payload V1; `K` = `seq(0x00, 32)`; `id` = `seq(0xa0, 32)`; `r` = `seq(0xc0, 32)`; the SHA-256 of the present G2 object, `f86551227f06b3434b7046f472e8b7208bbf603130370daf5f28df89b1151d5c` |
 | V4, the SHA-256 of 1,020 bytes, and its last 32 bytes | The payload V1; the same `id`; the SHA-256 of the present G3 object, `c115fa7c11a5df691520efed07846e204f6abeeac2e63d4b7c29017db2941c7e` |
 
-**Part P7 of ADR 0067 waits only for C1.** Between C1 and C3 a creation says `deflate`, and stores a block without a form
+**Part P7 of ADR 0067 waited only for C1.** Between C1 and C3 a creation says `deflate`, and stores a block without a form
 byte. No user can reach that code: `create` joins the list of commands with ADR 0069, which waits for C3.
 
 No release may write format 3 before C3 has merged. No PR changes what a user sees, so `CHANGES` gains

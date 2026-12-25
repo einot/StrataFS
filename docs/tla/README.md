@@ -122,7 +122,7 @@ This file says what the directory holds, how to read it and how to run it.
   property of the module.
 - **`FsinfoSwap.tla`**: how `fsinfo`, the one mutable object of format 3, is
   created, swapped, settled after a doubt and read again (ADR 0067 §11). It
-  came before its code, `internal/volume`, and is checked against `2d29693`.
+  came before its code, `internal/volume`, and is checked against `ea6dd4a`.
   Its `Fixes` members are rules of ADR 0067, and the code has all seven. A
   write without a reply stays under way there, and can take effect at any
   later step. `Init` and four of its actions have no Go symbol, and so no row
@@ -220,7 +220,8 @@ changed comments only.
   ADR 0059 and ADR 0060.
 
 All but the first two changed comments only.
-`FsinfoSwap.tla` has one, for its first trace pass, which changed comments only.
+`FsinfoSwap.tla` has two, for its first trace pass and for the one at part C1 of
+ADR 0073. Both changed comments only.
 In the first two modules, each action's comment names the Go symbols that
 `trace.tsv` gives it. In `FsinfoSwap.tla` only `trace.tsv` names them.
 

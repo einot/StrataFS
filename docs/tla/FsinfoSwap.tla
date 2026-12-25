@@ -16,10 +16,19 @@
 \* docs/tla/trace.tsv gives the Go symbols that perform each action at the
 \* commit below, and docs/vocabulary.md, V15, gives every name.
 \*
-\* Checked against 2d29693.
+\* Checked against ea6dd4a.
 \* Revised: 2026-12-25 -- comments only. The first trace pass, made by reading
 \*   internal/volume and internal/fsinfo at 2d29693. The module came before
 \*   that code, and until now this place said so. No action, variable,
+\*   property or configuration moved.
+\* Revised: 2026-12-25, second -- comments only. The trace pass for part C1 of
+\*   ADR 0073, ea6dd4a, which changed create.go and judge.go of
+\*   internal/volume. The rows of the creation were read against it, and all
+\*   hold: the symbols, the locks and the actions. A creation now passes the
+\*   compression on, and with --resume it refuses another one before it takes
+\*   Resume. Such a creation takes no step here. The other rows name files
+\*   that C1 does not list (ADR 0073 section 18), and were not checked again.
+\*   The line above named 2d29693 until this pass. No action, variable,
 \*   property or configuration moved.
 \*
 \* Without a Go symbol, and so without a row
