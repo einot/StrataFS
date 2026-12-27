@@ -39,6 +39,17 @@ func TestPercentile(t *testing.T) {
 	if !slices.Equal(samples, before) {
 		t.Error("Percentile reordered its input")
 	}
+	// 200 samples, as a row of the swap probe has them.
+	var swaps []time.Duration
+	for i := 200; i >= 1; i-- {
+		swaps = append(swaps, time.Duration(i)*time.Millisecond)
+	}
+	for p, want := range map[int]time.Duration{50: 100, 90: 180, 99: 198} {
+		got, ok := measure.Percentile(swaps, p)
+		if !ok || got != want*time.Millisecond {
+			t.Errorf("Percentile(1..200 ms, %d) = %v, %t; want %dms, true", p, got, ok, want)
+		}
+	}
 	one := []time.Duration{7 * time.Millisecond}
 	for p := 1; p <= 100; p++ {
 		if got, ok := measure.Percentile(one, p); !ok || got != one[0] {
@@ -112,13 +123,17 @@ func TestDefaultPlan(t *testing.T) {
 		Parallel:        []int{1, 2, 4, 8, 16, 32, 64, 128},
 		StepTime:        10 * time.Second,
 		StepBytes:       536870912,
+		Swaps:           200,
+		SwapSize:        5100,
+		PointPuts:       []int{1, 7},
+		PointSize:       65536,
 	}
 	got := measure.DefaultPlan()
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("DefaultPlan() = %+v, want %+v", got, want)
 	}
-	if err := got.Validate(measure.ProbeAll); err != nil {
-		t.Errorf("DefaultPlan().Validate(ProbeAll) = %v, want nil", err)
+	if err := got.Validate(measure.ProbeAll | measure.ProbeSwap); err != nil {
+		t.Errorf("DefaultPlan().Validate(ProbeAll|ProbeSwap) = %v, want nil", err)
 	}
 }
 
@@ -131,6 +146,8 @@ func TestWriterExamples(t *testing.T) {
 	latencyRow1 := measure.Row{Op: "get", Size: 65536, OK: 48, Errors: 2,
 		FirstErr: "store: GET /b/k: HTTP 503", Samples: samples}
 	latencyRow2 := measure.Row{Op: "head-absent", Size: 4096, OK: 0, Errors: 50, FirstErr: "denied\x1b[31m"}
+	latencyRow3 := measure.Row{Op: "swap", Size: 5100, OK: 0, Errors: 200,
+		FirstErr: "store: operation not supported by backend"}
 	step1 := measure.Step{Op: "put", Size: 65536, Parallel: 16, OK: 1000, Errors: 3,
 		FirstErr: "store: PUT /b/k: HTTP 503", Elapsed: 4 * time.Second, CPU: 3 * time.Second,
 		CPUKnown: true, Procs: 8}
@@ -156,6 +173,14 @@ op             size   ok errors       p50       p90       p99
 		{"latency row 2", func(w io.Writer) error { return measure.WriteLatencyRow(w, latencyRow2) },
 			`head-absent    4KiB    0     50         -         -         -
   error op=head-absent size=4KiB count=50 first="denied\x1b[31m"
+`},
+		{"latency row 3", func(w io.Writer) error { return measure.WriteLatencyRow(w, latencyRow3) },
+			`swap          5100B    0    200         -         -         -
+  error op=swap size=5100B count=200 first="store: operation not supported by backend"
+`},
+		{"swap header", func(w io.Writer) error { return measure.WriteSwapHeader(w, 200) }, `
+swap: 200 samples each, one at a time, in milliseconds
+op             size   ok errors       p50       p90       p99
 `},
 		{"o4 holds", o4(measure.O4{Small: 12345678, Large: 23456789, SmallOK: true, LargeOK: true}),
 			"o4: median get 4KiB=12.346ms 64KiB=23.457ms ratio=1.90 rule=holds\n"},
@@ -252,6 +277,7 @@ func TestWritersReturnTheWritersError(t *testing.T) {
 		write func(io.Writer) error
 	}{
 		{"WriteLatencyHeader", func(w io.Writer) error { return measure.WriteLatencyHeader(w, 5) }},
+		{"WriteSwapHeader", func(w io.Writer) error { return measure.WriteSwapHeader(w, 5) }},
 		{"WriteLatencyRow", func(w io.Writer) error {
 			return measure.WriteLatencyRow(w, measure.Row{Op: "put", Size: 1, Errors: 1, FirstErr: "x"})
 		}},
@@ -469,14 +495,18 @@ func TestBody(t *testing.T) {
 func TestValidate(t *testing.T) {
 	base := func() measure.Plan {
 		return measure.Plan{LatencySizes: []int64{4096}, Samples: 1, ThroughputSizes: []int64{1024, 2048, 512},
-			Parallel: []int{1, 2}, StepTime: time.Second, StepBytes: 2048}
+			Parallel: []int{1, 2}, StepTime: time.Second, StepBytes: 2048,
+			Swaps: 2, SwapSize: 5100, PointPuts: []int{1, 7}, PointSize: 1024}
 	}
 	const (
 		latency    = measure.ProbeLatency
 		throughput = measure.ProbeThroughput
 		all        = measure.ProbeAll
+		swap       = measure.ProbeSwap
 	)
-	every := []measure.Probes{latency, throughput, all}
+	every := []measure.Probes{latency, throughput, all, swap, all | swap}
+	withSwap := []measure.Probes{swap, latency | swap, all | swap}
+	withoutSwap := []measure.Probes{latency, throughput, all}
 	for _, tc := range []struct {
 		name   string
 		change func(*measure.Plan)
@@ -497,16 +527,32 @@ func TestValidate(t *testing.T) {
 		{"StepBytes below the largest size", func(p *measure.Plan) { p.StepBytes = 2047 }, "StepBytes", every, nil},
 		{"StepBytes below 0, no sizes", func(p *measure.Plan) {
 			p.ThroughputSizes, p.StepBytes = nil, -1
-		}, "StepBytes", []measure.Probes{latency}, nil},
+		}, "StepBytes", []measure.Probes{latency, swap}, nil},
 		{"StepBytes 0, no sizes", func(p *measure.Plan) {
 			p.ThroughputSizes, p.StepBytes = nil, 0
-		}, "", nil, []measure.Probes{latency}},
+		}, "", nil, []measure.Probes{latency, swap}},
 		{"no LatencySizes", func(p *measure.Plan) { p.LatencySizes = nil }, "LatencySizes",
-			[]measure.Probes{latency, all}, []measure.Probes{throughput}},
+			[]measure.Probes{latency, all}, []measure.Probes{throughput, swap}},
 		{"no ThroughputSizes", func(p *measure.Plan) { p.ThroughputSizes = nil }, "ThroughputSizes",
-			[]measure.Probes{throughput, all}, []measure.Probes{latency}},
+			[]measure.Probes{throughput, all}, []measure.Probes{latency, swap}},
 		{"no Parallel", func(p *measure.Plan) { p.Parallel = nil }, "Parallel",
-			[]measure.Probes{throughput, all}, []measure.Probes{latency}},
+			[]measure.Probes{throughput, all}, []measure.Probes{latency, swap}},
+		{"Swaps 0", func(p *measure.Plan) { p.Swaps = 0 }, "Swaps", withSwap, withoutSwap},
+		{"Swaps below 0", func(p *measure.Plan) { p.Swaps = -1 }, "Swaps", withSwap, withoutSwap},
+		{"SwapSize 0", func(p *measure.Plan) { p.SwapSize = 0 }, "SwapSize", withSwap, withoutSwap},
+		{"PointPuts 0", func(p *measure.Plan) { p.PointPuts = []int{1, 0} }, "PointPuts", withSwap, withoutSwap},
+		{"PointSize 0", func(p *measure.Plan) { p.PointSize = 0 }, "PointSize", withSwap, withoutSwap},
+		{"PointSize 0, no PointPuts", func(p *measure.Plan) {
+			p.PointPuts, p.PointSize = nil, 0
+		}, "PointSize", withSwap, withoutSwap},
+		{"no PointPuts", func(p *measure.Plan) { p.PointPuts = nil }, "", nil, every},
+		{"the fields of the swap probe 1", func(p *measure.Plan) {
+			p.Swaps, p.SwapSize, p.PointPuts, p.PointSize = 1, 1, []int{1}, 1
+		}, "", nil, every},
+		// Nothing says which of the fields the error names here.
+		{"no field of the swap probe", func(p *measure.Plan) {
+			p.Swaps, p.SwapSize, p.PointPuts, p.PointSize = 0, 0, nil, 0
+		}, "", withSwap, withoutSwap},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := base()

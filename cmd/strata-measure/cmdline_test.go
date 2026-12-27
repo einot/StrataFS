@@ -11,13 +11,14 @@ import (
 // The help text of §9.
 const wantHelp = `strata-measure - measure an S3 endpoint for strata's block layer
 
-It runs the probes of ADR 0063 section 13 with strata's own S3 client, and
+It runs the probes of docs/strata-measure.md with strata's own S3 client, and
 prints a table for each. It writes only under strata-measure/, refuses a
 bucket that holds anything else, and deletes nothing. Use a bucket made for
 it, and delete the bucket afterwards.
 
-A full run moves about 17 GiB and takes up to about 8 minutes. On AWS,
-requests and traffic out of the region are billed.
+A full run, --probe all, moves about 17 GiB and takes up to about 8 minutes.
+With --probe swap, it moves about 103 MiB. On AWS, requests and traffic out
+of the region are billed.
 
 Usage:
   strata-measure --bucket s3://BUCKET [flags]
@@ -43,7 +44,7 @@ A long flag takes two dashes and a one-letter flag takes one. Give a value as
       --path-style
         use path-style S3 addressing (required by MinIO and most S3-compatible servers)
       --probe NAME
-        the probe to run: latency, throughput or all (default all)
+        the probe to run: latency, throughput, swap or all (default all). all is latency and throughput
       --region REGION
         S3 region (default us-east-1)
 `
@@ -100,7 +101,7 @@ func TestUsageErrors(t *testing.T) {
 		// A value of the wrong kind.
 		{[]string{"--path-style=x"}, `invalid value "x" for --path-style: parse error`},
 		{[]string{"--help=x"}, `invalid value "x" for --help: parse error`},
-		{[]string{"--probe", "x"}, `invalid value "x" for --probe: give latency, throughput or all`},
+		{[]string{"--probe", "x"}, `invalid value "x" for --probe: give latency, throughput, swap or all`},
 		// Not a flag.
 		{[]string{"x"}, `unexpected argument "x"` + onlyFlags},
 		{[]string{"-"}, `unexpected argument "-"` + onlyFlags},
@@ -122,32 +123,37 @@ func TestUsageErrors(t *testing.T) {
 
 // §3.2: the forms that are accepted, seen in what open receives.
 func TestAcceptedArguments(t *testing.T) {
-	const latency, throughput = "\nlatency: ", "\nthroughput: "
+	const latency, throughput, swap = "\nlatency: ", "\nthroughput: ", "\nswap: "
 	for _, tc := range []struct {
 		args       []string
 		region     string
 		pathStyle  bool
 		latency    bool
 		throughput bool
+		swap       bool
 	}{
-		{[]string{"--bucket=s3://b"}, "us-east-1", false, true, true},
-		{[]string{"--bucket", "s3://b"}, "us-east-1", false, true, true},
-		{[]string{"-b", "s3://b"}, "us-east-1", false, true, true},
-		{[]string{"-b", "s3://a", "--bucket=s3://b"}, "us-east-1", false, true, true},
-		{[]string{"-b", "s3://b", "--"}, "us-east-1", false, true, true},
-		{[]string{"--help=false", "--bucket", "s3://b"}, "us-east-1", false, true, true},
-		{[]string{"-b", "s3://b", "--path-style"}, "us-east-1", true, true, true},
-		{[]string{"-b", "s3://b", "--path-style", "--path-style=false"}, "us-east-1", false, true, true},
-		{[]string{"-b", "s3://b", "--region", "eu-north-1"}, "eu-north-1", false, true, true},
-		{[]string{"-b", "s3://b", "--region", "-1"}, "-1", false, true, true},
-		{[]string{"-b", "s3://b", "--region", "-"}, "-", false, true, true},
-		{[]string{"-b", "s3://b", "--region=-odd"}, "-odd", false, true, true},
-		{[]string{"-b", "s3://b", "--region=a=b"}, "a=b", false, true, true},
-		{[]string{"-b", "s3://b", "--probe", "all"}, "us-east-1", false, true, true},
-		{[]string{"-b", "s3://b", "--probe", "latency"}, "us-east-1", false, true, false},
-		{[]string{"-b", "s3://b", "--probe=throughput"}, "us-east-1", false, false, true},
-		{[]string{"-b", "s3://b", "--probe", "latency", "--probe", "throughput"}, "us-east-1", false, false, true},
-		{[]string{"-b", "s3://b", "--probe", "throughput", "--probe", "latency"}, "us-east-1", false, true, false},
+		{[]string{"--bucket=s3://b"}, "us-east-1", false, true, true, false},
+		{[]string{"--bucket", "s3://b"}, "us-east-1", false, true, true, false},
+		{[]string{"-b", "s3://b"}, "us-east-1", false, true, true, false},
+		{[]string{"-b", "s3://a", "--bucket=s3://b"}, "us-east-1", false, true, true, false},
+		{[]string{"-b", "s3://b", "--"}, "us-east-1", false, true, true, false},
+		{[]string{"--help=false", "--bucket", "s3://b"}, "us-east-1", false, true, true, false},
+		{[]string{"-b", "s3://b", "--path-style"}, "us-east-1", true, true, true, false},
+		{[]string{"-b", "s3://b", "--path-style", "--path-style=false"}, "us-east-1", false, true, true, false},
+		{[]string{"-b", "s3://b", "--region", "eu-north-1"}, "eu-north-1", false, true, true, false},
+		{[]string{"-b", "s3://b", "--region", "-1"}, "-1", false, true, true, false},
+		{[]string{"-b", "s3://b", "--region", "-"}, "-", false, true, true, false},
+		{[]string{"-b", "s3://b", "--region=-odd"}, "-odd", false, true, true, false},
+		{[]string{"-b", "s3://b", "--region=a=b"}, "a=b", false, true, true, false},
+		{[]string{"-b", "s3://b", "--probe", "all"}, "us-east-1", false, true, true, false},
+		{[]string{"-b", "s3://b", "--probe", "latency"}, "us-east-1", false, true, false, false},
+		{[]string{"-b", "s3://b", "--probe=throughput"}, "us-east-1", false, false, true, false},
+		{[]string{"-b", "s3://b", "--probe", "latency", "--probe", "throughput"}, "us-east-1", false, false, true, false},
+		{[]string{"-b", "s3://b", "--probe", "throughput", "--probe", "latency"}, "us-east-1", false, true, false, false},
+		{[]string{"-b", "s3://b", "--probe", "swap"}, "us-east-1", false, false, false, true},
+		{[]string{"-b", "s3://b", "--probe=swap"}, "us-east-1", false, false, false, true},
+		{[]string{"-b", "s3://b", "--probe", "all", "--probe", "swap"}, "us-east-1", false, false, false, true},
+		{[]string{"-b", "s3://b", "--probe", "swap", "--probe", "all"}, "us-east-1", false, true, true, false},
 	} {
 		t.Run(fmt.Sprintf("%q", tc.args), func(t *testing.T) {
 			res := testRun{args: tc.args}.do(t)
@@ -161,6 +167,12 @@ func TestAcceptedArguments(t *testing.T) {
 			}
 			if got := strings.Contains(res.stdout, throughput); got != tc.throughput {
 				t.Errorf("throughput header: %t, want %t", got, tc.throughput)
+			}
+			if got := strings.Contains(res.stdout, swap); got != tc.swap {
+				t.Errorf("swap header: %t, want %t", got, tc.swap)
+			}
+			if got := len(res.store.keys("PutIfMatch")) > 0; got != tc.swap {
+				t.Errorf("a conditional PUT was made: %t, want %t", got, tc.swap)
 			}
 		})
 	}

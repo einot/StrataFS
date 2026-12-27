@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"maps"
 	"slices"
@@ -26,13 +27,14 @@ type testStore struct {
 	// An error from it fails the call.
 	hook func(c testCall) error
 
-	mu      sync.Mutex
-	objects map[string][]byte
-	calls   []testCall
+	mu       sync.Mutex
+	objects  map[string][]byte
+	versions map[string]int
+	calls    []testCall
 }
 
 func newTestStore(keys ...string) *testStore {
-	s := &testStore{objects: make(map[string][]byte)}
+	s := &testStore{objects: make(map[string][]byte), versions: make(map[string]int)}
 	for _, k := range keys {
 		s.objects[k] = []byte("x")
 	}
@@ -63,7 +65,31 @@ func (s *testStore) Put(_ context.Context, key string, data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.objects[key] = bytes.Clone(data)
+	s.versions[key]++
 	return nil
+}
+
+// etag returns the ETag of the object at key, which is new after each write, or "" if there
+// is none. The caller holds the lock.
+func (s *testStore) etag(key string) string {
+	if _, ok := s.objects[key]; !ok {
+		return ""
+	}
+	return fmt.Sprintf("v%d", s.versions[key])
+}
+
+func (s *testStore) PutIfMatch(_ context.Context, key string, data []byte, etag string) (string, error) {
+	if err := s.record("PutIfMatch", key); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if etag != s.etag(key) {
+		return "", store.ErrPrecondition
+	}
+	s.objects[key] = bytes.Clone(data)
+	s.versions[key]++
+	return s.etag(key), nil
 }
 
 func (s *testStore) Get(_ context.Context, key string) ([]byte, error) {
@@ -89,7 +115,7 @@ func (s *testStore) Head(_ context.Context, key string) (store.ObjectInfo, error
 	if !ok {
 		return store.ObjectInfo{}, store.ErrNotFound
 	}
-	return store.ObjectInfo{Key: key, Size: int64(len(b))}, nil
+	return store.ObjectInfo{Key: key, Size: int64(len(b)), ETag: s.etag(key)}, nil
 }
 
 func (s *testStore) List(_ context.Context, prefix, after string, max int) ([]store.ObjectInfo, error) {
@@ -167,7 +193,8 @@ func (r testRun) do(t *testing.T) testResult {
 		return r.store, nil
 	}
 	plan := measure.Plan{LatencySizes: []int64{4096}, Samples: 2, ThroughputSizes: []int64{4096},
-		Parallel: []int{1, 2}, StepTime: time.Minute, StepBytes: 4 * 4096}
+		Parallel: []int{1, 2}, StepTime: time.Minute, StepBytes: 4 * 4096,
+		Swaps: 2, SwapSize: 5100, PointPuts: []int{1, 3}, PointSize: 1024}
 	getenv := func(name string) string { return r.env[name] }
 	res.status = run(r.ctx, r.args, getenv, r.out, &stderr, open, plan)
 	res.stdout, res.stderr = stdout.String(), stderr.String()

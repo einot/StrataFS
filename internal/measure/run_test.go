@@ -547,6 +547,10 @@ func (s sizeStore) List(context.Context, string, string, int) ([]store.ObjectInf
 	return nil, errors.New("sizeStore: Run calls no List")
 }
 
+func (s sizeStore) PutIfMatch(context.Context, string, []byte, string) (string, error) {
+	return "", errors.New("sizeStore: the latency probe calls no PutIfMatch")
+}
+
 // §7.1: the body of a Put is made before the Clock call that starts its timing. The clock
 // here shows the bytes that the process has allocated so far, one nanosecond for each. So
 // a body made inside the timed interval adds at least its size to the sample. The other
@@ -1150,17 +1154,26 @@ func TestRunReturnsTheWritersErrorFirst(t *testing.T) {
 func TestRunRefuses(t *testing.T) {
 	base := func(st *fakeStore, rand io.Reader) measure.Config {
 		c := config(st, io.Discard, &fakeClock{}, measure.ProbeAll, measure.Plan{LatencySizes: []int64{1},
-			Samples: 1, ThroughputSizes: []int64{1, 1024}, Parallel: []int{1}, StepTime: time.Second, StepBytes: 1024})
+			Samples: 1, ThroughputSizes: []int64{1, 1024}, Parallel: []int{1}, StepTime: time.Second, StepBytes: 1024,
+			Swaps: 1, SwapSize: 1, PointPuts: []int{1}, PointSize: 1})
 		c.Rand = rand
 		return c
 	}
-	// Without the changes below, the same Config is accepted. It also has sizes of 1.
-	{
+	// Without the changes below, the same Config is accepted, also with the swap probe. It
+	// also has sizes of 1.
+	for _, probes := range []measure.Probes{measure.ProbeAll, measure.ProbeAll | measure.ProbeSwap} {
 		st, rand := newFake(), &zeroReader{}
-		mustRun(t, base(st, rand))
+		c := base(st, rand)
+		c.Probes = probes
+		mustRun(t, c)
 		if len(st.snapshot()) == 0 || rand.reads == 0 {
 			t.Fatalf("a run that is accepted made %d calls and %d reads of Rand", len(st.snapshot()), rand.reads)
 		}
+	}
+	// The whole text for the Probes that hold an unknown bit.
+	unknownBit := map[measure.Probes]string{
+		8:  "measure: Probes 0x8 holds a bit outside ProbeAll and ProbeSwap",
+		15: "measure: Probes 0xf holds a bit outside ProbeAll and ProbeSwap",
 	}
 	for _, tc := range []struct {
 		name   string
@@ -1188,15 +1201,23 @@ func TestRunRefuses(t *testing.T) {
 		{"no Store", func(c *measure.Config) { c.Store = nil }},
 		{"no Out", func(c *measure.Config) { c.Out = nil }},
 		{"no probe", func(c *measure.Config) { c.Probes = 0 }},
-		{"both probes and an unknown one", func(c *measure.Config) { c.Probes = measure.ProbeAll | 4 }},
-		{"only an unknown probe", func(c *measure.Config) { c.Probes = 4 }},
+		{"Swaps 0, with the swap probe", func(c *measure.Config) {
+			c.Plan.Swaps, c.Probes = 0, measure.ProbeSwap
+		}},
+		{"every probe and an unknown one", func(c *measure.Config) {
+			c.Probes = measure.ProbeAll | measure.ProbeSwap | 8
+		}},
+		{"only an unknown probe", func(c *measure.Config) { c.Probes = 8 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, rand := newFake(), &zeroReader{}
 			c := base(st, rand)
 			tc.change(&c)
-			if _, err := measure.Run(context.Background(), c); err == nil {
+			_, err := measure.Run(context.Background(), c)
+			if err == nil {
 				t.Error("Run returned nil, want an error")
+			} else if want, ok := unknownBit[c.Probes]; ok && err.Error() != want {
+				t.Errorf("Run: %q, want %q", err, want)
 			}
 			if calls := len(st.snapshot()); calls != 0 || rand.reads != 0 {
 				t.Errorf("Run made %d calls and %d reads of Rand before it refused", calls, rand.reads)

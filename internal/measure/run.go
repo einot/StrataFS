@@ -1,6 +1,6 @@
 package measure
 
-// Run and its two probes.
+// Run and its probes.
 //
 // Spec: docs/strata-measure.md;
 // docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §13
@@ -24,6 +24,7 @@ import (
 var (
 	errAbsentHead = errors.New("head of an absent key succeeded")
 	errNoObject   = errors.New("no object of this size was stored")
+	errNoETag     = errors.New("swap returned no ETag")
 )
 
 // Run validates c, then runs the selected probes and writes their sections to c.Out as
@@ -32,7 +33,7 @@ var (
 // holds. If a write to c.Out fails, it returns the writer's error instead, also when ctx
 // has ended. Before any request it refuses: a nil Store or Out; a Prefix that does not
 // begin with RootPrefix, end with "/", and hold more than RootPrefix; an invalid Plan;
-// Probes that is 0 or holds a bit outside ProbeAll.
+// Probes that is 0 or holds a bit outside ProbeAll and ProbeSwap.
 // After those checks and before any request, it reads the 32-byte run key from Rand with
 // io.ReadFull. If that read fails, it returns the error and makes no request.
 func Run(ctx context.Context, c Config) (Report, error) {
@@ -60,6 +61,9 @@ func Run(ctx context.Context, c Config) (Report, error) {
 	if err == nil && c.Probes&ProbeThroughput != 0 {
 		err = r.throughput(ctx)
 	}
+	if err == nil && c.Probes&ProbeSwap != 0 {
+		err = r.swap(ctx)
+	}
 	if err == nil {
 		// ctx can end during the last request of all.
 		err = ctx.Err()
@@ -78,8 +82,8 @@ func (c Config) validate() error {
 		return fmt.Errorf("measure: Prefix %q is not of the form %sRUN/", c.Prefix, RootPrefix)
 	case c.Probes == 0:
 		return errors.New("measure: Probes selects no probe")
-	case c.Probes&^ProbeAll != 0:
-		return fmt.Errorf("measure: Probes %#x holds a bit outside ProbeAll", uint8(c.Probes))
+	case c.Probes&^(ProbeAll|ProbeSwap) != 0:
+		return fmt.Errorf("measure: Probes %#x holds a bit outside ProbeAll and ProbeSwap", uint8(c.Probes))
 	}
 	return c.Plan.Validate(c.Probes)
 }
@@ -88,15 +92,17 @@ func (c Config) validate() error {
 type runner struct {
 	Config
 	key    [32]byte      // the run key
-	puts   atomic.Uint64 // the sequence number of the last Put
+	puts   atomic.Uint64 // the sequence number of the last Put or PutIfMatch
 	report Report
 }
 
-// nextPut takes the sequence number of a Put and returns it with that Put's
-// body. The caller always makes the Put, or the numbers would have a gap.
+// nextPut takes the sequence number of a Put or a PutIfMatch and returns it
+// with that call's body. The caller always makes the call, or the numbers would
+// have a gap. The one exception is the swap of a point-N sample whose uploads
+// failed (§7.3).
 //
-// The body is allocated for that Put alone and never reused: net/http can
-// still read it after Put has returned, and nothing says when it is done.
+// The body is allocated for that call alone and never reused: net/http can
+// still read it after the call has returned, and nothing says when it is done.
 func (r *runner) nextPut(size int64) (n uint64, body []byte) {
 	n = r.puts.Add(1)
 	return n, Body(r.key, n, size)
@@ -202,27 +208,35 @@ func (r *runner) latencyRow(ctx context.Context, op string, size int64, prepare 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		request := prepare(i)
-		start := r.Clock()
-		err := request()
-		took := r.Clock().Sub(start)
-		if err != nil {
-			// The end of ctx most likely broke the request off, so its error
-			// says nothing about the store.
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return ctxErr
-			}
-			if row.Errors == 0 {
-				row.FirstErr = err.Error()
-			}
-			row.Errors++
-			continue
+		if err := r.sample(ctx, &row, prepare(i)); err != nil {
+			return err
 		}
-		row.OK++
-		row.Samples = append(row.Samples, took)
 	}
 	r.report.Latency = append(r.report.Latency, row)
 	return WriteLatencyRow(r.Out, row)
+}
+
+// sample times request and counts it in row. It returns an error only if the
+// request failed and ctx has ended, which cuts the row short.
+func (r *runner) sample(ctx context.Context, row *Row, request func() error) error {
+	start := r.Clock()
+	err := request()
+	took := r.Clock().Sub(start)
+	if err != nil {
+		// The end of ctx most likely broke the request off, so its error
+		// says nothing about the store.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if row.Errors == 0 {
+			row.FirstErr = err.Error()
+		}
+		row.Errors++
+		return nil
+	}
+	row.OK++
+	row.Samples = append(row.Samples, took)
+	return nil
 }
 
 // pool holds the keys that the put steps of one size stored, for its get steps.
@@ -361,4 +375,129 @@ func (r *runner) step(ctx context.Context, op string, size int64, parallel int, 
 	}
 	r.report.Throughput = append(r.report.Throughput, s)
 	return WriteStep(r.Out, s)
+}
+
+// swapped is the object that the swap probe replaces.
+type swapped struct {
+	store Store
+	key   string
+	etag  string // the held ETag, which the next swap gives; "" if it is not known
+}
+
+// swap replaces the object if it still has the held ETag, and holds the new one.
+func (o *swapped) swap(ctx context.Context, body []byte) error {
+	etag, err := o.store.PutIfMatch(ctx, o.key, body, o.etag)
+	if err == nil && etag == "" {
+		err = errNoETag
+	}
+	if err != nil {
+		// A swap that failed can still have taken effect, so the ETag that was
+		// held may no longer be the object's.
+		o.etag = ""
+		return err
+	}
+	o.etag = etag
+	return nil
+}
+
+// find holds the ETag that the object has now, if a Head gives one.
+func (o *swapped) find(ctx context.Context) {
+	if info, err := o.store.Head(ctx, o.key); err == nil {
+		o.etag = info.ETag
+	}
+}
+
+// swap runs the swap probe.
+func (r *runner) swap(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Makes the object and opens a connection. A failure is not counted: the
+	// first sample then looks for the ETag.
+	root := &swapped{store: r.Store, key: r.Prefix + "swap/fsinfo"}
+	_, body := r.nextPut(r.Plan.SwapSize)
+	_ = root.swap(ctx, body)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := WriteSwapHeader(r.Out, r.Plan.Swaps); err != nil {
+		return err
+	}
+
+	err := r.swapRow(ctx, "swap", r.Plan.SwapSize, root, func() func() error {
+		_, body := r.nextPut(r.Plan.SwapSize)
+		return func() error { return root.swap(ctx, body) }
+	})
+	if err != nil {
+		return err
+	}
+	for _, puts := range r.Plan.PointPuts {
+		err := r.swapRow(ctx, fmt.Sprintf("point-%d", puts), r.Plan.PointSize, root, func() func() error {
+			return r.point(ctx, puts, root)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// swapRow runs and writes one row. prepare makes the bodies of a sample, which
+// is not to be timed, and returns the sample. A row that ctx cuts short is
+// neither written nor reported, by the rules of latencyRow.
+func (r *runner) swapRow(ctx context.Context, op string, size int64, root *swapped, prepare func() func() error) error {
+	row := Row{Op: op, Size: size}
+	for range r.Plan.Swaps {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if root.etag == "" {
+			root.find(ctx)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		if err := r.sample(ctx, &row, prepare()); err != nil {
+			return err
+		}
+	}
+	r.report.Swap = append(r.report.Swap, row)
+	return WriteLatencyRow(r.Out, row)
+}
+
+// point makes the bodies of one point-N sample and returns the sample: puts
+// uploads at once and, if all of them succeed, one swap of root.
+func (r *runner) point(ctx context.Context, puts int, root *swapped) func() error {
+	keys := make([]string, puts)
+	bodies := make([][]byte, puts)
+	for i := range keys {
+		var n uint64
+		n, bodies[i] = r.nextPut(r.Plan.PointSize)
+		// Named by n, so that every sample gets new keys.
+		keys[i] = fmt.Sprintf("%sswap/point-%d/%d", r.Prefix, puts, n)
+	}
+	_, swapBody := r.nextPut(r.Plan.SwapSize)
+
+	return func() error {
+		errs := make([]error, puts) // by upload, so that the first in key order counts
+		var uploads sync.WaitGroup
+		uploads.Add(puts)
+		for i := range keys {
+			go func() {
+				defer uploads.Done()
+				errs[i] = r.Store.Put(ctx, keys[i], bodies[i])
+			}()
+		}
+		uploads.Wait()
+		for _, err := range errs {
+			if err != nil {
+				return err
+			}
+		}
+		// sample sees that ctx has ended and cuts the row short.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return root.swap(ctx, swapBody)
+	}
 }
