@@ -24,25 +24,30 @@ const testPrefix = "strata-measure/20261222T131448Z-0a1b2c3d/"
 
 // call is one call that a fakeStore received.
 type call struct {
-	method   string // "Put", "Get", "Head" or "List"
-	key      string // of Put, Get and Head
+	method   string // "Put", "PutIfMatch", "Get", "Head" or "List"
+	key      string // of every method but List
 	prefix   string // of List
 	after    string // of List
 	max      int    // of List
-	n        int    // len(data) of Put
+	n        int    // len(data) of Put and PutIfMatch
 	limit    int64  // store.MaxBytes of the call's ctx
 	limited  bool   // whether the ctx had such a limit
 	deadline bool   // whether the ctx had a deadline
 	err      error  // what the call returned
+
+	etag string    // the condition of PutIfMatch
+	body *keptBody // of Put and PutIfMatch
 }
 
-// keptBody holds the slice that a Put was given, and a copy made at the call.
+// keptBody holds the slice that a Put or a PutIfMatch was given, and a copy made at the
+// call.
 type keptBody struct {
 	kept   []byte
 	copied []byte
 }
 
-// fakeStore is a measure.Store in memory. The fields down to getLen are set before use.
+// fakeStore is a measure.Store in memory. The fields down to headETag are set before use.
+// The ETag of an object is etagOf the number of times that its key was written.
 type fakeStore struct {
 	// hook, if set, runs in every call, after the call is recorded and without the lock.
 	// i is the call's index in calls. An error from it fails the call.
@@ -51,8 +56,16 @@ type fakeStore struct {
 	headSize  func(size int64) int64 // if set, changes the size that Head returns
 	getLen    func(n int) int        // if set, changes how many bytes Get returns; at most n
 
+	// swapped, if set, changes what a PutIfMatch returns after it wrote the object. i is the
+	// call's index in calls.
+	swapped func(i int, etag string) (string, error)
+
+	// headETag, if set, changes the ETag that Head returns.
+	headETag func(etag string) string
+
 	mu       sync.Mutex
 	objects  map[string][]byte
+	versions map[string]int
 	calls    []call
 	bodies   []keptBody
 	inFlight map[string]int // by method, and "" for all
@@ -62,6 +75,7 @@ type fakeStore struct {
 func newFake(keys ...string) *fakeStore {
 	s := &fakeStore{absentErr: store.ErrNotFound}
 	s.objects = make(map[string][]byte)
+	s.versions = make(map[string]int)
 	s.inFlight = make(map[string]int)
 	s.peak = make(map[string]int)
 	for _, k := range keys {
@@ -100,7 +114,7 @@ func (s *fakeStore) Put(ctx context.Context, key string, data []byte) (err error
 	s.mu.Lock()
 	s.bodies = append(s.bodies, body)
 	s.mu.Unlock()
-	i, err := s.begin(ctx, call{method: "Put", key: key, n: len(data)})
+	i, err := s.begin(ctx, call{method: "Put", key: key, n: len(data), body: &body})
 	defer func() { s.end(i, err) }()
 	if err != nil {
 		return err
@@ -108,7 +122,52 @@ func (s *fakeStore) Put(ctx context.Context, key string, data []byte) (err error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.objects[key] = body.copied
+	s.versions[key]++
 	return nil
+}
+
+// etagOf returns the ETag of an object whose key was written n times.
+func etagOf(n int) string { return fmt.Sprintf("v%d", n) }
+
+func (s *fakeStore) PutIfMatch(ctx context.Context, key string, data []byte, etag string) (got string, err error) {
+	body := keptBody{kept: data, copied: bytes.Clone(data)}
+	s.mu.Lock()
+	s.bodies = append(s.bodies, body)
+	s.mu.Unlock()
+	i, err := s.begin(ctx, call{method: "PutIfMatch", key: key, n: len(data), etag: etag, body: &body})
+	defer func() { s.end(i, err) }()
+	if err != nil {
+		return "", err
+	}
+	got, err = s.writeIf(key, body.copied, etag)
+	if err == nil && s.swapped != nil {
+		got, err = s.swapped(i, got)
+	}
+	return got, err
+}
+
+// writeIf writes the object as a store with conditions does: with an etag only over the
+// object that has it, and with none only if there is no object.
+func (s *fakeStore) writeIf(key string, data []byte, etag string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, exists := s.objects[key]
+	switch {
+	case etag == "" && exists, etag != "" && exists && etag != etagOf(s.versions[key]):
+		return "", store.ErrPrecondition
+	case etag != "" && !exists:
+		return "", store.ErrNotFound
+	}
+	s.objects[key] = data
+	s.versions[key]++
+	return etagOf(s.versions[key]), nil
+}
+
+// remove deletes an object, as a person or a lifecycle rule can.
+func (s *fakeStore) remove(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.objects, key)
 }
 
 func (s *fakeStore) Get(ctx context.Context, key string) (data []byte, err error) {
@@ -145,7 +204,11 @@ func (s *fakeStore) Head(ctx context.Context, key string) (info store.ObjectInfo
 	if s.headSize != nil {
 		size = s.headSize(size)
 	}
-	return store.ObjectInfo{Key: key, Size: size}, nil
+	etag := etagOf(s.versions[key])
+	if s.headETag != nil {
+		etag = s.headETag(etag)
+	}
+	return store.ObjectInfo{Key: key, Size: size, ETag: etag}, nil
 }
 
 func (s *fakeStore) List(ctx context.Context, prefix, after string, max int) (infos []store.ObjectInfo, err error) {
@@ -179,6 +242,13 @@ func (s *fakeStore) highest(method string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.peak[method]
+}
+
+// flying returns the calls of method that are in flight now.
+func (s *fakeStore) flying(method string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.inFlight[method]
 }
 
 // ofMethod returns the calls of one method, in order.

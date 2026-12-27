@@ -22,13 +22,14 @@ import (
 // helpText is what --help prints.
 const helpText = `strata-measure - measure an S3 endpoint for strata's block layer
 
-It runs the probes of ADR 0063 section 13 with strata's own S3 client, and
+It runs the probes of docs/strata-measure.md with strata's own S3 client, and
 prints a table for each. It writes only under strata-measure/, refuses a
 bucket that holds anything else, and deletes nothing. Use a bucket made for
 it, and delete the bucket afterwards.
 
-A full run moves about 17 GiB and takes up to about 8 minutes. On AWS,
-requests and traffic out of the region are billed.
+A full run, --probe all, moves about 17 GiB and takes up to about 8 minutes.
+With --probe swap, it moves about 103 MiB. On AWS, requests and traffic out
+of the region are billed.
 
 Usage:
   strata-measure --bucket s3://BUCKET [flags]
@@ -54,7 +55,7 @@ A long flag takes two dashes and a one-letter flag takes one. Give a value as
       --path-style
         use path-style S3 addressing (required by MinIO and most S3-compatible servers)
       --probe NAME
-        the probe to run: latency, throughput or all (default all)
+        the probe to run: latency, throughput, swap or all (default all). all is latency and throughput
       --region REGION
         S3 region (default us-east-1)
 `
@@ -77,6 +78,8 @@ func (v *probeValue) String() string {
 		return "latency"
 	case measure.ProbeThroughput:
 		return "throughput"
+	case measure.ProbeSwap:
+		return "swap"
 	case measure.ProbeAll:
 		return "all"
 	}
@@ -89,10 +92,12 @@ func (v *probeValue) Set(s string) error {
 		v.probes = measure.ProbeLatency
 	case "throughput":
 		v.probes = measure.ProbeThroughput
+	case "swap":
+		v.probes = measure.ProbeSwap
 	case "all":
 		v.probes = measure.ProbeAll
 	default:
-		return errors.New("give latency, throughput or all")
+		return errors.New("give latency, throughput, swap or all")
 	}
 	return nil
 }

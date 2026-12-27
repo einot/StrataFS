@@ -1,5 +1,5 @@
-// Package measure runs the probes of strata-measure, latency and throughput, against
-// an S3 bucket with strata's own client, and writes their tables.
+// Package measure runs the probes of strata-measure, latency, throughput and swap,
+// against an S3 bucket with strata's own client, and writes their tables.
 //
 // Spec: docs/strata-measure.md;
 // docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §13
@@ -30,6 +30,9 @@ type Store interface {
 	Get(ctx context.Context, key string) ([]byte, error)
 	Head(ctx context.Context, key string) (store.ObjectInfo, error)
 	List(ctx context.Context, prefix, after string, max int) ([]store.ObjectInfo, error)
+	// PutIfMatch writes only if the object's ETag is etag, or, for an empty etag, only if
+	// there is no such object. It returns the new ETag.
+	PutIfMatch(ctx context.Context, key string, data []byte, etag string) (string, error)
 }
 
 // Plan holds the sizes, counts and limits of the probes.
@@ -40,11 +43,17 @@ type Plan struct {
 	Parallel        []int         // requests at once, one step each, in the order run
 	StepTime        time.Duration // a step starts no request after this
 	StepBytes       int64         // a step starts no request that would pass this
+
+	Swaps     int   // samples of each row of the swap probe
+	SwapSize  int64 // bytes of the object that is swapped
+	PointPuts []int // uploads at once before the swap, one row each, in the order run
+	PointSize int64 // bytes of each of those uploads
 }
 
 // DefaultPlan returns ADR 0063 §13's plan: LatencySizes 4096, 65536, 1048576, 4194304;
 // Samples 50; ThroughputSizes 65536, 1048576; Parallel 1, 2, 4, 8, 16, 32, 64, 128;
-// StepTime 10s; StepBytes 536870912.
+// StepTime 10s; StepBytes 536870912. For the swap probe, which §13 does not have, it gives
+// Swaps 200; SwapSize 5100; PointPuts 1, 7; PointSize 65536.
 func DefaultPlan() Plan {
 	return Plan{
 		LatencySizes:    []int64{4096, 65536, 1048576, 4194304},
@@ -53,12 +62,20 @@ func DefaultPlan() Plan {
 		Parallel:        []int{1, 2, 4, 8, 16, 32, 64, 128},
 		StepTime:        10 * time.Second,
 		StepBytes:       536870912,
+
+		Swaps:     200,
+		SwapSize:  5100,
+		PointPuts: []int{1, 7},
+		PointSize: 65536,
 	}
 }
 
-// Validate returns a non-nil error, naming the field, if: any size is below 1; Samples < 1;
-// any Parallel < 1; StepTime <= 0; StepBytes is below the largest ThroughputSize; or a
-// list that a selected probe needs is empty. (Run calls it with the probes selected.)
+// Validate returns a non-nil error, naming the field, if: a value in LatencySizes or
+// ThroughputSizes is below 1; Samples < 1; any Parallel < 1; StepTime <= 0; StepBytes is
+// below the largest ThroughputSize; or a list that the latency or the throughput probe
+// needs is empty, and that probe is selected. If ProbeSwap is selected, it does so also if
+// Swaps, SwapSize, PointSize or any PointPuts is below 1. (Run calls it with the probes
+// selected.)
 func (p Plan) Validate(probes Probes) error {
 	for _, n := range p.LatencySizes {
 		if n < 1 {
@@ -97,6 +114,22 @@ func (p Plan) Validate(probes Probes) error {
 			return errors.New("measure: Parallel is empty")
 		}
 	}
+	if probes&ProbeSwap != 0 {
+		if p.Swaps < 1 {
+			return fmt.Errorf("measure: Swaps is %d, which is below 1", p.Swaps)
+		}
+		if p.SwapSize < 1 {
+			return fmt.Errorf("measure: SwapSize is %d, which is below 1", p.SwapSize)
+		}
+		for _, n := range p.PointPuts {
+			if n < 1 {
+				return fmt.Errorf("measure: PointPuts holds %d, which is below 1", n)
+			}
+		}
+		if p.PointSize < 1 {
+			return fmt.Errorf("measure: PointSize is %d, which is below 1", p.PointSize)
+		}
+	}
 	return nil
 }
 
@@ -105,6 +138,7 @@ type Probes uint8
 const (
 	ProbeLatency Probes = 1 << iota
 	ProbeThroughput
+	ProbeSwap
 	ProbeAll = ProbeLatency | ProbeThroughput
 )
 
@@ -119,14 +153,16 @@ type Config struct {
 	CPU    func() (time.Duration, bool) // nil: ProcessCPU. May be called from any goroutine.
 }
 
-// Row is one row of the latency probe.
+// Row is one row of the latency probe or of the swap probe.
 type Row struct {
-	Op       string // "put", "put-over", "head", "head-absent", "get"
+	// Op is "put", "put-over", "head", "head-absent" or "get" in the latency probe, and
+	// "swap" or "point-N" in the swap probe, with N in decimal.
+	Op       string
 	Size     int64
 	OK       int
 	Errors   int
-	FirstErr string          // Error() of the first failure, "" if none
-	Samples  []time.Duration // the successful requests' times, in the order made
+	FirstErr string          // text of the first failure (§7.5), "" if none
+	Samples  []time.Duration // the successful requests' or samples' times, in the order made
 }
 
 // Step is one step of the throughput probe.
@@ -186,6 +222,7 @@ type Report struct {
 	Latency    []Row
 	O4         O4 // zero unless the latency probe ran
 	Throughput []Step
+	Swap       []Row
 }
 
 // ForeignObjectError is CheckBucket's refusal.
@@ -329,11 +366,25 @@ func WriteLatencyHeader(w io.Writer, samples int) error {
 	if _, err := fmt.Fprintf(w, "\nlatency: %d requests each, one at a time, in milliseconds\n", samples); err != nil {
 		return err
 	}
+	return writeRowTitles(w)
+}
+
+// WriteSwapHeader writes the swap section's heading and column titles.
+func WriteSwapHeader(w io.Writer, samples int) error {
+	if _, err := fmt.Fprintf(w, "\nswap: %d samples each, one at a time, in milliseconds\n", samples); err != nil {
+		return err
+	}
+	return writeRowTitles(w)
+}
+
+// writeRowTitles writes the column titles of the rows that WriteLatencyRow writes.
+func writeRowTitles(w io.Writer) error {
 	_, err := fmt.Fprintf(w, "%-12s %6s %4s %6s %9s %9s %9s\n", "op", "size", "ok", "errors", "p50", "p90", "p99")
 	return err
 }
 
-// WriteLatencyRow writes one latency row, and its error line if it has errors.
+// WriteLatencyRow writes one row of the latency or the swap probe, and its error line if
+// it has errors.
 func WriteLatencyRow(w io.Writer, r Row) error {
 	_, err := fmt.Fprintf(w, "%-12s %6s %4d %6d %9s %9s %9s\n", r.Op, SizeLabel(r.Size), r.OK, r.Errors, ms(r, 50), ms(r, 90), ms(r, 99))
 	if err != nil || r.Errors <= 0 {

@@ -7,15 +7,22 @@ ADR 0063 §13 is the decision behind it. By the owner's decision O2 of 2026-12-2
 probes of §13 live in this program and not in `--check`. This document specifies the
 program in full: its command line, its output, and the package that does the work.
 
+The swap probe is not part of §13. It measures the time of a conditional `PUT`, on which
+the consistency point of ADR 0068 rests.
+
 The Go signatures, the formats and the texts in code blocks are exact. A worker
 reproduces them and reports a problem with one, and does not change it.
 
 ## 1. What the program does
 
-- It runs two probes with strata's own S3 client and signer, `internal/store`.
+- It has three probes, and runs them with strata's own S3 client and signer,
+  `internal/store`.
 - The **latency probe** times single requests, one at a time.
 - The **throughput probe** times many requests at once.
-- It prints a table for each probe, and a line that judges the owner's rule O4.
+- The **swap probe** times a conditional `PUT`, alone and after a few uploads at once. It
+  runs only with `--probe swap`.
+- It prints a table for each probe that it runs. After the latency probe, it prints a line
+  that judges the owner's rule O4.
 - It writes only under `strata-measure/`, and it deletes nothing.
 - It refuses a bucket that holds any key outside `strata-measure/`.
 
@@ -49,7 +56,8 @@ not available.
 
 **No state machine and no policy.** The program keeps counters and runs in a fixed
 order. It has no named state, so neither `internal/fsm` nor `internal/policy` applies.
-A stop signal for the workers is a `context.Context` or a counter.
+A stop signal for the workers is a `context.Context` or a counter. The held ETag of §7.7
+is a value and not a named state: every step of the probe is legal for every value of it.
 
 ## 3. The command line
 
@@ -61,15 +69,18 @@ A stop signal for the workers is a `context.Context` or a counter.
 | `-e` | `--endpoint` | `URL` | AWS for the region |
 | | `--region` | `REGION` | `us-east-1` |
 | | `--path-style` | on or off | off |
-| | `--probe` | `latency`, `throughput` or `all` | `all` |
+| | `--probe` | `latency`, `throughput`, `swap` or `all` | `all` |
 | `-h` | `--help` | on or off | off |
 
 - The credentials come from the environment: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`
   and `AWS_SESSION_TOKEN`.
-- The sizes, counts and times are not flags. ADR 0063 §13 fixes them, so that runs on two
-  stores can be compared. Tests change them through `measure.Plan`.
+- The sizes, counts and times are not flags, so that runs on two stores can be compared.
+  ADR 0063 §13 fixes those of the latency and throughput probes, and §6 fixes those of the
+  swap probe. Tests change them through `measure.Plan`.
 - `--probe latency` runs only the latency probe. `--probe throughput` runs only the
-  throughput probe.
+  throughput probe. `--probe swap` runs only the swap probe.
+- `--probe all` runs the latency probe and the throughput probe, and not the swap probe. So
+  a run with `all` can be compared with an older one.
 
 ### 3.2 How the arguments are read
 
@@ -126,7 +137,7 @@ the texts name the letter. The advice about `=` names the long flag.
 | The next argument begins with `-` and is refused as a value | `--bucket --probe` | `--bucket needs a value, but the next argument is "--probe": write --bucket=VALUE for a value that begins with -` |
 | Empty value | `--region ""`, `--region=` | `--region has an empty value` |
 | An on or off value of the wrong kind | `--path-style=x` | `invalid value "x" for --path-style: parse error` |
-| A probe that is not one of the three | `--probe x` | `invalid value "x" for --probe: give latency, throughput or all` |
+| A probe that is not one of the four | `--probe x` | `invalid value "x" for --probe: give latency, throughput, swap or all` |
 | Not a flag | `x` | `unexpected argument "x": strata-measure takes only flags` |
 
 - The row *Unknown long flag* prints only the two dashes and the name, never *ARG*. So
@@ -276,6 +287,9 @@ type Store interface {
 	Get(ctx context.Context, key string) ([]byte, error)
 	Head(ctx context.Context, key string) (store.ObjectInfo, error)
 	List(ctx context.Context, prefix, after string, max int) ([]store.ObjectInfo, error)
+	// PutIfMatch writes only if the object's ETag is etag, or, for an empty etag, only if
+	// there is no such object. It returns the new ETag.
+	PutIfMatch(ctx context.Context, key string, data []byte, etag string) (string, error)
 }
 
 // Plan holds the sizes, counts and limits of the probes.
@@ -286,16 +300,25 @@ type Plan struct {
 	Parallel        []int         // requests at once, one step each, in the order run
 	StepTime        time.Duration // a step starts no request after this
 	StepBytes       int64         // a step starts no request that would pass this
+
+	Swaps     int   // samples of each row of the swap probe
+	SwapSize  int64 // bytes of the object that is swapped
+	PointPuts []int // uploads at once before the swap, one row each, in the order run
+	PointSize int64 // bytes of each of those uploads
 }
 
 // DefaultPlan returns ADR 0063 §13's plan: LatencySizes 4096, 65536, 1048576, 4194304;
 // Samples 50; ThroughputSizes 65536, 1048576; Parallel 1, 2, 4, 8, 16, 32, 64, 128;
-// StepTime 10s; StepBytes 536870912.
+// StepTime 10s; StepBytes 536870912. For the swap probe, which §13 does not have, it gives
+// Swaps 200; SwapSize 5100; PointPuts 1, 7; PointSize 65536.
 func DefaultPlan() Plan
 
-// Validate returns a non-nil error, naming the field, if: any size is below 1; Samples < 1;
-// any Parallel < 1; StepTime <= 0; StepBytes is below the largest ThroughputSize; or a
-// list that a selected probe needs is empty. (Run calls it with the probes selected.)
+// Validate returns a non-nil error, naming the field, if: a value in LatencySizes or
+// ThroughputSizes is below 1; Samples < 1; any Parallel < 1; StepTime <= 0; StepBytes is
+// below the largest ThroughputSize; or a list that the latency or the throughput probe
+// needs is empty, and that probe is selected. If ProbeSwap is selected, it does so also if
+// Swaps, SwapSize, PointSize or any PointPuts is below 1. (Run calls it with the probes
+// selected.)
 func (p Plan) Validate(probes Probes) error
 
 type Probes uint8
@@ -303,6 +326,7 @@ type Probes uint8
 const (
 	ProbeLatency Probes = 1 << iota
 	ProbeThroughput
+	ProbeSwap
 	ProbeAll = ProbeLatency | ProbeThroughput
 )
 
@@ -317,14 +341,16 @@ type Config struct {
 	CPU    func() (time.Duration, bool) // nil: ProcessCPU. May be called from any goroutine.
 }
 
-// Row is one row of the latency probe.
+// Row is one row of the latency probe or of the swap probe.
 type Row struct {
-	Op       string          // "put", "put-over", "head", "head-absent", "get"
+	// Op is "put", "put-over", "head", "head-absent" or "get" in the latency probe, and
+	// "swap" or "point-N" in the swap probe, with N in decimal.
+	Op       string
 	Size     int64
 	OK       int
 	Errors   int
-	FirstErr string          // Error() of the first failure, "" if none
-	Samples  []time.Duration // the successful requests' times, in the order made
+	FirstErr string          // text of the first failure (§7.5), "" if none
+	Samples  []time.Duration // the successful requests' or samples' times, in the order made
 }
 
 // Step is one step of the throughput probe.
@@ -360,6 +386,7 @@ type Report struct {
 	Latency    []Row
 	O4         O4 // zero unless the latency probe ran
 	Throughput []Step
+	Swap       []Row
 }
 
 // Run validates c, then runs the selected probes and writes their sections to c.Out as
@@ -368,7 +395,7 @@ type Report struct {
 // holds. If a write to c.Out fails, it returns the writer's error instead, also when ctx
 // has ended. Before any request it refuses: a nil Store or Out; a Prefix that does not
 // begin with RootPrefix, end with "/", and hold more than RootPrefix; an invalid Plan;
-// Probes that is 0 or holds a bit outside ProbeAll.
+// Probes that is 0 or holds a bit outside ProbeAll and ProbeSwap.
 // After those checks and before any request, it reads the 32-byte run key from Rand with
 // io.ReadFull. If that read fails, it returns the error and makes no request.
 func Run(ctx context.Context, c Config) (Report, error)
@@ -426,7 +453,7 @@ func Body(key [32]byte, n uint64, size int64) []byte
 `//go:build !unix`.
 
 **What `Validate` checks.** Every check applies whatever probes are selected, except the
-checks for an empty list:
+checks for an empty list and the checks of the swap probe's fields:
 
 | Check | Applies |
 |---|---|
@@ -437,9 +464,14 @@ checks for an empty list:
 | `StepBytes` is below the largest value in `ThroughputSizes`, or below 0 when the list is empty | always |
 | `LatencySizes` is empty | only if `ProbeLatency` is selected |
 | `ThroughputSizes` or `Parallel` is empty | only if `ProbeThroughput` is selected |
+| `Swaps`, `SwapSize` or `PointSize` is below 1 | only if `ProbeSwap` is selected |
+| A value in `PointPuts` is below 1 | only if `ProbeSwap` is selected |
 
 So a plan for the latency probe alone still needs `StepTime > 0`. A plan for the
-throughput probe alone still needs `Samples >= 1`.
+throughput probe alone still needs `Samples >= 1`. A plan for the swap probe alone needs
+both.
+
+`PointPuts` can be empty. Then the swap probe runs only the row `swap`.
 
 **When a write to `c.Out` fails.** `Run` starts no further request. It returns the
 report so far and the writer's error. That error is not a failure of a request. The row,
@@ -456,8 +488,11 @@ failed: a failed request is counted in its row or step, and is not an error of `
 `ctx` ended during the last request of the run, `Run` returns `ctx.Err()`, although every
 row and step may be finished (§7.6).
 
-**`Probes`.** `Run` refuses `Probes` that is 0 or holds a bit outside `ProbeAll`, before
-any request and before it reads `Rand`.
+**`Probes`.** `ProbeSwap` has the value 4, and `ProbeAll` does not hold it. `Run` refuses
+`Probes` that is 0 or holds a bit outside `ProbeAll|ProbeSwap`, before any request and
+before it reads `Rand`. For such a bit, the text of the error is
+`measure: Probes %#x holds a bit outside ProbeAll and ProbeSwap`, where `%#x` is the whole
+value of `Probes`. The value 8 gives `0x8`.
 
 **What the package uses from `internal/store`.** These exist at `546bf8e` and do not
 change in P1:
@@ -493,7 +528,7 @@ type S3Config struct {
 func NewS3(cfg S3Config) (*S3, error)
 ```
 
-`*store.S3` has the four methods of `measure.Store`, with the same signatures.
+`*store.S3` has the five methods of `measure.Store`, with the same signatures.
 
 **The start check's bound** is `RootPrefix+"\U0010FFFF"`. The code carries a comment
 that explains it:
@@ -510,8 +545,8 @@ that explains it:
 
 ## 7. What Run does
 
-`Run` runs the latency probe if it is selected, then the throughput probe if it is
-selected.
+`Run` runs the probes that are selected, in this order: the latency probe, the throughput
+probe, the swap probe.
 
 ### 7.1 The latency probe
 
@@ -582,19 +617,26 @@ A `get` checks the length of what it read, not the bytes.
 
 - **The run key.** `Run` reads 32 bytes from `Rand` once, after validation and before
   any request. This is the run key.
-- **The sequence number.** Each `Put` of the run, in either probe, has a sequence number.
-  The numbers are 1, 2, 3 and so on, with no gap and no repeat. A number is taken only
-  for a `Put` that is then made.
-- **The bytes.** The body of the `Put` with number *n* and size *s* is exactly
-  `Body(key, n, s)`. That is the first *s* bytes of a ChaCha8 stream whose seed is
+- **The sequence number.** Each `Put` and each `PutIfMatch` of the run, in every probe, has
+  a sequence number. The numbers are 1, 2, 3 and so on, with no gap and no repeat. A number
+  is taken only for a call that is then made.
+- **The one exception.** The bodies of a `point-N` sample are made before its first request
+  (§7.7). The uploads take their numbers in the order of their keys, and the swap takes the
+  next one. If a `Put` of the sample fails, the swap is not made, and its number stays
+  unused.
+- **The end of `ctx`.** A swap that is not made because `ctx` has ended leaves no gap,
+  because no call follows it.
+- **The bytes.** The body of the `Put` or `PutIfMatch` with number *n* and size *s* is
+  exactly `Body(key, n, s)`. That is the first *s* bytes of a ChaCha8 stream whose seed is
   `BodySeed(key, n)`.
-- **A new buffer for each `Put`.** Each body is a slice allocated for that `Put` alone.
-  Nothing writes to it after `Put` is called with it, also after `Put` returns. `Run`
-  never gives the same slice, or a slice that shares its memory, to two calls.
+- **A new buffer for each call.** Each body is a slice allocated for that `Put` or
+  `PutIfMatch` alone. Nothing writes to it after the call is made with it, also after the
+  call returns. `Run` never gives the same slice, or a slice that shares its memory, to two
+  calls.
 
-**Why a buffer is never reused.** `Put` can return while `net/http` may still read the
-request's body. This can happen after a failed RoundTrip, or after a reply that comes
-before the whole body was sent. Nothing tells the caller when that reading ends.
+**Why a buffer is never reused.** `Put` or `PutIfMatch` can return while `net/http` may
+still read the request's body. This can happen after a failed RoundTrip, or after a reply
+that comes before the whole body was sent. Nothing tells the caller when that reading ends.
 
 - `store` wraps the caller's slice in a reader and does not copy it.
 - `net/http` documents that a caller must wait for the body's `Close` before it reuses
@@ -610,8 +652,11 @@ any size, only if it can tell ChaCha8's output from random bytes. This holds wha
 
 ### 7.4 The keys
 
-Every key that `Run` passes to `Put`, `Get` or `Head` begins with `Prefix`. `Run` never
-calls `List`.
+Every key that `Run` passes to `Put`, `PutIfMatch`, `Get` or `Head` begins with `Prefix`.
+`Run` never calls `List`.
+
+The key of every swap is exactly `Prefix` and then `swap/fsinfo` (§7.7). No other request
+but the `Head` of §7.7 uses it.
 
 These key forms are suggested, not required:
 
@@ -619,6 +664,7 @@ These key forms are suggested, not required:
 - `latency/<size>/<i>`
 - `latency/<size>/absent/<i>`
 - `throughput/<size>/<seq>`
+- `swap/point-<N>/<seq>`
 
 ### 7.5 Failures and `FirstErr`
 
@@ -632,9 +678,14 @@ decimal number.
 | A `head-absent` request returns a nil error | `head of an absent key succeeded` |
 | A `Get` returns another length | `fmt.Sprintf("get returned %d bytes, want %d", got, want)` |
 | A `get` request of a size for which no key was stored | `no object of this size was stored` |
+| A swap returns a nil error and an empty ETag | `swap returned no ETag` |
 
 A `get` request of a size with no stored key makes no call to the store. It counts as one
 request and one error.
+
+**In a row of the swap probe**, a request in this section and in §7.6 is a sample. So a
+`point-N` sample counts once in `OK` or once in `Errors`, however many of its uploads
+failed. §7.7 says when a sample is OK, and which error it fails with.
 
 **`Row.FirstErr`** is the text of the row's first failure in the order of its requests.
 It is `""` if the row has no failure.
@@ -662,6 +713,16 @@ or its percentiles would not be comparable with those of a whole one.
 short. It is written and reported even if `ctx` ended during its last request, provided
 that request was OK.
 
+**A row of the swap probe** follows the two rules above, with samples in place of requests.
+`Run` starts no request after `ctx` has ended, so it checks `ctx` at these points:
+
+- before each sample, and before the `Head` that can come first (§7.7);
+- after that `Head`, if it was made;
+- in a `point-N` sample, after the uploads and before the swap, if every upload was OK;
+- after a sample that failed.
+
+If `ctx` has ended at one of these checks, the row is cut short. The sample is not counted.
+
 **A throughput step is cut short** if any of its workers, at a check of its loop, finds
 that `ctx` has ended. That check comes before the checks of time and bytes. So a step is
 cut short also when `ctx` ends during the last request of a worker, whether that request
@@ -671,7 +732,8 @@ succeeds or fails. **A step is finished** when every worker stopped for time or 
 nothing more. `Run` returns the report of the finished rows and steps, with `ctx.Err()`.
 
 If `ctx` has ended before a probe writes its header, the probe writes nothing. For the
-latency probe, that check comes after the warm-up `Head`.
+latency probe, that check comes after the warm-up `Head`. For the swap probe, it comes after
+the first `PutIfMatch`.
 
 **The O4 line** is written, and `Report.O4` is set, only if every row of the latency
 probe is finished. This holds also when `ctx` ended during the last request of the last
@@ -681,6 +743,92 @@ request, and returns `ctx.Err()`.
 **The end of the run.** After the last selected probe, `Run` checks `ctx` once more. If it
 has ended, `Run` returns `ctx.Err()`, although every row and step is finished. `run` then
 reports the run as interrupted and exits 1 (§4 step 10).
+
+### 7.7 The swap probe
+
+A consistency point uploads some blocks at once, and then replaces `fsinfo` with a
+conditional `PUT`. This probe times that `PUT` alone, and then the two together. It runs
+last.
+
+A *swap* is one `PutIfMatch` of `SwapSize` bytes to the key `swap/fsinfo` under `Prefix`.
+The *held ETag* is the one that the next swap gives to `PutIfMatch`.
+
+1. `Run` prepares the object:
+   - It stops if `ctx` has ended.
+   - It makes one `PutIfMatch` of `SwapSize` bytes to `swap/fsinfo`, with an empty ETag.
+     This call is not timed and not counted. Its ETag is the held ETag, which is empty after
+     an error.
+   - It stops if `ctx` has ended.
+   - It calls `WriteSwapHeader(w, Plan.Swaps)`.
+2. `Run` makes the row `swap`, and then one row `point-N` for each N in `PointPuts`, in
+   order. Each row has `Swaps` samples, made one at a time.
+3. Before each sample, `Run` does this, untimed:
+   - If the held ETag is empty, it makes one `Head` of `swap/fsinfo`. If the `Head`
+     succeeds, `Run` holds its ETag.
+   - Then it makes all the bodies of the sample.
+4. `Run` calls `Clock()` once just before each sample and once just after it. The time of
+   the sample is the difference. The swap probe calls `Clock` at no other time.
+5. **A `swap` sample** is one swap with the held ETag. It is OK if the error is nil and the
+   new ETag is not empty. Then `Run` holds the new ETag. After a failure, the held ETag is
+   empty.
+6. **A `point-N` sample** is N `Put`s of `PointSize` bytes to new keys, all at once, and then
+   one swap:
+   - When every `Put` has returned without an error, one swap follows, as in step 5. The
+     sample is OK if the swap is.
+   - If a `Put` failed, `Run` waits for the others and makes no swap. The sample fails with
+     the error of the first such `Put` in key order. The held ETag stays.
+7. `Size` is `SwapSize` for `swap`, and `PointSize` for `point-N`. `Run` calls
+   `WriteLatencyRow` as each row ends, if the row is finished (§7.6).
+
+**Key order** is the order of the sequence numbers of the uploads in the sample (§7.3).
+
+**The `Head` of step 3** is not timed and not counted, and its error is not shown. If it
+fails, or returns no ETag, the sample goes on with an empty held ETag.
+
+**The first `PutIfMatch` opens one connection.** The first `point-N` sample with more
+uploads can open the others, and its time includes that. With 200 samples, p99 is the 198th.
+So one slow first sample is not itself one of the percentiles shown.
+
+**After a swap that failed:**
+
+- The S3 client tries a conditional `PUT` only once. So a `5xx`, a `429` or a stall of one
+  try is a failure of the sample.
+- A swap that returned an error can still have taken effect. The `Head` of step 3 reads the
+  ETag that the object has now, so the next swap gives the right one.
+- If the lost swap takes effect only after that `Head`, the next swap fails too, with
+  `store: precondition failed`. Then the next `Head` corrects the held ETag.
+- If the object exists and the held ETag stays empty, the store refuses the next swap with
+  the same text. This goes on until a `Head` gives an ETag.
+
+**What stays in the bucket:**
+
+- The probe deletes nothing. `swap/fsinfo` and every upload stay, as all objects of a run do.
+  They go when the owner deletes the bucket.
+- In a bucket with versions, each swap that takes effect leaves one more version of
+  `swap/fsinfo`.
+- Each run of `strata-measure` has a new prefix. So a second run in the same bucket does not
+  meet the `swap/fsinfo` of the first run.
+- A caller of `Run` can give a `Prefix` that was used before. Then the first `PutIfMatch`
+  fails, which is not counted. The `Head` before the first sample reads the ETag, and the
+  probe goes on.
+- A lifecycle rule or a person can delete `swap/fsinfo` during a run. Then one sample fails.
+  The next `Head` finds no object, and the next swap makes it again. Nothing reads the
+  uploads.
+
+**On a store that does not support a conditional `PUT`**, the probe makes every sample
+anyway, with all the uploads. The program then exits 0, because a failed request is a
+measurement (§3.6).
+
+| The store | What the rows show |
+|---|---|
+| Answers 501 to a conditional `PUT` | Every sample fails: `store: operation not supported by backend` |
+| Gives no ETag in the reply to a `PUT`, but gives one to a `HEAD` | Every sample fails: `swap returned no ETag` |
+| Gives no ETag at all, and obeys `If-None-Match` | Every sample whose swap is made fails: `store: precondition failed` |
+| Ignores the condition and writes the object | Every sample is OK, and nothing shows the fault |
+
+> **Caution:** In the last case, the times are those of a `PUT` without a condition. This
+> program does not test whether the store obeys the condition. `strata --check` does, in its
+> row `stale If-Match is REJECTED`.
 
 ## 8. The output
 
@@ -723,6 +871,7 @@ func WriteLatencyRow(w io.Writer, r Row) error
 func WriteO4(w io.Writer, o O4) error
 func WriteThroughputHeader(w io.Writer, p Plan) error
 func WriteStep(w io.Writer, s Step) error
+func WriteSwapHeader(w io.Writer, samples int) error
 ```
 
 Each writer writes exactly the bytes that the Go code below writes. The code defines the
@@ -793,6 +942,14 @@ with no samples. The value of `FirstErr` is a Go string literal.
 ```text
 head-absent    4KiB    0     50         -         -         -
   error op=head-absent size=4KiB count=50 first="denied\x1b[31m"
+```
+
+Example 3, a row of the swap probe. The input is `Row{Op: "swap", Size: 5100, OK: 0, Errors: 200, FirstErr: "store: operation not supported by backend"}`,
+with no samples.
+
+```text
+swap          5100B    0    200         -         -         -
+  error op=swap size=5100B count=200 first="store: operation not supported by backend"
 ```
 
 #### WriteO4
@@ -882,6 +1039,23 @@ Example 2. The input is `Step{Op: "get", Size: 1048576, Parallel: 128, OK: 0, Er
 get    1MiB      128        0      0     0.00         -         -     -
 ```
 
+#### WriteSwapHeader
+
+```go
+fmt.Fprintf(w, "\nswap: %d samples each, one at a time, in milliseconds\n", samples)
+fmt.Fprintf(w, "%-12s %6s %4s %6s %9s %9s %9s\n", "op", "size", "ok", "errors", "p50", "p90", "p99")
+```
+
+Example, for `samples` 200:
+
+```text
+
+swap: 200 samples each, one at a time, in milliseconds
+op             size   ok errors       p50       p90       p99
+```
+
+`WriteLatencyRow` writes the rows of this table too.
+
 ### 8.3 Escaping
 
 - The first error of a row or a step is text that a server can choose. The writers cut
@@ -895,7 +1069,8 @@ get    1MiB      128        0      0     0.00         -         -     -
 ### 8.4 Percentiles and O4
 
 - A percentile is the nearest rank over the successful samples: rank = ⌈p·n/100⌉. With 50
-  samples, p50 is the 25th sample, p90 the 45th and p99 the 50th.
+  samples, p50 is the 25th sample, p90 the 45th and p99 the 50th. With 200 samples, they
+  are the 100th, the 180th and the 198th.
 - O4 compares nanoseconds. It holds if and only if the median `GET` of 64 KiB is at most
   twice the median `GET` of 4 KiB.
 
@@ -907,13 +1082,14 @@ after its last line.
 ```text
 strata-measure - measure an S3 endpoint for strata's block layer
 
-It runs the probes of ADR 0063 section 13 with strata's own S3 client, and
+It runs the probes of docs/strata-measure.md with strata's own S3 client, and
 prints a table for each. It writes only under strata-measure/, refuses a
 bucket that holds anything else, and deletes nothing. Use a bucket made for
 it, and delete the bucket afterwards.
 
-A full run moves about 17 GiB and takes up to about 8 minutes. On AWS,
-requests and traffic out of the region are billed.
+A full run, --probe all, moves about 17 GiB and takes up to about 8 minutes.
+With --probe swap, it moves about 103 MiB. On AWS, requests and traffic out
+of the region are billed.
 
 Usage:
   strata-measure --bucket s3://BUCKET [flags]
@@ -939,7 +1115,7 @@ A long flag takes two dashes and a one-letter flag takes one. Give a value as
       --path-style
         use path-style S3 addressing (required by MinIO and most S3-compatible servers)
       --probe NAME
-        the probe to run: latency, throughput or all (default all)
+        the probe to run: latency, throughput, swap or all (default all). all is latency and throughput
       --region REGION
         S3 region (default us-east-1)
 ```
@@ -951,7 +1127,8 @@ The flags are in the layout of ADR 0049 §5, sorted by long name.
 The numbers on traffic, time and memory are derived, not measured. The numbers on
 processor time were measured once, on one machine.
 
-**Traffic and time.**
+**Traffic and time of a full run.** A full run is one with `--probe all`, the default. It
+does not include the swap probe.
 
 - The latency probe moves 150 bodies of each size, which is about 760 MiB.
 - The throughput probe moves at most 16 GiB in 32 steps.
@@ -966,6 +1143,19 @@ processor time were measured once, on one machine.
   requests take about 2 minutes more.
 - A store that stalls or throttles can make a run take longer, and nothing bounds the
   extra time.
+
+**Traffic and time of the swap probe.** These numbers are for `DefaultPlan`. All three are
+derived, not measured.
+
+- **Requests: about 2,200.** They are 1,600 uploads, 600 swaps and the first `PutIfMatch`. A
+  sample that follows a failed swap adds one `HEAD`.
+- **Traffic: about 103 MiB.** The uploads move 100 MiB, and the swaps about 3 MiB.
+- **Time: less than a minute** on a store like that of 2026-12-23 (ADR 0063 §17). The 600
+  samples run one at a time, so this holds if a sample takes less than 100 ms on average.
+- On a store that answers 501 at once, the probe takes about as long. The client does not try
+  the swap again, and each sample adds one short `HEAD`.
+- A store that never answers a conditional `PUT` holds each swap for 30 s (ADR 0054). All 600
+  then take about 5 hours. Ctrl-C ends the run, and the finished rows stay on the screen.
 
 **Memory on the client, at 128 requests of 1 MiB at once.**
 
@@ -994,7 +1184,9 @@ processor time were measured once, on one machine.
   that the step used. A step near 100% measures the client, not the store.
 
 **The store's own retries count in the latencies.** The S3 client tries a request up to
-four times. That is how strata behaves, and `S3Config` cannot switch it off.
+four times. That is how strata behaves, and `S3Config` cannot switch it off. A conditional
+`PUT` is the exception: the client tries it once. So the time of a `swap` sample holds no
+retry, but the uploads of a `point-N` sample can hold some.
 
 **A failed try can close the idle connections.** By ADR 0054 §5, the S3 client closes all
 its idle connections after a try that ends without a whole reply.
@@ -1034,3 +1226,8 @@ pieces.
   `cmd/strata/flags.go`, which implements it, read at `546bf8e`.
 - `internal/store/s3.go` at `546bf8e`. The request's body is a reader over the caller's
   slice, with no copy. Nothing in `store` waits for `net/http` to close the request's body.
+- `internal/store/s3.go` and `cmd/strata/check.go` at `d90062c`, for §7.7. `PutIfMatch` sends
+  `If-None-Match: *` for an empty ETag and `If-Match` for any other, and is never tried
+  again. A 501 gives `store.ErrUnsupported`, and a 412 or a 409 gives `store.ErrPrecondition`.
+- ADR 0067, *Sources*, for the replies of AWS S3 to a conditional `PUT`: 412 for another ETag
+  or for an object that exists, and 404 for `If-Match` with no object.
