@@ -13,26 +13,30 @@ import (
 
 // Where the fields of a payload begin (ADR 0067 §4). Every integer is big-endian.
 const (
-	levelAt     = 0
-	epochAt     = 4
-	timeAt      = 12
-	changeAt    = 20
-	windowAt    = 28
-	keepAt      = 32
-	retainedAt  = 33
-	labelLenAt  = 34
-	reservedAt  = 35
-	writerAt    = 36
-	attemptAt   = 52
-	labelAt     = 68
-	activeAt    = 132
-	snapshotsAt = 388
-	rootsAt     = 644 // also the length of the fixed part
+	levelAt       = 0
+	epochAt       = 4
+	timeAt        = 12
+	changeAt      = 20
+	windowAt      = 28
+	keepAt        = 32
+	retainedAt    = 33
+	labelLenAt    = 34
+	reservationAt = 35 // whether there is a reservation, which follows the retained roots
+	writerAt      = 36
+	attemptAt     = 52
+	labelAt       = 68
+	activeAt      = 132
+	snapshotsAt   = 388
+	rootsAt       = 644 // also the length of the fixed part
 
 	// In a retained root, whose epoch is at 0.
 	rootTimeAt = 8
 	rootFileAt = 16
 	rootSize   = rootFileAt + inode.Size
+
+	// In a reservation, whose id is at 0.
+	sinceAt         = 16
+	reservationSize = sinceAt + 8
 
 	levelSize = epochAt - levelAt
 	maxLabel  = activeAt - labelAt
@@ -59,8 +63,8 @@ func PayloadLevel(payload []byte) (uint32, error) {
 	return level, nil
 }
 
-// Decode reads a payload of any level. Above KnownLevel it does not judge the
-// reserved byte and what follows the retained roots, and an Info says nothing of
+// Decode reads a payload of any level. Above KnownLevel it does not judge the byte
+// reservation and what follows the retained roots, and an Info says nothing of
 // them. At a level that is known, a newer record gives its *inode.VersionError. A
 // damaged record gives an error that wraps ErrDamaged and its *inode.RecordError.
 func Decode(payload []byte) (*Info, error) {
@@ -75,9 +79,16 @@ func Decode(payload []byte) (*Info, error) {
 	}
 	// The count is one byte, so the product cannot wrap.
 	retained := int(payload[retainedAt])
-	size := rootsAt + retained*rootSize
+	rootsEnd := rootsAt + retained*rootSize
+	size, with := rootsEnd, ""
+	// A later level can give the byte another meaning, so there it says nothing. A value
+	// that no level knows adds no bytes here, and brokenField refuses it.
+	reserved := known && payload[reservationAt] == 1
+	if reserved {
+		size, with = rootsEnd+reservationSize, " and a reservation"
+	}
 	if len(payload) < size || known && len(payload) > size {
-		return nil, fmt.Errorf("%w: it has %d bytes, and %d retained roots need %d", ErrDamaged, len(payload), retained, size)
+		return nil, fmt.Errorf("%w: it has %d bytes, and %d retained roots%s need %d", ErrDamaged, len(payload), retained, with, size)
 	}
 
 	if err := brokenField(payload, known); err != nil {
@@ -128,6 +139,15 @@ func Decode(payload []byte) (*Info, error) {
 			return nil, fmt.Errorf("the retained root of epoch %d: %w", root.Epoch, err)
 		}
 	}
+
+	if reserved {
+		b := payload[rootsEnd:]
+		i.Reservation = Reservation{ID: ID(b), Since: int64(be.Uint64(b[sinceAt:]))}
+		// The zero ID means that there is none, so it must not hide one that is there.
+		if i.Reservation.ID == (ID{}) {
+			return nil, fmt.Errorf("%w: the id of the reservation is zero", ErrDamaged)
+		}
+	}
 	return i, nil
 }
 
@@ -153,8 +173,8 @@ func brokenField(payload []byte, known bool) error {
 		return fmt.Errorf("%w: it has %d retained roots, and keep is %d", ErrDamaged, retained, keep)
 	case labelLen > maxLabel:
 		return fmt.Errorf("%w: the length of the label is %d", ErrDamaged, labelLen)
-	case known && payload[reservedAt] != 0:
-		return fmt.Errorf("%w: the reserved byte is not 0", ErrDamaged)
+	case known && payload[reservationAt] > 1:
+		return fmt.Errorf("%w: the byte reservation is %d", ErrDamaged, payload[reservationAt])
 	case ID(payload[writerAt:]) == ID{}:
 		return fmt.Errorf("%w: the writer is zero", ErrDamaged)
 	case ID(payload[attemptAt:]) == ID{}:
@@ -198,7 +218,13 @@ func (i *Info) Encode() ([]byte, error) {
 		return nil, ErrInvalid
 	}
 	be := binary.BigEndian
-	p := make([]byte, rootsAt+len(i.Retained)*rootSize)
+	rootsEnd := rootsAt + len(i.Retained)*rootSize
+	size := rootsEnd
+	reserved := i.Reservation.ID != ID{}
+	if reserved {
+		size += reservationSize
+	}
+	p := make([]byte, size)
 	be.PutUint32(p[levelAt:], i.Level)
 	be.PutUint64(p[epochAt:], i.Epoch)
 	be.PutUint64(p[timeAt:], uint64(i.Time))
@@ -227,9 +253,16 @@ func (i *Info) Encode() ([]byte, error) {
 		}
 		copy(b[rootFileAt:rootSize], raw[:])
 	}
+	if reserved {
+		p[reservationAt] = 1
+		b := p[rootsEnd:]
+		copy(b[:sinceAt], i.Reservation.ID[:])
+		be.PutUint64(b[sinceAt:], uint64(i.Reservation.Since))
+	}
 
 	// Decode has the rules, so they are in one place. Its error is not wrapped: it
-	// would match ErrDamaged, and the fault is not in the bucket.
+	// would match ErrDamaged, and the fault is not in the bucket. What was not written,
+	// such as a Since without an ID, shows as a difference.
 	if got, err := Decode(p); err != nil || !got.equal(i) {
 		return nil, ErrInvalid
 	}

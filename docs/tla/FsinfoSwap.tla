@@ -11,8 +11,10 @@
 \*     (NoSelfDivergence);
 \*   - that a read-only mount never goes back (ReaderNeverBack);
 \*   - that a mount in doubt sends nothing (InDoubtWritesNothing);
-\*   - and that a release stores no level that it does not know
-\*     (OlderNeverWrites).
+\*   - that a release stores no level that it does not know
+\*     (OlderNeverWrites);
+\*   - and that a mount without the write cache never replaces an fsinfo that
+\*     has a reservation (ReservedIsRefused; ADR 0074 sections 4 and 5).
 \* docs/tla/trace.tsv gives the Go symbols that perform each action at the
 \* commit below, and docs/vocabulary.md, V15, gives every name.
 \*
@@ -30,6 +32,15 @@
 \*   that C1 does not list (ADR 0073 section 18), and were not checked again.
 \*   The line above named 2d29693 until this pass. No action, variable,
 \*   property or configuration moved.
+\* Revised: 2026-12-25, third -- the reservation of a write cache on a local
+\*   disk (ADR 0067 section 4; ADR 0074). An image has the field reserved, a
+\*   mount in Newer can set it with an attempt (Reserve, a member of Faults),
+\*   and Load consults RefuseReservation, a new member of Fixes. New: the
+\*   definitions AttemptPoint and ReserveChoices, the property
+\*   ReservedIsRefused, the assumptions J15 to J17, and the configurations
+\*   FsinfoSwap_Reserve and FsinfoSwap_NoRefuseReservation. SwapRequest has a
+\*   third parameter. No action, variable or constant is new, no signature of
+\*   an action changed, and no older configuration changed (J16).
 \*
 \* Without a Go symbol, and so without a row
 \*   - Init: the bucket and the mounts before the first step.
@@ -37,13 +48,15 @@
 \*   - Land: the store applies a write that strata no longer waits for.
 \*   - Restore and Remove: somebody outside strata changes the bucket.
 \* The code never raises the level, so it performs the four attempts of a swap
-\* only with raise FALSE. TRUE is for a release that knows level 2.
+\* only with raise FALSE. TRUE is for a release that knows level 2. The code
+\* takes no reservation either. That is for a release with the write cache.
 \*
 \* Scope
 \*   - The creations in Creators. Those in Resumers run with --resume.
 \*   - The writable mounts in Writables, and the read-only mounts in Readers.
 \*     A mount in Newer is of a release that knows level 2, and it can raise
-\*     the level. Every other process knows level 1.
+\*     the level. With Reserve it can also take a reservation (J17). Every
+\*     other process knows level 1 and has no write cache.
 \*   - A write of fsinfo that gets its reply, that takes effect and loses its
 \*     reply, that is refused, or that stays under way and takes effect at any
 \*     later step, also after its sender crashed.
@@ -60,6 +73,9 @@
 \*   - A local directory that two processes use (ADR 0013, Assumption 5).
 \*   - How strata-config is written and settled (R4).
 \*   - The retained roots, the label, the times and the change counter.
+\*   - The write cache, the id of a reservation, its release, its removal by
+\*     force, and the restart of its holder (ADR 0074 sections 2, 3 and 5).
+\*     They come with the cache.
 \*   - Time. A mount reads whenever it can, so 60 s, W/2 and W/4 do not matter.
 \*   - A payload that is damaged or of another format. Such a read decides
 \*     nothing, as a failed one (R3).
@@ -141,6 +157,25 @@
 \*   J13. The operator who restores puts back a version that was stored before.
 \*   J14. The bounds and the tiers of the configurations are judgement calls.
 \*        No configuration uses symmetry or a state constraint.
+\*   J15. ReservedIsRefused looks at the fsinfo that a swap replaced, as J9
+\*        does. With SwapIfMatch that is its base. So the property also says
+\*        that an attempt from before a reservation never replaces it.
+\*   J16. Reserve is a member of Faults, though nothing goes wrong in it. A
+\*        constant of its own would change every configuration, and those on
+\*        main change only by a flip (ADR 0013 section 7). No configuration
+\*        from before Reserve has it. There reserved is FALSE in every image,
+\*        so the new conjunct of Load is always true, with and without
+\*        RefuseReservation, and each attempt has one choice, as before. So
+\*        their states, their steps and their results stay as they were,
+\*        although their Fixes do not list RefuseReservation. ReservedIsRefused
+\*        would hold in each of them, and says nothing there.
+\*   J17. A mount in Newer stands for one with the write cache. It takes the
+\*        reservation with any attempt, where the cache takes it before its
+\*        first answer, and it keeps it for good. It may also load and replace
+\*        an fsinfo that somebody else reserved. The rule against that is
+\*        OnlyHolderSwaps, which comes with the cache (ADR 0074 section 5).
+\*        That Next refuses a base with a reservation is left out, so that the
+\*        refusal at the load is what ReservedIsRefused rests on, as in J11.
 
 EXTENDS Naturals, FiniteSets, Sequences
 
@@ -148,7 +183,7 @@ CONSTANTS
   Creators,    \* the creations, by name
   Resumers,    \* the creations that run with --resume
   Writables,   \* the writable mounts, by name
-  Newer,       \* the writable mounts whose release knows level 2
+  Newer,       \* the writable mounts whose release knows level 2 (J17)
   Readers,     \* the read-only mounts, by name
   Fixes,       \* the rules a configuration includes (ADR 0013 section 7)
   Faults,      \* what can go wrong
@@ -158,10 +193,11 @@ CONSTANTS
   MaxRuns,     \* bound: the runs of one mount, so its crashes plus one
   MaxMeddles   \* bound: the restores and the removals, together
 
-\* What the Fixes members mean. Each is a rule of ADR 0067, and the code has all
-\* seven at 2d29693. The comments of the MustHold configurations say that no
-\* code has them yet. They are from before the code, and stay as they are,
-\* since a configuration on main changes only by a flip (ADR 0013 section 7).
+\* What the Fixes members mean. Each is a rule of ADR 0067, and the code has the
+\* first seven at 2d29693. The comments of the first eight MustHold
+\* configurations say that no code has them yet. They are from before the code,
+\* and stay as they are, since a configuration on main changes only by a flip
+\* (ADR 0013 section 7).
 \*   EarlierVerdict: an fsinfo of this mount's own writer, with an epoch above
 \*     that of the base, becomes the base (section 8). Without it, it is
 \*     Theirs.
@@ -176,8 +212,12 @@ CONSTANTS
 \*   RefuseHigherLevel: a writable mount refuses, at its load, a level that its
 \*     release does not know (sections 1 and 7). Without it, it loads.
 \*   SettleFirst: no attempt is sent in doubt (section 8). Without it, one is.
+\*   RefuseReservation: a writable mount without the write cache refuses, at
+\*     its load, an fsinfo that has a reservation (section 7). Without it, it
+\*     loads.
 AllFixes == {"EarlierVerdict", "ReaderEpochCheck", "SwapIfMatch",
-             "CreateIfNone", "CopyLevel", "RefuseHigherLevel", "SettleFirst"}
+             "CreateIfNone", "CopyLevel", "RefuseHigherLevel", "SettleFirst",
+             "RefuseReservation"}
 
 \* What the Faults members allow:
 \*   ReplyLost: a write takes effect, and its sender gets no usable reply.
@@ -186,9 +226,10 @@ AllFixes == {"EarlierVerdict", "ReaderEpochCheck", "SwapIfMatch",
 \*   ReadFailed: the settling read of a creation fails (R3).
 \*   Restore: somebody puts an old fsinfo back.
 \*   Remove: somebody removes fsinfo.
+\*   Reserve: a mount in Newer takes a reservation with an attempt (J16, J17).
 \* A crash is no member. MaxRuns above 1 allows it.
 AllFaults == {"ReplyLost", "LandsLate", "StaleRead", "ReadFailed", "Restore",
-              "Remove"}
+              "Remove", "Reserve"}
 
 ASSUME
   /\ Resumers \subseteq Creators
@@ -255,15 +296,18 @@ CreatorPoint(c) == <<c, 1, 1>>
 \* highest epoch of any fsinfo.
 MaxEpoch == 1 + (MaxTries * MaxRuns * Cardinality(Writables))
 
-\* What fsinfo says. holds is a ghost: this point and its ancestors.
+\* What fsinfo says. reserved says that it has a reservation. holds is a ghost:
+\* this point and its ancestors.
 Images == [point : Points, epoch : 0..MaxEpoch, level : 0..2,
-           holds : SUBSET Points]
+           reserved : BOOLEAN, holds : SUBSET Points]
 
 \* There is no fsinfo.
-NoImage == [point |-> NoPoint, epoch |-> 0, level |-> 0, holds |-> {}]
+NoImage == [point |-> NoPoint, epoch |-> 0, level |-> 0, reserved |-> FALSE,
+            holds |-> {}]
 
 \* The first fsinfo of a filesystem, made by point x (ADR 0067 section 6).
-FirstImage(x) == [point |-> x, epoch |-> 1, level |-> 1, holds |-> {x}]
+FirstImage(x) == [point |-> x, epoch |-> 1, level |-> 1, reserved |-> FALSE,
+                  holds |-> {x}]
 
 \* How fsinfo changed.
 Meddlings == {"Restore", "Remove"}
@@ -338,23 +382,36 @@ TakeEffect(q) ==
 CreateRequest(c) ==
   [how |-> "Create", cond |-> 0, image |-> FirstImage(CreatorPoint(c))]
 
+\* The point of the next attempt of mount m.
+AttemptPoint(m) == <<m, run[m], tries[m] + 1>>
+
 \* The next attempt of mount m (ADR 0067 section 8). With raise it also raises
-\* the level (section 1).
-SwapRequest(m, raise) ==
-  LET x == <<m, run[m], tries[m] + 1>>
+\* the level (section 1). With reserve it also takes a reservation (ADR 0074
+\* section 2). A reservation of the base stays.
+SwapRequest(m, raise, reserve) ==
+  LET x == AttemptPoint(m)
       l == IF raise
              THEN BaseImage(m).level + 1
              ELSE IF "CopyLevel" \in Fixes THEN BaseImage(m).level ELSE 1
   IN [how   |-> "Swap",
       cond  |-> base[m],
-      image |-> [point |-> x,
-                 epoch |-> highest[m] + 1,
-                 level |-> l,
-                 holds |-> BaseImage(m).holds \cup {x}]]
+      image |-> [point    |-> x,
+                 epoch    |-> highest[m] + 1,
+                 level    |-> l,
+                 reserved |-> BaseImage(m).reserved \/ reserve,
+                 holds    |-> BaseImage(m).holds \cup {x}]]
 
 \* Whether the next attempt of m may raise the level.
 RaiseChoices(m) ==
   IF running[m] /\ m \in Newer /\ BaseImage(m).level < KnownLevel(m)
+    THEN {TRUE, FALSE}
+    ELSE {FALSE}
+
+\* Whether the next attempt of m, which runs, may take a reservation (J17). The
+\* actions of the swap choose it themselves, since it is no other step of the
+\* protocol, and no code performs it.
+ReserveChoices(m) ==
+  IF "Reserve" \in Faults /\ m \in Newer /\ ~BaseImage(m).reserved
     THEN {TRUE, FALSE}
     ELSE {FALSE}
 
@@ -501,12 +558,15 @@ CreateProbeFailed(c) ==
 \* Load and crash (ADR 0067 section 7).
 
 \* Load(p, i): mount p starts, and a read gives it the version at place i. A
-\* writable mount refuses a level that its release does not know.
+\* writable mount refuses a level that its release does not know. One without
+\* the write cache refuses a reservation. A read-only mount loads both.
 Load(p, i) ==
   /\ ~running[p]
   /\ ImageAt(i) # NoImage
   /\ (p \in Writables /\ "RefuseHigherLevel" \in Fixes) =>
        ImageAt(i).level <= KnownLevel(p)
+  /\ (p \in Writables \ Newer /\ "RefuseReservation" \in Fixes) =>
+       ~ImageAt(i).reserved
   /\ running' = [running EXCEPT ![p] = TRUE]
   /\ base' = [base EXCEPT ![p] = ETagOf(i)]
   /\ highest' = [highest EXCEPT ![p] = ImageAt(i).epoch]
@@ -553,12 +613,13 @@ SwapUnknown(m) ==
 \* the base now, and the point is reported as stored.
 SwapOK(m, raise) ==
   /\ MaySend(m)
-  /\ ConditionHolds(SwapRequest(m, raise))
-  /\ TakeEffect(SwapRequest(m, raise))
+  /\ \E reserve \in ReserveChoices(m) :
+       /\ ConditionHolds(SwapRequest(m, raise, reserve))
+       /\ TakeEffect(SwapRequest(m, raise, reserve))
   /\ base' = [base EXCEPT ![m] = Len(history) + 1]
   /\ fsinfoKnowledge' = [fsinfoKnowledge EXCEPT ![m] = "Known"]
   /\ attemptOpen' = [attemptOpen EXCEPT ![m] = FALSE]
-  /\ reported' = reported \cup {SwapRequest(m, raise).image.point}
+  /\ reported' = reported \cup {AttemptPoint(m)}
   /\ CountAttempt(m)
   /\ UNCHANGED pending
 
@@ -566,18 +627,20 @@ SwapOK(m, raise) ==
 SwapReplyLost(m, raise) ==
   /\ "ReplyLost" \in Faults
   /\ MaySend(m)
-  /\ ConditionHolds(SwapRequest(m, raise))
-  /\ TakeEffect(SwapRequest(m, raise))
+  /\ \E reserve \in ReserveChoices(m) :
+       /\ ConditionHolds(SwapRequest(m, raise, reserve))
+       /\ TakeEffect(SwapRequest(m, raise, reserve))
   /\ SwapUnknown(m)
   /\ attemptOpen' = [attemptOpen EXCEPT ![m] = TRUE]
   /\ CountAttempt(m)
   /\ UNCHANGED <<pending, base, reported>>
 
 \* SwapRefused(m, raise): the store refuses the attempt with a 412. It never
-\* takes effect. The mount does not trust that, and is in doubt.
+\* takes effect, so it does not matter if it would take a reservation. The mount
+\* does not trust the reply, and is in doubt.
 SwapRefused(m, raise) ==
   /\ MaySend(m)
-  /\ ~ConditionHolds(SwapRequest(m, raise))
+  /\ ~ConditionHolds(SwapRequest(m, raise, FALSE))
   /\ SwapUnknown(m)
   /\ attemptOpen' = [attemptOpen EXCEPT ![m] = TRUE]
   /\ CountAttempt(m)
@@ -587,7 +650,8 @@ SwapRefused(m, raise) ==
 SwapLate(m, raise) ==
   /\ "LandsLate" \in Faults
   /\ MaySend(m)
-  /\ pending' = pending \cup {SwapRequest(m, raise)}
+  /\ \E reserve \in ReserveChoices(m) :
+       pending' = pending \cup {SwapRequest(m, raise, reserve)}
   /\ SwapUnknown(m)
   /\ attemptOpen' = [attemptOpen EXCEPT ![m] = TRUE]
   /\ CountAttempt(m)
@@ -812,5 +876,12 @@ OlderNeverWrites ==
   \A i \in 1..Len(history) :
     history[i].how \in {"Create", "Swap"} =>
       ImageAt(i).level <= KnownLevel(ImageAt(i).point[1])
+
+\* No swap of a mount without the write cache replaced an fsinfo that has a
+\* reservation (J15; ADR 0074 section 5).
+ReservedIsRefused ==
+  \A i \in 2..Len(history) :
+    (history[i].how = "Swap" /\ ImageAt(i - 1).reserved) =>
+      ImageAt(i).point[1] \in Newer
 
 =============================================================================

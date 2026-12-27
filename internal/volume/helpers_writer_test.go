@@ -429,6 +429,10 @@ func (m *mount) wantOne(what string, err, one error, beside ...error) {
 	if isLevel != wantLevel || isLevel && *got != *want {
 		m.t.Errorf("%s = %v, which has the LevelError %v, want %v (ADR 0067 §8)", what, err, got, want)
 	}
+	var reserved *fsinfo.ReservedError
+	if errors.As(err, &reserved) {
+		m.t.Errorf("%s = %v, which holds a *fsinfo.ReservedError, want that only from Open (ADR 0067 §7, §12)", what, err)
+	}
 	for _, b := range beside {
 		if !holds(err, b.Error()) {
 			m.t.Errorf("%s = %v, which does not wrap the error %q (ADR 0067 §8)", what, err, b)

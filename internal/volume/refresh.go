@@ -80,6 +80,11 @@ func (v *Volume) accept(info *fsinfo.Info, etag string, at time.Time) {
 		v.warnedLevel = info.Level
 		v.log.Warn(v.bucket.name + ": " + fsinfo.LevelWarning(info.Level))
 	}
+	// Once for the mount: a later reservation tells the reader nothing new.
+	if info.Reservation.ID != (fsinfo.ID{}) && !v.warnedReserved {
+		v.warnedReserved = true
+		v.log.Warn(v.bucket.name + ": " + fsinfo.ReservedWarning(info.Label, info.Reservation.Since, info.Time))
+	}
 	if info.Snapshots != [256]byte{} && !v.snapshotsLog {
 		v.snapshotsLog = true
 		v.log.Info(v.bucket.name + ": the filesystem has snapshots, which this release of strata does not show")

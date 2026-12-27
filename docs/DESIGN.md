@@ -402,7 +402,7 @@ offset size field
 32     1    keep       K, 1 to 64; a new filesystem has 16
 33     1    retained   how many retained roots follow, 0 to keep
 34     1    labelLen   0 to 64
-35     1    reserved   zero at level 1
+35     1    reservation 1 if a write cache holds the filesystem, else 0
 36     16   writer     random, new for each mount; not all zero
 52     16   attempt    random, new for each attempt to write fsinfo; not all zero
 68     64   label      names the writer in a log: bytes 0x20 to 0x7e, then zeros
@@ -412,8 +412,23 @@ offset size field
 
 **The retained roots** follow at 644. They are the roots before the active one, the
 newest first. Each is its `epoch` (8), its `time` (8), and the inode file's own record of
-it (256). The epochs descend strictly. All are at least 1 and below `epoch`. At level 1 the
-retained roots end the payload. A later level can add bytes after them.
+it (256). The epochs descend strictly. All are at least 1 and below `epoch`.
+
+**The reservation** follows the last retained root if the byte `reservation` is 1. It has 24 bytes,
+and they end the payload at level 1. Without a reservation, the retained roots end it. A later level
+can add other bytes.
+
+```
+offset size field
+0      16   id         random, new for each reservation and each start of its holder; not all zero
+16     8    since      when the reservation was first taken; signed nanoseconds since 1970
+```
+
+A reservation says that a client keeps changes in a write cache on a local disk
+([ADR 0074](adr/0074-a-write-cache-on-a-local-disk-is-reserved-in-fsinfo-and-only-its-holder-writes.md)
+§2). Only that client may write then. `label` names it, and `time` is its last upload. v0.3 has no
+write cache and never makes a reservation. It refuses a writable mount of a filesystem that has one.
+A read-only mount works, and warns that newer changes can be in the cache.
 
 ### The level of a filesystem
 
@@ -423,7 +438,7 @@ judges it before any other byte of the payload. Level 0 is damage.
 **A release that finds a higher level than it knows can only read.** It refuses a
 writable mount. A read-only mount works, and warns that some data may be unreadable. If the
 release cannot read all that leads to the record of the root directory, a read-only mount is
-refused too. The reader skips the reserved byte and what follows the retained roots. All
+refused too. The reader skips the byte `reservation` and what follows the retained roots. All
 other fields keep their place and their meaning at every level.
 
 **What a release does not know is an error, and never wrong data or damage.** Each later

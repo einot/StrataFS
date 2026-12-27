@@ -13,11 +13,11 @@
 //
 // Its input is hostile: whoever can write the bucket, or answers for it, chooses what
 // every read gives. No error and no line of the log holds the encryption key or the id of
-// the filesystem, or the ID of a writer or an attempt. What they can show of the objects
-// is limited: numbers, the names of blocks in hex, the key of an object as quoteKey
-// gives it, and in the log the label of an fsinfo, which is at most 64 bytes of printable
-// ASCII. What the store says beside the objects, such as the text of an error, is passed
-// on as it is.
+// the filesystem, or the ID of a writer, an attempt or a reservation. What they can show of
+// the objects is limited: numbers, times, the names of blocks in hex, the key of an object
+// as quoteKey gives it, and the label of an fsinfo, which is at most 64 bytes of printable
+// ASCII. The label is in the log, and in the error for a reservation. What the store says
+// beside the objects, such as the text of an error, is passed on as it is.
 //
 // Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §1, §3, §6, §7, §8, §9, §10, §12
 package volume
@@ -101,9 +101,10 @@ type Volume struct {
 
 	// turn is held by the one call that may read or write fsinfo, from its first look at
 	// the fields to its last line in the log. It is taken before mu, never after it.
-	turn         sync.Mutex
-	warnedLevel  uint32 // under turn: the highest level that was warned of, or 0
-	snapshotsLog bool   // under turn: the line about the snapshots was logged
+	turn           sync.Mutex
+	warnedLevel    uint32 // under turn: the highest level that was warned of, or 0
+	warnedReserved bool   // under turn: the warning of a reservation was logged
+	snapshotsLog   bool   // under turn: the line about the snapshots was logged
 
 	// The fields below are written with both turn and mu held, so either is enough to
 	// read them. mu is never held during a request or a call of the log, so Info does not

@@ -1049,7 +1049,7 @@ file bytes, as before.
 |---|---|---|---|
 | A `data` block | `max-chunk`, 1 MiB by default | 1,048,577 | 1,048,593 |
 | A metadata block | 65,536 | 65,537 | 65,553 |
-| `fsinfo`, payload of *n* bytes, which has no form byte | *n* is at most 18,052 at level 1, and at most 65,416 at a later one (ADR 0067 §4) | *n* + 104 | *n* + 120 |
+| `fsinfo`, payload of *n* bytes, which has no form byte | *n* is at most 18,076 at level 1, and at most 65,416 at a later one (ADR 0067 §4) | *n* + 104 | *n* + 120 |
 
 The stored size at most is the read limit that a fetch passes to `store.WithMaxBytes`.
 

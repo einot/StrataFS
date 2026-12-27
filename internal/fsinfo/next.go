@@ -24,8 +24,14 @@ type Point struct {
 // epoch is one above the higher of LastEpoch and that of base. First makes that of a
 // new filesystem, of level 1 and epoch 1. It ignores LastEpoch, and stores Change as
 // it is. Both return ErrInvalid in place of an Info that Encode refuses, so also for
-// a base above KnownLevel.
+// a base above KnownLevel. Next returns it too for a base that has a Reservation.
+// Neither makes one.
 func (base *Info) Next(p Point) (*Info, error) {
+	// Only the holder of a reservation may write, and this release never is one. The
+	// result would drop the reservation, so Encode could not see the fault.
+	if base.Reservation != (Reservation{}) {
+		return nil, ErrInvalid
+	}
 	last := max(base.Epoch, p.LastEpoch)
 	// Both are judged before they are used: the epoch could wrap, and Keep is a length.
 	if last >= maxEpoch || base.Keep < 1 {

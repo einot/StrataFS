@@ -1,6 +1,6 @@
 package fsinfo_test
 
-// Test 5 of ADR 0067 §13: the vectors V1 and V2. Their bytes and digests are typed
+// Test 5 of ADR 0067 §13: the vectors V1, V2 and V7. Their bytes and digests are typed
 // from the ADR, and F1 from ADR 0065 §15.
 
 import (
@@ -17,6 +17,7 @@ import (
 const (
 	v1SHA256 = "ae1b800838467cfa83701b65ef3d8310b1733eac98217c507544f2678a37814f"
 	v2SHA256 = "6b08ac2735af65fb9fb0c93f749bd4545825aa09243a1825b43681aac2d25414"
+	v7SHA256 = "61a775915418652bca08150559edb002946f9e82e73597fb449f3af17d8584d1"
 )
 
 // piece is one row of a vector: the bytes at an offset.
@@ -117,6 +118,24 @@ func vectorV2() []byte {
 	return p
 }
 
+// vectorV7 is the payload V7 of ADR 0067 §13: V1 with a reservation.
+func vectorV7() []byte {
+	p := append(vectorV1(), make([]byte, 24)...)
+	write(p,
+		piece{35, "01"},
+		piece{916, "c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 ca cb cc cd ce cf"},
+		piece{932, "00 00 00 00 00 00 00 02"},
+	)
+	return p
+}
+
+// v7Info is what V7 says.
+func v7Info() *fsinfo.Info {
+	i := v1Info()
+	i.Reservation = fsinfo.Reservation{ID: id(0xc0), Since: 2}
+	return i
+}
+
 func wantDigest(t *testing.T, what string, p []byte, size int, digest string) {
 	t.Helper()
 	if len(p) != size {
@@ -143,12 +162,19 @@ func TestVectorV2(t *testing.T) {
 	wantDecode(t, "V2", v2, want)
 }
 
+func TestVectorV7(t *testing.T) {
+	v7 := vectorV7()
+	wantDigest(t, "V7", v7, 940, v7SHA256)
+	wantDecode(t, "V7", v7, v7Info())
+	wantEncode(t, "V7", v7Info(), v7)
+}
+
 // TestVectorV2AtLevelOne has each change of V2 but the level alone. At level 1 each
 // is refused.
 func TestVectorV2AtLevelOne(t *testing.T) {
 	reserved := vectorV1()
 	write(reserved, piece{35, "01"})
-	wantDamaged(t, "V1 with the reserved byte of V2", reserved)
+	wantDamaged(t, "V1 with the byte reservation of V2, and no reservation", reserved)
 
 	record := vectorV1()
 	write(record, piece{720, "10"})
