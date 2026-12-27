@@ -37,6 +37,13 @@ order of its errors, the help, an interrupt, the seams for its tests, and that n
 the bucket is refused. Two are new: a `--bucket` whose `..` can lead to two directories, and a `--key-file` that ends in a separator.
 The run takes `SIGPIPE`. Each answer is my judgement (Assumptions 37 to 46). §13 says that part C1 of ADR 0073 is on `main`. No byte
 of the format changed.
+**Revised:** 2026-12-25, for ADR 0074 (the write cache on a local disk) — the owner decided on that day that the first format carries
+the reservation of a write cache (O6). So the format of level 1 changed, before any release wrote it: the byte at offset 35 of the
+payload is `reservation`, and if it is 1, 24 bytes follow the retained roots (§4). v0.3 never makes a reservation. A writable `Open`
+refuses one, and a read-only mount warns (§7, §9). Corrected in place: §4; §7 to §14; Assumptions 5 and 8; the row of ADR 0062 §12 in
+*Revisions*; and the duties of ADR 0070. An `fsinfo` without a reservation has the same bytes as before, so V1 to V6 stand. V7 is new.
+**Clarified:** 2026-12-27, after part F2 — §9 says that the order of log lines for one `fsinfo` is not fixed. §12 says that `Next` also
+refuses a base with a zero `ID` and a `Since` that is not 0. Both are my judgement, and agree with the code of F2.
 
 ## Context
 
@@ -413,7 +420,8 @@ status that says "newer". The log and the warning of §1 say it.
 
 ### 4. The payload of `fsinfo`
 
-All integers are big-endian. The payload is a fixed part, the retained roots, and what a later level adds.
+All integers are big-endian. The payload is a fixed part, the retained roots, the reservation if there is one, and what a
+later level adds.
 
 **The fixed part:**
 
@@ -427,7 +435,7 @@ All integers are big-endian. The payload is a fixed part, the retained roots, an
 | 32 | 1 | `keep` | K, 1 to 64. v0.3 creates 16 |
 | 33 | 1 | `retained` | How many retained roots follow, 0 to `keep` |
 | 34 | 1 | `labelLen` | 0 to 64 |
-| 35 | 1 | reserved | 0 at level 1 |
+| 35 | 1 | `reservation` | 0 for none, 1 for one. Every other value is damage at level 1 |
 | 36 | 16 | `writer` | 16 random bytes, drawn for each mount and each creation. Not all zero |
 | 52 | 16 | `attempt` | 16 random bytes, drawn for each attempt. Not all zero |
 | 68 | 64 | `label` | Host and process id of the writer, for a log. Bytes 0x20 to 0x7e, then zeros |
@@ -438,49 +446,64 @@ All integers are big-endian. The payload is a fixed part, the retained roots, an
 inode file's own record of that root (256). The newest is first. The epochs descend strictly. Each is
 at least 1 and below `epoch`.
 
-**What is the same at every level.** Every field above keeps its place, its meaning and its bounds, and so do the
-retained roots. An older release relies on that. It needs `epoch`, `writer`, `attempt`, `window` and the roots to
-read at all.
+**The reservation** says that a write cache on a local disk holds the filesystem, and that only its holder may write (ADR 0074
+§2). If the byte at offset 35 is 1, 24 bytes follow the last retained root:
+
+| Offset there | Size | Field | Value |
+|---|---|---|---|
+| 0 | 16 | `id` | Random, new for each reservation and each start of its holder. Not all zero |
+| 16 | 8 | `since` | When the reservation was first taken. Signed nanoseconds since 1970. A start of the holder keeps it |
+
+- **The holder's name and its last upload have no field of their own.** They are `label` and `time`. Only the holder writes
+  `fsinfo` while the reservation stands, so both are its own.
+- **v0.3 never makes a reservation.** It refuses to write beside one (§7), and a read-only mount warns (§9). Every release that
+  writes format 3 must know the reservation, since one that does not would write past it.
+
+**What is the same at every level.** Every field of the fixed part but `reservation` keeps its place, its meaning and its
+bounds, and so do the retained roots. An older release relies on that. It needs `epoch`, `writer`, `attempt`, `window` and the
+roots to read at all.
 
 **What a later level may add:**
 
-- **Bytes after the last retained root.** Level 1 has none.
-- **A meaning for the reserved byte.**
+- **Bytes after the last retained root.** Level 1 has only the 24 of a reservation.
+- **Another meaning for the byte `reservation`.**
 - **A new version of a record**, in `active` or in a retained root (§3).
 
 **What a release does with that:**
 
 | | At a level that it knows | At a higher level |
 |---|---|---|
-| Bytes after the retained roots | Exactly those that the level defines. At level 1 any is damage | Skipped, and not judged |
-| The reserved byte | As the level says. At level 1 it is 0 | Skipped, and not judged |
+| Bytes after the retained roots | Exactly those that the level defines. At level 1 these are the 24 of a reservation, or none. Any other number is damage | Skipped, and not judged |
+| The byte `reservation` | As the level says. At level 1 it is 0 or 1 | Skipped, and not judged. So such a release does not know if there is a reservation. It only reads there |
 | `active` is newer | `*VersionError` | The root cannot be read. A mount fails with the `*VersionError`. A running read-only mount keeps its root (§9) |
 | A retained root is newer | `*VersionError` | That root alone cannot be read. The epoch and the time of it are known |
 | Every other rule | Holds | Holds |
 
 An older release never writes the payload of a higher level. So it can never drop what it skipped.
 
-**The sizes**, derived:
+**The sizes**, derived. The first two rows have no reservation:
 
 | | Payload | Object, plain | Object, encrypted |
 |---|---|---|---|
 | A new filesystem | 644 | 748 | 764 |
 | 16 retained roots | 4,996 | 5,100 | 5,116 |
-| The most at level 1, with 64 retained roots | 18,052 | 18,156 | 18,172 |
+| The most at level 1, with 64 retained roots and a reservation | 18,076 | 18,180 | 18,196 |
 
 **The object is at most 65,536 bytes, at every level.** The read has that limit (ADR 0051 §2), and
 `OpenFsinfo` checks it again (ADR 0062 §5, step 1). A longer object is damage. So one hostile `fsinfo` costs 64 KiB.
 
-**So a later level can add at most 47,364 bytes.** That is what is left in an encrypted object with 64
-retained roots: 65,536 − 120 − 18,052 (derived). More than that belongs in a block, and `fsinfo` holds a
+**So a later level can add at most 47,340 bytes.** That is what is left in an encrypted object with 64
+retained roots and a reservation: 65,536 − 120 − 18,076 (derived). More than that belongs in a block, and `fsinfo` holds a
 reference.
 
 **How it is decoded:**
 
 1. The level: at least 4 bytes, and not 0.
-2. The length of the rest: at least 644, and at least 644 + 272 × `retained`. At level 1 it is exactly that.
+2. The length of the whole payload: at least 644, and at least 644 + 272 × `retained`. At level 1 it is exactly
+   644 + 272 × `retained`, and 24 more if the byte `reservation` is 1.
 3. The fields in their order, then `active`, then each retained root, the newest first. Of one root, its
-   epoch is judged before its record. The first fault is the one in the error.
+   epoch is judged before its record. At level 1, the `id` of a reservation comes last. The first fault is the one in the
+   error.
 
 - **No count is used before it is compared with the bytes that are left** (ADR 0063 §5, rule 1). The
   decoded form is less than 8 times the payload plus 4 KiB (rule 2).
@@ -1042,7 +1065,8 @@ step 6 in detail:
 5. Read `fsinfo` and its ETag from one response (ADR 0020), at most 65,536 bytes.
 6. Open the envelope: length, magic, format, configuration object, tag or digest.
 7. Judge the level (§1). For a writable mount, refuse one that is not known. Look at nothing after it.
-8. Judge the rest of the payload (§4). For a level that is not known, log the warning of §1.
+8. Judge the rest of the payload (§4), and then the version of the active root (§3). For a writable mount, refuse a
+   reservation. For a read-only mount, log the warning of §1 for a level that is not known, and that of §9 for a reservation.
 9. Read record 1. It must be a sound directory.
 
 `cmd/strata` destroys the key as soon as `Open`, which takes steps 2 to 8, returns, also with an error
@@ -1104,6 +1128,7 @@ The refusals:
 | `fsinfo` is too long | `B: fsinfo is too long: the stored bytes are damaged or altered` | `seal.ErrCorrupt` |
 | A higher level, for a writable mount | `B: ` and the text of `LevelError` (§1) | `*fsinfo.LevelError` |
 | The active root is newer | `B: ` and the text of the `*VersionError` (§3) | `*inode.VersionError` |
+| A reservation, for a writable mount | `B: ` and the text of `ReservedError` (below) | `*fsinfo.ReservedError` |
 | No ETag | `B returned no ETag for fsinfo, so strata cannot tell one version of it from another` | none |
 | A read of *K*, which is `strata-config`, `root` or `fsinfo`, fails | `B: K cannot be read: ` and the error | the error of the store, or of the context |
 | A listing fails with an error that matches `store.ErrNotFound` | `B: the store answers "not found" to a listing; make sure that the bucket exists, and that its name and --endpoint are right` | `store.ErrNotFound` |
@@ -1112,7 +1137,22 @@ The refusals:
 
 - **`none`** means no error value or type that a package of strata exports. The caller has only the text, and needs no more.
 - **An `Open` that fails logs nothing**, and returns a nil `*Volume`. One that succeeds logs the warning of §1 if it is
-  due, and the line of §5 if the reference to the snapshot table is not zero.
+  due, the line of §5 if the reference to the snapshot table is not zero, and the warning of §9 if there is a reservation.
+
+**The refusal of a reservation** has this text after `B: `, with example values:
+
+```text
+the filesystem is reserved by the write cache of "host/1" since 2026-12-25T10:00:00Z, and its last upload was at 2026-12-25T11:00:00Z; this release of strata cannot write to it; unmount it there, or mount it here with --read-only; if that machine is gone for good, a release of strata with the write cache can remove the reservation
+```
+
+- **Its values** are the `label`, the `since` and the `time` of the `fsinfo` that was read. The label is quoted by
+  `strconv.QuoteToASCII`. The times are in UTC, in the form of `time.RFC3339`, so fractions of a second are cut.
+- **Only `Open` refuses.** It writes nothing. The settling read and the idle read of a mount that runs accept such an `fsinfo`, and
+  give it to `Judge` (§8). If they refused it, the read would decide nothing, and the mount would stay in doubt for good.
+- **No other code of v0.3 needs the refusal.** `strata create` refuses every bucket that has an `fsinfo` (§6). A later command that
+  writes `fsinfo` refuses a reservation too (ADR 0074 §4).
+- **v0.3 cannot remove a reservation**, and the end of the text says so. The release that brings the write cache has the command for
+  that (ADR 0074 §3).
 
 The table of ADR 0061 §5 stays true, with one limit. An `fsinfo` of version 3 is mounted or read only
 if it passes steps 6 to 9. `strata create` uses these rows of the texts, where §6 says so: `root`, data without
@@ -1135,6 +1175,8 @@ and the 32 bytes of `id`, as a big-endian number. 0 becomes 1. A replica that is
   `keep` leave.
 - `change` is the higher of the mount's counter and the base's.
 - `level`, `window`, `keep` and `snapshots` are copied.
+- There is no reservation. If the base has one, `Next` gives `ErrInvalid`, and no attempt is made. A writable mount of v0.3
+  has no such base, since `Open` refuses it (§7) and a later one is `Theirs` (below).
 
 It is written with `PutIfMatch` and the ETag of the base. Every block is stored before that (ADR
 0068). A reply with an ETag means that the attempt is stored, and it becomes the base.
@@ -1162,6 +1204,9 @@ settles it, as ADR 0022 decided for format 2. The first row that fits decides:
   shows something else, and no old state is written over.
 - **A higher level takes nothing from `Older`.** The level never falls, so an old copy has at most the
   level of the base, which this release knows.
+- **A reservation has no verdict of its own.** Another writer made it, so an `fsinfo` that has one is `Theirs` by the last row. If
+  its epoch is below the base's, it is `Older`, as every old copy. After `Theirs` the mount diverges. The log says to mount again (§9),
+  and that mount is then refused with the text of §7.
 - **What happens to changes that are not stored** when a mount diverges. No later point stores them,
   and they are lost when strata ends. No `Commit` that covers one returned nil, so nothing that a client was told is
   durable is lost. The mount refuses new changes, and goes on answering reads. ADR 0068 has the mode and its statuses.
@@ -1346,12 +1391,13 @@ monotonic clock will stop if the computer goes to sleep", and `Round(0)` strips 
 deletes blocks.
 
 **What `internal/volume` logs.** The messages are fixed, since ADR 0055 limits each message by its text. Each is written each
-time that its case happens, unless the table says otherwise:
+time that its case happens, unless the table says otherwise. If one `fsinfo` brings more than one line, their order is not fixed:
 
 | Case | Level | Message | Fields |
 |---|---|---|---|
 | A level above the known one is first held by a read-only mount, once for each level | `Warn` | `B: ` and `LevelWarning` (§1) | |
 | The reference to the snapshot table is first seen not to be zero, once | `Info` | `B: the filesystem has snapshots, which this release of strata does not show` | |
+| A reservation is first held by a read-only mount, once | `Warn` | `B: ` and `ReservedWarning` (below) | |
 | `Ours` | `Info` | `a write of fsinfo whose outcome was in doubt was stored` | `epoch` |
 | `Unchanged` that ends a doubt | `Warn` | `fsinfo is still the one this mount holds, so the doubt is over; the next point uses the ETag just read` | `our_epoch`, `held_etag`, `etag` |
 | `Earlier` | `Warn` | `an earlier write of fsinfo by this mount was stored late; the next point follows it` | `our_epoch`, `their_epoch` |
@@ -1377,9 +1423,20 @@ time that its case happens, unless the table says otherwise:
   That `Unchanged` logs nothing also if the context has ended, so that the `Put` is not sent.
 - **`err`** is the whole text of an error. For a read that failed or decided nothing, it is what `Open` would say, with *B*.
   For a read-only mount, it is the error that `Refresh` returns. For a higher level, it is the text of the `LevelError` alone.
-- **No line holds** a key, a payload, the bytes of an object, a `writer` or an `attempt` of §4, or the `id` of the
-  filesystem. The one exception is the label of an `fsinfo`, which the field `writer` of the table holds. It is text from the
-  object. It is at most 64 bytes, and `fsinfo.Decode` permits only bytes from 0x20 to 0x7e in it (§4).
+- **No line holds** a key, a payload, the bytes of an object, a `writer` or an `attempt` of §4, the `id` of a reservation, or the
+  `id` of the filesystem. The one exception is the label of an `fsinfo`, which the field `writer` of the table and the warning of a
+  reservation hold. It is text from the object. It is at most 64 bytes, and `fsinfo.Decode` permits only bytes from 0x20 to 0x7e
+  in it (§4).
+
+**The warning of a reservation** has this text after `B: `, with example values. They have the form of §7:
+
+```text
+the filesystem is reserved by the write cache of "host/1" since 2026-12-25T10:00:00Z, and its last upload was at 2026-12-25T11:00:00Z; newer changes can be in that cache, and this mount does not show them
+```
+
+- **Once** means once for each mount: at `Open`, or at the first `Refresh` that moves to an `fsinfo` with a reservation. A later
+  reservation in the same run is not logged again.
+- **The mount works as every other read-only mount.** It shows the last whole state in the bucket, and moves on with each upload.
 
 **`info`** reads `fsinfo` once and ends long before W/2, so it need not read again. **`verify`** can run
 longer. It reads `fsinfo` again at least every W/2. It may call a missing block damage only if the
@@ -1419,7 +1476,8 @@ machine above would be a second copy of the mount mode, and `FsinfoSwap.tla` kee
 the `"Diverged"` of `mode[m]`.
 
 **The level needs no machine in v0.3.** No code of v0.3 moves it: a point copies it. The release that
-brings the raise adds the first code that does. Its ADR decides how the state rule holds there.
+brings the raise adds the first code that does. Its ADR decides how the state rule holds there. The same holds for the
+reservation: no code of v0.3 takes, changes or drops one.
 
 **Creation is exempt from the state rule**, as E19. It has steps that depend on what came before. But
 its state is in the bucket and not in memory. Each run judges it anew, by one pure function over the
@@ -1428,7 +1486,7 @@ straight line, which is E9's reason (ADR 0014 §1, item 9). Each write of `strat
 conditional first. An unconditional one follows only a 501 and a read that finds nothing, under
 `--allow-unconditional-root`.
 
-**Nothing here is a policy.** The judgement of the bucket, of the formats and of the level gives every
+**Nothing here is a policy.** The judgement of the bucket, of the formats, of the level and of a reservation gives every
 operator the same answer, and turns on what the bucket holds. ADR 0062 §10 says the same of its
 checks. The key gate stays `policy.OpenFilesystem`.
 
@@ -1449,11 +1507,12 @@ that has the properties below, and does not have to model lost replies again.
 
 - **Who is in it:** two creations, one of them with `--resume`; two writable mounts; one read-only
   mount. One writable mount is of an older release, which knows level 1. The other knows level 2, and can raise the
-  level. The read-only mount is of the older release.
+  level. It can also take a reservation, which the older release never does. The read-only mount is of the older release.
 - **What can go wrong:** a lost reply, a write that lands after the settling read, a crash and a
   restart, a read that gives an older version, a restored old `fsinfo`, one that somebody removed, and a
   failed read.
-- **What it leaves out:** blocks, what a root holds, and a store without conditional writes.
+- **What it leaves out:** blocks, what a root holds, and a store without conditional writes. Of a reservation it leaves out the
+  `id`, the times, the release and the removal by force. They come with the write cache (ADR 0074 §5).
 - **Where it goes further than ADR 0013 §4.** There, a call in flight at a crash took effect or never
   does, and `CommitProtocol.tla` leaves out a request that takes effect after its call returned. #141 is
   such a request. So here a write that has no reply stays pending, and can land at any later step, also
@@ -1471,6 +1530,7 @@ that has the properties below, and does not have to model lost replies again.
 | `InDoubtWritesNothing` | No attempt is sent in doubt |
 | `LevelNeverFalls` | The level of `fsinfo` never falls, unless an old `fsinfo` was restored, or `fsinfo` was removed |
 | `OlderNeverWrites` | No release stores an `fsinfo` of a level above those that it knows |
+| `ReservedIsRefused` | A mount without the write cache never swaps from an `fsinfo` that has a reservation |
 
 - **`NoSelfDivergence` counts from when the base was stored**, and not from when the mount loaded it. A
   mount can load an old copy, and then the other writer stored its `fsinfo` before that load.
@@ -1479,9 +1539,11 @@ that has the properties below, and does not have to model lost replies again.
   stores a point. An old copy then shows *A* the point of *B*, whose epoch is not below that of *A*'s base. So *A*
   diverges, although nobody wrote after its base. It writes nothing more, and a remount ends it.
 - **A mount that was restarted has a new `writer`.** So its earlier run counts as another writer.
+- **`ReservedIsRefused` came on 2026-12-25**, with the reservation. The model judges it by the `fsinfo` that a swap replaced. With
+  conditional swaps that is the base. So it also says that a late attempt from before the reservation does not replace it.
 
-**The controls**, which must fail. I found each route by hand. TLC then violated each of these properties in the session's
-run of 2026-12-24 (`docs/tla/manifest.tsv`):
+**The controls**, which must fail. I found each route by hand. TLC then violated each of these properties in the session's runs, of
+2026-12-24 for the first six and of 2026-12-27 for the last (`docs/tla/manifest.tsv`):
 
 | Without | Violated | The route |
 |---|---|---|
@@ -1491,6 +1553,7 @@ run of 2026-12-24 (`docs/tla/manifest.tsv`):
 | The condition of a creation's `fsinfo` | `OneCreation` | Two creations find no `fsinfo`, and both write one |
 | The copy of the level | `LevelNeverFalls` | The newer mount raises the level to 2. Its next point writes level 1 |
 | The refusal of a higher level at the load | `OlderNeverWrites` | The newer mount raises the level to 2. The older mount loads that `fsinfo`, and its point copies the level |
+| The refusal of a reservation at the load | `ReservedIsRefused` | The newer mount takes a reservation. The older mount loads that `fsinfo`, and its point replaces it |
 
 The first route needs no other writer after the base, and nobody who restores or removes `fsinfo`. So
 the property does not allow it.
@@ -1592,11 +1655,29 @@ type Root struct {
 	Version uint8
 }
 
-// ID is a writer or an attempt. The zero ID is neither.
+// ID is a writer, an attempt or a reservation. The zero ID is none of them.
 type ID [16]byte
 
 // NewID draws one from crypto/rand.
 func NewID() ID
+
+// Reservation says that a write cache on a local disk holds the filesystem. The zero
+// Reservation means none.
+type Reservation struct {
+	ID    ID
+	Since int64 // nanoseconds since 1970
+}
+
+// ReservedError refuses a writable mount of a filesystem that has a reservation.
+type ReservedError struct {
+	Label       string
+	Since, Time int64
+}
+
+func (e *ReservedError) Error() string
+
+// ReservedWarning is the text for whoever reads such a filesystem.
+func ReservedWarning(label string, since, last int64) string
 
 // Info is what a payload says.
 type Info struct {
@@ -1611,14 +1692,15 @@ type Info struct {
 	Active          inode.FileRecord
 	ActiveVersion   uint8 // as Root.Version, for Active
 	Snapshots       [256]byte
-	Retained        []Root // the newest first
+	Retained        []Root      // the newest first
+	Reservation     Reservation // always zero for a level above KnownLevel
 }
 
 // ErrDamaged is wrapped by the error of Decode for a payload that breaks a rule.
 var ErrDamaged = errors.New("the payload of fsinfo is damaged")
 
-// Decode reads a payload of any level. Above KnownLevel it does not judge the
-// reserved byte and what follows the retained roots, and an Info says nothing of
+// Decode reads a payload of any level. Above KnownLevel it does not judge the byte
+// reservation and what follows the retained roots, and an Info says nothing of
 // them. At a level that is known, a newer record gives its *inode.VersionError. A
 // damaged record gives an error that wraps ErrDamaged and its *inode.RecordError.
 func Decode(payload []byte) (*Info, error)
@@ -1641,7 +1723,8 @@ type Point struct {
 // epoch is one above the higher of LastEpoch and that of base. First makes that of a
 // new filesystem, of level 1 and epoch 1. It ignores LastEpoch, and stores Change as
 // it is. Both return ErrInvalid in place of an Info that Encode refuses, so also for
-// a base above KnownLevel.
+// a base above KnownLevel. Next returns it too for a base that has a Reservation.
+// Neither makes one.
 func (base *Info) Next(p Point) (*Info, error)
 func First(p Point) (*Info, error)
 
@@ -1677,6 +1760,10 @@ The rest of this contract. The tests of P3 found these points open, and each ans
   `ErrInvalid`. The caller of `First` gives the counter that its records have used. For §6 that is 1.
 - **`Label`** can be any string. Each byte outside 0x20 to 0x7e becomes one `?`, and then the first 64 bytes are kept.
   So a character of two bytes becomes `??`.
+- **`Reservation`.** A reservation is there exactly if its `ID` is not zero. `Encode` writes one, although v0.3 never makes one, so
+  that the tests and the later release can. A zero `ID` with a `Since` that is not 0 is `ErrInvalid`, since `Decode` would not give
+  it back. `Next` refuses a base with that too. Every `Since` is valid. `ReservedError` and `ReservedWarning` have the texts of §7
+  and §9, without the name of the store.
 - **The error for a record names its root.** The text of the record's own error stands at the end:
 
 | The record | The text before it |
@@ -1722,6 +1809,9 @@ type Options struct {
 // ReadOnly is true. With ReadOnly it logs fsinfo.LevelWarning once at Warn. An active
 // root whose record is newer gives an *inode.VersionError in both modes, unless the
 // level was refused first.
+//
+// For an fsinfo with a reservation, it returns a *fsinfo.ReservedError unless ReadOnly
+// is true. With ReadOnly it logs fsinfo.ReservedWarning once at Warn.
 func Open(ctx context.Context, o Options) (*Volume, error)
 
 // RootDirectory is step 9. It returns record 1 of at, or an error if that is not a
@@ -1818,6 +1908,7 @@ func (c *Creation) Run(ctx context.Context, key *seal.Key) (seal.Config, error)
   mode, which its caller holds. It refuses by itself after a divergence (§10, E20).
 - `Swap`, `Settle` and `Refresh` never return the `*fsinfo.LevelError` alone. It is always beside
   `ErrDiverged`, and only on a writable mount.
+- `Swap`, `Settle` and `Refresh` never return a `*fsinfo.ReservedError`. Only `Open` does (§7).
 - **`ErrInvalid` and `seal.ErrNoKey` for a wrong argument are returned as they are**, without a wrapper.
 - **`RootDirectory`** returns the zero `Record` beside an error. A nil `f`, a zero `Codec`, and an `at` that `inode.File`
   refuses give `ErrInvalid`. Every other error is `the root directory cannot be read: ` and the reason, which it wraps. It
@@ -1911,15 +2002,18 @@ stores the block under its right name. No code of v0.3 outside the tests can mak
 
 | # | Test | Finds |
 |---|---|---|
-| 5 | The vector V1 both ways, and V2 through `Decode` | Another layout |
+| 5 | The vectors V1 and V7 both ways, and V2 through `Decode` | Another layout |
 | 6 | One case for each rule of §4 at level 1, with the least and the largest valid value beside each bound. The error for a damaged or newer record has the text of §12 | A bound that is off by one, or a log that does not say which root is damaged |
 | 7 | `PayloadLevel` for the levels 1, 2 and 2^32 − 1, each followed by random bytes: the level. For 0 to 3 bytes, and for level 0: `ErrDamaged` | A payload that is read before the level |
-| 8 | At level 2: any reserved byte, 0 to 1,000 added bytes, a newer `active` and a newer retained root are accepted, and every other rule holds. `Encode` and `Next` give `ErrInvalid`. At level 1, an added byte and a reserved byte that is not 0 give `ErrDamaged`, and a newer record gives its `*VersionError` | A v0.3 release that calls a newer payload damaged, or writes one |
+| 8 | At level 2: every value of the byte `reservation`, each with 0 to 1,000 added bytes, a newer `active` and a newer retained root are accepted, and every other rule holds. The `Reservation` is zero each time. `Encode` and `Next` give `ErrInvalid`. At level 1, an added byte without a reservation gives `ErrDamaged`, and a newer record gives its `*VersionError` | A v0.3 release that calls a newer payload damaged, writes one, or takes the byte of a later level for a reservation |
 | 9 | The level, and `Snapshots` of random bytes, are the same after 20 calls of `Next` | A level or a reference that is dropped or altered |
 | 10 | `Next` over 70 points, so that roots leave with `keep` 64 too: the epochs, the order and the number of the retained roots for `keep` 1, 16 and 64, and `change` that never falls. A `LastEpoch` below the base's epoch and one with no epoch left, a wrong `Point`, and the label, as §12 says | A lost or doubled root, an epoch that is used twice, or an `Info` that cannot be stored |
 | 11 | `Judge` over every combination of equal and other `writer`, `attempt` and epoch, with and without a base, and with a nil `got`. With a `got` of level 2 it is `Theirs` in each of them | A verdict in the wrong order |
 | 12 | Fuzz `Decode`: no panic, and the memory bound of ADR 0063 §5. At level 1, `Encode` gives the same bytes back | A second encoding, or a hostile count |
 | 13 | The texts of `LevelError` and `LevelWarning`, for the levels 2 and 2^32 − 1 | A text that names the wrong level |
+| 49 | The reservation at level 1. `ErrDamaged` for the byte 1 with 0, 23 and 25 added bytes, for the byte 0 with 24, for the bytes 2 to 255, each with 0 and with 24, and for an `id` of zeros. The least and the largest `since` are accepted, and so is 0. With 64 retained roots and a reservation, the payload has 18,076 bytes, both ways | A reservation that is overlooked, or a length that is off by one |
+| 50 | `Encode` gives `ErrInvalid` for a zero `ID` with a `Since` that is not 0. `Next` gives it for a base with a reservation, and `First` makes none | An older release that carries a reservation on, or drops it |
+| 51 | The texts of `ReservedError` and `ReservedWarning`: with the values of §7, with an empty label, with one that holds `"` and `\`, with a time that has a fraction of a second, and with one before 1970 | A text with a wrong or a local time, or a label that ends its own quotes |
 
 **The envelope and the id**, in `internal/seal`:
 
@@ -1956,6 +2050,8 @@ code of strata. It is a whole `store.Store`, obeys `store.WithMaxBytes`, and rec
 | 42 | `Info`, `Sealer` and `RefreshEvery` while a `Swap` waits for its reply: they return, with the old base. A `Refresh` that starts then sends no request before the `Swap` returned. A `Settle` that starts then waits for the `Swap` too. Of two calls of `Refresh` at once on a read-only mount, the second waits for the first. Calls of all methods at once, under the race detector | A lock that is held during a request, or a read beside an attempt |
 | 43 | The idle read at one nanosecond before W/4, at W/4, after a clock that went back, after a failed read, and after a `Swap`. In doubt, each `Refresh` reads, with a clock that stands still. Each log line of §9, with its level and its fields, but for the refused event, which no store can cause. No line of the whole test run holds a byte string that §9 forbids | A mount that never looks, one that stays in doubt for hours, or a secret in the log |
 | 44 | What each write that was sent holds: `change` from the caller and from the base, `time`, `label` and `active`, an `attempt` for each `Swap`, and a `writer` for each `Volume` | An attempt that says the wrong thing, or two that look the same |
+| 52 | An `fsinfo` with a reservation, for a writable `Open`: the `*fsinfo.ReservedError` with the text of §7, no write and no line in the log. With a newer active root too: the `*inode.VersionError`. For a read-only `Open`: it succeeds, and logs the warning of §9 once, also if three later reads find a reservation. If only the first `Refresh` finds one, the warning comes there, and once | An older release that writes past a write cache, or a reader who does not know that changes are missing |
+| 53 | Somebody else takes a reservation while a writable mount runs. Its next `Swap` gives `ErrDiverged`, and so do an idle read and a settling read. No later call writes. The error holds no `*fsinfo.ReservedError` | A mount that stays in doubt for good, since its reads refuse the reservation |
 
 **Cases that tests 16 to 20 must have.** Each comes from a review of the plan of P6, and names the wrong implementation that
 it catches:
@@ -2023,12 +2119,22 @@ V2 is a payload of level 2, which a release of level 1 must open read-only. It i
 | Offset | Bytes in hex | What it shows |
 |---|---|---|
 | 0 | `00 00 00 02` | The level |
-| 35 | `01` | The reserved byte is skipped |
+| 35 | `01` | The byte `reservation` is skipped, so the `Reservation` is zero |
 | 720 | `10` | The record of the retained root has version 1. `Version` is 1, and `File` is zero |
 | 916 | `aa bb cc dd ee ff` | Added bytes are skipped |
 
 `Decode` gives the epoch, the time, the writer, the attempt, the label and the active root of V1. With level 1 in
 place of 2, each of the three other changes alone is refused.
+
+V7 is a payload of level 1 with a reservation. It is V1 with these changes, and has 940 bytes:
+
+| Offset | Bytes in hex | Field |
+|---|---|---|
+| 35 | `01` | `reservation` |
+| 916 | `c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 ca cb cc cd ce cf` | `id` |
+| 932 | `00 00 00 00 00 00 00 02` | `since` |
+
+`Decode` gives all that V1 gives, and a `Reservation` with that `ID` and with `Since` 2.
 
 **The session computed these**, with two programs that share no code:
 
@@ -2056,6 +2162,10 @@ with its own AES and GHASH. They agree. Both first gave the old V1, V3 and V4, f
 `internal/seal/fsinfo_vectors_test.go` pin the four values above. V1, V2, V5 and V6 stand, since none of them depends on the
 configuration object but for `id`.
 
+**V7 is from 2026-12-27.** The SHA-256 of its 940 bytes is `61a775915418652bca08150559edb002946f9e82e73597fb449f3af17d8584d1`. The
+session computed it from the bytes of V1 in `internal/fsinfo/vectors_test.go`, with the changes above. Those bytes of V1 gave the
+SHA-256 of the table.
+
 **`active` of V6**, in both modes. Every byte that is not listed is zero:
 
 | Offset in the record | Bytes in hex | Field |
@@ -2081,7 +2191,13 @@ configuration object but for `id`.
 | P6b | `internal/volume`: `(*Creation).Run` | `coder` | P6a | 19, 20, and the rest of 16 and 17 |
 | P7 | `strata create` in `cmd/strata`, with the key file, not yet in the list of commands | `coder` | P6b, and part C1 of ADR 0073 §18 | 29 to 31, 33, 45 to 48 |
 | P8 | #189 in `parseBucketSpec` | `junior-coder` | | 32 |
+| F2 | The reservation, in `internal/fsinfo` and `internal/volume` | `coder` | the change of this ADR for ADR 0074, V7 | 5 with V7, 8, 49 to 53 |
+| F3 | The trace pass of `FsinfoSwap.tla` against the code of F2 | `architect` | F2 | the model checks |
 
+- **F2 and F3 are parts of ADR 0074 §7.** F1 there is the change of this ADR and of the model. All three are on one branch and in
+  one pull request, since the behaviour of a traced protocol changes (ADR 0013 §8). They come before any release writes format 3.
+- **F2 changes tests that exist:** those of the byte at offset 35 at level 1, those of the bytes after the retained roots at level 1,
+  and the one of the largest payload. At level 1 that has 18,076 bytes in place of 18,052, and 47,340 more fill the object.
 - P1, P2, P4 and P8 can run at the same time. They share no file. In `internal/seal`, P1 changes `seal.go`, and
   P2 changes `fsinfo.go` and `config.go`.
 - P3 waits for P1, since it returns the version of a newer record.
@@ -2130,7 +2246,7 @@ configuration object but for `id`.
 
 On 2026-12-24 the session put four questions to the owner, with the recommendations of the text before this
 one. The owner answered in one message. None of the four is open. Two additions of the session are not confirmed yet
-(*What the session added*). O5 is a later question, of 2026-12-25.
+(*What the session added*). O5 and O6 are later questions, of 2026-12-25.
 
 ### O1. What an older strata may still do with a newer filesystem
 
@@ -2185,6 +2301,19 @@ reminded the owner that they had confirmed whole names on 2026-12-09 (ADR 0039, 
 **What follows:** the rule for a long key in §7, which §6 uses too. That exactly the first 1,024 bytes stay, and that `...`
 stands after the closing quote, is my judgement. The answer covers nothing else: Assumption 35 is still not confirmed.
 
+### O6. The first format carries the reservation of a write cache
+
+**The question**, of 2026-12-25: "Should the new bucket format include the write cache reservation from the start, before v0.3 is
+released?" ADR 0074 has the same decision as its O4.
+
+**The answer:** "Yes, now (Recommended)".
+
+**What follows:** the reservation of §4, and what v0.3 does with it (§7, §9). This differs from O4, by which nothing is reserved for
+four later functions. Each of those can come with a later level, since an older release then only reads. A write cache could too. But
+v0.3 could then no longer write to such a filesystem, also not after the cache is gone, since a level never falls. The rules of the
+reservation are known now, and v0.3 has to act on them. The question did not name the layout, which is my judgement (ADR 0074,
+Assumption 3).
+
 ### What the session added
 
 On 2026-12-24 the session told the owner about two additions of its own to the owner's rules. It asked the owner to say
@@ -2234,7 +2363,7 @@ and did not name them. Both stay:
 |---|---|
 | 0068 | Call `Swap` only after every `Store` has returned nil. Run `Swap`, `Settle` and `Refresh` one at a time, under the lock that orders points. Call `Refresh` every `RefreshEvery` on both kinds of mount, also in doubt (§9). In doubt, call `Settle` before the next point is made. When a doubt ends by any of the three, `Info().Active` says if the point in doubt is stored (§8), and only then are its calls answered. Diverge on `ErrDiverged`. `Volume` has then logged why, the level included (§9). After `Earlier`, make the next tree from a root whose blocks are stored, with every change since that root. After a `Refresh` of a read-only mount that reports a new root, call `RootDirectory` on it before the read view moves. If that fails, keep the old view, log at `Error`, and try again at the next refresh, also if `Refresh` then reports no new root. Test that with a record 1 that is newer, one that is damaged and one that is missing (§9). Judge a freed number (ADR 0065 §6) against every `fsinfo` that can be in the bucket, a late attempt included. `ConsistencyPoint.tla` takes the swap as §11 says |
 | 0069 | Add `create` to the list of commands. Remove the flags that move to it from the mount: `--chunk-size`, `--uid`, `--gid`. `BREAKING:` lines. The README: creation, `--resume`, the copy from format 2 which §7's text points to, and the promise of ADR 0045 with levels. Map every error that matches `seal.ErrNewer` to `vfs.ErrIO`, and log one record that names the version, under the limit of ADR 0055. Never fall back to a part of a newer record, its mode bits included. A test that serves a filesystem with a newer file, a newer directory and a newer leaf |
-| 0070 | `info` shows the level, W, K and the retained roots, and says of a newer root that it cannot be read. Both commands show the warning of §1. `verify` follows §9. It names what is newer as not checked, and never as damage, and the snapshot table too. Its exit status must not say that all is well then. Its rewind, if it gets one, keeps `change`, the level and the epoch rule |
+| 0070 | `info` shows the level, W, K and the retained roots, and says of a newer root that it cannot be read. Both commands show the warning of §1. `verify` follows §9. It names what is newer as not checked, and never as damage, and the snapshot table too. Its exit status must not say that all is well then. Its rewind, if it gets one, keeps `change`, the level and the epoch rule. Both commands show a reservation, with the warning of §9. A rewind refuses a filesystem that has one, as a writable mount does (§7) |
 | 0073 | *Settled* in its §3, §5 to §7 and §14, and built with its parts C1 to C3. The compression line, `CreateOptions`, `seal.Config`, and the warning. An unknown form of a body gives an error that matches `seal.ErrNewer`, and neither `seal.ErrCorrupt` nor `block.ErrDamaged`, unless only the first byte is wrong. A later method is a new form with a new level, and no new value in `strata-config`, by the owner's decision of 2026-12-25. A later form obeys the three rules of §3: the place of the form byte, the longest body, and a rest that is no sound body of an earlier form |
 | v0.4 | The format of the snapshot table, and whether snapshots need a new level (§5). Mark the active root, each retained root and the table (§5). Decide if a sweep needs a new level (#111). There is one known reason: a running v0.3 writer does not upload a block that it knows (ADR 0061 §4), also if a sweep has deleted it since. So without another fence, the level must be raised before the first delete. A sweep that meets anything newer deletes nothing |
 | The first release that knows level 2 | The command that raises the level, by §1, with the state rule and the policy rule of ADR 0018. The ADR of that level, by the rules of §1. If the level changes anything that leads to record 1 (§1, *What follows for an older release*), that ADR puts to the owner that an older release then loses the read-only mount too (§1). If the level has a new form of a body, that ADR says how the form meets the three rules of §3, and whether a writer avoids replacing a body of an old form (§1). Tests with a filesystem that holds data of both levels |
@@ -2278,7 +2407,7 @@ that names the places. No quotation of the owner changed. An older dated note is
 | 0062 §9, the errors of the command line | Add: "a `--key-file` inside the directory of a local bucket (ADR 0067 §6)" |
 | 0062 §11, *Roll back a new mount* | From "On a store with conditional writes" to "and the mount diverges (ADR 0022 §3)": "On a store with conditional writes, a running writable mount also notices at its next swap. The ETag differs, so the store refuses the swap. One read then shows an epoch below its own. The mount stays in doubt and writes nothing (ADR 0067 §8)." |
 | 0062 §11, *Put in a fork*, last sentence | "A running writable mount diverges at its next swap. If the epoch of the fork is below its own, it stays in doubt and writes nothing (ADR 0067 §8)." |
-| 0062 §12, table | "*n* is at most 18,052 at level 1, and at most 65,416 at a later one (ADR 0067 §4)" |
+| 0062 §12, table. The number for level 1 changed again on 2026-12-25, with the reservation | "*n* is at most 18,076 at level 1, and at most 65,416 at a later one (ADR 0067 §4)" |
 | 0062 §13, invariant 11, the list of cases, with part P2 | Add at its end: "and a payload of `SealFsinfo` that would give an object above `MaxFsinfoObject` (ADR 0067 §4)" |
 | 0062, *What this does not decide*, the payload | "whether it has required features" becomes "how a later release adds to it" |
 | 0062, *What this does not decide*, the payload, on 2026-12-25 | "its size limit" goes from the list, and this is added: "The limit on the size of the whole object is in §5." |
@@ -2350,13 +2479,14 @@ Each is my judgement, unless it says that it is the session's. The owner's decis
 3. **"Cannot read properly" means an error, never wrong data** (§3). This is the session's, and it told the owner
    (*What the session added*).
 4. **`StateNewer`**, its name, and that it is a state and not only an error (§3).
-5. **The fields of §4 beyond the duties:** `label`, `time`, and the reserved byte. The label is today's
-   `writer` text. In a plain filesystem a reader of the bucket sees it, as today.
+5. **The fields of §4 beyond the duties:** `label` and `time`. The label is today's
+   `writer` text. In a plain filesystem a reader of the bucket sees it, as today. The byte at offset 35 was a spare one until
+   2026-12-25. The owner decided the reservation that it now marks (O6). Its layout is my judgement (ADR 0074, Assumption 3).
 6. **The bounds of W and K.** Less than an hour would make refreshes frequent for no gain. 64 roots
    bound the size. Both bounds hold at every level.
 7. **The active root is not one of the 16** (§4). This changes the text of ADR 0061 §7. It gives 16
    roots to go back to in place of 15, for 272 bytes.
-8. **65,536 bytes** (§4). Level 1 needs at most 18,172. The rest is for later levels.
+8. **65,536 bytes** (§4). Level 1 needs at most 18,196. The rest is for later levels.
 9. **An entry of about 340 bytes** (§5): 256 for the record, 64 for the name, and 20 for the rest.
 10. **v0.3 may write at level 1 beside a snapshot table that it cannot read** (§5).
 11. **The names of the flags**, `--compression` included, that nothing is asked, when the warning of ADR 0073 is due, and that
@@ -2422,6 +2552,12 @@ Each is my judgement, unless it says that it is the session's. The owner's decis
 46. **A `--key-file` that ends in a separator is refused** (§6). Linux and macOS probably differ in what an exclusive open of such a
     path says. That is from memory. The session measured only macOS, on APFS, on 2026-12-25: for a path that does not exist, the open
     gives `no such file or directory`, and makes nothing. Linux was not measured.
+47. **Only `Open` refuses a reservation, and only after the active root was judged** (§7). A mount that runs takes it for another
+    writer (§8). The words of the two texts are the session's. That the label is quoted, and the form of the times, are mine.
+48. **The warning of a reservation comes once for each mount** (§9), and not once for each reservation. "Once" is the session's. A
+    second reservation tells the reader nothing new.
+49. **In the model, a mount of the newer release is also one with the write cache** (§11), and `ReservedIsRefused` looks at what a swap
+    replaced. The assumptions J15 to J17 of the module have the reasons.
 
 ## Alternatives considered
 

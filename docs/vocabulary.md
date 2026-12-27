@@ -1064,10 +1064,10 @@ machine, and no module holds both.
 ## V15. Fsinfo swap
 
 `docs/tla/FsinfoSwap.tla`, for ADR 0067 §1, §6, §8, §9 and §11. `internal/volume` performs its actions as of
-`ea6dd4a`, and `docs/tla/trace.tsv` gives the Go symbols of each. `Init`, `Crash`, `Land`, `Restore` and `Remove`
+`615b79d`, and `docs/tla/trace.tsv` gives the Go symbols of each. `Init`, `Crash`, `Land`, `Restore` and `Remove`
 have none. `Init` is the bucket and the mounts before the first step, and no code of strata performs the other
-four. V14 has the Go machine `"fsinfoKnowledge"` of ADR 0067 §10. The
-members of `Fixes` exist, as the list after their table says. Every other name here is the module's own, and is
+four. V14 has the Go machine `"fsinfoKnowledge"` of ADR 0067 §10. The list after
+the table of `Fixes` says which of its members exist. Every other name here is the module's own, and is
 reserved, ADR 0067, unless another section has it.
 
 **Two machines.** The module holds the states of two machines (rule 3):
@@ -1136,7 +1136,7 @@ changed: `"Create"`, `"Swap"`, `"Restore"` and `"Remove"`. The verdicts of ADR 0
 |---|---|
 | `Creators`, `Resumers` | the creations, and those that run with `--resume` |
 | `Writables`, `Newer`, `Readers` | the writable mounts, those that know level 2, and the read-only mounts |
-| `Faults` | a subset of `"ReplyLost"`, `"LandsLate"`, `"StaleRead"`, `"ReadFailed"`, `"Restore"` and `"Remove"` |
+| `Faults` | a subset of `"ReplyLost"`, `"LandsLate"`, `"StaleRead"`, `"ReadFailed"`, `"Restore"`, `"Remove"` and `"Reserve"`. With the last, which is no fault, a mount in `Newer` can take the reservation of a write cache with an attempt (ADR 0074) |
 | `ETagKind` | `"Content"`: the ETag is a function of the bytes. `"Fresh"`: each write has another |
 | `Start` | `"Empty"`: an empty bucket. `"Made"`: a new filesystem |
 | `MaxTries`, `MaxRuns`, `MaxMeddles` | bounds: the attempts of a run, the runs of a mount, and the restores and removals together |
@@ -1144,11 +1144,21 @@ changed: `"Create"`, `"Swap"`, `"Restore"` and `"Remove"`. The verdicts of ADR 0
 **Definitions.** `AllFixes`, `AllFaults`, `Mounts`, `KnownLevel`, `InitialMode`, `Points`, `NoPoint`, `Founder`,
 `CreatorPoint`, `MaxEpoch`, `Images`, `NoImage`, `FirstImage`, `Meddlings`, `Hows`, `CreationPcs`, `ImageAt`, `Current`,
 `FirstOf`, `ETagOf`, `CurrentETag`, `Reads`, `Meddles`, `MeddledAfter`, `IsOwn`, `BaseImage`, `CreateVars`, `MountVars`,
-`Vars`, `Requests`, `ConditionHolds`, `TakeEffect`, `CreateRequest`, `SwapRequest`, `RaiseChoices`, `CreationTo`,
-`MaySend`, `CountAttempt`, `Verdict`, `Probe`, `TakeBase`, `Overtaken`, `Next` and `Spec`.
+`Vars`, `Requests`, `ConditionHolds`, `TakeEffect`, `CreateRequest`, `AttemptPoint`, `SwapRequest`, `RaiseChoices`,
+`ReserveChoices`, `CreationTo`, `MaySend`, `CountAttempt`, `Verdict`, `Probe`, `TakeBase`, `Overtaken`, `Next` and `Spec`.
 
-**Properties.** `TypeOK`, and the eight of ADR 0067 §11: `OneCreation`, `EpochRises`, `NoLostPoint`,
-`NoSelfDivergence`, `ReaderNeverBack`, `InDoubtWritesNothing`, `LevelNeverFalls` and `OlderNeverWrites`.
+**The fields of an image**, which is what `fsinfo` says:
+
+| Field | Meaning |
+|---|---|
+| `point` | the process, its run and its number in that run, for the writer and the attempt |
+| `epoch`, `level` | as in ADR 0067 §4 |
+| `reserved` | it has the reservation of a write cache (ADR 0067 §4). In Go, `Info.Reservation` of `internal/fsinfo` is not zero |
+| `holds` | a ghost: this point and its ancestors |
+
+**Properties.** `TypeOK`, and the nine of ADR 0067 §11: `OneCreation`, `EpochRises`, `NoLostPoint`,
+`NoSelfDivergence`, `ReaderNeverBack`, `InDoubtWritesNothing`, `LevelNeverFalls`, `OlderNeverWrites` and
+`ReservedIsRefused`.
 
 **Fixes.** Each is a rule of ADR 0067. The list after the table says where its code is:
 
@@ -1161,9 +1171,10 @@ changed: `"Create"`, `"Swap"`, `"Restore"` and `"Remove"`. The verdicts of ADR 0
 | `CopyLevel` | a point has the level of its base (§1, §8) |
 | `RefuseHigherLevel` | a writable mount refuses, at its load, a level that its release does not know (§1, §7) |
 | `SettleFirst` | no attempt is sent in doubt (§8) |
+| `RefuseReservation` | a writable mount without the write cache refuses, at its load, an `fsinfo` that has a reservation (§7; ADR 0074 §4) |
 
-All seven exist as of `2d29693`. Each was confirmed by reading. The code is in `internal/volume`, unless the list says
-otherwise:
+All eight exist: the first seven as of `2d29693`, and `RefuseReservation` as of `615b79d`. Each was confirmed by reading.
+The code is in `internal/volume`, unless the list says otherwise:
 
 - **`EarlierVerdict`**: `Judge` in `internal/fsinfo` decides it, and `(*Volume).probe` makes that `fsinfo` the base.
 - **`ReaderEpochCheck`**: `(*Volume).refreshReadOnly`.
@@ -1173,6 +1184,8 @@ otherwise:
 - **`CopyLevel`**: `(*Info).Next` in `internal/fsinfo`.
 - **`RefuseHigherLevel`**: `namedObjects.readFsinfo`, which `Open` calls.
 - **`SettleFirst`**: `(*Volume).Swap`.
+- **`RefuseReservation`**: `Open`, and not the reads of a mount that runs (ADR 0067 §7). It judges `fsinfo.Reservation`, and
+  the refusal is a `*fsinfo.ReservedError`.
 
 **Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four
 modules, a Go keyword or predeclared identifier, or a TLA+ reserved word. Actions and events are unique

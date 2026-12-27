@@ -57,6 +57,8 @@ which tests have properties 9, 10 and 18 to 21. Two checks of §8 are new. strat
 just made before it writes a byte into it. It refuses every key file on a system that does not say who owns it.
 Assumptions 43 to 46 record what is my judgement. No other check of §8, no byte of the format and no decision of
 the owner changed.
+**Revised:** 2026-12-25, third — for the reservation of ADR 0067 §4. In the table of §12, the largest payload of
+`fsinfo` at level 1 is 18,076 bytes in place of 18,052. Nothing else changed.
 **Issue:** #17 and #54; with #15 and #278
 
 ## Context
@@ -1049,7 +1051,7 @@ file bytes, as before.
 |---|---|---|---|
 | A `data` block | `max-chunk`, 1 MiB by default | 1,048,577 | 1,048,593 |
 | A metadata block | 65,536 | 65,537 | 65,553 |
-| `fsinfo`, payload of *n* bytes, which has no form byte | *n* is at most 18,052 at level 1, and at most 65,416 at a later one (ADR 0067 §4) | *n* + 104 | *n* + 120 |
+| `fsinfo`, payload of *n* bytes, which has no form byte | *n* is at most 18,076 at level 1, and at most 65,416 at a later one (ADR 0067 §4) | *n* + 104 | *n* + 120 |
 
 The stored size at most is the read limit that a fetch passes to `store.WithMaxBytes`.
 

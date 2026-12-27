@@ -239,17 +239,18 @@ func TestDecodeLengths(t *testing.T) {
 	}
 }
 
-// TestDecodeReservedByte covers tests 6 and 8 of ADR 0067 §13: at level 1 the reserved
-// byte is 0, and at a higher level it is not judged.
+// TestDecodeReservedByte covers tests 6 and 8 of ADR 0067 §13 for the byte reservation of a
+// payload that has nothing after its retained roots. At level 1 only 0 is sound: 1 lacks
+// its 24 bytes, and no other value is known. At a higher level the byte is not judged.
 func TestDecodeReservedByte(t *testing.T) {
 	base, want := aPayload(9, 8), anInfo(9, 8)
 	want.Level = 2
 	for v := range 256 {
 		p := with(base, put(offReserved, 1, uint64(v)))
 		if v != 0 {
-			wantDamaged(t, fmt.Sprintf("the reserved byte %#02x at level 1", v), p)
+			wantDamaged(t, fmt.Sprintf("the byte reservation %#02x at level 1", v), p)
 		}
-		wantDecode(t, fmt.Sprintf("the reserved byte %#02x at level 2", v), atLevel(p, 2, nil), want)
+		wantDecode(t, fmt.Sprintf("the byte reservation %#02x at level 2", v), atLevel(p, 2, nil), want)
 	}
 }
 
@@ -447,7 +448,9 @@ func TestDecodeFieldOrder(t *testing.T) {
 			return append(with(p, put(offKeep, 1, 1), put(offRetained, 1, 2)), roots...)
 		}, []string{"labelLen"}},
 		{"labelLen", "label", set(fill(offLabel, 64, 'a'), put(offLabelLen, 1, 65)), []string{"reserved"}},
-		{"reserved", "reserved", set(put(offReserved, 1, 1)), []string{"writer"}},
+		// With 1 the length would be the first fault. The field is "reservation" in §4, and
+		// "reserved" was its name before. The ADR does not pin the word of the text.
+		{"reserved", "reserv", set(put(offReserved, 1, 2)), []string{"writer"}},
 		{"writer", "writer", set(fill(offWriter, 16, 0)), []string{"attempt"}},
 		{"attempt", "attempt", set(fill(offAttempt, 16, 0)), []string{"label"}},
 		{"label", "label", set(put(offLabel, 1, 0x1f)), nil},

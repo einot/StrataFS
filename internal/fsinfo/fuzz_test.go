@@ -91,6 +91,9 @@ func checkPayload(t *testing.T, payload []byte) outcome {
 		if err != fsinfo.ErrInvalid {
 			t.Fatalf("Encode of level %d = %v, want ErrInvalid itself (ADR 0067 §12)\n% x", level, err, payload)
 		}
+		if i.Reservation != (fsinfo.Reservation{}) {
+			t.Fatalf("Decode of level %d gives the reservation %+v, want none above level 1 (ADR 0067 §4)\n% x", level, i.Reservation, payload)
+		}
 		return soundHigher
 	}
 	if err != nil || !bytes.Equal(back, payload) {
@@ -115,12 +118,18 @@ func hostileCounts() [][]byte {
 		atLevel(count(none, 255, 255), 2, nil),
 		atLevel(count(one, 64, 64), math.MaxUint32, []byte{1, 2, 3}),
 		with(none, put(offLabelLen, 1, 255)),
+		reservedWith(count(none, 64, 64), reservationRaw(id(0xc0), 2)),
 	}
 }
 
 func FuzzDecode(f *testing.F) {
 	f.Add(vectorV1())
 	f.Add(vectorV2())
+	f.Add(vectorV7())
+	f.Add(atLevel(vectorV7(), 2, nil))
+	f.Add(reservedWith(aPayload(9), reservationRaw(id(0xc0), math.MinInt64)))
+	f.Add(reservedWith(aPayload(9), reservationRaw(fsinfo.ID{}, 2)))
+	f.Add(reservedWith(aPayload(9), nil))
 	f.Add(aPayload(9))
 	f.Add(aPayload(9, 8, 6, 2))
 	f.Add([]byte(nil))
@@ -137,7 +146,7 @@ func FuzzDecode(f *testing.F) {
 // changes.
 func TestDecodeOfChangedPayloads(t *testing.T) {
 	rng := rand.New(rand.NewPCG(67, 12))
-	bases := [][]byte{vectorV1(), vectorV2(), aPayload(9, 8, 6, 2)}
+	bases := [][]byte{vectorV1(), vectorV2(), vectorV7(), aPayload(9, 8, 6, 2)}
 	levels := []uint64{0, 1, 1, 2, 3, math.MaxUint32}
 	var seen [outcomes]int
 	const rounds = 20_000
@@ -156,7 +165,7 @@ func TestDecodeOfChangedPayloads(t *testing.T) {
 		case 3:
 			p = append(p, randomBytes(rng, 1+rng.IntN(300))...)
 		case 4:
-			// keep, retained, labelLen or the reserved byte.
+			// keep, retained, labelLen or reservation.
 			p[offKeep+rng.IntN(4)] = byte(rng.IntN(80))
 		case 5:
 			off := offActive
@@ -203,15 +212,16 @@ func TestDecodeOfHostileCounts(t *testing.T) {
 // TestDecodeMemory covers rule 2 of ADR 0063 §5 for the largest payload of level 1,
 // and for a higher level with many bytes that Decode skips.
 func TestDecodeMemory(t *testing.T) {
-	largest := with(aPayload(100, descending(99, 64)...), put(offKeep, 1, 64))
-	if len(largest) != 18_052 {
-		t.Fatalf("the largest payload of this test has %d bytes, want 18052 (ADR 0067 §4)", len(largest))
+	roots := with(aPayload(100, descending(99, 64)...), put(offKeep, 1, 64))
+	largest := reservedWith(roots, reservationRaw(id(0xc0), 2))
+	if len(largest) != 18_076 {
+		t.Fatalf("the largest payload of this test has %d bytes, want 18076 (ADR 0067 §4)", len(largest))
 	}
 	if got := checkPayload(t, largest); got != soundKnown {
 		t.Errorf("the largest payload is %v, want %v (ADR 0067 §4)", got, soundKnown)
 	}
-	added := atLevel(largest, 2, make([]byte, 47_364))
+	added := atLevel(largest, 2, make([]byte, 47_340))
 	if got := checkPayload(t, added); got != soundHigher {
-		t.Errorf("the largest payload with 47,364 added bytes is %v, want %v (ADR 0067 §4)", got, soundHigher)
+		t.Errorf("the largest payload with 47,340 added bytes is %v, want %v (ADR 0067 §4)", got, soundHigher)
 	}
 }

@@ -565,8 +565,9 @@ func asNone() check {
 		var level *fsinfo.LevelError
 		var damaged *inode.RecordError
 		var newer *inode.VersionError
+		var reserved *fsinfo.ReservedError
 		return !errors.As(err, &tooLarge) && !errors.As(err, &format) && !errors.As(err, &level) && !errors.As(err, &damaged) &&
-			!errors.As(err, &newer)
+			!errors.As(err, &newer) && !errors.As(err, &reserved)
 	}}
 }
 

@@ -33,7 +33,11 @@ const formatTwoKey = "root"
 // For a level above fsinfo.KnownLevel, it returns a *fsinfo.LevelError unless ReadOnly is
 // true. With ReadOnly it logs fsinfo.LevelWarning once at Warn. An active root whose
 // record is newer gives an *inode.VersionError in both modes, unless the level was refused
-// first. An Open that fails logs nothing.
+// first.
+//
+// For an fsinfo with a reservation, it returns a *fsinfo.ReservedError unless ReadOnly is
+// true. With ReadOnly it logs fsinfo.ReservedWarning once at Warn. An Open that fails logs
+// nothing.
 //
 // TLA+: docs/tla/FsinfoSwap.tla Load
 func Open(ctx context.Context, o Options) (*Volume, error) {
@@ -90,6 +94,12 @@ func Open(ctx context.Context, o Options) (*Volume, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	// readFsinfo must not refuse this: a mount that runs has to learn from the same read
+	// that there is another writer, and would else stay in doubt.
+	if !o.ReadOnly && info.Reservation.ID != (fsinfo.ID{}) {
+		return nil, fmt.Errorf("%s: %w", b.name,
+			&fsinfo.ReservedError{Label: info.Label, Since: info.Reservation.Since, Time: info.Time})
 	}
 	v.turn.Lock()
 	defer v.turn.Unlock()
@@ -202,7 +212,8 @@ func (b namedObjects) errForeign(key string) error {
 //     readOnly is false. Nothing after the level was looked at;
 //   - every other one: the read decided nothing.
 //
-// With readOnly, an Info can have a level above fsinfo.KnownLevel.
+// With readOnly, an Info can have a level above fsinfo.KnownLevel. In both modes it can
+// have a reservation, which only Open refuses.
 func (b namedObjects) readFsinfo(ctx context.Context, s seal.Sealer, readOnly bool) (*fsinfo.Info, string, error) {
 	object, etag, err := b.objects.GetWithETag(store.WithMaxBytes(ctx, seal.MaxFsinfoObject), seal.FsinfoObjectKey)
 	switch {
