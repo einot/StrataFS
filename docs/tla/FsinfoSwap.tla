@@ -18,7 +18,7 @@
 \* docs/tla/trace.tsv gives the Go symbols that perform each action at the
 \* commit below, and docs/vocabulary.md, V15, gives every name.
 \*
-\* Checked against ea6dd4a.
+\* Checked against 615b79d.
 \* Revised: 2026-12-25 -- comments only. The first trace pass, made by reading
 \*   internal/volume and internal/fsinfo at 2d29693. The module came before
 \*   that code, and until now this place said so. No action, variable,
@@ -41,6 +41,14 @@
 \*   FsinfoSwap_Reserve and FsinfoSwap_NoRefuseReservation. SwapRequest has a
 \*   third parameter. No action, variable or constant is new, no signature of
 \*   an action changed, and no older configuration changed (J16).
+\* Revised: 2026-12-27 -- comments only. The trace pass for part F2 of ADR 0067
+\*   section 14, 615b79d, which brought the rule RefuseReservation into the
+\*   code. Every row was read against it, and all hold: the symbols, the locks
+\*   and the actions. Open refuses the reservation after its last read and
+\*   before it takes a lock, so the row of Load stands as it was. The reads of
+\*   a mount that runs do not refuse one, as Probe and Refresh have it. The
+\*   line above named ea6dd4a until this pass. No action, variable, property
+\*   or configuration moved.
 \*
 \* Without a Go symbol, and so without a row
 \*   - Init: the bucket and the mounts before the first step.
@@ -193,11 +201,11 @@ CONSTANTS
   MaxRuns,     \* bound: the runs of one mount, so its crashes plus one
   MaxMeddles   \* bound: the restores and the removals, together
 
-\* What the Fixes members mean. Each is a rule of ADR 0067, and the code has the
-\* first seven at 2d29693. The comments of the first eight MustHold
-\* configurations say that no code has them yet. They are from before the code,
-\* and stay as they are, since a configuration on main changes only by a flip
-\* (ADR 0013 section 7).
+\* What the Fixes members mean. Each is a rule of ADR 0067. The code has all
+\* eight: the first seven as of 2d29693, and RefuseReservation as of 615b79d.
+\* The comments of the first eight MustHold configurations say that no code has
+\* them yet. They are from before the code, and stay as they are, since a
+\* configuration on main changes only by a flip (ADR 0013 section 7).
 \*   EarlierVerdict: an fsinfo of this mount's own writer, with an epoch above
 \*     that of the base, becomes the base (section 8). Without it, it is
 \*     Theirs.

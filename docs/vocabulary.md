@@ -1064,7 +1064,7 @@ machine, and no module holds both.
 ## V15. Fsinfo swap
 
 `docs/tla/FsinfoSwap.tla`, for ADR 0067 §1, §6, §8, §9 and §11. `internal/volume` performs its actions as of
-`ea6dd4a`, and `docs/tla/trace.tsv` gives the Go symbols of each. `Init`, `Crash`, `Land`, `Restore` and `Remove`
+`615b79d`, and `docs/tla/trace.tsv` gives the Go symbols of each. `Init`, `Crash`, `Land`, `Restore` and `Remove`
 have none. `Init` is the bucket and the mounts before the first step, and no code of strata performs the other
 four. V14 has the Go machine `"fsinfoKnowledge"` of ADR 0067 §10. The list after
 the table of `Fixes` says which of its members exist. Every other name here is the module's own, and is
@@ -1173,8 +1173,8 @@ changed: `"Create"`, `"Swap"`, `"Restore"` and `"Remove"`. The verdicts of ADR 0
 | `SettleFirst` | no attempt is sent in doubt (§8) |
 | `RefuseReservation` | a writable mount without the write cache refuses, at its load, an `fsinfo` that has a reservation (§7; ADR 0074 §4) |
 
-The first seven exist as of `2d29693`. Each was confirmed by reading. `RefuseReservation` comes with part F2 of ADR 0067
-§14, and part F3 confirms it. The code is in `internal/volume`, unless the list says otherwise:
+All eight exist: the first seven as of `2d29693`, and `RefuseReservation` as of `615b79d`. Each was confirmed by reading.
+The code is in `internal/volume`, unless the list says otherwise:
 
 - **`EarlierVerdict`**: `Judge` in `internal/fsinfo` decides it, and `(*Volume).probe` makes that `fsinfo` the base.
 - **`ReaderEpochCheck`**: `(*Volume).refreshReadOnly`.
@@ -1184,7 +1184,8 @@ The first seven exist as of `2d29693`. Each was confirmed by reading. `RefuseRes
 - **`CopyLevel`**: `(*Info).Next` in `internal/fsinfo`.
 - **`RefuseHigherLevel`**: `namedObjects.readFsinfo`, which `Open` calls.
 - **`SettleFirst`**: `(*Volume).Swap`.
-- **`RefuseReservation`**: `Open`, and not the reads of a mount that runs (ADR 0067 §7).
+- **`RefuseReservation`**: `Open`, and not the reads of a mount that runs (ADR 0067 §7). It judges `fsinfo.Reservation`, and
+  the refusal is a `*fsinfo.ReservedError`.
 
 **Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four
 modules, a Go keyword or predeclared identifier, or a TLA+ reserved word. Actions and events are unique

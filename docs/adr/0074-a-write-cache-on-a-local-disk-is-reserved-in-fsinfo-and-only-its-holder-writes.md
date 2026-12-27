@@ -4,6 +4,8 @@
 reservation (§2, §4), its removal by a command (§3), and the release after v0.3. The full design of the cache is still to come, as part
 W1 (§7), in a revision of this ADR. No code of the cache is written before that.
 **Date:** 2026-12-25
+**Clarified:** 2026-12-27, after part F2 — §2 says that each swap that takes, changes or removes a reservation has a new `attempt`, and
+that the command of §3 has a `writer` of its own. Both follow from the verdicts of ADR 0067 §8. No decision of the owner changed.
 **Issue:** none yet
 
 ## Context
@@ -85,6 +87,11 @@ kinds of `fsinfo`:
 The id alone is not enough. An image of the disk that was taken while the holder ran has the right id. If the holder made a swap
 after the image, `fsinfo` has an epoch or an attempt that the image does not know. Without this rule, a start from the image would
 undo points that are already in the bucket.
+
+**Each swap that takes, changes or removes a reservation has a new `attempt`**, also the second swap of the release and the removal by
+force. `Judge` compares the `writer` and the `attempt`, and not the reservation (ADR 0067 §8). With the old values, a mount that runs
+would get `Unchanged`. It would keep its base and take the new ETag, and its next swap would undo the change. The command of §3 also
+draws a `writer` of its own. With that of the holder, a running holder would take the removal for an earlier write of its own, and go on.
 
 **One process has the cache.** strata takes an exclusive lock of the operating system on the cache directory before it reads the
 id. It keeps the lock as long as the process lives. A second start with the same directory gets an error and changes nothing.

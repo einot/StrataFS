@@ -42,6 +42,8 @@ the reservation of a write cache (O6). So the format of level 1 changed, before 
 payload is `reservation`, and if it is 1, 24 bytes follow the retained roots (§4). v0.3 never makes a reservation. A writable `Open`
 refuses one, and a read-only mount warns (§7, §9). Corrected in place: §4; §7 to §14; Assumptions 5 and 8; the row of ADR 0062 §12 in
 *Revisions*; and the duties of ADR 0070. An `fsinfo` without a reservation has the same bytes as before, so V1 to V6 stand. V7 is new.
+**Clarified:** 2026-12-27, after part F2 — §9 says that the order of log lines for one `fsinfo` is not fixed. §12 says that `Next` also
+refuses a base with a zero `ID` and a `Since` that is not 0. Both are my judgement, and agree with the code of F2.
 
 ## Context
 
@@ -1389,7 +1391,7 @@ monotonic clock will stop if the computer goes to sleep", and `Round(0)` strips 
 deletes blocks.
 
 **What `internal/volume` logs.** The messages are fixed, since ADR 0055 limits each message by its text. Each is written each
-time that its case happens, unless the table says otherwise:
+time that its case happens, unless the table says otherwise. If one `fsinfo` brings more than one line, their order is not fixed:
 
 | Case | Level | Message | Fields |
 |---|---|---|---|
@@ -1760,7 +1762,8 @@ The rest of this contract. The tests of P3 found these points open, and each ans
   So a character of two bytes becomes `??`.
 - **`Reservation`.** A reservation is there exactly if its `ID` is not zero. `Encode` writes one, although v0.3 never makes one, so
   that the tests and the later release can. A zero `ID` with a `Since` that is not 0 is `ErrInvalid`, since `Decode` would not give
-  it back. Every `Since` is valid. `ReservedError` and `ReservedWarning` have the texts of §7 and §9, without the name of the store.
+  it back. `Next` refuses a base with that too. Every `Since` is valid. `ReservedError` and `ReservedWarning` have the texts of §7
+  and §9, without the name of the store.
 - **The error for a record names its root.** The text of the record's own error stands at the end:
 
 | The record | The text before it |

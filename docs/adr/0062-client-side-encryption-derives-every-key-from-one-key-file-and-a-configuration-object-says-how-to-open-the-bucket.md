@@ -57,6 +57,8 @@ which tests have properties 9, 10 and 18 to 21. Two checks of §8 are new. strat
 just made before it writes a byte into it. It refuses every key file on a system that does not say who owns it.
 Assumptions 43 to 46 record what is my judgement. No other check of §8, no byte of the format and no decision of
 the owner changed.
+**Revised:** 2026-12-25, third — for the reservation of ADR 0067 §4. In the table of §12, the largest payload of
+`fsinfo` at level 1 is 18,076 bytes in place of 18,052. Nothing else changed.
 **Issue:** #17 and #54; with #15 and #278
 
 ## Context

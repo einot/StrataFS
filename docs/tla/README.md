@@ -122,13 +122,13 @@ This file says what the directory holds, how to read it and how to run it.
   property of the module.
 - **`FsinfoSwap.tla`**: how `fsinfo`, the one mutable object of format 3, is
   created, swapped, settled after a doubt and read again (ADR 0067 §11). It
-  came before its code, `internal/volume`, and is checked against `ea6dd4a`.
-  Its eight `Fixes` members are rules of ADR 0067. `docs/vocabulary.md`, V15,
-  says where the code of each is. The eighth, `RefuseReservation`, came with
-  the reservation of a write cache (ADR 0074), as did the member `Reserve` of
-  `Faults`. A write without a reply stays under way there, and can take effect at any
-  later step. `Init` and four of its actions have no Go symbol, and so no row
-  in `trace.tsv`:
+  came before its code, `internal/volume`, and is checked against `615b79d`.
+  Its eight `Fixes` members are rules of ADR 0067, and the code has all of
+  them. `docs/vocabulary.md`, V15, says where the code of each is. The eighth,
+  `RefuseReservation`, came with the reservation of a write cache (ADR 0074),
+  as did the member `Reserve` of `Faults`. A write without a reply stays under
+  way there, and can take effect at any later step. `Init` and four of its
+  actions have no Go symbol, and so no row in `trace.tsv`:
   - `Init`: the bucket and the mounts before the first step.
   - `Crash`: the process ends, at any point.
   - `Land`: the store applies a write that strata no longer waits for.
@@ -226,8 +226,9 @@ changed comments only.
   ADR 0059 and ADR 0060.
 
 All but the first two changed comments only.
-`FsinfoSwap.tla` has three: for its first trace pass and for the one at part C1 of
-ADR 0073, which changed comments only, and for the reservation of ADR 0074.
+`FsinfoSwap.tla` has four: one for the reservation of ADR 0074, and three for
+trace passes, which changed comments only: the first one, the one at part C1 of
+ADR 0073, and the one at part F2 of ADR 0067.
 In the first two modules, each action's comment names the Go symbols that
 `trace.tsv` gives it. In `FsinfoSwap.tla` only `trace.tsv` names them.
 
