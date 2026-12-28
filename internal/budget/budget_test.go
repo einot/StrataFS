@@ -887,6 +887,39 @@ func TestSpendIsOneStep(t *testing.T) {
 	}
 }
 
+// TestAmounts covers the contract of Amounts: the charge of both sets and the sum of all rooms. A call
+// that waits has no room, and a room that has ended counts no more.
+func TestAmounts(t *testing.T) {
+	b := newBudget(t, nil)
+	check := func(when string, live, sealed, rooms int64) {
+		t.Helper()
+		if l, s, r := b.Amounts(); l != live || s != sealed || r != rooms {
+			t.Fatalf("Amounts() = %d, %d, %d %s, want %d, %d, %d (ADR 0068 §13)", l, s, r, when, live, sealed, rooms)
+		}
+	}
+	check("on a new budget", 0, 0, 0)
+	b.Set(mib, 2*mib)
+	check("after Set", mib, 2*mib, 0)
+	first := fit(t, b, mib, false)
+	second := fit(t, b, 2*mib, true)
+	check("after two Takes", mib, 2*mib, 3*mib)
+	waiting := wait(t, b, 2*mib, false)
+	check("while a call waits", mib, 2*mib, 3*mib)
+	waiting.cancel()
+	waiting.fails(t, context.Canceled)
+	check("after that call gave up", mib, 2*mib, 3*mib)
+	first.Return()
+	check("after Return", mib, 2*mib, 2*mib)
+	first.Return()
+	check("after a second Return", mib, 2*mib, 2*mib)
+	second.Spend(3*mib, 7)
+	check("after Spend", 3*mib, 7, 0)
+	second.Return()
+	check("after Return of a spent room", 3*mib, 7, 0)
+	b.Set(0, 0)
+	check("after the last Set", 0, 0, 0)
+}
+
 // TestWaitsRunsOnceForEachWait covers rule 6.
 func TestWaitsRunsOnceForEachWait(t *testing.T) {
 	var waits atomic.Int64
