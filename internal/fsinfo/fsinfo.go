@@ -1,7 +1,7 @@
 // Package fsinfo is the payload of fsinfo, the one object of format 3 that strata
 // writes more than once. It has the decoder, the encoder, and the two decisions about
 // a payload that need nothing else: what the next one holds, and what the one that a
-// read gave means for a mount. Nothing uses it yet.
+// read gave means for a mount.
 //
 // It does no I/O, holds no state and logs nothing. The machine that knows what the
 // bucket holds is that of its caller (ADR 0067 §10).

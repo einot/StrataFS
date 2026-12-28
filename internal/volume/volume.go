@@ -1,6 +1,6 @@
 // Package volume is a filesystem of format 3 as objects in a bucket. It creates one,
 // opens one, finds its root directory, stores a point by a swap of fsinfo, and reads
-// fsinfo again while a mount runs. Nothing uses it yet.
+// fsinfo again while a mount runs.
 //
 // A write of fsinfo that has no usable reply is a doubt, and one read settles it. In doubt
 // a mount writes nothing. A mount that has met another writer writes nothing more. A

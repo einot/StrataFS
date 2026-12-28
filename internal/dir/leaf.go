@@ -91,6 +91,16 @@ func decodeLeaf(p []byte, want Expect, l limits) ([]Entry, error) {
 	return entries, nil
 }
 
+// LeafCount is the number of entries that the header of a leaf claims, and at most the number that
+// its length allows. It is 0 for a block that is too short for a header. It judges nothing else.
+func LeafCount(plaintext []byte) int {
+	if len(plaintext) < headerSize {
+		return 0
+	}
+	count := int(binary.BigEndian.Uint16(plaintext[countAt:]))
+	return min(count, (len(plaintext)-headerSize)/minEntry)
+}
+
 // readEntries reads count packed entries, which must fill raw, and judges them by
 // the rules from RuleEntry to RuleEnd (ADR 0066 §9). r is the range of their
 // block. The caller has compared count with the length of raw, at minEntry bytes

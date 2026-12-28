@@ -1,19 +1,22 @@
 // Package change holds the changes that no consistency point has stored yet, in
 // two sets: the live one, which each step changes, and the sealed one, which a
 // point is storing. It also holds the old blocks that the points will need, the
-// stored root, and what gives out inode numbers. So far a step can change the
-// records of objects and the data of files and symlinks, but no names in a
-// directory. Nothing uses the package yet.
+// stored root, and what gives out inode numbers. A step can change the records of
+// objects, the data of files and symlinks, and the names in directories, and can ask
+// whether one directory lies below another. Nothing uses the package yet.
 //
 // A step is a function that runs several times. Look runs it to find out what it
 // needs. The caller fetches that, and Apply runs it one last time and makes the
 // change. Each run works on notes of its own, so a run that fails changes no set. Only
-// what it learned about inode numbers stays.
+// what it learned about inode numbers stays, and in the Need of its call which old
+// blocks of directories are sound and how far IsBelow has walked.
 //
 // The package does no input or output, starts no goroutine and logs nothing. Which
 // set has a change or holds a block is the place of the change and no field, so
 // there is no internal/fsm table here: exemption E22 (docs/adr/exemptions.md) covers
-// the sets. E26 covers which numbers a creation may not get.
+// the sets. E26 covers which numbers a creation may not get. E27 covers what the
+// package has found out so far: the walk of IsBelow, what a run has asked, the marks of
+// a held block, and a judgement of LetGo that failed.
 //
 // The locks, in the order in which they are taken: a place among the 8 first looks,
 // the gate, and then either the lock of the held blocks of one set or that of the
@@ -79,12 +82,16 @@ func New(c Config, root inode.FileRecord, counter uint64) (*Sets, error) {
 	if err != nil {
 		return nil, ErrInvalid
 	}
-	// Missing asks its caller for each block, so these two never fetch.
+	// Missing asks its caller for each block, so these three never fetch.
 	dataTrees, err := tree.New(heldOnly(nil), layout)
 	if err != nil {
 		return nil, ErrInvalid
 	}
 	inodeTrees, err := tree.New(heldOnly(nil), tree.InodeFileLayout())
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	dirs, err := dir.New(heldOnly(nil), c.Hasher)
 	if err != nil {
 		return nil, ErrInvalid
 	}
@@ -98,8 +105,10 @@ func New(c Config, root inode.FileRecord, counter uint64) (*Sets, error) {
 		slot:       uint64(c.MaxChunk),
 		layout:     layout,
 		codec:      codec,
+		hasher:     c.Hasher,
 		dataTrees:  dataTrees,
 		inodeTrees: inodeTrees,
+		dirs:       dirs,
 		charged:    c.Charged,
 		places:     make(chan struct{}, firstLooks),
 		numbers:    numbers,

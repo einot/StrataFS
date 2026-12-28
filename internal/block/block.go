@@ -2,7 +2,6 @@
 // deals in immutable, named blocks. Its Layer names blocks, fetches them and
 // stores them. It joins a memory cache of plaintexts, what this mount believes
 // about the objects in the bucket, and the scheduler that bounds the requests.
-// Nothing uses it yet.
 //
 // It reaches the bucket only through Objects, and a local cache only through
 // Tier. Each fetch runs in one goroutine, which ends before Close returns. A
