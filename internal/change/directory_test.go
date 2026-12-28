@@ -34,7 +34,7 @@ const (
 	dirB inode.Number = 11
 
 	// dirCharge is that of a directory with a changed name: the object, and its names.
-	dirCharge = 2 * kib
+	dirCharge = objectCharge + kib
 
 	// The charges of a name of 255 bytes: a new one, one that gets another number, and one that goes.
 	// The entry has 273 bytes.
@@ -242,23 +242,23 @@ func TestChargeOfNames(t *testing.T) {
 	ten := longNames(dir.Whole(), 10)
 	t.Run("a Create and its Link, two times", func(t *testing.T) {
 		f := withDirs(t, "", map[inode.Number][]string{dirA: nil})
-		f.costs(137_244, create(dirA, newFile()), link(dirA, "alpha", created))
-		f.costs(2_076, create(dirA, newFile()), link(dirA, "bravo", created))
+		f.costs(138_268, create(dirA, newFile()), link(dirA, "alpha", created))
+		f.costs(2_588, create(dirA, newFile()), link(dirA, "bravo", created))
 		f.settle()
 	})
 	t.Run("Unlink and Free", func(t *testing.T) {
 		f := withDirs(t, "alpha", map[inode.Number][]string{dirA: nil})
-		f.costs(137_221, unlink(dirA, "alpha"), free(fileB, dirA))
+		f.costs(138_245, unlink(dirA, "alpha"), free(fileB, dirA))
 		f.settle()
 	})
 	t.Run("a rename in one directory", func(t *testing.T) {
 		f := withDirs(t, "alpha", map[inode.Number][]string{dirA: nil})
-		f.costs(138_273, unlink(dirA, "alpha"), link(dirA, "bravo", fileB), f.touchFile())
+		f.costs(139_297, unlink(dirA, "alpha"), link(dirA, "bravo", fileB), f.touchFile())
 		f.settle()
 	})
 	t.Run("Link and Unlink in one step", func(t *testing.T) {
 		f := withDirs(t, "", map[inode.Number][]string{dirA: nil})
-		f.costs(134_144, link(dirA, "alpha", f.newNumber()), unlink(dirA, "alpha"))
+		f.costs(134_656, link(dirA, "alpha", f.newNumber()), unlink(dirA, "alpha"))
 		f.settle()
 	})
 	t.Run("a Create and its Link beside a leaf", func(t *testing.T) {
@@ -270,19 +270,19 @@ func TestChargeOfNames(t *testing.T) {
 			f.fatal("Charge = %d at the look that lacks the leaf, want 73,556 (ADR 0068 §13)", last)
 		}
 		f.finish(c)
-		if got := c.need.Charge(); got != 148_010 || c.after-c.before != got {
-			f.fatal("Charge = %d, and the live charge rises by %d, want 148,010 for both (ADR 0068 §13)", got, c.after-c.before)
+		if got := c.need.Charge(); got != 149_034 || c.after-c.before != got {
+			f.fatal("Charge = %d, and the live charge rises by %d, want 149,034 for both (ADR 0068 §13)", got, c.after-c.before)
 		}
 		f.settle()
 	})
 	t.Run("a Lookup, and a SetRecord of a file", func(t *testing.T) {
 		f := withDirs(t, "", map[inode.Number][]string{dirA: ten})
-		f.costs(141_140, lookup(dirA, ten[4]), f.touchFile())
+		f.costs(141_652, lookup(dirA, ten[4]), f.touchFile())
 		f.settle()
 	})
 	t.Run("a Lookup of a name that is not there", func(t *testing.T) {
 		f := withDirs(t, "", map[inode.Number][]string{dirA: ten})
-		f.costs(141_140, lookup(dirA, "alpha"), f.touchFile())
+		f.costs(141_652, lookup(dirA, "alpha"), f.touchFile())
 		f.settle()
 	})
 	t.Run("Unlink and Free, so that two leaves join", func(t *testing.T) {
@@ -291,7 +291,7 @@ func TestChargeOfNames(t *testing.T) {
 		if n := len(f.leavesOf(dirA)); n != 2 {
 			f.fatal("the directory has %d leaves, and the case needs 2 (ADR 0066 §3)", n)
 		}
-		f.costs(353_738, unlink(dirA, name), free(fileB, dirA))
+		f.costs(354_762, unlink(dirA, name), free(fileB, dirA))
 		f.point()
 		if n := len(f.leavesOf(dirA)); n != 1 {
 			f.fatal("the directory has %d leaves after the point, want 1 (ADR 0066 §3)", n)
@@ -1215,7 +1215,7 @@ func TestViewDir(t *testing.T) {
 // TestChargeOfALeafInBothSets covers ADR 0068 §8 and §13 by hand: who pays for an old leaf, and for
 // what replaces it.
 func TestChargeOfALeafInBothSets(t *testing.T) {
-	const file = kib + inodeCharge // a changed record of a file, and the new block of the inode file
+	const file = objectCharge + inodeCharge // a changed record of a file, and the new block of the inode file
 	ten := longNames(dir.Whole(), 10)
 
 	t.Run("both sets change a name in it", func(t *testing.T) {
@@ -1495,7 +1495,7 @@ func TestFreedDirectory(t *testing.T) {
 		f.wantCounts("after the Free", kept, 1)
 		p.end()
 		f.letGoAll()
-		f.wantCharges("after LetGo, with no block of the directory", 137_221, 0)
+		f.wantCharges("after LetGo, with no block of the directory", 138_245, 0)
 		finish(f)
 	})
 	t.Run("the names are in the sealed set, and it is given back", func(t *testing.T) {
@@ -1634,7 +1634,7 @@ func TestJudgementThatFails(t *testing.T) {
 		name  string
 		isBad bool
 		want  int64
-	}{{"a sound leaf", false, 984_756}, {"a wrong hash", true, 1_051_316}} {
+	}{{"a sound leaf", false, 986_804}, {"a wrong hash", true, 1_053_364}} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := withDirs(t, "", map[inode.Number][]string{10: nil, 11: nil, 12: nil, 13: nil})
 			f.quiet = true

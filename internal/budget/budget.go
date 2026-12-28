@@ -269,6 +269,13 @@ func (b *Budget) Waiting() int {
 	return b.calls.Len() + b.bulk.Len()
 }
 
+// Amounts is what the two sets are charged and the sum of all rooms, all three of one moment.
+func (b *Budget) Amounts() (live, sealed, rooms int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.live, b.sealed, b.rooms
+}
+
 // Room is what one call has. One goroutine uses it.
 type Room struct {
 	budget *Budget

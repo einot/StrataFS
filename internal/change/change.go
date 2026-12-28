@@ -3,7 +3,8 @@
 // point is storing. It also holds the old blocks that the points will need, the
 // stored root, and what gives out inode numbers. A step can change the records of
 // objects, the data of files and symlinks, and the names in directories, and can ask
-// whether one directory lies below another. Nothing uses the package yet.
+// whether one directory lies below another. Only internal/point uses the package, and
+// nothing uses that one yet.
 //
 // A step is a function that runs several times. Look runs it to find out what it
 // needs. The caller fetches that, and Apply runs it one last time and makes the
@@ -44,6 +45,9 @@ const (
 	// kib is what the bookkeeping of one thing is charged, and the least capacity of
 	// a buffer.
 	kib = 1024
+
+	// recordCharge is what one object with a change is charged: its attributes in the set, and what the point makes of them (§8). Its names, chunks and blocks come on top.
+	recordCharge = kib + 512
 
 	// inodeBlock is the length of a block of the inode file.
 	inodeBlock = inode.Size * inode.PerBlock

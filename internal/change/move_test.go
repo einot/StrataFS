@@ -348,7 +348,7 @@ func TestWalkOf100Ancestors(t *testing.T) {
 				if err == nil {
 					// All blocks, old and new, four objects of which two have changed names, a name that goes, and one that
 					// comes. There is no floor.
-					want := 8*kib + 3*name + 18
+					want := 4*objectCharge + 4*kib + 3*name + 18
 					for _, one := range old {
 						want += 2 * one
 					}

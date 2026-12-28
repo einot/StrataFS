@@ -725,8 +725,8 @@ func stepThen(last func(*change.Step) error, ops ...op) func(*change.Step) error
 // block, so no node.
 func TestChargeOfRecords(t *testing.T) {
 	files := map[inode.Number]*builtFile{fileA: build(t, fullModel(slot, slot))}
-	if firstCharge != 134_144 {
-		t.Fatalf("the first change of an object is %d by the formula of the test, want 134,144 (ADR 0068 §8)", firstCharge)
+	if firstCharge != 134_656 {
+		t.Fatalf("the first change of an object is %d by the formula of the test, want 134,656 (ADR 0068 §8)", firstCharge)
 	}
 	t.Run("SetRecord", func(t *testing.T) {
 		f := newFilesystem(t, slot, files)
@@ -1781,8 +1781,8 @@ func TestChargeOfGrowth(t *testing.T) {
 			full := nodeCharge(int64(nodeSlots))
 			nodes := 2*full + upperCharge(3)
 			want := objectCharge + inodeCharge + nodes + inodeCharge + nodeCharge(3)
-			if nodes != 134_310 || want != 269_614 {
-				f.fatal("the charge is %d, and the nodes %d, by the formula of the test, want 269,614 and 134,310 (ADR 0068 §8)", want, nodes)
+			if nodes != 134_310 || want != 270_126 {
+				f.fatal("the charge is %d, and the nodes %d, by the formula of the test, want 270,126 and 134,310 (ADR 0068 §8)", want, nodes)
 			}
 			f.wantCharges("after the creation two blocks past the end", want, 0)
 			for _, c := range calls {

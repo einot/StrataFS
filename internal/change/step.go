@@ -724,7 +724,7 @@ func (r *run) sum() int64 {
 			continue
 		}
 		if o.entry == nil {
-			sum += kib
+			sum += recordCharge
 		}
 		if !o.isThere {
 			continue // a freed object has no data and no names
