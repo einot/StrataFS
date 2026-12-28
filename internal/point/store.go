@@ -10,6 +10,9 @@ import (
 
 // Store makes points durable. In v0.3 that is the bucket. Points calls Put, Swap, Settle and Refresh
 // one at a time, and the other methods at any time.
+//
+// Its errors decide what becomes of the mount, by the table in §15. A plain error of Swap or Settle halts
+// it. A call should return soon after its ctx has ended, since Stop waits for it.
 type Store interface {
 	// Durable is the last root that is known to be durable, with its counter of change.
 	Durable() (root inode.FileRecord, change uint64)

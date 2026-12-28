@@ -339,6 +339,8 @@ func (s *Step) Object(n inode.Number) (Object, bool, error) {
 // A directory n gets another Parent only if IsBelow(r.Parent, n) has given false in this run. Else it is
 // ErrInvalid. The caller sees to it that each directory but the root has a name in its Parent after each
 // step. Then no move can make a loop, and Free refuses a directory that is the Parent of another one.
+//
+// TLA+: docs/tla/TreeData.tla Chmod
 func (s *Step) SetRecord(n inode.Number, r inode.Record) error {
 	o, err := s.used(n)
 	if err != nil {
@@ -367,6 +369,8 @@ func (s *Step) SetRecord(n inode.Number, r inode.Record) error {
 //
 // Create does not check that the Parent of a new directory is in use. The caller links the directory there
 // in the same step (SetRecord says why).
+//
+// TLA+: docs/tla/TreeData.tla Create
 func (s *Step) Create(d inode.Number, r inode.Record) (inode.Number, error) {
 	run := s.run
 	isFirst := run != nil && !run.hasCreate
@@ -533,6 +537,8 @@ func (r *run) readHint(index uint64) error {
 // takeNumber returns the number that the Need has for a new object in d, or takes one.
 // It checks in each run that the number is still free. The run has read the record of
 // d.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla Look
 func (r *run) takeNumber(d inode.Number) (inode.Number, error) {
 	s, need := r.sets, r.need
 	r.teach(blockOf(d), forChange)

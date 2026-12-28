@@ -288,6 +288,8 @@ func (o *objects) build(ctx context.Context, i int) (inode.Number, error) {
 
 // newRecord makes the new contents of an object, and returns its new record. r is the
 // stored one, and zero if state is StateFree. old is its bytes.
+//
+// TLA+: docs/tla/TreeData.tla SwapDoubt, End
 func (o *objects) newRecord(ctx context.Context, set *change.SealedRecord, state inode.State, r inode.Record, old *inode.Raw) (inode.Raw, error) {
 	n := set.Number
 	isNew := state == inode.StateFree

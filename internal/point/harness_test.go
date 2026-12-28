@@ -121,7 +121,8 @@ func testGet[T any](t testing.TB, what string, c <-chan T) T {
 type testClock struct {
 	mu     sync.Mutex
 	now    time.Time
-	timers []testTimer
+	timers []testTimer     // those that have not ended
+	every  []testTimer     // one for each of asked
 	asked  []time.Duration // the arguments of After
 	isIdle bool            // After keeps nothing, and no time ever comes. For tests that measure memory
 }
@@ -145,6 +146,7 @@ func (c *testClock) After(d time.Duration) <-chan time.Time {
 	}
 	c.asked = append(c.asked, d)
 	timer := testTimer{c.now.Add(d), make(chan time.Time, 1)}
+	c.every = append(c.every, timer)
 	if d <= 0 {
 		timer.c <- c.now
 	} else {
@@ -172,6 +174,13 @@ func (c *testClock) timersAsked() []time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.asked)
+}
+
+// isTaken says whether timer number i of timersAsked has ended, and somebody has received from it.
+func (c *testClock) isTaken(i int) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return i < len(c.every) && !c.every[i].at.After(c.now) && len(c.every[i].c) == 0
 }
 
 // testHasher is a dir.Hasher with the SHA-256 of the name.

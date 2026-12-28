@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/metrics"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -179,6 +180,27 @@ func testWantGrowth(t *testing.T, when string, n int, one, two testSample, extra
 	if grown > limit {
 		t.Errorf("%s (ADR 0068 §8)", says)
 	}
+}
+
+// wantBelowCharge measures the live memory above start, and gives it. It may be the charge of the sets, the rooms and testConstant. The
+// higher one of the two readings before and after counts.
+func (fs *testFS) wantBelowCharge(when string, start int64) int64 {
+	fs.t.Helper()
+	sum := func() int64 {
+		live, sealed, rooms := fs.p.budget.Amounts()
+		return live + sealed + rooms
+	}
+	before := sum()
+	live := testLiveBytes() - start
+	after := sum()
+	limit := max(before, after) + testConstant
+	says := fmt.Sprintf("%s: the live memory is %d, the sets and the rooms are %d before and %d after that, and the limit is %d", when, live, before,
+		after, limit)
+	fs.t.Log(says)
+	if live > limit {
+		fs.t.Errorf("%s (ADR 0068 §8)", says)
+	}
+	return live
 }
 
 // grow makes B at least so large, as points that a fast store takes do.
@@ -1054,26 +1076,13 @@ func TestMemoryOfManyWrites(t *testing.T) {
 		pause.RLock()
 		defer pause.RUnlock()
 	}
-	sum := func() int64 {
-		live, sealed, rooms := fs.p.budget.Amounts()
-		return live + sealed + rooms
-	}
 	start := testLiveBytes()
 	var measured, fetched, named atomic.Int64
 	measure := func(when string, i int64) {
 		pause.Lock()
 		defer pause.Unlock()
-		before := sum()
-		live := testLiveBytes() - start
-		after := sum()
+		fs.wantBelowCharge(fmt.Sprintf("%s %d of %d WRITEs", when, i, workers*each), start)
 		measured.Add(1)
-		limit := max(before, after) + testConstant
-		says := fmt.Sprintf("%s %d of %d WRITEs: the live memory is %d, the sets and the rooms are %d before and %d after that, and the limit is %d",
-			when, i, workers*each, live, before, after, limit)
-		t.Log(says)
-		if live > limit {
-			t.Errorf("%s (ADR 0068 §8)", says)
-		}
 	}
 	fs.blocks.onFetch = func(r block.Ref) {
 		if r.Kind == seal.KindData {
@@ -1119,6 +1128,117 @@ func TestMemoryOfManyWrites(t *testing.T) {
 	fs.wantRooms("after all WRITEs", 0)
 	if n, points := measured.Load(), runner.points.Load(); n < 3 || points == 0 {
 		t.Errorf("the memory was measured %d times over %d points, and the test needs 3 and 1", n, points)
+	}
+}
+
+// TestMemoryOfManyWritesToCutChunks covers ADR 0068 §1, §8 and §14, test 13: full chunks are sealed, cut to 1 KiB and
+// sealed again, so each has 1 KiB and the buffer of a full one. Many WRITEs of 1 byte look at them at once, to a
+// chunk each and with a Room of 0. The point of the second seal ends before their next look. No set pays for the
+// buffers then, so the rooms must. Each WRITE gets nil.
+//
+// Each step also writes 1 byte to a small stored file. That needs a chunk that nobody holds, so each call waits in
+// the fetch of it, with the cut buffer that it copied. The test itself runs the points, so the second set stays
+// sealed until all calls wait there.
+func TestMemoryOfManyWritesToCutChunks(t *testing.T) {
+	const (
+		writes   = 24
+		chunk    = 4 * testMiB
+		maxDirty = 512 * testMiB
+		size     = testKiB // after the cut
+		off      = 100
+	)
+	cut, small := testFiles(1, 0, writes), testFiles(1, writes, writes)
+	for i := range small {
+		small[i].size = 2 * testKiB
+	}
+	fs := testStockedOn(t, testNewBlocks(testNewDisk(t)), chunk, append(slices.Clone(cut), small...)...)
+	fs.maxDirty = maxDirty
+	fs.clock.isIdle = true
+	fs.open(nil)
+	fs.grow(maxDirty / 2)
+	start := testLiveBytes()
+
+	// The first MiB of each file has bytes of its own, so no two chunks are one block.
+	first := func(i int) []byte { return testNoise()[8*i:][:testMiB] }
+	for i, file := range cut {
+		for at := 0; at < chunk; at += testMiB {
+			p := testNoise()[testMiB:]
+			if at == 0 {
+				p = first(i)
+			}
+			fs.call(chunk+testMiB, func(s *change.Step) error { return s.Write(file.n, uint64(at), p) })
+		}
+	}
+	stores := func(z *change.Sealed) {
+		t.Helper()
+		r := fs.builds(context.Background(), z, nil)
+		fs.must(r.err)
+		fs.stored(z, r.built)
+	}
+	full := fs.seal()
+	for _, file := range cut {
+		fs.call(0, func(s *change.Step) error { return s.Resize(file.n, size) })
+	}
+	stores(full)
+	again := fs.seal()
+
+	fetch := testNewGate(t, false)
+	fs.blocks.onFetch = func(r block.Ref) {
+		if r.Kind == seal.KindData {
+			fetch.wait(context.Background())
+		}
+	}
+	done := make(chan error, writes)
+	for i := range writes {
+		go func() {
+			call, err := fs.p.Enter(context.Background(), Call{})
+			if err == nil {
+				_, err = call.Step(testAll(2, func(k int, s *change.Step) error {
+					if k == 0 {
+						return s.Write(cut[i].n, off, []byte{first(i)[off] ^ 1})
+					}
+					return s.Write(small[i].n, off, []byte{1})
+				}))
+				call.End()
+			}
+			done <- err
+		}()
+	}
+	testUntil(t, "each WRITE fetches the chunk of its small file, or one has ended", func() bool {
+		return fetch.entered.Load() == writes || len(done) > 0
+	})
+	if len(done) > 0 {
+		t.Fatalf("a WRITE = %v before its fetch has ended, and the test needs it there (ADR 0068 §3)", <-done)
+	}
+	if rooms := fs.rooms(); rooms < writes*chunk {
+		t.Errorf("%d WRITEs that copied a buffer of %d bytes each have %d bytes of room, want at least %d (ADR 0068 §8)", writes, chunk, rooms,
+			writes*chunk)
+	}
+	fs.wantBelowCharge("while the cut chunks are sealed", start)
+	stores(again)
+	if live := fs.wantBelowCharge("after the end of their point", start); live < writes*chunk*3/4 {
+		t.Errorf("the live memory is %d, and %d calls refer to a buffer of %d bytes each until their next look. So the test shows little (ADR 0068 §1)",
+			live, writes, chunk)
+	}
+
+	fetch.open()
+	for range writes {
+		if err := testAwait(fs, "a WRITE returns", done); err != nil {
+			t.Errorf("a WRITE = %v, want nil (ADR 0068 §14, test 13)", err)
+		}
+	}
+	fs.wantRooms("after all WRITEs", 0)
+	fs.wantBelowCharge("after all WRITEs", start)
+	for i, file := range cut {
+		want := bytes.Clone(first(i)[:size])
+		want[off] ^= 1
+		got := make([]byte, size)
+		for _, part := range fs.p.Sets().ViewFile(file.n, 0, size).Parts {
+			copy(got[part.Off:], part.P)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("file %d does not have its old bytes with that of the WRITE (ADR 0068 §1)", file.n)
+		}
 	}
 }
 

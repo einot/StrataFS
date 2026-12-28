@@ -164,11 +164,14 @@ This file says what the directory holds, how to read it and how to run it.
 
 - **`ConsistencyPoint.tla`**: how a call gets the old blocks that its change
   needs, how a consistency point stores all changes up to one moment, and what
-  is known after a failure (ADR 0068 §11). It comes before its code, so it has
-  no row in `trace.tsv`. Its nine `Fixes` members are rules of the design: seven
-  of ADR 0068 §3, one of its §4, and one of ADR 0065 §6 and §16.
-  `docs/vocabulary.md`, V18, lists them. It meets `FsinfoSwap.tla` by argument
-  only, as its header says.
+  is known after a failure (ADR 0068 §11). It came before its code,
+  `internal/change` and `internal/point`. It is checked against `9fba2b6` and
+  the code of part P6c of ADR 0068 on top of it. Two of its actions have no Go
+  symbol, and so no row in `trace.tsv`: `Lose` and `Crash`. Its nine `Fixes`
+  members are rules of the design: seven of ADR 0068 §3, one of its §4, and one
+  of ADR 0065 §6 and §16. The code has all of them, and `docs/vocabulary.md`,
+  V18, says where. It meets `FsinfoSwap.tla` by argument only, as its header
+  says.
 - **Its 24 configurations**, `ConsistencyPoint.cfg` and
   `ConsistencyPoint_*.cfg`: ten MustHold and fourteen MustFail. Each MustHold
   one lists every property of the module. Each `Fixes` member has at least one
@@ -179,7 +182,9 @@ This file says what the directory holds, how to read it and how to run it.
   `ConsistencyPoint_ReuseFailed` 28. The others are at tier smoke, since each
   took a few seconds at most. Five still larger ones, which are not here, found
   no violation in about 21 million distinct states, but did not finish. The
-  MustHold ones:
+  comment of `ConsistencyPoint.cfg` says that no code has the rules yet. It is
+  from before the code, and stays, as those of `FsinfoSwap` do. The MustHold
+  ones:
 
   | MustHold configuration | The calls | What can go wrong | Distinct states |
   |---|---|---|---|
@@ -195,12 +200,15 @@ This file says what the directory holds, how to read it and how to run it.
   | `ConsistencyPoint_ReuseFailed` | those of `ConsistencyPoint_Reuse`, and a move to the same name | failed uploads and swaps, swaps in doubt, late writes | 180,847 |
 
 - **`TreeData.tla`**: the data of one file of three slots and its mode, in the
-  live set, the sealed set and the stored root (ADR 0068 §1, §11). It comes
-  before its code, so it has no row in `trace.tsv`. Only `Splice` and `ReadAt`
-  of `internal/tree` exist, and the module takes their contracts as given. Its
-  eight `Fixes` members are rules of ADR 0068 §1. `docs/vocabulary.md`, V19,
-  lists them. The header of the module lists the rules that no configuration
-  shows to be needed.
+  live set, the sealed set and the stored root (ADR 0068 §1, §11). It came
+  before its code, `internal/change` and `internal/point`. It is checked
+  against `9fba2b6` and the code of part P6c of ADR 0068 on top of it. The
+  module takes the contracts of `Splice` and `ReadAt` of `internal/tree` as
+  given. Four of its actions have no Go symbol, and so no row in `trace.tsv`:
+  `TakeOld`, `Land` and `Crash`, and `UseView` until part P7 brings the reads.
+  Its eight `Fixes` members are rules of ADR 0068 §1. The code has all of them,
+  and `docs/vocabulary.md`, V19, says where. The header of the module lists the
+  rules that no configuration shows to be needed.
 - **Its 16 configurations**, `TreeData.cfg` and `TreeData_*.cfg`: five MustHold
   and eleven MustFail. Each MustHold one lists every property of the module.
   Each `Fixes` member has at least one MustFail configuration that removes it,
@@ -287,9 +295,10 @@ All but the first two changed comments only.
 `FsinfoSwap.tla` has four: one for the reservation of ADR 0074, and three for
 trace passes, which changed comments only: the first one, the one at part C1 of
 ADR 0073, and the one at part F2 of ADR 0067.
-`ConsistencyPoint.tla` and `TreeData.tla` have none.
+`ConsistencyPoint.tla` and `TreeData.tla` have one each, for the first trace
+pass, which changed comments only.
 In the first two modules, each action's comment names the Go symbols that
-`trace.tsv` gives it. In `FsinfoSwap.tla` only `trace.tsv` names them.
+`trace.tsv` gives it. In the other three only `trace.tsv` names them.
 
 Every module declares the constant `Fixes`, the set of fixes a configuration
 includes, and its actions consult it, so one module describes the code with
@@ -633,8 +642,10 @@ There is one row per action and symbol, since an action can span functions
 and a function can perform several actions. Each row stands alone: no field
 refers to another row. An action that no Go symbol performs, such as
 `StrayDirty`, has no row. A module that comes before its code has no row at
-all, and a comment in the table says so. Its rows arrive with the code. The
-tripwire does not notice if they are missing, so review checks that. For
+all, and a comment in the table says so. No module here is in that state now.
+Its rows arrive with the code. If code will come for a single action, a comment
+says so in its place, as for `UseView` of `TreeData`. The tripwire does not
+notice if rows are missing, so review checks that. For
 actions `trace.tsv` is authoritative, and the
 Go column of `docs/vocabulary.md` indicative (rule 7).
 

@@ -165,5 +165,73 @@ FsinfoSwap	ProbeOlder	internal/volume/swap.go	Volume.probe	Volume.turn, held by 
 FsinfoSwap	ProbeTheirs	internal/volume/swap.go	Volume.probe	Volume.turn, held by Swap, Settle or Refresh; no Volume.mu around its read; Volume.mu, which it takes for the Fire of fsinfoSwapUnknown, if the mount was Known, and then in diverge	ADR 0067 section 8; ADR 0067 section 9; ADR 0067 section 10
 FsinfoSwap	Diverge	internal/volume/swap.go	Volume.diverge	Volume.turn, held by Swap, Settle or Refresh; Volume.mu, which it takes to set Volume.diverged	ADR 0067 section 8; ADR 0067 section 10
 FsinfoSwap	Refresh	internal/volume/refresh.go	Volume.refreshReadOnly	Volume.turn, held by Refresh; no Volume.mu around its read; Volume.mu, which it takes for the new base	ADR 0067 section 9
-# ConsistencyPoint has no rows yet. The module comes before its code, and its rows arrive with parts P5a to P6c of ADR 0068 section 16.
-# TreeData has no rows yet. The module comes before the code of its actions, and its rows arrive with parts P5a to P6c of ADR 0068 section 16.
+# In the rows of ConsistencyPoint and TreeData, the point lock is that of ADR 0068 section 2. It is no mutex: only the driver starts a try, and it starts none before the last one has been dealt with.
+ConsistencyPoint	Init	internal/change/change.go	New	none: the Sets is not shared yet	ADR 0068 section 13
+ConsistencyPoint	Init	internal/point/point.go	newPoints	none: the Points is not shared yet	ADR 0068 section 13
+ConsistencyPoint	Look	internal/change/step.go	Sets.Look	a place among the first looks, and Sets.gate (read) inside it, both in firstLook; none while it copies old bytes after that	ADR 0068 section 3; ADR 0068 section 13
+ConsistencyPoint	Look	internal/change/object.go	run.takeNumber	Sets.gate, held by the run of the step: shared in Look, exclusive in Apply; numbers.mu inside it, for each question to the numbers	ADR 0065 section 6; ADR 0065 section 7; ADR 0068 section 13
+ConsistencyPoint	Look	internal/point/pass.go	Pass.try	the move lock, if LockMoves was called; Sets.gate (read) inside it, in Sets.Look	ADR 0068 section 3; ADR 0068 section 13
+ConsistencyPoint	Fetch	internal/point/pass.go	Pass.fetch	none while it fetches; Sets.gate (read) in Need.Lost, for a block that is lost	ADR 0068 section 3; ADR 0068 section 13
+ConsistencyPoint	Apply	internal/change/step.go	Sets.Apply	Sets.gate (write), for the last look and the change together	ADR 0068 section 3
+ConsistencyPoint	Apply	internal/point/pass.go	Pass.try	the move lock, if LockMoves was called; Sets.gate (write) inside it, in Sets.Apply, in which it asks the clock and the gate for changes	ADR 0068 section 3; ADR 0068 section 10; ADR 0068 section 13
+ConsistencyPoint	Refuse	internal/point/pass.go	Pass.Step	none: try has given the move lock and Sets.gate back	ADR 0068 section 3; ADR 0068 section 10
+ConsistencyPoint	Seal	internal/change/sets.go	Sets.Seal	Sets.gate (write)	ADR 0068 section 2; ADR 0068 section 4
+ConsistencyPoint	Seal	internal/point/driver.go	driver.startPoint	the point lock; Sets.gate (write) in Sets.Seal, and after it Points.mu for the Fire of phaseSeal	ADR 0068 section 4; ADR 0068 section 10
+ConsistencyPoint	StoreBlock	internal/point/run.go	Points.advance	the point lock; Points.mu for the Fire of phaseUpload, before Put and not around it	ADR 0068 section 4; ADR 0068 section 10
+ConsistencyPoint	StoreBlock	internal/point/bucket.go	bucket.Put	the point lock; uploads.mu for what each upload notes, and not around an upload	ADR 0068 section 4; ADR 0068 section 13
+ConsistencyPoint	Swap	internal/point/run.go	Points.advance	the point lock; Points.mu for the Fire of phaseAttempt, before the swap and not around it	ADR 0068 section 4; ADR 0068 section 10
+ConsistencyPoint	Swap	internal/point/bucket.go	bucket.Swap	the point lock; Volume.turn, which Volume.Swap takes	ADR 0068 section 4; ADR 0068 section 15
+ConsistencyPoint	Swap	internal/point/driver.go	driver.afterPoint	the point lock; Points.mu for the Fire of phaseSwapDoubt, or in endMount for that of phaseStop	ADR 0068 section 5; ADR 0068 section 10
+ConsistencyPoint	Settle	internal/point/run.go	Points.settle	the point lock; Volume.turn, which Volume.Settle takes	ADR 0068 section 5; ADR 0068 section 13
+ConsistencyPoint	Settle	internal/point/bucket.go	bucket.Settle	the point lock; Volume.turn, which Volume.Settle takes	ADR 0068 section 5; ADR 0068 section 15
+ConsistencyPoint	Settle	internal/point/driver.go	driver.afterPoint	the point lock; Points.mu in endMount for the Fire of phaseStop, after a divergence	ADR 0068 section 5; ADR 0068 section 10
+ConsistencyPoint	Settle	internal/point/refresh.go	driver.startSettle	the point lock; Volume.turn, which Volume.Settle takes	ADR 0068 section 5; ADR 0068 section 13
+ConsistencyPoint	Settle	internal/point/refresh.go	driver.afterDoubt	the point lock; Points.mu for the Fire of phaseDoubtOver, or in endMount for that of phaseStop	ADR 0068 section 5; ADR 0068 section 10
+ConsistencyPoint	Settle	internal/point/refresh.go	Points.refresh	the point lock; Volume.turn, which Volume.Refresh takes	ADR 0068 section 9; ADR 0068 section 13
+ConsistencyPoint	Settle	internal/point/refresh.go	driver.afterRefresh	the point lock; Points.mu in endMount for the Fire of phaseStop, after a divergence	ADR 0068 section 9; ADR 0068 section 10
+ConsistencyPoint	IdleDoubt	internal/point/refresh.go	Points.refresh	the point lock; Volume.turn, which Volume.Refresh takes	ADR 0068 section 9; ADR 0068 section 13
+ConsistencyPoint	IdleDoubt	internal/point/refresh.go	driver.afterRefresh	the point lock; Points.mu for the Fire of phaseIdleDoubt, or in endMount for that of phaseStop	ADR 0068 section 9; ADR 0068 section 10
+ConsistencyPoint	End	internal/change/sets.go	Sets.End	Sets.gate (write)	ADR 0068 section 3; ADR 0068 section 4
+ConsistencyPoint	End	internal/point/run.go	Points.end	the point lock; Points.mu to take the space from the budget, and after it Sets.gate (write) in Sets.End	ADR 0068 section 4; ADR 0068 section 13
+ConsistencyPoint	End	internal/point/driver.go	driver.afterPoint	the point lock; Points.mu for the Fire of phaseEnd, before Points.end	ADR 0068 section 4; ADR 0068 section 10
+ConsistencyPoint	LetGo	internal/change/held.go	Sets.LetGo	Sets.gate (write), for one part	ADR 0068 section 3; ADR 0068 section 13
+ConsistencyPoint	LetGo	internal/point/run.go	Points.letGo	the point lock; Sets.gate (write) in Sets.LetGo, once for each part	ADR 0068 section 3; ADR 0068 section 13
+ConsistencyPoint	GiveBack	internal/change/sets.go	Sets.GiveBack	Sets.gate (write)	ADR 0068 section 5
+ConsistencyPoint	GiveBack	internal/point/run.go	Points.end	the point lock; Points.mu to take the space from the budget, and after it Sets.gate (write) in Sets.GiveBack	ADR 0068 section 5; ADR 0068 section 13
+ConsistencyPoint	GiveBack	internal/point/driver.go	driver.afterPoint	the point lock; Points.mu for the Fire of phaseGiveBack, before Points.end	ADR 0068 section 5; ADR 0068 section 10
+ConsistencyPoint	Reply	internal/point/mount.go	Points.answer	the point lock; Points.mu, to note the set that is durable and to wake the calls	ADR 0068 section 6; ADR 0068 section 13
+ConsistencyPoint	Reply	internal/point/wait.go	wait.look	Points.mu, in Points.look, for the durable set and the mode together	ADR 0068 section 6; ADR 0068 section 9; ADR 0068 section 13
+TreeData	Init	internal/change/change.go	New	none: the Sets is not shared yet	ADR 0068 section 13
+TreeData	Write	internal/change/data.go	Step.Write	Sets.gate, held by the run of the step: shared in Look, exclusive in Apply; it changes only the notes of the run	ADR 0068 section 1; ADR 0068 section 3
+TreeData	Write	internal/change/data.go	run.changeFile	Sets.gate (write), held by Sets.Apply	ADR 0068 section 1
+TreeData	Write	internal/change/step.go	Sets.Apply	Sets.gate (write), for the last look and the change together	ADR 0068 section 3
+TreeData	CopyChunk	internal/change/data.go	run.newCopies	Sets.gate (read), held by firstLook	ADR 0068 section 1; ADR 0068 section 3
+TreeData	CopyChunk	internal/change/data.go	copied.make	none: nobody writes to what it copies	ADR 0068 section 1; ADR 0068 section 3
+TreeData	ChangeCopy	internal/change/data.go	run.plan	Sets.gate (write), held by Sets.Apply, in which it compares each copy with what the look-up gives	ADR 0068 section 1; ADR 0068 section 3
+TreeData	ChangeCopy	internal/change/data.go	run.changeFile	Sets.gate (write), held by Sets.Apply	ADR 0068 section 1
+TreeData	ChangeCopy	internal/change/step.go	Sets.Apply	Sets.gate (write), for the last look and the change together	ADR 0068 section 3
+TreeData	Resize	internal/change/data.go	Step.Resize	Sets.gate, held by the run of the step: shared in Look, exclusive in Apply; it changes only the notes of the run	ADR 0068 section 1; ADR 0068 section 3
+TreeData	Resize	internal/change/data.go	run.changeFile	Sets.gate (write), held by Sets.Apply	ADR 0068 section 1
+TreeData	Resize	internal/change/step.go	Sets.Apply	Sets.gate (write), for the last look and the change together	ADR 0068 section 3
+TreeData	Create	internal/change/object.go	Step.Create	Sets.gate, held by the run of the step: shared in Look, exclusive in Apply; it changes only the notes of the run and the numbers	ADR 0068 section 1; ADR 0068 section 13
+TreeData	Create	internal/change/step.go	Sets.Apply	Sets.gate (write), for the last look and the change together	ADR 0068 section 3
+TreeData	Chmod	internal/change/object.go	Step.SetRecord	Sets.gate, held by the run of the step: shared in Look, exclusive in Apply; it changes only the notes of the run	ADR 0068 section 1; ADR 0068 section 13
+TreeData	Chmod	internal/change/step.go	Sets.Apply	Sets.gate (write), for the last look and the change together	ADR 0068 section 3
+TreeData	TakeView	internal/change/view.go	Sets.ViewFile	Sets.gate (read), for the whole view	ADR 0068 section 1
+# TreeData.UseView has no row yet. The reads that use a view come with part P7 of ADR 0068 section 16, and the row comes with them.
+TreeData	Seal	internal/change/sets.go	Sets.Seal	Sets.gate (write)	ADR 0068 section 2; ADR 0068 section 4
+TreeData	Seal	internal/point/driver.go	driver.startPoint	the point lock; Sets.gate (write) in Sets.Seal, and after it Points.mu for the Fire of phaseSeal	ADR 0068 section 4; ADR 0068 section 10
+TreeData	SwapDoubt	internal/point/build.go	objects.newRecord	the point lock; none of its own, since the sealed set does not change	ADR 0068 section 1; ADR 0068 section 4
+TreeData	SwapDoubt	internal/point/run.go	Points.advance	the point lock; Points.mu for the Fire of phaseUpload and for that of phaseAttempt	ADR 0068 section 4; ADR 0068 section 5; ADR 0068 section 10
+TreeData	SwapDoubt	internal/point/driver.go	driver.afterPoint	the point lock; Points.mu for the Fire of phaseSwapDoubt	ADR 0068 section 5; ADR 0068 section 10
+TreeData	End	internal/point/build.go	objects.newRecord	the point lock; none of its own, since the sealed set does not change	ADR 0068 section 1; ADR 0068 section 4
+TreeData	End	internal/point/run.go	Points.advance	the point lock; Points.mu for the Fire of phaseUpload and for that of phaseAttempt	ADR 0068 section 4; ADR 0068 section 10
+TreeData	End	internal/point/run.go	Points.settle	the point lock; Volume.turn, which Volume.Settle takes	ADR 0068 section 5; ADR 0068 section 13
+TreeData	End	internal/point/run.go	Points.end	the point lock; Points.mu to take the space from the budget, and after it Sets.gate (write) in Sets.End	ADR 0068 section 4; ADR 0068 section 13
+TreeData	End	internal/change/sets.go	Sets.End	Sets.gate (write)	ADR 0068 section 3; ADR 0068 section 4
+TreeData	End	internal/point/driver.go	driver.afterPoint	the point lock; Points.mu for the Fire of phaseEnd, before Points.end	ADR 0068 section 4; ADR 0068 section 10
+TreeData	GiveBack	internal/point/run.go	Points.settle	the point lock; Volume.turn, which Volume.Settle takes	ADR 0068 section 5; ADR 0068 section 13
+TreeData	GiveBack	internal/point/run.go	Points.end	the point lock; Points.mu to take the space from the budget, and after it Sets.gate (write) in Sets.GiveBack	ADR 0068 section 5; ADR 0068 section 13
+TreeData	GiveBack	internal/change/sets.go	Sets.GiveBack	Sets.gate (write)	ADR 0068 section 5
+TreeData	GiveBack	internal/change/data.go	file.putUnder	Sets.gate (write), held by Sets.GiveBack	ADR 0068 section 1; ADR 0068 section 5
+TreeData	GiveBack	internal/point/driver.go	driver.afterPoint	the point lock; Points.mu for the Fire of phaseGiveBack, before Points.end	ADR 0068 section 5; ADR 0068 section 10

@@ -77,6 +77,8 @@ func (s *Sets) viewObject(n inode.Number) ObjectView {
 
 // ViewFile is ViewObject with the changed bytes from off to end. If no set has the
 // size of the file, Keep is math.MaxUint64 and there are no Parts.
+//
+// TLA+: docs/tla/TreeData.tla TakeView
 func (s *Sets) ViewFile(n inode.Number, off, end uint64) FileView {
 	s.gate.RLock()
 	defer s.gate.RUnlock()

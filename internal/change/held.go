@@ -310,6 +310,8 @@ func (l *letting) mark(r block.Ref) {
 //
 // A judgement that fails is not reported. LetGo then goes on, drops nothing, and
 // charges what it could not judge as needed, so that the charge is never too low.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla LetGo
 func (s *Sets) LetGo() bool {
 	s.gate.Lock()
 	defer s.gate.Unlock()

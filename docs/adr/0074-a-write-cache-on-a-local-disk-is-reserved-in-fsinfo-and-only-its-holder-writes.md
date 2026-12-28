@@ -8,6 +8,8 @@ W1 (§7), in a revision of this ADR. No code of the cache is written before that
 that the command of §3 has a `writer` of its own. Both follow from the verdicts of ADR 0067 §8. No decision of the owner changed.
 **Clarified:** 2026-12-28 — *Context* and O3 have the numbers that ADR 0068 §7 derives from the owner's measurement of that day. They were
 59 to 92 ms and 11 to 14 saves per second, from a simulation. No decision changed.
+**Revised:** 2026-12-28 — the owner decided that strata saves what it could not store on the local disk, also without the write cache (O8).
+It is built with the write cache, and W1 designs it. O8 has the questions for W1. §1 to §6 did not change.
 **Issue:** none yet
 
 ## Context
@@ -237,15 +239,15 @@ read-only one works and warns. A running mount diverges when somebody else takes
 | F1 | ADR 0067 §4 and §7 to §14, `docs/DESIGN.md` §3, `docs/vocabulary.md` and `FsinfoSwap.tla` | `architect` | nothing |
 | F2 | The reservation in `internal/fsinfo` and `internal/volume` | `coder` | F1 |
 | F3 | The trace pass of `FsinfoSwap.tla` against that code | `architect` | F2 |
-| W1 | The completed design of the cache, its models and its parts | `architect` | ADR 0068 in code |
+| W1 | The completed design of the cache, its models and its parts. Also the design of the emergency save (O8) | `architect` | ADR 0068 in code |
 
 F1 to F3 must be done before the first release that writes format 3. F1 and part P1 of ADR 0068 both change `docs/DESIGN.md` and
 `docs/vocabulary.md`, so they run in series. `test-author` writes the tests of F2 from §4 and §6.
 
 ## The owner's decisions
 
-All three are of 2026-12-25. The owner had both options and the recommendation before them each time. The numbers go on from ADR 0068,
-which has O1, O2 and O6.
+O3 to O5 are of 2026-12-25, and O8 is of 2026-12-28. The owner had both options and the recommendation before them each time. The numbers
+go on from ADR 0068, which has O1, O2, O6 and O7.
 
 ### O3. The write cache comes right after v0.3
 
@@ -279,6 +281,59 @@ in a service file would remove a reservation at every start, also that of a heal
 
 **What follows:** the first paragraph of §3. The name of the command, and the program that has it, come with W1.
 
+### O8. Changes that could not be stored are saved on the local disk
+
+**The owner's request:** "About the failed writes. Even if the write cache is not enabled, I think Strata should dump the queueing data on
+some emergency file/directory on the local disk, maybe under /var somewhere? Strata should tell it clearly and offer recovery options when
+mounting again."
+
+**The question:** "When should the emergency save be built?" The options were "With the write cache", which was recommended, and "Already in
+v0.3".
+
+**The answer:** "With the write cache".
+
+**What follows:** the *emergency save* comes in the release that brings the write cache, and works also if the cache is not enabled. W1
+designs it. Until it exists, strata reports what was lost (ADR 0068, O7 and §13).
+
+**The session's outline.** The owner got it with the question and has not commented on it. So it is no decision, and W1 can change it:
+
+- **The place** is a private directory, such as `/var/lib/strata` on Linux. It can be chosen, since strata often cannot write there without
+  root.
+- **On an encrypted filesystem** the saved data is encrypted too. Otherwise it is plain, and only the user of strata can read it.
+- **The last message** says what was saved, where, and how to recover it.
+- **At the next mount, if nobody has changed the filesystem since,** the choice is to restore everything or to discard it.
+- **If another writer has changed it,** the choice is to copy the rescued files to a separate folder or to discard them. strata never merges
+  by itself.
+- **Until the choice is made,** a writable mount is refused, and reading works. The choice is a `strata admin` command and no prompt.
+  That follows the owner's layout of the commands: `strata` only mounts, and all else is under `strata admin`.
+- **After a loss of power or a kill** it does not help, since the data was only in memory.
+
+**The questions for W1.** The session raised the first eight, and the architect added the others:
+
+1. **The format.** How does the save share that of a local point (§1)?
+2. **A point in doubt.** Its swap can have landed, or can still land. The next start has to decide that before anything is restored. A new
+   process knows no attempt of the old one. So must the save name the epoch and the attempt, as the cache does before each swap (§2)?
+3. **`Halted` and `Diverged`.** What can be saved after each? A `Halted` mount had a fault of strata or lost blocks, so its changes may not be
+   sound. After `Diverged` there is another writer already.
+4. **The size.** The save can be about as large as `--max-dirty`, which is 256 MiB by default. What happens on a disk without room? What can
+   be saved in part?
+5. **The time.** A clean stop tries the store for up to 60 s (ADR 0068, O7). A service manager can kill strata before that. So when must the
+   save begin: at the end of the 60 s, or beside the tries?
+6. **More than one save.** What happens with two saves for one filesystem, and with one that belongs to another filesystem?
+7. **Another writer.** The store was away, so no reservation in `fsinfo` stands for the save. Another machine does not know of it, and can
+   write first.
+8. **The end of a save.** Who may delete it, and when? §3 says for the cache that strata never does.
+9. **How a mount finds it.** A save in a chosen place is found only if the next mount names the same place.
+10. **A crash during the restoring.** The same save must not be applied twice, and must not be deleted before its changes are durable.
+11. **The state below the changes.** The changes refer to blocks of the last stored root. How long are those blocks still in the bucket, and
+    what of them must the save have?
+12. **Calls that got an error.** After 2 minutes a program gets an error, although its change stays (ADR 0068 §9). A restore would bring that
+    change back. Does the message say so?
+13. **A client that is still there.** It can send its `UNSTABLE` writes again after the next mount. A restore must come before that, and never
+    after it.
+14. **With the write cache enabled.** §2 already keeps the cache after a stop that could not upload everything. Is the save then needed only if
+    the cache disk is broken?
+
 ## Assumptions
 
 Each is my judgement.
@@ -292,6 +347,7 @@ Each is my judgement.
    must say so. That `flock` is dropped with its process is from memory.
 6. The speed of a local disk is from memory. Nothing was measured.
 7. The space of the cache can be allocated in advance. A filesystem that copies on write can still run out of space. W1 looks at that.
+8. The name *emergency save*, and questions 9 to 14 of O8.
 
 ## Alternatives considered
 
@@ -326,10 +382,12 @@ person decides. An image of a running cache is not a backup, and the guide must 
 - The files on the disk, the flags, the sizes, the interval of uploads and the texts. They come with W1.
 - Whether a removal leaves an object of its own in the bucket (§3).
 - How a start avoids the use of a retained root (§2).
+- All of the emergency save but that it is built, and when (O8).
 
 ## Sources
 
-- The owner's points, their answers and their question about the cache, of 2026-12-25, as the session relayed them.
+- The owner's points, their answers and their question about the cache, of 2026-12-25, and their request and answer of 2026-12-28 (O8), as
+  the session relayed them.
 - RFC 1813, <https://www.rfc-editor.org/rfc/rfc1813.txt>, §4.8, read on 2026-12-25 through a tool that returns excerpts: what
   counts as stable storage.
 - ADR 0067 §4, §8 and §10, and the code at `d90062c`: `internal/fsinfo`, `internal/volume/refresh.go`, and

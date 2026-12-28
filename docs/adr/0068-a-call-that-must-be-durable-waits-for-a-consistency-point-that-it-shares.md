@@ -2,10 +2,11 @@
 
 **Status:** Accepted on 2026-12-25, on the owner's answers of that day (*The owner's decisions*). The swap and parallel uploads were
 measured on 2026-12-28, after the acceptance and before part P6b (*To measure*). `docs/DESIGN.md`, `docs/vocabulary.md` and the other ADRs
-follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. Of their code, parts P4a to P4d, P5a, P5b, P6a and P6b
-are written: `Missing` in `internal/tree` and in `internal/dir`, `internal/budget`, the permits in `internal/sunrpc`, `internal/change`, and
-all of `internal/point` but what P6c brings. `internal/change` uses `Missing` of both packages. `internal/point` uses `internal/change` and
-`internal/budget`, and `NewBucket` puts it on `internal/volume` and `internal/block`. Nothing uses the permits or `internal/point` yet.
+follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. Their code is written, with parts P4a to P4d, P5a, P5b and
+P6a to P6c: `Missing` in `internal/tree` and in `internal/dir`, `internal/budget`, the permits in `internal/sunrpc`, `internal/change` and
+`internal/point`. The tests of these parts are written too, and §14 names the cases that come with P7. `internal/change` uses `Missing` of both packages.
+`internal/point` uses `internal/change` and `internal/budget`, and `NewBucket` puts it on `internal/volume` and `internal/block`. Nothing uses
+the permits or `internal/point` yet.
 **Date:** 2026-12-25
 **Revised:** 2026-12-27 — with the first half of part P1. *Status* no longer says that the documents follow later. §1 cites the old text
 of `docs/DESIGN.md` §5 as past. §16 says what is done: P0 is on `main` as #310. *To measure* names the probe for the swap. *What the
@@ -87,6 +88,24 @@ code exists. §11 has another reason why the rows of `trace.tsv` come in one pas
 two more cases: a doubt that the real `Settle` cannot end, and the `ctx` that reaches each method of the `Store`. *To measure* has the
 memory of an upload, and Assumption 10 says what the code has shown. §7 corrects two derived times, and Assumption 5 says that the rate of 32
 uploads was measured. No signature, no value, no rule and no decision of the owner changed.
+**Revised:** 2026-12-28 — with the contract of part P6c, the last part of `internal/point`. §13 has a list of what is settled: the goroutines,
+the locks, what starts a point, the timers, what follows a try, the pauses, the waits and their errors, the end of a mount, a panic, `Stop`,
+`Space` and the log. **Two rules changed** (§6). A clean stop tries its last point again within the 60 s, as the owner decided on that day (O7).
+And `StopPrefetch` comes after the 10 s for the running calls, so ADR 0063 §12 changed too. §2 says what the point lock is. §10 has exemption
+E30, and says that a set also counts as not known to be stored after an end in `Swapping`. §16 has the stages of P6c. **One value changed:** the
+limit for the time of all tests of the package went from about 90 s to about 150 s, since the tests of P6b took 116.7 s in CI (§14, test 13).
+Tests 10 and 11 say how their clocks move. Assumptions 50 to 61 are new. No signature of §13 or §15 and no earlier decision of the owner
+changed.
+**Revised:** 2026-12-28 — with the code of part P6c and the trace pass. **One rule is new** (§9, §13): a clean stop also cuts off the `Settle` of
+an idle doubt, if no set has a change. Before, a `Stop` could wait up to its whole 60 s for a store that hangs, although nothing was left to
+store. Assumption 62 is new, and test 9 of §14 has the case. §10 says all that E30 covers. §11 says that `docs/tla/trace.tsv` has the rows of
+both modules. *Status*, §10 and §13 say which code exists. No signature and no decision of the owner changed.
+**Clarified:** 2026-12-28 — after the final review of part P6c. The comments that §13 and §15 pin for `internal/point` now have the duties and
+the errors of the caller, which only the text had. §10 says that E30 has two values that are written one time. §13 says why a `Stop` stays
+blocked after a panic in `end` or `letGo`. No rule and no signature changed.
+**Clarified:** 2026-12-28 — with the tests of part P6c. *Status*, §16 and Assumption 10 say that they are written, and §14 says where four cases
+of test 13 are, and what of them comes with part P7. §8 now says what a buffer is charged after a cut, as §13 and the code had it. No rule, no
+signature and no test changed.
 **Issue:** #44, #199 and #102. It says what is left of #42, #71, #106, #107, #141, #196 and #201. #266 sets what must stay
 possible
 
@@ -177,6 +196,8 @@ that buffer until its last look, since else the same memory could be another chu
 | The gate, exclusive | The last look and the change of a step. The seal, the end of a point, the giving back. Each part of letting go of blocks (§3) | never |
 
 **A call holds none of them while it waits** for room, for the store or for a point.
+
+**The point lock is no mutex.** One goroutine starts every point, `Settle` and `Refresh`, and never two at a time (§13).
 
 **A call takes its permit first, then its room, then the move lock, and then the gate.** So it can have room while it waits for the move
 lock. That wait ends, since whoever has the lock waits for no room, no store and no point. If a move has to wait for one of these after
@@ -384,10 +405,11 @@ sends that data again, so the same block can come back. To leave data out of a p
   `--async-namespace`, for up to `--commit-interval` and one point, and without a limit in time while points fail.
 - **`--async-namespace`** would also cover `LINK` and `MKNOD`. It never covers `COMMIT` or a stable `WRITE`. The write verifier is one
   random value for each start of the process, as today.
-- **A clean stop** keeps the order of ADR 0033: no new call, up to 10 s to answer the running ones, then a last point of up to
-  60 s. Points go on during the 10 s. In `Doubt`, `Settle` runs within the 60 s. `StopPrefetch` comes at the start and `Close` of
-  the block layer at the end. If the last point fails or ends in doubt, strata logs how many changes are lost or not known to be
-  stored, and exits with an error.
+- **A clean stop** keeps the order of ADR 0033: no new call, up to 10 s to answer the running ones, then up to 60 s for the last point.
+  Points go on during the 10 s. If the last point fails, it is tried again until the 60 s are over, as the owner decided (O7). In `Doubt`,
+  `Settle` runs within them. `StopPrefetch` comes after the 10 s, before the last point, and `Close` of the block layer at the end. If changes
+  are left then, strata exits with an error, which says how many are lost and how many are not known to be stored (§13). The release that
+  brings the write cache will also save them on the local disk (ADR 0074, O8).
 
 ### 7. Group commit
 
@@ -539,7 +561,7 @@ This is all that a change, a set and a point keep, from the step to the end of t
 
 | What | When it is there | Its charge |
 |---|---|---|
-| The buffer of a changed chunk | From the step until the point is stored | Its capacity: 1 KiB, doubled until the whole length of the chunk fits (§1), and at most one chunk |
+| The buffer of a changed chunk | From the step until the point is stored | Its capacity: 1 KiB, doubled until the whole length of the chunk fits (§1), and at most one chunk. A cut makes the chunk shorter and not the buffer, so each set that has the buffer is still charged its whole capacity |
 | The rest of a changed chunk: its place in the set, in the lists of `Splice` and `Check`, and in the list of uploads | The same | 1 KiB. Derived: about 860 bytes |
 | A changed name: the old and the new entry, and their places in the set and in the lists | The same | 1 KiB and the bytes of both names. Derived: about 700 bytes without the names |
 | A changed record: attributes, new root, and the 264 bytes for `Edit` | The same | 1.5 KiB. Derived: at most about 1,350 bytes before `Edit`, and about 880 after |
@@ -742,15 +764,16 @@ minutes, and nothing would become `Failing`. An idle read that is cut off decide
 
 **A read that was cut off logs nothing**, since normal work must not log a warning. `internal/volume` tells it from a failure of the store
 by the context (ADR 0067 §9). So the point cancels the context of that read, and gives it no deadline. A clean stop cuts off an idle read
-in the same way, also on a read-only mount. Part P6c brings this change of the two functions that log such a read, with test 54 of ADR
-0067 §13. They are `(*Volume).probe` for a writable mount, and `(*Volume).refreshReadOnly` for a read-only one.
+in the same way, also on a read-only mount. If no set has a change, it cuts off the read that would end an idle doubt too (§13). That one
+is no idle read, so `internal/volume` still logs that it decided nothing. Two functions log an idle read, and both follow this rule since
+part P6c: `(*Volume).probe` for a writable mount, and `(*Volume).refreshReadOnly` for a read-only one. Test 54 of ADR 0067 §13 is for them.
 
 ### 10. State and policy
 
 | Machine | States and edges |
 |---|---|
 | Mount mode | As V1 of `docs/vocabulary.md`, with `Writable` → `Halted` → `Closed` |
-| Point phase | `Idle` → `Building` → `Storing` → `Swapping` → `Idle`. `Swapping` → `Doubt` → `Idle`. `Idle` → `Doubt` when a `Refresh` ends in doubt. `Building`, `Storing` and `Swapping` go to `Idle` when the point fails. Every state goes to `Stopped` when the mount becomes `Diverged` or `Halted`. `Idle` and `Doubt` go to `Stopped` on a clean stop. From `Doubt`, the sealed set counts as not known to be stored |
+| Point phase | `Idle` → `Building` → `Storing` → `Swapping` → `Idle`. `Swapping` → `Doubt` → `Idle`. `Idle` → `Doubt` when a `Refresh` ends in doubt. `Building`, `Storing` and `Swapping` go to `Idle` when the point fails. Every state goes to `Stopped` when the mount becomes `Diverged` or `Halted`. `Idle` and `Doubt` go to `Stopped` on a clean stop. From `Swapping` and from `Doubt`, the sealed set counts as not known to be stored. From every other state no outcome of a swap is open, so the changes count as lost. §13 names the limit of that count |
 | Store health | `Answering` → `Failing` when a point fails or is late, or `fsinfo` is in doubt. Back when a point is stored, or when a doubt ends with both sets empty |
 
 **The three machines in Go.** All are in `internal/point`, as tables of `internal/fsm`. The bare names are in `docs/vocabulary.md` (V1,
@@ -826,8 +849,7 @@ A call asks the gate when it comes, before each first look, and again in the hol
 changes nothing if the store was `Failing` at its last look. If the store becomes `Failing` just after that, the call has made its change,
 and waits as the last two rows of the table of §9 say.
 
-Eight exemptions, with their rows in `docs/adr/exemptions.md`. The code of E22, E23 and E26 to E29 exists. That of E24 and E25 does not
-exist yet:
+Nine exemptions, with their rows in `docs/adr/exemptions.md`. The code of all nine exists:
 
 - **E22, which set has a change or holds a block,** from the state rule. It is the place of the change and no field, and a hot path.
   The models pin it. The code is `Sets` and `Sealed`, in `internal/change/sets.go`.
@@ -872,6 +894,14 @@ exist yet:
   error of each kind, and a panic. Each is only ever set, a later one is legal and replaces none, and all end with their call of `Put`. So
   a table would refuse nothing. One mutex guards them. The tests of `internal/point` pin the behaviour. The code is `uploads`, in
   `internal/point/bucket.go`.
+- **E30, what the driver of the points notes beside the three machines,** from the state rule. It is which try runs and whether that is an idle
+  `Refresh`, which timers run, whether the interval is over, whether a `Refresh` is due, whether a pause runs, how many tries have failed in a
+  row, and whether a stop has begun. `Points` has two more: whether the letting go runs, for `Space`, and in which phase the points stopped,
+  for the count of `Stop`. Where a point is, is the machine of the phase, and none of these stands in for it. The phase in which they
+  stopped is written one time, in the hold that fires `Stop`, and never cleared. The begin of a stop is written one time too, when the driver
+  hears of it, and never cleared. Each of the others can change from either value. So a table would refuse nothing. One goroutine has those of
+  the driver, and `Points.mu` guards the two of `Points`. The tests of `internal/point` pin the behaviour. The code is `driver`, in
+  `internal/point/driver.go`, and `isLettingGo` and `stoppedIn` of `Points`, in `internal/point/point.go`.
 
 E20 stays. No new policy is needed. Every permission check is asked again in the hold that makes the change (ADR 0032).
 
@@ -975,12 +1005,11 @@ module has its reductions, its assumptions, and the rules that no configuration 
 5,057,458 distinct states. So the model shows no hole in what §1, §3 and §5 say of file data within its bounds, and each of the eight
 rules is needed. `docs/tla/README.md` has the counts.
 
-**How the code is tied to the two modules.** Part P6c brings the last code of their actions, `IdleDoubt` and `Reply`. It also brings the code
-that drives a point. That code calls the functions behind `Seal`, `Swap`, `Settle`, `End` and `GiveBack`, holds the point lock around them,
-and fires the events of the phase, some of them inside `advance` (§10). A row names the functions that perform an action. So rows that came
-before P6c would change with it. The rows of `docs/tla/trace.tsv` for both modules, and the `TLA+:` lines in the code, therefore come in one
-pass with P6c. Until then, tests replay the histories that the models gave. Test 15 of §14 is that of `TreeData_RootInSet`, and test 2 has
-those of `ConsistencyPoint`.
+**How the code is tied to the two modules.** `docs/tla/trace.tsv` has their rows since 2026-12-28: 35 for `ConsistencyPoint` and 33 for
+`TreeData`. They came in one pass, right after the code of P6c. That part brought the last code of the actions,
+`IdleDoubt` and `Reply`, and the driver, which is a part of most others. So earlier rows would have changed with it. Each
+function that a row names has a `TLA+:` line in its comment. `docs/vocabulary.md`, V18 and V19, says where the code of each member of `Fixes` is. `UseView` gets its row with the reads of part P7. Tests replay the histories that the
+models gave: test 15 of §14 is that of `TreeData_RootInSet`, and test 2 has those of `ConsistencyPoint`.
 
 `NfsDurability_AnsweredBeforeCommit` flips to `MustHold` when the new backend answers calls, which is at the cutover.
 
@@ -1700,28 +1729,42 @@ What the contract of part P5b settles:
 #### `internal/point`
 
 ```go
+// ErrInvalid is the result for an argument or a call that breaks a contract.
 var ErrInvalid = errors.New("invalid argument")
 
+// Config is what the points of a mount need.
 type Config struct {
-	Store     Store       // §15
-	Blocks    tree.Blocks // every fetch goes through it, and every name comes from it
-	Hasher    dir.Hasher
-	MaxChunk  uint32
-	MaxDirty  int64
-	Interval  time.Duration // --commit-interval
-	ReadOnly  bool
-	Permit    func(ctx context.Context, bulk bool) error // sunrpc.TakePermit; nil for none
-	Clock     Clock                                      // nil for that of the system
-	Log       *slog.Logger
+	Store    Store       // §15
+	Blocks   tree.Blocks // every fetch goes through it, and every name comes from it
+	Hasher   dir.Hasher
+	MaxChunk uint32
+	MaxDirty int64         // --max-dirty. New refuses less than budget.LeastMaxDirty(MaxChunk)
+	Interval time.Duration // --commit-interval. 0 is 5 s, and New refuses a negative one
+	ReadOnly bool
+
+	// Permit is sunrpc.TakePermit; nil for none.
+	Permit func(ctx context.Context, bulk bool) error
+
+	Clock Clock // nil for that of the system
+	Log   *slog.Logger
 }
 
 // Clock is a clock that a test can move.
+//
+// Its methods run also under the gate of the sets, so they may take only a lock of their
+// own.
 type Clock interface {
 	Now() time.Time
 	After(d time.Duration) <-chan time.Time
 }
 
 // New starts the point, which runs until Stop. The stored root is Store.Durable.
+//
+// Its only error is ErrInvalid: for a nil Store, Blocks, Hasher or Log, for an Interval, a MaxChunk or a
+// MaxDirty that is refused, and for a durable root that no filesystem can have. Then nothing runs,
+// Watch was not called, and the caller closes the Store. After nil, Stop closes it.
+//
+// New does not read the first root directory. The caller has done that (ADR 0067 §7).
 func New(c Config) (*Points, error)
 
 // Points is the consistency points of one mount. All its methods can run at the same time.
@@ -1731,12 +1774,18 @@ type Points struct{ /* unexported */ }
 type Call struct {
 	Room       int64 // a first guess of what the step needs. 0 is right for a call that does not know, or that can end without a change
 	Bulk       bool  // a WRITE with UNSTABLE
-	Waits      bool  // the caller will call Wait
+	Waits      bool  // the caller will call Wait. While the store fails, such a call is held before its change (§9)
 	Repeatable bool  // the client can send it again after its change, as a stable WRITE (§9)
 }
 
 // Enter waits for the permit, the gate and the room, and starts the clock of the call. It holds no
-// lock when it returns.
+// lock when it returns. The clock ends after 30 s, or with ctx, and then no Step changes anything.
+//
+// A call has one Pass at a time, since a second Enter could wait for the room of the first.
+//
+// After an error there is no Pass, and nothing to give back. Every error matches a vfs.Status. It is
+// vfs.ErrROFS if the mount is read-only or stores nothing more. It is vfs.ErrJukebox if the mount is
+// closed, if no permit comes in 1 s, or if the clock ends first.
 func (p *Points) Enter(ctx context.Context, c Call) (*Pass, error)
 
 // Pass is one call that can change something. One goroutine uses it.
@@ -1744,37 +1793,65 @@ type Pass struct{ /* unexported */ }
 
 // LockMoves says that the step moves a directory to another parent. It takes no lock and does not wait.
 // Each later Step of this Pass then has the move lock (§2) while it looks and changes.
+//
+// The caller must call it before a Step that makes such a move, and nothing here checks that. If only
+// the step finds out, it returns an error of its own. The caller then calls LockMoves, and Step again.
 func (a *Pass) LockMoves()
 
 // Step makes the change by §3. step can run many times, and changes something only in its last run.
 // After LockMoves it takes the move lock before its first look, gives it back before each wait for
 // room or for the store, and has given it back when it returns. After an error, Step can be called again.
-// After nil it cannot: one Pass makes one change.
+// After nil it cannot: one Pass makes one change. That change is in memory, and Wait says when it is
+// durable.
+//
+// step runs in the hold of a lock. So it takes no lock, waits for nothing, and calls no method of Points
+// or of Sets. It asks its policy in each run, and keeps no result of an earlier run.
+//
+// Every error matches a vfs.Status. An error of step that matches one comes back as it is, and errors.Is
+// finds every other one.
 //
 // The caller has one duty that nothing here checks. After each step, each directory but the root has a
 // name in the directory that its Parent names. So a step that creates or moves a directory links it
 // there. Else a later move can make a loop.
 func (a *Pass) Step(step func(*change.Step) error) (Ticket, error)
 
-// End gives back the room. A second call does nothing. Every Pass needs it, before Wait.
+// End gives back the room. A second call does nothing. Every Pass needs it, before Wait, and also after
+// an error of Step. No Step can follow it.
 func (a *Pass) End()
 
 // Ticket is what a call waits for. The zero Ticket waits for nothing.
 type Ticket struct{ /* unexported */ }
 
 // Wait returns nil only if the step is durable.
+//
+// An error does not undo the change, and a later point can still store it. The error is vfs.ErrIO if 2
+// minutes have passed since Enter began, if ctx has ended, or if the mount is closed. For a Repeatable
+// call it is vfs.ErrJukebox in these three cases. While the mount is Diverged or Halted, it is
+// vfs.ErrIO for every call, and no point comes any more. After Stop such a mount is closed too, and the
+// rule for a closed mount holds.
 func (p *Points) Wait(ctx context.Context, t Ticket) error
 
 // Flush is COMMIT: it waits for all that the sets have now.
+//
+// In a mount that is Diverged or Halted it returns vfs.ErrIO, also if no change is left. It returns
+// vfs.ErrJukebox if the mount is closed, if no permit comes in 1 s, if ctx ends, or after 2 minutes.
 func (p *Points) Flush(ctx context.Context) error
 
 // Sets is for views. Nobody else calls its other methods.
 func (p *Points) Sets() *change.Sets
 
-// Mutable is true in Writable alone. ACCESS asks it.
+// Mutable is true in Writable alone. ACCESS asks it. The mode can change right after it, so only Enter
+// and Step decide about a change.
 func (p *Points) Mutable() bool
 
-// Stop makes the last point (§6). It returns an error if something is not known to be stored. After
+// Stop makes the last point (§6), and closes the Store. Every Points needs it, also one whose mount has
+// ended. Before it, the caller gives the running calls up to 10 s (ADR 0033 §6).
+//
+// Stop tries again until every change is stored, ctx has ended, or the mount has ended. So ctx needs a
+// deadline, which is 60 s (O7). Stop returns later than that if a call of the Store does not hear the
+// end of its ctx.
+//
+// It returns an error if something is not known to be stored, and the error of Store.Close too. After
 // it, each change gets vfs.ErrJukebox. A second call returns what the first did.
 func (p *Points) Stop(ctx context.Context) error
 ```
@@ -1806,7 +1883,7 @@ func (p *Points) Stop(ctx context.Context) error
 What the contract of part P6a settles:
 
 **What P6a has.** `Enter`, `LockMoves`, `Step`, `End`, `Sets`, the types of §15, and steps 1 to 3 of §4. `New`, `Wait`, `Flush`, `Mutable` and
-`Stop` come with P6c. Until then nobody outside the package can make a `Points`, so nothing can use it without the gate of §10. Inside the
+`Stop` came with P6c. Before that nobody outside the package could make a `Points`, so nothing could use it without the gate of §10. Inside the
 package there are two functions for the later parts:
 
 ```go
@@ -1827,9 +1904,9 @@ type built struct {
 }
 ```
 
-`New` will be `newPoints`, then `Store.Watch`, then the start of the point. `newPoints` returns `ErrInvalid` for a nil `Store`, `Blocks`,
+`New` is `newPoints`, then `Store.Watch`, then the start of the point. `newPoints` returns `ErrInvalid` for a nil `Store`, `Blocks`,
 `Hasher` or `Log`, and for a `MaxChunk` or a `MaxDirty` that `tree.DataLayout` or `budget.New` refuses. It calls `Store.Durable` once and no
-other method of `Store`. It does not look at `Interval` and `ReadOnly`, which P6c does.
+other method of `Store`. It does not look at `Interval`. `ReadOnly` only sets the first mode, which came with P6c.
 
 **What wakes a point for a call that waits for room.** `wake` is called at two places:
 
@@ -1938,11 +2015,10 @@ point or a pause is not lost. Without the second condition, a store that refuses
 - **`Enter` waits for the permit at most 1 s.** Every error of `Config.Permit` gives `vfs.ErrJukebox`. After an error `Enter` returns no
   `Pass`, and has kept no room.
 - **`Enter` makes the timers first**, in the goroutine of the caller: `Now`, then `After` for the 30 s, then `After` for the 1 s if there is
-  a `Permit`, and only then `Permit`. A call makes no timer later. So a test can move its clock as soon as it sees any of these waits.
-- **The gate of §10 comes in three places with P6c:** in `Enter` between the permit and the room, before each `Look`, and in the run of `step`
-  that `Apply` makes, beside the check of the clock. At the first two places no check stands today, so P6c adds each as one of its own. The one
-  before `Look` cannot move into the run of `step`: there the call has locks, and a call that is held waits without any, the move lock
-  included (§2).
+  a `Permit`, and only then `Permit`. A `Pass` makes no timer later. So a test can move its clock as soon as it sees any of these waits.
+- **The gate of §10 came in three places with P6c:** in `Enter` between the permit and the room, before each first `Look` of a try, and in
+  the run of `step` that `Apply` makes, beside the check of the clock. The first two are checks of their own. The one before
+  `Look` cannot move into the run of `step`: there the call has locks, and a call that is held waits without any, the move lock included (§2).
 - **The `Ticket`** has the number that `Apply` gave, the start of the clock, and `Repeatable`. For the number 0 it is the zero `Ticket`.
 - **After a `Step` that gave nil, and after `End`,** `Step` gives `vfs.ErrIO` with `ErrInvalid` of this package, does not run the caller's
   function, and logs the Error line below. `End` drops what the call has, and gives the room back. No goroutine of a call outlives `End`, or
@@ -2009,7 +2085,7 @@ What the contract of part P6b settles:
 
 **What P6b has.** `NewBucket`, steps 4 to 6 of §4, the end of a doubt and the giving back. `newPoints` keeps `Config.Store` in the field
 `store` of `Points`, and still calls no method of it but `Durable`. P6b has no goroutine that runs points, no trigger, no pause, no timer and
-no machine. They come with P6c. So nobody outside the package can make a `Points`, and nothing uses `internal/point` yet.
+no machine. They came with P6c, and so did the way to make a `Points` outside the package. Nothing uses `internal/point` yet.
 
 **The functions for P6c**, in `internal/point/run.go`:
 
@@ -2097,8 +2173,8 @@ between them (§4, step 6).
 - **ADR 0074 joins its own number** with these two calls of `SetSpace` (*`internal/budget`* above).
 
 **The locks.** `advance` and `settle` take no lock that a call of a client needs, since the methods of `Sealed` need none. `end` and `letGo`
-take the gate only inside `Sets`, exclusively, one time for each call of `End`, `GiveBack` and `LetGo`. The point lock comes with P6c. It is
-held from `Sets.Seal` until `letGo` has returned, and around each `settle`. Until then, a test runs one function at a time.
+take the gate only inside `Sets`, exclusively, one time for each call of `End`, `GiveBack` and `LetGo`. The point lock is held from `Sets.Seal`
+until `letGo` has returned, and around each `settle`. It came with P6c, as the driver. A test without a driver runs one function at a time.
 
 **`Put` of the bucket**, in `internal/point/bucket.go`:
 
@@ -2157,7 +2233,7 @@ does not check that.
 | `Swap`, during its write | Mostly `outcomeInDoubt`, since the read that would settle it has the same `ctx`. `settle` then needs another one |
 | `settle` | `outcomeInDoubt` |
 
-**What is logged.** P6b adds no line. `internal/volume` logs each verdict on `fsinfo` itself. P6c logs each failed try one time, with the error
+**What is logged.** P6b adds no line. `internal/volume` logs each verdict on `fsinfo` itself. P6c logs each failed point one time, with the error
 in the attribute `err` and never in the message. The text of a `*block.Error` has the key and the kind. What the store said is cleaned and cut
 in `internal/store` (ADR 0037), and the handler of the log quotes each value. No name of a file is in any of it.
 
@@ -2177,8 +2253,323 @@ row *The copies for encryption, compression and upload* of §8. The block cache 
 | `letGo` | `LetGo` | `LetGoInOneHold`, `HeldIsEnough` |
 | `end` after `outcomeNotStored` | `GiveBack` | `NothingForgotten` |
 
-The model did not change. It has no fault of strata, so nothing there stands for `outcomeFault`. The rows of `docs/tla/trace.tsv` come with P6c
-(§11).
+The model did not change. It has no fault of strata, so nothing there stands for `outcomeFault`. The rows of `docs/tla/trace.tsv` came right
+after P6c (§11).
+
+What the contract of part P6c settles:
+
+**What P6c has.** `New`, `Wait`, `Flush`, `Mutable`, `Stop`, the three machines and the gate of §10, what starts a point, the pauses, the
+doubts, `Refresh`, and the end of a mount. `internal/volume` gets the change for a read that was cut off (§9).
+
+- **`New`** is `newPoints`, then `Store.Watch`, then the start of one goroutine, the *driver*. It makes no request.
+- **`Interval`** of 0 means 5 s, as the flag does (ADR 0009). Below 0, `New` returns `ErrInvalid`. It judges that first.
+- **After an error of `New`** nothing runs, and `Watch` was not called. The caller closes the `Store`.
+- **`newPoints` still starts nothing.** It also makes the three machines. The mode begins as `ReadOnly` if `Config.ReadOnly` is set, and else as
+  `Writable`. The phase begins as `Idle`, and the health as `Answering`.
+
+| File | What it has |
+|---|---|
+| `mode.go`, `phase.go`, `health.go`, `gate.go` | The machines and the gate, as §10 names them |
+| `mount.go` | `Points.mu` and what is done under it: the events, the end of a mount, the answers, and `Space` |
+| `wait.go` | `Wait`, `Flush`, `Mutable`, and the wait of a call that the gate holds |
+| `driver.go` | `New`, `Stop`, the driver, and the pauses |
+| `refresh.go` | The idle `Refresh`, a doubt without a sealed set, and the view of a read-only mount |
+
+**The functions inside the package:**
+
+```go
+// endMount ends the mount for err, if it is still Writable. It becomes Diverged if err matches volume.ErrDiverged, and
+// else Halted. A later end does nothing (§10). It does not wait.
+func (p *Points) endMount(err error)
+
+// firePhase fires one event of the phase, and says whether it did. In Stopped it fires nothing. An event that the table
+// refuses is a fault of strata, and ends the mount.
+func (p *Points) firePhase(on phaseEvent) bool
+
+// fireHealth fires one event of the health, if the mount is Writable. If the store answers again, it wakes the calls that
+// are held. An event that the table refuses ends the mount, as for the phase.
+func (p *Points) fireHealth(on healthEvent)
+
+// answer says that every set up to this number is durable, and wakes the calls that wait.
+func (p *Points) answer(number uint64)
+
+// shut is the end of a clean stop. One hold fires Stop of the phase, if that is not Stopped, and Close of the mode.
+func (p *Points) shut()
+
+// callsWait is how many calls are in Wait or in Flush, or are held by the gate. A call that waits for room is not in it.
+func (p *Points) callsWait() int
+
+// isWanted says whether a call has asked for a set that is not durable yet.
+func (p *Points) isWanted() bool
+
+// pauseAfter is the pause after so many tries in a row that stored nothing (§5). failures is at least 1.
+func pauseAfter(failures int, isAwaited bool) time.Duration
+
+// listener is the Listener that New gives to Store.Watch.
+type listener struct{ points *Points }
+```
+
+`pointRun` gets one more field. `advance` calls it, if it is not nil, at two places: with `phaseUpload` after `build`, and with `phaseAttempt`
+after the look at `ctx` and before `Swap`. If it gives false, `advance` returns `outcomeNotStored` with an error of this package, and makes no
+further request. Without the field, `advance` does what it did:
+
+```go
+	fire func(on phaseEvent) bool // nil for none. false says that the mount has ended
+```
+
+**The goroutines:**
+
+| Goroutine | What it does | Who starts it | When it ends |
+|---|---|---|---|
+| The driver, one for each `Points` | Starts all tries, fires the events of the phase and the health, and runs `end` and `letGo` | `New` | In `Stop`, after `shut` |
+| A try, at most one at a time | One `advance`, one `settle`, one `Store.Settle`, or one `Refresh`. On a read-only mount also the read of the new root directory | The driver | When its call has returned. It leaves its result in a channel with room for one, so it never waits |
+| That of a call's clock (`until`) | Ends the `ctx` of the call. It now also waits for the end of the mount | `Enter`, `Flush` | As before, or with the mount |
+
+- **The driver is the point lock of §2.** Only it starts a try, and it starts none before the last one has returned and `letGo` has ended. So no
+  mutex is needed, and the driver can hear of other things while a try runs.
+- **The driver waits for nothing but its next event.** An event is a hint, a timer, the end of a try, a stop, or the end of the `ctx` of
+  `Stop`. It hears of the end of the mount by a hint, and looks at the mode after each event. A channel that stays closed must not wake it
+  again and again. So it hears of a stop, and of the end of that `ctx`, one time each, and then waits for that channel no more.
+- **Each try has a new `ctx`**, made from none of a client. So a `settle` never gets the `ctx` of the `Swap` that was cut off. There are four
+  reasons to end it early:
+  - The mount has ended.
+  - The `ctx` of `Stop` has ended.
+  - An idle `Refresh` runs, and a point is due or a clean stop has begun.
+  - A clean stop has begun, and no set has a change. Then the try is an idle `Refresh` or the `Settle` of an idle doubt. A point and the
+    `settle` of a sealed set always have a change, so this never ends one of them.
+
+**The locks.** `Points.mu` guards the phase, each `Fire`, the number of the last durable set, and the counts of waiting calls. It is held for a
+few steps, and under it nobody calls `Sets`, `Store` or the log. Only `Budget.SetSpace` and the ending of a context happen there. So the order
+is: the driver, the move lock, the gate of `Sets`, `Points.mu`, the lock of `internal/budget`. The gate for changes reads the mode and the
+health without `Points.mu`.
+
+**A hint** wakes the driver. It is one place in a channel, and a second hint before the driver looks is no new one. It comes from the two places
+of `wake` above, from each call that begins to wait in `Wait` or `Flush`, from each call that the gate begins to hold, and from the end of the
+mount. The one who gives it has counted itself before. So the driver either counts that call or gets a hint after it.
+
+**When a point starts.** All of these must hold: the mode is `Writable`, the phase is `Idle`, no try runs, no pause runs, and the live set has a
+change. And one of these:
+
+| The reason | From |
+|---|---|
+| A call has asked for a set that is not durable yet (`isWanted`) | `Wait` and `Flush` |
+| A call waits for room | `Budget.Waiting` |
+| The interval is over | Its timer |
+| The health is `Failing` | A point has failed, or a doubt has ended with changes left. So the next try needs no other reason |
+| A clean stop has begun | `Stop` |
+
+The driver asks this after each event. So a hint that came during a point or a pause is not lost. The start is `Sets.Seal`, then
+`firePhase(phaseSeal)`, then the two timers of a seal, and then the try. If the mount has ended at the second step, there is no try, and the set
+stays sealed.
+
+- **"Asked for" is a number and no count**: the highest number that any call has waited for. A count could still have calls that were answered and
+  have not run yet, and a point would start for nobody. If a call has given up, its number stays, and the point comes a little sooner.
+- **The interval** begins at each seal, and in `New`. If it ends while the live set is empty, it begins again. Nothing tells the driver of a change
+  that no call waits for. So such a change waits at most one interval until its point is due.
+- **If the interval ends during a point or a pause** and there are changes, the next point starts right after that.
+
+**The timers of the driver**, all by `Config.Clock`. They are asked for at fixed moments, so a test knows when it can move its clock:
+
+| Timer | When the driver asks for it |
+|---|---|
+| The interval | In `New`, before it returns. At each seal, before the try starts. When it ends over an empty live set |
+| 30 s, after which a point is late | At each seal, after that of the interval and before the try starts |
+| The pause | After a try that stored nothing, as the last step |
+| 60 s, for `Refresh` | In `New`, after the interval. When the `Refresh` has been dealt with, and before the pause if it ended in doubt. When it ends and no `Refresh` can start |
+
+A read-only mount has only the last one.
+
+**What follows a try**, in this order. The first step fails if the mount has ended, and then nothing else is done, no line is logged, and neither
+`end` nor `letGo` runs:
+
+| The try ends | The steps |
+|---|---|
+| Stored | `firePhase(phaseEnd)`, `end`, `fireHealth(healthPointStored)`, `answer` with the number of the set, `letGo`. The count of failed tries is 0 again |
+| Not stored, after `advance` or `settle` | `firePhase(phaseGiveBack)`, `fireHealth(healthPointFailed)`, `end`, `letGo`, the log, the pause |
+| In doubt, after `advance` | `firePhase(phaseSwapDoubt)`, `fireHealth(healthDoubtBegan)`, the log, the pause, and then `settle` |
+| In doubt, after a `settle` | The pause, and then `settle` again |
+| `Refresh` in doubt | `firePhase(phaseIdleDoubt)`, `fireHealth(healthDoubtBegan)`, the pause, and then `Store.Settle` |
+| `Store.Settle` gives nil without a sealed set | `firePhase(phaseDoubtOver)`. If both sets are empty, `fireHealth(healthDoubtCleared)`, and the count is 0 again. Else the next point starts at once |
+| Diverged, or a fault | `endMount` with the error |
+
+- **The number of the set** must be read before `end`, which empties the `pointRun`.
+- **If the mount ends between two steps**, `end` and `letGo` still run to their end. The point ended first, and half an end is of no use. The
+  calls of that set can then get `vfs.ErrIO` (§12), or nil if `answer` came in time.
+- **A point is late** when its 30 s are over and `advance` still runs. Then `fireHealth(healthPointLate)` comes, and the point goes on.
+
+**The pauses** (§5). Every try that stores nothing counts as one failure: a point, a `settle`, and a `Refresh` that ends in doubt. A doubt that
+ends without a stored point does not set the count back, but for the case with both sets empty.
+
+| Failures in a row | A call waits | No call waits |
+|---|---|---|
+| 1, 2, 3 | 1 s, 2 s, 4 s | The same |
+| 4 | 5 s | 8 s |
+| 5 | 5 s | 16 s |
+| 6 or more | 5 s | 30 s |
+
+A call waits if `callsWait` or `Budget.Waiting` is above 0. A clean stop counts as a call that waits. If a hint comes during a pause of more
+than 5 s and a call waits, the pause ends 5 s after it began, or at once if that is past. The driver asks for a new timer for that, with what
+is left.
+
+**The idle `Refresh`.** When the 60 s are over, it starts if no try and no pause runs and the phase is `Idle`. Else it is left out, since a point or
+`Settle` speaks to the store then.
+
+- **If a point is due while it runs**, the driver ends its `ctx`, waits for its return, and deals with its result as with any other. Then the
+  point starts.
+- **`volume.ErrDiverged`** ends the mount, and `volume.ErrInDoubt` begins a doubt. After every other result a writable mount does nothing.
+- **A read-only mount** compares the root of `Store.Durable` with the one that it serves, after each `Refresh` and whatever that gave. If they
+  differ, the try calls `volume.RootDirectory` there, with a file on `Config.Blocks`. After nil the driver calls `Sets.Move`. After an error the
+  view stays, and the same comes after the next `Refresh`. `New` does not read the first root directory. Whoever opens the filesystem has done
+  that (ADR 0067 §7).
+
+**The gate in a call that changes something.** `ended`, which each wait of a `Pass` asks when it wakes, now asks the mode first and then the
+clock. So a call in an ended mount gets its status whatever it waited for: a permit, room, a place among the first looks, the move lock or a
+fetch.
+
+| The mode | Status | Text of the cause |
+|---|---|---|
+| `ReadOnly` | `vfs.ErrROFS` | `the mount is read-only` |
+| `Diverged`, `Halted`, any unknown | `vfs.ErrROFS` | `the mount stores nothing more` |
+| `Closed` | `vfs.ErrJukebox` | `the mount is closed` |
+
+- **A call is held** if the gate says `gateHeld` and its `Call.Waits` is set. It waits until the health or the mode changes or its clock ends, and
+  asks again. It counts in `callsWait`.
+- **Where it is asked:** in `Enter` after the permit, before the room. In `Step` before each try, so before the move lock and the `Look`. And in the
+  run of the caller's function that `Apply` makes, after the clock. A `Look` that only goes on, after `ErrAgain` without a block, keeps the move
+  lock and does not ask, since `Apply` does.
+- **If `Apply` finds that the call must be held**, nothing has changed. The call lets go of its blocks, gives the move lock back, and waits as
+  above.
+- **A held call keeps its room** and what it has fetched, which the room covers. So up to *B* can be taken by calls that are held. No point
+  needs room, so the store can always become `Answering` again, and after 30 s at the latest the room is free.
+- **`Enter` holds a call that might change nothing**, such as a `REMOVE` of a name that is not there. Only its look would tell. A caller can ask a
+  view first (§8).
+
+**How a call waits for a point.** `Wait` and `Flush` share one wait, for the number of a set. This table is for a wait that has begun, and the
+first row that fits ends it. `Wait` begins to wait as soon as it is called. When `Flush` does, is below the table:
+
+| What is found | `Wait` | `Flush`, and `Wait` of a `Repeatable` call |
+|---|---|---|
+| The set is durable, also if the mount or the clock has ended | nil | nil |
+| The mode is `Diverged` or `Halted` | `vfs.ErrIO` | `vfs.ErrIO` |
+| The mode is `Closed` | `vfs.ErrIO` | `vfs.ErrJukebox` |
+| 2 minutes since the start of its clock have passed (O2), or the `ctx` of the caller has ended | `vfs.ErrIO` | `vfs.ErrJukebox` |
+
+- **The error names its cause:** the text of the table above, `context.DeadlineExceeded`, or the error of the caller's `ctx`.
+- **A set is durable if a set with its number or a higher one was stored.** After a giving back the live set has the higher number, so this holds
+  for a set that failed too (§5).
+- **`Wait` needs no goroutine.** It asks for one timer, with what is left of the 2 minutes, before it counts as a waiting call. The zero `Ticket`
+  gives nil at once.
+- **`Flush` looks at the mode before it waits:** `vfs.ErrIO` in `Diverged` and `Halted`, and `vfs.ErrJukebox` in `Closed`. That holds also if
+  no set has a change, or if every set was stored before the end (§9). Then it reads `Sets.Newest`. For 0, or if that set is durable, it
+  gives nil without a permit.
+- **Else the wait of `Flush` begins**, and the table holds. `Flush` asks for its timers: that of 2 minutes, and then that of 1 s if there is a
+  `Permit`. It takes a permit that is not bulk. If none comes in 1 s and no row fits, it gets `vfs.ErrJukebox`. When it has the permit, it
+  counts in `callsWait`, and has asked for its set.
+- **The permit stays with the call until its reply** (Assumption 15). Neither `Wait` nor `Flush` gives it back. A place of the connection is
+  taken as long as the call runs, so a call that gave its permit back would let one more call wait there.
+
+**The end of a mount** (§10). `endMount` does all this in one hold of `Points.mu`, and only in `Writable`: it fires `Diverge` or `Fault` and then
+`Stop`, keeps the phase that this one leaves and the error as the reason, ends the `ctx` of the try that runs, and wakes every call. After the
+hold it logs one line, and then gives the hint (`wake`). The driver hears of the end in no other way. Without the hint, a `Stop` that waits in a
+pause would return only at the end of that pause or of its `ctx`. An end by `firePhase` or `fireHealth` does the same, and `Ended` calls
+`endMount` from any goroutine. After it, the driver starts no try and asks for no timer. If a try still runs, the driver receives its result and
+drops it. Then it goes on with a `Stop` that has begun, or waits for one.
+
+**A panic in a try** ends the mount as a fault, so it becomes `Halted`. That covers `build` and every method of `Store`, and a goroutine that ends by
+`runtime.Goexit`. A panic there has changed no set, and the reads can go on.
+
+- **The error has the type of the value and the frames**, each as function, file and line, and at most 32 of them. The value itself can show file
+  data, so it is in no log, as in `internal/block`. For a panic of an upload the frames are those of `Put`, which gives it on.
+- **On a read-only mount** nothing ends. The panic counts as an error of that try, gets the last line of the log table below, and the next
+  `Refresh` comes after 60 s.
+- **A panic in `end` or in `letGo` ends strata.** The sets can be half changed there, so no read could be trusted. Until the process has ended,
+  a `Stop` stays blocked. For that, the driver tells `Stop` of its own end only after `shut`, in a plain statement and not in a `defer`. Else
+  `Stop` could read half changed sets, and return nil.
+
+**`Stop`:**
+
+1. It calls `Store.Quiet`.
+2. An idle `Refresh` is cut off. The `Settle` of an idle doubt is cut off too, if no set has a change. A pause that runs ends at once.
+3. Points go on, with a `settle` in doubt and with the pauses of §5, until no set has a change, the mount has ended, or `ctx` has ended. The
+   end of `ctx` also ends the `ctx` of the try that runs. In an idle doubt, a change in the live set needs the end of the doubt first. So
+   that `Settle` goes on, as the `settle` of a sealed set does.
+4. If a try still runs, the driver first receives its result, whatever ended step 3. If the mount has ended, it drops the result. Else it does
+   what follows a try, and starts no other one.
+5. The driver calls `shut`, and ends.
+6. `Stop` reads `Sets.Counts`. A change that came before `shut` is in it, since the gate for changes is asked in the hold that makes the change.
+7. It calls `Store.Close`, one time and as the last call of the `Store`.
+
+- **After a `Settle` that was cut off in step 2**, the doubt stays open, and nothing depends on it: every change is stored. The result of `Stop`
+  is that of `Close`. If a change comes between the cut and `shut`, step 3 holds for it, and `Settle` is tried again after its pause.
+- **No call of the `Store` runs beside `Close`** (§15), because of step 4. So a call that does not hear the end of its `ctx` holds `Stop` up,
+  also past the end of the `ctx` of `Stop`.
+- **The result** is nil if no set has a change and `Close` gave nil. Else it joins the error of `Close` and this one:
+  `L changes are lost, and U are not known to be stored: …`.
+- **What counts in *U*** is the sealed set, if the points stopped in `Swapping` or in `Doubt`. Only there is the outcome of its swap open. The
+  phase that counts is the one that `Stop` of the phase left, in `endMount` or in `shut`. After every other phase the sealed set counts in *L*,
+  with the live set. If the mount ended in `Swapping` and that swap surely failed, its set is still in *U*, which is the careful side.
+- **A change in *L* can be in the bucket all the same.** That needs an earlier swap that had it and ended as not stored, so that its set went
+  back. The write of `fsinfo` can still take effect later (#141), or the mount has read an older attempt that has a part of the changes
+  (`Earlier`, ADR 0067 §8). The count does not follow that. So *L* can be too high, but no change that may be lost is missing from *L* and
+  *U*. v0.3 accepts this limit (Assumption 61).
+- **Its last part** is the first of these that there is: the reason of the end, the error of the last try if that stored nothing, the error
+  of `ctx`, and `the mount is closed`. The last one is for a change that came just before `shut`.
+- **The last point is tried again** as long as `ctx` lasts, so for up to 60 s. The owner decided that (O7). A store that refuses for some
+  seconds then costs no data.
+- **If `ctx` has ended already**, no try starts, and steps 4 to 7 follow.
+- **A second call**, also one at the same time, waits for the first and returns the same.
+- **`Stop` logs nothing.** Its caller prints the error and exits with it (ADR 0033).
+- **The 10 s for the running calls** are before `Stop`, in the caller (ADR 0033 §6). Points go on meanwhile, since `Stop` has not begun.
+
+**`Space`** (§15) and the letting go share `Budget.SetSpace`. `Points` keeps the last number of `Space`, at first `math.MaxInt64`. `end` sets 0.
+`letGo` sets the kept number at its end, in place of `math.MaxInt64`. A `Space` between the two only changes the kept number. So no call gets room
+during the letting go, whatever the store says. `NewBucket` never calls it.
+
+**What is logged.** Each error is in `err` and never in the message. None has a name of a file:
+
+| When | Level | Message | Attributes |
+|---|---|---|---|
+| The mount ends, one time | Error | `the mount stores nothing more; it refuses changes, and reads go on` | `mode`, `err` |
+| A point was not stored, each time | Warn | `a consistency point was not stored; its changes stay, and it is tried again` | `set`, `failures`, `err` |
+| A `Swap` ends in doubt | Warn | `a consistency point is in doubt; its changes stay until a read of fsinfo decides` | `set`, `failures`, `err` |
+| A point is late, once for each point | Info | `a consistency point has run for 30 s; new calls that would wait for one are held` | `set` |
+| A point is stored after a failure | Info | `a consistency point is stored again` | `set`, `failures` |
+| The new root directory of a read-only mount cannot be read | Error | `the root directory of a newer fsinfo cannot be read; the mount keeps its view` | `err` |
+
+- **`failures`** is the count of failures in a row, with this one. In the line `a consistency point is stored again` it is the count just
+  before it becomes 0.
+- **A `settle` that stays in doubt** gets no line here, and neither does a doubt of the idle `Refresh`. `internal/volume` has logged each such read
+  itself (ADR 0067 §9).
+- **A try that `Stop` or the end of the mount cut off** gets no line. The error of `Stop`, or the line of the end, says it.
+- **A divergence has two lines, each one time:** that of `internal/volume` says what it found, and the one here what the mount does now.
+
+**The issues that this must not bring back:**
+
+| Issue | What it was | Why it cannot come back |
+|---|---|---|
+| #102 | A diverged mount tries again and logs an Error at every interval | After `endMount` the driver has no timer, starts no try, and calls no method of `Store` until `Stop`. Its line is logged in the one hold that finds `Writable` |
+| #199 | A change that cannot be fetched makes every later save fail | A call has every old block before its change (§3), so no point fetches. If a point must fetch all the same, a lost block halts the mount, and is not tried again for ever |
+| #44 | A durable write runs a sync of the whole mount alone | `Wait` starts nothing itself. It gives a number and a hint. All calls with changes in one set share its point |
+
+**The measured store** (*To measure*) moves nothing here. No rule rests on the simulated times. No point waits for more calls to come, and there
+is no least time between two points. The pauses, the 30 s and the 2 minutes are far above the 183 ms that a small point takes at p99.
+
+**What each rule stands for in `ConsistencyPoint.tla`:**
+
+| In the code | The action | The rule or the property |
+|---|---|---|
+| The driver starts a point only in `Idle`, one at a time | `Seal` | |
+| `firePhase` before each step that follows a try, and nothing after `Stopped` | `End`, `GiveBack` and `Settle` need their phase or their outcome, and nothing leads out of `Stopped` | `StoredIsOneState` |
+| A `Refresh` that ends in doubt | `IdleDoubt` | |
+| `Store.Settle` without a sealed set | `Settle`, without `hasSealed` | |
+| `Wait` and `Flush` give nil only after `answer` | `Reply` | `AnsweredIsDurable` |
+| `end` runs before `answer`, and the changes of an ended mount stay in their sets | | `NothingForgotten` |
+| A held call and a refused one have changed nothing | `Refuse` | `RefusedChangesNothing` |
+| `endMount` after a divergence | `Swap("Diverged")`, and `Settle` with an `fsinfo` of another writer. If an idle `Refresh` finds that writer, `IdleDoubt` comes before this `Settle` | |
+| `shut`, and the process that ends then | `Crash` | |
+
+The model is right as it is. It allows more than the code in two places: a seal between `End` and the end of the letting go, and a step while the
+store is `Failing` (its J9). It has no `Halted`, no clock and no clean stop. The tests of §14 have those.
 
 #### The permits in `internal/sunrpc`
 
@@ -2240,7 +2631,8 @@ func ReturnPermit(ctx context.Context)
    with a divergence and with another error in both orders: the first one decides the mode and is the only one in the log. It comes while
    `Put` and while `Swap` runs, and that `Swap` then gives nil: no event is refused, the calls that wait for a point get `vfs.ErrIO`, a
    call that waits for room gets `vfs.ErrROFS`, and a read still shows every change. It also comes during `Close` of the `Store`, and then
-   does nothing.
+   does nothing. A `Stop` after it calls `Close` only when the running call has returned. It counts the sealed set as not known to be stored
+   after an end in `Swapping` or `Doubt`, and as lost after an end in `Building` or `Storing`.
 8. A crash at each step of §4, on a store that records requests: a new mount finds the old root or the new one, whole. A `Store`
    before the last `Check`, and a `Swap` before the last `Store`, each fail the test. Part P6b has this test, with the real
    `internal/volume` and `internal/block`: the store stops before and after each of its writes. Each time, a new mount reads every object.
@@ -2253,20 +2645,25 @@ func ReturnPermit(ctx context.Context)
    next tries come, and the health returns to `Answering`. The `Refresh` of an idle mount reads an older `fsinfo`, and later the right
    one: the health returns without a point. A store hangs in the read of an idle `Refresh`, and a `MKDIR` comes: 30 s later the health
    is `Failing`, and new calls change nothing. After 100 failed tries beside a bulk copy, the set is charged at most `--max-dirty` and
-   66,560 bytes. **Part P6b has what needs no clock and no waiting call:** each error of `Put`, `Swap` and `Settle` gives the outcome of §13,
-   and leaves the set sealed. A doubt ends as stored, as not stored, with an older attempt, and with another writer. After each
-   `outcomeNotStored` the set goes back, and the next point stores every change one time. `ctx` ends in each step. No call gets room between
-   `end` and the end of `letGo`. The test looks at that also inside the letting go, which has at least three parts there. After `end`, the
-   `pointRun` keeps nothing. A `Store` that follows a script can hide a fault of the real one. So a doubt that `Settle` cannot end is also
+   66,560 bytes. The interval ends while a point runs, and a change that nobody waits for is stored right after that point. A clean stop that
+   begins in a doubt runs `Settle`, and stores what is left. If nothing is left and that `Settle` hangs, the stop cuts it off and ends without
+   a move of the clock. With a change left, or with a sealed set, it does not cut it off. **Part P6b has what needs no clock and no waiting
+   call:** each error of `Put`, `Swap` and `Settle` gives the outcome of §13, and leaves the set sealed. A doubt ends as stored, as not stored,
+   with an older attempt, and with another writer. After each `outcomeNotStored` the set goes back, and the next point stores every change one
+   time. `ctx` ends in each step. No call gets room between `end` and the end of `letGo`. The test looks at that also inside the
+   letting go, which has at least three parts there. After `end`, the `pointRun` keeps nothing. A `Store` that follows a script can hide a fault of the real one. So a doubt that `Settle` cannot end is also
    tested on the real `Store`. And `Put`, `Swap`, `Settle` and the volume behind them are each shown to get the `ctx` of their caller.
-10. A store that is slow and works, at 10 and at 1 Mbit/s, on a clock of the test: a large copy, a `COMMIT` of a file that is
-    written all the time, and `MKDIR`s beside them, from the first call after the start. No call gets an error but `vfs.ErrJukebox`,
-    each `COMMIT` gets nil at its first try, and *B* follows §8. The copy is first text and then data that does not compress. One
-    more case has a sudden fall of the rate to a third, and one has chunks of 16 MiB at 10 Mbit/s. At the least *B*, with chunks of
-    4 KiB, 700 KiB, 1, 16 and 32 MiB, the largest `WRITE` of §8 fits in *B*, and gets room beside other `WRITE`s after one seal. The
-    same for a `WRITE` of 1 MiB of zeros over data.
+10. A store that is slow and works, at 10 and at 1 Mbit/s, on a clock of the test: a large copy, a `COMMIT` of a file that is written all the
+    time, and `MKDIR`s beside them, from the first call after the start. No call gets an error but `vfs.ErrJukebox`, each `COMMIT` gets nil at
+    its first try, and *B* follows §8. The copy is first text and then data that does not compress. The store is a script, since `NewBucket`
+    measures `Took` with the clock of the system. The clock stands still but while the script holds a `Put`. Then the test moves it by the bytes
+    of that `Put`, divided by the rate. So the result does not depend on how fast the machine is. One more case has a sudden fall of the
+    rate to a third, and one has chunks of 16 MiB at 10 Mbit/s. At the least *B*, with chunks of 4 KiB, 700 KiB, 1, 16 and 32 MiB, the largest
+    `WRITE` of §8 fits in *B*, and gets room beside other `WRITE`s after one seal. The same for a `WRITE` of 1 MiB of zeros over data.
 11. On one connection, 300 `WRITE`s without room, and then a `GETATTR` and a `COMMIT`. The `GETATTR` gets its reply within 20 s. The
-    `COMMIT` gets nil, and never `vfs.ErrJukebox`.
+    `COMMIT` gets nil, and never `vfs.ErrJukebox`. The test moves the clock by 1 s each time that every running call waits. By the numbers of §8,
+    32 calls without a permit then end, so the `GETATTR` is answered after 8 s (derived). Without the limit of 1 s, no call would end at the
+    first of these moves.
 12. Write, point, truncate down, truncate up, read, write one byte: no cut byte returns (ADR 0064). A read whose view was taken just
     before the end of a point, or before a giving back, gives acknowledged bytes. A read-only mount whose new root cannot be read
     keeps its view, and moves when it can (ADR 0067 §9). After an `Earlier`, a writable mount shows each change once. One history is
@@ -2316,8 +2713,9 @@ func ReturnPermit(ctx context.Context)
     `Name` of the last `Splice`. By §8, about 1,610 and 1,390 are needed, and about 2,056 are charged. So these two limits show a fault that
     the margin of the charge would hide. A third limit is for what `build` itself adds in step 1: at most 864 bytes for each further record.
     Sound code adds 736, and code that keeps every old block of records adds 992.
-    **What runs in each build:** all but the two measurements below, with the race detector. All tests of `internal/point` together take at
-    most about 90 s on 2 cores. There the scattered names lie in a directory with a full leaf for each of them, and not in one of 10^6
+    **What runs in each build:** all but the two measurements below, with the race detector. With the tests of P6b, the package `internal/point`
+    took 116.7 s in the CI run on linux/amd64, as the session relayed it. The tests of P6c may add at most 30 s there, so that the whole
+    package stays below about 150 s. The scattered names lie in a directory with a full leaf for each of them, and not in one of 10^6
     entries. The live memory is read while `build` runs, from `/gc/heap/live:bytes` after a collection. Each case runs with *n* and with
     2 × *n* changes. The live memory may grow by at most what the charge grows and 64 KiB, so that the constant of §8 does not hide a fault.
     The blocks of the test lie outside the heap of Go, and each fetch gives a new copy. Else a held block would share its memory with the
@@ -2343,6 +2741,16 @@ func ReturnPermit(ctx context.Context)
     `RENAME` that wait. No call is done twice. The same with a wait of 10 minutes in a test build shows if a longer wait is safe (O2).
 15. **The tree in a live record.** Data is sealed, a `chmod` comes during the point, two points are stored, and a new mount reads all
     data and the new mode. The same for a directory, for both inside the record, and with a first point that fails.
+
+**Where four cases of test 13 are.** Of the first one, part P6c brought the many `WRITE`s at once. Its tests do not have the other three. Each
+name is that of a test or of a benchmark:
+
+| Case | It exists in | What comes with P7 |
+|---|---|---|
+| A sealed chunk of the largest size that is cut to 1 KiB, and a `WRITE` of 1 byte to it | `internal/change`: `TestBufferLargerThanItsChunk`, with a chunk of 32 MiB, with room and without. Many such `WRITE`s at once are in `internal/point`: `TestMemoryOfManyWritesToCutChunks`, with 24 chunks of 4 MiB and a `Call.Room` of 0 | Nothing |
+| Names scattered over 10^6 entries | `internal/point`: `BenchmarkLetGo`, and the case `names` of `BenchmarkRoomClosed`, which somebody runs by hand. In each build, two cases of `TestLiveMemory` have a full leaf for each name, as test 13 says | Nothing |
+| What ADR 0065 §16 and ADR 0066 §14 ask for | `internal/change`: `TestNumberOfASealedCreation`, `TestLookupAvoidsANumber`, `TestLostBlockOfNames`, and `TestLossOfNamesAfterTheCall` for a leaf that is lost after the call. `internal/point`: `TestLostAfterTheCall`, and `TestErrorsOfTheFunction` for `vfs.ErrNoSpc` after `dir.ErrTooDeep`. `internal/dir`: `TestMissingTooDeep`, with small limits | A whole `REMOVE`, and a whole `RENAME` to another directory, beside a lost leaf, while another client makes a file in the same directory. `TestLostBlockOfNames` makes that file in another directory |
+| Full sets, and a `REMOVE` of a missing name or a `GUARDED` `CREATE` of one that is there | The parts alone. The error comes without room if the sets hold every block: `TestAnswerWithoutRoom`, in `internal/change` and in `internal/point`. Bulk calls come last: `TestBulkComesLast` in `internal/budget`, `TestBulkEntersLast` and `TestBulkStepsLast` in `internal/point`. No room comes for 30 s: `TestNoRoomIn30Seconds` in `internal/point` | Both calls as a whole, since only P7 has the operations |
 
 ### 15. A faster answer
 
@@ -2372,6 +2780,9 @@ would remain only for a machine without one, and a later level can still add it.
 ```go
 // Store makes points durable. In v0.3 that is the bucket. Points calls Put, Swap, Settle and Refresh
 // one at a time, and the other methods at any time.
+//
+// Its errors decide what becomes of the mount, by the table in §15. A plain error of Swap or Settle halts
+// it. A call should return soon after its ctx has ended, since Stop waits for it.
 type Store interface {
 	// Durable is the last root that is known to be durable, with its counter of change.
 	Durable() (root inode.FileRecord, change uint64)
@@ -2416,7 +2827,7 @@ type Listener interface {
 	Space(n int64)
 }
 
-// NewBucket is the Store of v0.3.
+// NewBucket is the Store of v0.3. Its Close closes l, so nobody else does.
 func NewBucket(v *volume.Volume, l *block.Layer) Store
 ```
 
@@ -2470,8 +2881,8 @@ The table holds while the mount is `Writable`. Once it has ended, whatever a run
 | P5b | `internal/change`: records, directories, numbers, the walk upward. Done on 2026-12-28 | `coder` | P2, P4b | 2, 3, 4, without a store |
 | P6a | `internal/point`: the loop of a call (§3), steps 1 to 3 of §4, and the types of §15. In three stages, below. Done on 2026-12-28 | `coder` | P4c, P5a, P5b | 2, 4, 13, 15 |
 | P6b | `internal/point`: `NewBucket`, steps 4 to 6 of §4, the end of a doubt, the giving back. In two stages, below. Done on 2026-12-28 | `coder` | P6a | 8, the part of 9 without a clock, and the memory of an upload of 13 |
-| P6c | `internal/point`: `New`, triggers, waits, the three machines, the gate, refresh, stop | `coder` | P4c, P4d, P6b | 3, 5, 6, 7, 9 to 13 |
-| P7 | The text of `internal/vfs`, with the first `vfs.FS` of the new backend (ADR 0069) | `architect` | P6c | the conformance suite, 14 |
+| P6c | `internal/point`: `New`, triggers, waits, the three machines, the gate, refresh, stop. In five stages, below. Done on 2026-12-28 | `coder` | P4c, P4d, P6b | 3, 5, 6, 7, 9 to 13, but for what §14 leaves to P7 |
+| P7 | The text of `internal/vfs`, with the first `vfs.FS` of the new backend (ADR 0069) | `architect` | P6c | the conformance suite, 14, and what §14 leaves of 13 |
 
 `test-author` writes the tests of each part beside it, from this ADR. P4a, P4c and P4d have separate packages, and P5a and P5b separate
 files. Those that are named together can run at the same time if each gets its own worktree. P4b needs only the type `tree.Held` of P4a.
@@ -2498,9 +2909,21 @@ So it can start when a commit has that type, beside the rest of P4a. The others 
 2. **`advance`, `settle`, `end` and `letGo`**, in `run.go`, with tests on a `Store` that follows a script. Then the crash test (8), which needs
    both stages.
 
+**The stages of P6c.** In the first four, `coder` and `test-author` work at the same time from §13:
+
+1. **The machines and the gate**, in `mode.go`, `phase.go`, `health.go` and `gate.go`, with tests of each edge and each verdict.
+2. **The read that was cut off**, in `internal/volume` alone, with test 54 of ADR 0067 §13. It needs no other stage and can run beside any of
+   them.
+3. **The side of the calls:** the gate in `Enter` and `Step`, `Wait`, `Flush`, `Mutable`, the end of a mount, `Space`, and the events inside
+   `advance`. There is no driver yet. The tests fire the events themselves.
+4. **The driver**, in two steps. First `New`, the points, the pauses, a doubt with a sealed set, and `Stop`. Then `refresh.go`.
+5. **The whole mount:** tests 3, 5, 6, 7 and 9 to 13 with what the stages before did not have. They are tests alone, and code only if one of
+   them finds a fault.
+
 ## The owner's decisions
 
-All are of 2026-12-25. O3 to O5 are in ADR 0074. The owner was not asked about the rest of this design, which is my judgement.
+O1 to O6 are of 2026-12-25, and O7 is of 2026-12-28. O3 to O5 are in ADR 0074. The owner was not asked about the rest of this design, which
+is my judgement.
 
 ### O1. A change of attributes waits, as a new file does
 
@@ -2550,6 +2973,15 @@ The card said that whoever uses 0 today must choose a size when upgrading, and t
 
 **What follows:** §8. The card did not name the least values, which are my judgement: 10 MiB with chunks of up to 1 MiB, 70 MiB with
 chunks of 16 MiB, and 134 MiB with chunks of 32 MiB.
+
+### O7. A clean stop tries for up to 60 seconds to store the last changes
+
+**The question:** "When strata stops and the store fails, how long should it keep trying?" The options were "Up to 60 seconds", which was
+recommended, and "Only one try".
+
+**The answer:** "Up to 60 seconds".
+
+**What follows:** §6, and `Stop` in §13. A short failure of the store costs no data. If the store is away, the stop takes up to 60 s.
 
 ## Open issues
 
@@ -2687,7 +3119,8 @@ Each is my judgement.
 9. An operator whose store never takes one block prefers a mount that waits to one that drops data.
 10. All signatures of §13 and §15, and the names in them. The code and the tests of P6a and P6b show that those of a call, of steps 1 to 6 of
     §4, of the end of a doubt and of the giving back work together. The crash test (§14, 8) runs them on the real `internal/volume` and
-    `internal/block`. Nothing has shown it yet for what P6c writes, nor for the permits of `internal/sunrpc` with `internal/point`.
+    `internal/block`. The tests of P6c show it for `New`, the waits, the driver and `Stop`, also on these two packages, and for the permits of
+    `internal/sunrpc` with `internal/point` (§14, 11). Nothing has shown it yet with `internal/nfs`, which comes with P7.
 11. `Missing` names no chunk of file data, since the step has the bytes. The numbers 2, 6 and 14 for a zero chunk and the three lower
     bounds of §13 are derived, and the tests of P4a must confirm them.
 12. The sums of a directory are kept by range, with the split ranges. The first text of §3 kept them for each old block.
@@ -2820,6 +3253,35 @@ Each is my judgement.
     are estimated by straight lines between the percentiles, so they can be wrong by a few ms.
 49. `Report.Sent` of a swap is 0, although `fsinfo` has up to some KiB (§13). Else a point without an upload would give a measure for *B* that
     says nothing about uploads. `Took` has the time of a settling read in it, which can only make *B* smaller.
+50. One goroutine drives the points, and each try runs in another one (§13). The other way was a mutex as the point lock, and tries in the
+    goroutines of the calls. Then a call that gives up would have to hand its point on, and the end of a mount would need the lock that a
+    hanging point has.
+51. No assumption any more: a clean stop tries the last point again until its 60 s are over (§6, §13). The owner decided it on 2026-12-28 (O7).
+    The first text named one last point. What stays my judgement is that the pauses of §5 hold there too, with a stop as a waiting call.
+52. An interval that ends over an empty live set begins again (§13). So a change that nobody waits for is at most one interval old when its
+    point is due. The other way was a hint at each change, in the hot path of every `WRITE`. An `Interval` of 0 is 5 s, as for the flag.
+53. A held call keeps its room (§13). To give it back would need another wait for room after each hold, and calls behind it could overtake it.
+    The price is less room for `UNSTABLE` `WRITE`s for up to 30 s while the store is `Failing`.
+54. A panic in a try halts the mount and does not end strata (§13). `Halted` already means that strata does not trust its next root, and the
+    changes that are only in memory can still be read and copied out. After a panic in `end` or `letGo` that is not sure.
+55. A doubt that ends as not stored counts as a failure, and does not begin the pauses again (§13). The bridged times of §9 count such a pause.
+    If a call begins to wait during a long pause, that pause ends after 5 s.
+56. The statuses in a `Closed` mount, and that `COMMIT` gets `vfs.ErrIO` in `Diverged` and `Halted` also if no set has a change (§13). §9 says "every
+    `COMMIT`".
+57. `StopPrefetch` comes when `Stop` is called, and so after the 10 s for the running calls (§6). The first text had it at the start of these
+    10 s, and ADR 0063 §12 said the same. That ADR gives one reason: a fetch that nobody waits for holds no slot during the final point. That
+    still holds. In the 10 s a prefetch can hold a slot, as in normal work, and `Points` needs no second method for a stop.
+58. The six lines of the log, their levels and their texts (§13). A late point is an Info, since a slow link is normal work (§9). The error of
+    `Stop` is not logged here, since its caller prints it.
+59. `Space` is built now, although no store of v0.3 calls it (§13). It shares `SetSpace` with the letting go, and the rule for both belongs
+    into one place.
+60. The names in the files of P6c, and exemption E30.
+61. The count of `Stop` calls a change lost although a write of `fsinfo` that ended as not stored can still have it (§13). The other way was to
+    count every change as not known to be stored until the next stored point. A set that went back is one with the live set, so the count
+    would then also name changes that no swap ever had. The user does the same in both cases, and looks what is there after a new mount.
+62. A clean stop cuts off the `Settle` of an idle doubt if no set has a change (§13). Before that `Settle` starts, and in its pause, `Stop`
+    ends at once in the same state. So a user would else wait up to 60 s for an answer that nobody needs. The other way was to wait, since
+    the read could still find another writer. The next mount reads `fsinfo` itself, and no change of this one can be lost.
 
 ## Alternatives considered
 
@@ -2876,9 +3338,10 @@ cannot read. Here the point has the block, or the call was refused. The duties t
 - `docs/DESIGN.md` §5 (the "deferred" of step 1, held blocks, `SETATTR`, the triggers), §9, §11, §12, §14, §15 and §16, and the status
   after a store failure in §4. `docs/vocabulary.md` (§10, §11). `docs/adr/exemptions.md` has the rows E22 to E25, with their symbols. The
   row E26 and the change of ADR 0065 §7 and §16 came with the contract of part P5b, the row E27 with its code, the row E28 with the
-  contract of part P6a, and the row E29 with that of part P6b.
+  contract of part P6a, the row E29 with that of part P6b, and the row E30 with that of part P6c.
 - With the contract of part P6b: the new numbers of §7 in `docs/DESIGN.md` §9, §12 and §14 and in ADR 0074, and the row `Uploads` of ADR 0063
   §13 (Assumption 43).
+- With the contract of part P6c: ADR 0063 §12, on when prefetch stops at a clean shutdown (Assumption 57).
 - Cross-references in ADR 0042 (`SETATTR` and the failed point are settled here), in ADRs 0064 to 0066 at the sections above and for
   `Missing`, in ADR 0067, whose §9 also has the rule for an idle read that is cut off, and in ADRs 0002, 0003, 0005, 0012, 0014 §7, 0023 and 0033 (what holds for the new backend is here).
 - ADR 0063 §17: the `PUT` times of 2026-12-23. Its §6, §9 and §12: the held blocks, and who fetches during a point and a stop. ADR
