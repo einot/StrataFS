@@ -1,8 +1,9 @@
 // Package point is what stands between a call that changes something and the
 // consistency points of a mount. It has the loop of such a call: the wait for a permit
 // and for room, the looks and the fetches between them, and the change. Of a point it has
-// what makes the new blocks and the new root from the sealed set. The rest of a point is
-// not there yet, and nothing uses the package yet.
+// all steps from the sealed set to the end: the new blocks and the new root, the uploads,
+// the swap, the end of a doubt, and the giving back. What starts a point and tries it
+// again is not there yet, and nothing uses the package yet.
 //
 // A call takes its permit first, then its room, then the move lock, and then the gate of
 // internal/change. It holds no lock while it waits for room or for a block. All its waits
@@ -51,6 +52,7 @@ type Config struct {
 type Points struct {
 	sets   *change.Sets
 	budget *budget.Budget
+	store  Store
 	blocks tree.Blocks
 	hasher dir.Hasher
 	layout tree.Layout                                // of the data of files
@@ -96,6 +98,7 @@ func newPoints(c Config, wake func()) (*Points, error) {
 	return &Points{
 		sets:   sets,
 		budget: room,
+		store:  c.Store,
 		blocks: c.Blocks,
 		hasher: c.Hasher,
 		layout: layout,

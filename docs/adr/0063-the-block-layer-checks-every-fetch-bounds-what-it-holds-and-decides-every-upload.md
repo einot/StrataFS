@@ -76,6 +76,8 @@ is judged after the form (§4), and one overflow of `Suspect` has no record (§7
 reasons of tests 33 and 45 now say who fetches while uploads run and during a stop. §6 says that ADR 0068
 holds old metadata blocks, and no data chunks, until a point is stored. The behaviour of the layer, the tests themselves, the tables of
 states and the defaults did not change.
+**Revised:** 2026-12-28 — `Uploads` stays 32 after the owner's measurement of that day, and is no longer provisional. By the rule of the
+table in §13 it would be 128. ADR 0068, Assumption 43, says why it departs from that rule. No default changed.
 **Issue:** #15; with #106, #111, #201, #228 and #278
 
 ## Context
@@ -1392,7 +1394,7 @@ does no harm.
 | Metadata block | 64 KiB | In the format. **Confirmed on 2026-12-23, on one store** (§17, O4) | The latency of a `GET` at 4 KiB and 64 KiB, by the owner's rule O4 (§17) |
 | `max-chunk` | 1 MiB | Kept | The latency and throughput of `GET` at 1 MiB and 4 MiB |
 | `Fetches` | 32 | Provisional | The smallest number of parallel `GET`s that reaches 90% of the best throughput |
-| `Uploads` | 32 | Provisional | The same for `PUT` |
+| `Uploads` | 32 | Kept on 2026-12-28, after a measurement on one store | The rule was the same for `PUT`, which gives 128. ADR 0068, Assumption 43, says why 32 stay, and when to look again |
 | Prefetch's share | half of `Fetches` | The session's brief | ADR 0071 |
 | Waiting prefetches | 256 | Provisional | ADR 0071 |
 | `FetchBytes`, `UploadBytes` | 256 MiB each | Provisional | Follows from `Fetches` and `max-chunk` |

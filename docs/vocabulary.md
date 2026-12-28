@@ -1287,9 +1287,10 @@ keyword or predeclared identifier, or a TLA+ reserved word.
 ## V18. Consistency point
 
 `docs/tla/ConsistencyPoint.tla`, for ADR 0068 §3 to §5 and §11, and for the rule on numbers of ADR 0065 §6 and §16. Part P2
-of ADR 0068 §16 wrote it, before the code. `internal/change` has the code of `Look`, `Apply`, `Seal`, `End`, `LetGo` and `GiveBack`
-since 2026-12-28. The rest comes with parts P6a to P6c. `docs/tla/trace.tsv` gets the rows of all actions in one pass, with part P6c
-(ADR 0068 §11). Until then every name here is reserved, ADR 0068.
+of ADR 0068 §16 wrote it, before the code. Since 2026-12-28, `internal/change` has the code of `Look`, `Apply`, `Seal`, `End`, `LetGo`
+and `GiveBack`, and `internal/point` that of `Fetch`, `Refuse`, `StoreBlock`, `Swap` and `Settle`. `IdleDoubt` and `Reply` come with
+part P6c. `docs/tla/trace.tsv` gets the rows of all actions in one pass, with part P6c too (ADR 0068 §11). Until then every name here
+is reserved, ADR 0068.
 
 **The machine.** `phase` holds the state of V16, as the string of its bare name.
 
@@ -1380,7 +1381,8 @@ its changes alone, and `held`, the old blocks that it holds. An attempt has `roo
 | `NothingForgotten` | until the process ends, a change of a name or a record is in a set or in the durable root |
 | `NumberFree` | a number is given out again only if no view, no set and no possible late attempt of the running process names its old object (ADR 0068, Assumption 25) |
 
-**Fixes.** Each is a rule of the design. No code has one yet:
+**Fixes.** Each is a rule of the design. `internal/change` and `internal/point` are written to follow them since 2026-12-28. Part
+P6c adds here where the code of each is:
 
 | Member | The rule | Where |
 |---|---|---|
@@ -1404,8 +1406,8 @@ state `Free` of a record. Here it is the value of such a record.
 `docs/tla/TreeData.tla`, for ADR 0068 §1 and §11: one file of three slots and its mode. Part P3 of ADR 0068 §16 wrote it,
 before the code. The module takes the contracts of `Splice` and `ReadAt` of `internal/tree` as given:
 `IsEdit`, `NeedsOldChunk` and `Spliced` stand for the first, and `OldByte` for the second. `internal/change` has the code of the
-steps, the views, the seal, the end and the giving back since 2026-12-28. The rows of `docs/tla/trace.tsv` come as those of V18.
-Until then every name here is reserved, ADR 0068.
+steps, the views, the seal, the end and the giving back since 2026-12-28, and `internal/point` that of `SwapDoubt`. The rows of
+`docs/tla/trace.tsv` come as those of V18. Until then every name here is reserved, ADR 0068.
 
 **The machine.** `phase` holds a state of V16, as the string of its bare name. Only `"Idle"`, `"Building"` and `"Doubt"`
 occur here.
@@ -1484,7 +1486,8 @@ rest is new in this module:
 | `StoredIsOneState` | a stored root is the file at one seal |
 | `TreeIsNewest` | the record in a stored root has the tree of all data up to its seal, also if the last set changed only the mode |
 
-**Fixes.** Each is a rule of ADR 0068 §1. No code has one yet:
+**Fixes.** Each is a rule of ADR 0068 §1. `internal/change` is written to follow them since 2026-12-28. Part P6c adds here where the
+code of each is:
 
 | Member | The rule |
 |---|---|
