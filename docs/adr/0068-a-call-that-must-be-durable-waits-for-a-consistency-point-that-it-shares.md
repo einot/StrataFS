@@ -72,7 +72,8 @@ up, so the live memory can be above the charge, by at most a quarter of it. No c
 numbers are in *To measure*, and §8 and Assumptions 5, 30 and 41 follow them. §13 no longer says that `tree.Each` does not fit. Test 13 of §14
 has the limits as built: two for the rounding, one for `Check` of the inode file, and one for points that fail one after the other. *Status*,
 §10 and §16 say which code exists. §13 and Assumption 36 now say that the clock of a call is read in each run of `step`, and not before
-`Look` or `Apply`. Assumption 10 says what the code has shown. No signature, no value and no decision of the owner changed.
+`Look` or `Apply`. Assumption 10 says what the code has shown. §8 and test 13 say that one collection can count a list that is dead already.
+No signature, no value and no decision of the owner changed.
 **Issue:** #44, #199 and #102. It says what is left of #42, #71, #106, #107, #141, #196 and #201. #266 sets what must stay
 possible
 
@@ -522,7 +523,8 @@ This is all that a change, a set and a point keep, from the step to the end of t
 **The constant** is the sum of the last five rows: about 110 MiB with chunks of up to 1 MiB, 180 MiB with deflate, and 330 MiB with chunks
 of 32 MiB (derived). The cache and the fetches have their own bounds (ADR 0063). A running call keeps its record, and a `READ` the
 buffers of its view. Those grow with the running calls and not with the changes. **All this is live memory.** Go collects only when the
-heap is about twice as large, by default. So the process can take about twice the sum.
+heap is about twice as large, by default. So the process can take about twice the sum. A collection can also count a list that is dead
+already, such as the records of the point before, 416 bytes for each. A later collection frees it, so that does not add up over the points.
 
 **What Go rounds up.** Go gives memory of more than 32 KiB in whole pages of 8 KiB, and smaller memory in fixed sizes. The charge counts the
 length that was asked for:
@@ -2073,6 +2075,8 @@ func ReturnPermit(ctx context.Context)
     2 × *n* changes. The live memory may grow by at most what the charge grows and 64 KiB, so that the constant of §8 does not hide a fault.
     The blocks of the test lie outside the heap of Go, and each fetch gives a new copy. Else a held block would share its memory with the
     test, and seem to cost nothing.
+    Each moment is measured 3 times, and the least number counts. A single one can be too high by a whole list that is dead already, most
+    likely since Go scans a goroutine that it interrupted without exact knowledge of its frame. What the code really keeps is in all three.
     **For what Go rounds up** (§8) two limits are higher. After `End`, what the new blocks above 32 KiB lose to whole pages of 8 KiB comes on
     top, computed from their lengths. In one more case all leaves of the directory are a little above 32 KiB. There the live memory may grow
     by five quarters of what the charge grows, and 64 KiB, at each moment.

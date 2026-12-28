@@ -129,13 +129,27 @@ func (d *testDisk) load(r block.Ref) ([]byte, bool) {
 	return p, true
 }
 
-// testLiveBytes collects twice, since a sync.Pool keeps things for one collection, and gives what is left.
+// testLiveBytes gives the least of three samples of the live memory. Each one collects twice, since a sync.Pool
+// keeps things for one collection.
+//
+// One sample can be too high by some MB. A goroutine that Go interrupts at any place can have an old pointer in its
+// stack, and the collector then keeps what that points to. It is gone at the next collection, once the goroutine
+// has gone on. So there is a pause between two samples, in which goroutines that still run get to a place where
+// they wait. What the sets, a build or a waiting call really keep is in each sample, so the least one hides none
+// of it.
 func testLiveBytes() int64 {
-	runtime.GC()
-	runtime.GC()
+	least := int64(math.MaxInt64)
 	sample := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
-	metrics.Read(sample)
-	return int64(sample[0].Value.Uint64())
+	for i := range 3 {
+		if i > 0 {
+			time.Sleep(2 * time.Millisecond)
+		}
+		runtime.GC()
+		runtime.GC()
+		metrics.Read(sample)
+		least = min(least, int64(sample[0].Value.Uint64()))
+	}
+	return least
 }
 
 // testRounding is what Go adds to a block of n bytes: above 32,768 bytes it gives whole pages of 8,192.
@@ -1032,6 +1046,9 @@ func TestMemoryOfManyWrites(t *testing.T) {
 
 	// While one goroutine measures, the others stop at the next run of a function, at the next fetch and at the
 	// next Name. So the charge moves little during that. The higher one of two readings counts.
+	//
+	// The live memory is the least of three samples between these readings. So what a WRITE frees on its way to
+	// such a stop may not count, and what it keeps while it stands there or waits for room does.
 	var pause sync.RWMutex
 	pass := func() {
 		pause.RLock()
