@@ -2,9 +2,9 @@
 
 **Status:** Accepted on 2026-12-25, on the owner's answers of that day (*The owner's decisions*). The swap and parallel uploads are
 measured before part P6b, and not before the acceptance (*To measure*). `docs/DESIGN.md`, `docs/vocabulary.md` and the other ADRs
-follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. Of their code, parts P4a to P4d and P5a are written:
-`Missing` in `internal/tree` and in `internal/dir`, `internal/budget`, the permits in `internal/sunrpc`, and in `internal/change` the file
-data, the views and the held blocks. `internal/change` uses `Missing` of `internal/tree`. No other package uses any of them yet.
+follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. Of their code, parts P4a to P4d, P5a and P5b are
+written: `Missing` in `internal/tree` and in `internal/dir`, `internal/budget`, the permits in `internal/sunrpc`, and `internal/change`.
+`internal/change` uses `Missing` of both packages. No other package uses any of them yet.
 **Date:** 2026-12-25
 **Revised:** 2026-12-27 — with the first half of part P1. *Status* no longer says that the documents follow later. §1 cites the old text
 of `docs/DESIGN.md` §5 as past. §16 says what is done: P0 is on `main` as #310. *To measure* names the probe for the swap. *What the
@@ -54,6 +54,11 @@ records, names, numbers, the walk upward and their charge. An old leaf is charge
 hold of the letting go has a bound by bytes too (§3, §13). §10 has exemption E26. New in §13 are `Sets.Avoid` and `dir.LeafCount`. Tests 9
 and 13 of §14, *What this does not decide* and Assumptions 4, 5 and 18 follow, and Assumptions 29 to 31 are new. No other signature, no
 least value and no decision of the owner changed.
+**Revised:** 2026-12-28 — with the code of part P5b. `SetRecord` now refuses a move of a directory for which `IsBelow` has not given false
+in the same run, and `IsBelow` refuses a directory that the run created (§3, §13). The Need also notes the `Generation` of the target. So
+no move stores a loop, if the caller keeps one duty: each directory has a name in its `Parent` (§13). §10 has exemption E27. The comments of §13 on a step, on `Apply`, `Got`, `Lost`, `ViewDir`, `LetGo` and `Dirs` say what the code
+does, and §13 says how long a hold of `ViewDir` can get. *Status*, §8, §10 and §16 say which code exists. Test 2 of §14 has the refusals, and
+Assumptions 32 and 33 are new. No signature, no value and no decision of the owner changed.
 **Issue:** #44, #199 and #102. It says what is left of #42, #71, #106, #107, #141, #196 and #201. #266 sets what must stay
 possible
 
@@ -231,14 +236,17 @@ that step.
 - **If the number of moves has changed** since the walk began, the walk begins again at the target. A first look and the last look both
   compare it.
 - **The last look reads no ancestor.** It looks up the target with the generation of its handle, and compares the number. If the number
-  has changed, the step goes back to 1.
-- **Why that is enough.** The target is still the same directory. A directory that holds a name cannot be removed, so each directory
-  above the target is still there too. Only a move changes a parent, and the number shows every move. So the chain is the one that was
-  walked.
+  has changed, the step goes back to 1. `internal/change` compares the generation of the target too, with the one that it had when the walk
+  began. If it is another one, the walk begins again.
+- **Why that is enough.** The target is still the same directory. A directory that holds a name cannot be removed, and each directory has a
+  name in its parent (§13). So each directory above the target is still there too. Only a move changes a parent, and the number shows every
+  move. So the chain is the one that was walked.
 - **So two moves can never make a loop**, although a move gives the move lock back while it waits. The comparison and the change are in
   one hold of the gate. The move lock only keeps other moves from overtaking one that has all its blocks. Under that lock, no other move
   comes between a first look that misses nothing and the last look. So there a first look finds the new number. The last look compares it
   too, so that `internal/change` is right without the lock.
+- **A step cannot move a directory without this check.** `internal/change` refuses a new parent for which the same run did not ask, or for
+  which the answer was that it lies below the directory (§13).
 - **What a changed chain leads to:** a new walk, mostly over blocks that are in the cache by then. If the directory that moves is now
   above the target, the call gets `vfs.ErrInval`. Each new walk means that another move has succeeded. If that goes on, the call ends at
   its 30 s with `vfs.ErrJukebox`, and has changed nothing (§9).
@@ -429,7 +437,8 @@ at most one leaf and nodes of the levels 1 to 3 on one way:
   at most 20, since only the old last slot can have neighbours. So at least 4 blocks, 260 KiB, are left for the 70 KiB of small neighbours.
 - **A cut has one place:** 3 old nodes, 2 full neighbours, 3 new nodes and 8 blocks of the inode file. That is 16.
 - **`RENAME` is the tightest.** It needs about 4,990 KiB of the 5,120 KiB of the least *B*: 3,114 for the directories, 1,690 for the inode
-  file, 165 for the neighbours there, and about 20 for the names, the records and a split at each of the three levels.
+  file, 165 for the neighbours there, and about 20 for the names, the records and a split at each of the three levels. The largest charge
+  that `TestLargestCallsWithFullNodes` in `internal/change` logs is that of such a `RENAME`: 4,827,964 bytes, about 4,715 KiB.
 - **False entries change nothing here.** The need follows from what the entries say, and `Missing` refuses two neighbours that should be
   one. If a fetched block is longer than its entry says, the call ends with an error at its next look.
 - **The walk upward of a move holds at most 195 KiB more**, and only before its change (§3). The way to one ancestor has the top node, at
@@ -437,7 +446,8 @@ at most one leaf and nodes of the levels 1 to 3 on one way:
   there. The other three are 3 × 65 KiB, for any depth that the inode file can have. At 10^8 inodes the top node is of level 1, and two
   blocks are left, 130 KiB.
 - **The room for new blocks covers that**, since they do not exist before the change. But a new node can be shorter than an old one on
-  another way. So while a walk has not ended, the charge has at least 195 KiB for new blocks. The least *B* stays: the largest `RENAME`
+  another way. So while a walk has not ended, the charge has at least 195 KiB for new blocks. The same holds after the end of the walk, in a
+  look in which `IsBelow` lacks the record of one of its two directories, as after a `Drop`. The least *B* stays: the largest `RENAME`
   has 1,235 KiB of new blocks, 845 in the inode file and 390 in the directories. A move with less than 195 KiB of them needs at most
   about 4,990 − 1,235 + 195 = 3,950 KiB.
 - **In a directory** the neighbours are also at most one full block at a level. There can be many of them, up to 56, only if names were
@@ -494,9 +504,8 @@ of 32 MiB (derived). The cache and the fetches have their own bounds (ADR 0063).
 buffers of its view. Those grow with the running calls and not with the changes. **All this is live memory.** Go collects only when the
 heap is about twice as large, by default. So the process can take about twice the sum.
 
-The figures come from reading `internal/tree`, `internal/dir` and `internal/inode`, and from the types of §13. The code of the sets exists
-for file data, and not yet for records and names (§16). `Missing` in `internal/dir` was not measured. So both parts stay an estimate.
-Test 13 measures all of it. Until then, the charges above are the safe side of each derived figure. **The three flat ones, counted from
+The figures come from reading `internal/tree`, `internal/dir` and `internal/inode`, and from the types of §13. The code of the sets and
+of `Missing` exists, and its memory was not measured. So these figures stay an estimate. Test 13 measures all of it. Until then, the charges above are the safe side of each derived figure. **The three flat ones, counted from
 the types** on a machine of 64 bits:
 
 - **A name:** a `dir.Change` is 88 bytes. A structure that is ordered by cookie has at most two nodes for each change. Each is 128 bytes:
@@ -731,8 +740,8 @@ A call asks the gate when it comes, before each first look, and again in the hol
 changes nothing if the store was `Failing` at its last look. If the store becomes `Failing` just after that, the call has made its change,
 and waits as the last two rows of the table of §9 say.
 
-Five exemptions, with their rows in `docs/adr/exemptions.md`. The code of E22 and E23 exists. That of E26 comes with part P5b, and that of
-the other two does not exist yet:
+Six exemptions, with their rows in `docs/adr/exemptions.md`. The code of E22, E23, E26 and E27 exists. That of E24 and E25 does not exist
+yet:
 
 - **E22, which set has a change or holds a block,** from the state rule. It is the place of the change and no field, and a hot path.
   The models pin it. The code is `Sets` and `Sealed`, in `internal/change/sets.go`.
@@ -752,6 +761,23 @@ the other two does not exist yet:
   so a table would refuse nothing. The tests of `internal/change` pin all of it. The code is `numbers`, in
   `internal/change/numbers.go`, the mark "once sealed" of an object, in `internal/change/object.go`, and the flag of the hint in `Sets`,
   in `internal/change/sets.go`.
+- **E27, what `internal/change` has found out so far,** from the state rule. All of it is flags that are only ever set, and that end with
+  the thing that they describe:
+  - **The walk upward:** whether it has ended, and its answer. From either value, another pair, another number of moves or another
+    `Generation` of the target puts a new walk in its place, and a pair that is refused leaves none. The code is `isEnded` and `isBelow` of
+    `walk`, in `internal/change/walk.go`.
+  - **What one run of a step has asked:** whether it called `IsBelow`, whether that lacked an answer or gave false, whether the step moves
+    a directory, and whether it called `Create`. They end with the run. The code is `asksWalk`, `lacksAnswer`, `isNotBelow`, `isMove` and
+    `hasCreate` of `run`, in `internal/change/step.go`.
+  - **What a set knows of a held block of a directory:** whether something asked for it, whether the point makes it anew, and whether it
+    was judged. `End` takes only the last one over from the stored set, whose needs have ended. The code is `marks`, in
+    `internal/change/held.go`.
+  - **Whether a judgement of the letting go has failed.** It ends with its list. The code is `hasFailed` of `letting`, in
+    `internal/change/held.go`.
+
+  To set any of them again is legal, so a table would refuse nothing. Where a flag refuses a call of a step, as `isNotBelow` does for
+  `SetRecord`, it is one flag with one rule, and the call gets an error. One goroutine has the walk and the run, and the exclusive gate
+  guards the marks and the list. The tests of `internal/change` pin the behaviour.
 
 E20 stays. No new policy is needed. Every permission check is asked again in the hold that makes the change (ADR 0032).
 
@@ -1169,7 +1195,7 @@ type Room interface {
 func (s *Sets) Look(ctx context.Context, n *Need, room int64, step func(*Step) error) error
 
 // Apply is the last look and the change. It returns ErrAgain, ErrRoom or the error of step, and has
-// then changed nothing. Else it returns the number of the set to wait for: the live one if step
+// then changed no set. Else it returns the number of the set to wait for: the live one if step
 // changed something, else that of Newest.
 func (s *Sets) Apply(n *Need, r Room, step func(*Step) error) (set uint64, err error)
 
@@ -1189,10 +1215,15 @@ func (n *Need) Refs() []block.Ref
 
 // Got hands over a block of Refs. The Need lets go of a data chunk when the next look has copied it. A
 // nil plaintext is an empty block, and the Need keeps it as an empty slice that is not nil.
+//
+// It ignores a block that Refs does not name.
 func (n *Need) Got(r block.Ref, plaintext []byte)
 
 // Lost says that a block of Refs cannot be had. It returns nil if the step can go another way, as a
-// creation that takes another number (§3). Else it returns err.
+// creation that takes another number (§3). Else it returns err. No step can go around a block that
+// IsBelow needs.
+//
+// It takes the gate, so nothing that holds it may call this.
 func (n *Need) Lost(r block.Ref, err error) error
 
 // Charge is the room that the step needs, by the last look. While a walk of IsBelow has not ended, it has
@@ -1220,29 +1251,70 @@ type Object struct {
 }
 
 // Object is false for a number whose record is free.
+//
+// If a Lookup of the same run gave an entry with that number, this does what Avoid does, unless the run
+// itself freed the object.
 func (s *Step) Object(n inode.Number) (Object, bool, error)
 
 // Counter is the value of the counter of change that all records of this step take.
 func (s *Step) Counter() uint64
 
 // SetRecord changes the attributes. It ignores Tree and Dir.
+//
+// It is always a change, also with the values that are there. A record that Codec refuses is ErrInvalid.
+// That goes for one that does not fit the size at the end of the step too, but then Look and Apply say so.
+//
+// A directory n gets another Parent only if IsBelow(r.Parent, n) has given false in this run. Else it is
+// ErrInvalid. The caller sees to it that each directory but the root has a name in its Parent after each
+// step. Then no move can make a loop, and Free refuses a directory that is the Parent of another one.
 func (s *Step) SetRecord(n inode.Number, r inode.Record) error
 
 // Create gives a new object near directory d its number. All runs of one step get the same one, until
 // Lost or Drop gives it up. So a step uses only the number that its own run got.
+//
+// A run can call it once. Each further call gives ErrInvalid, also if the first one was refused. The new
+// object has no data and no names, and Create ignores Tree and Dir. If no number is left, the error is
+// inode.ErrFull or inode.ErrNoGrowth.
+//
+// Create does not check that the Parent of a new directory is in use. The caller links the directory there
+// in the same step (SetRecord says why).
 func (s *Step) Create(d inode.Number, r inode.Record) (inode.Number, error)
 
 // Free makes a record free, and drops the data of the object. d is the directory that it was in.
+//
+// The root directory and a directory that has a name now give ErrInvalid. The changes that the live set
+// keeps of the names go too.
 func (s *Step) Free(n, d inode.Number) error
 
-// IsBelow says whether directory d is top or lies below it. It walks upward from d (ADR 0065 §9), and
-// the Need keeps its place (§3). A step asks it for one pair at most.
+// IsBelow says whether directory d is top or lies below it. It walks upward from d, by the parents that
+// the sets have (ADR 0065 §9), and the Need keeps its place (§3).
+//
+// A step asks for one pair at most: another one in the same run gives ErrInvalid. So does a number that is
+// no directory in use, and a directory that the run itself created. A chain of parents that does not end
+// at the root directory gives an *inode.RecordError with inode.RuleParent.
+//
+// Look walks as far as the blocks reach that somebody holds, and Apply not at all. The walk begins again if
+// a directory has moved since, or if the number d now is another directory, with another Generation. A step
+// that hides an error of IsBelow fails all the same, since it has no answer.
 func (s *Step) IsBelow(d, top inode.Number) (bool, error)
 
+// Lookup returns the entry of a name, and false if the directory does not have it. A d that is no
+// directory in use gives ErrInvalid.
+//
+// If it gives an entry, and then Object says in the same run that the record of that is free, no creation
+// gets the number until a restart, as after Avoid. That does not go for an object that the run itself freed.
 func (s *Step) Lookup(d inode.Number, name string) (dir.Entry, bool, error)
 
-// Link adds a name, or replaces what it names. Unlink removes one, which must be there.
+// Link adds a name, or replaces what it names. It changes no record.
+//
+// It is always a change of the directory, also if the name has this entry already. An object that no entry
+// can have gives ErrInvalid. A directory that has 128 other names with this hash gives dir.ErrFull. A name
+// that no entry can have gives dir.ErrInvalid, but only Look and Apply say so.
 func (s *Step) Link(d inode.Number, name string, to inode.Number, t vfs.FileType) error
+
+// Unlink removes a name, which must be there. It changes no record.
+//
+// It is always a change of the directory, also for a name that the step itself linked.
 func (s *Step) Unlink(d inode.Number, name string) error
 
 func (s *Step) Write(n inode.Number, off uint64, p []byte) error
@@ -1282,6 +1354,12 @@ type DirView struct {
 
 func (s *Sets) ViewObject(n inode.Number) ObjectView
 func (s *Sets) ViewFile(n inode.Number, off, end uint64) FileView
+
+// ViewDir is ViewObject with at most so many changed names whose cookies are above after. Old of each is
+// what Root has, and New is the newest. A name that is again as in Root is left out.
+//
+// most bounds the names that it returns, and not those that it looks at. So the hold of the gate grows with
+// the changed names of the directory that cancel out between the two sets.
 func (s *Sets) ViewDir(d inode.Number, after uint64, most int) DirView
 ```
 
@@ -1301,6 +1379,9 @@ func (s *Sets) GiveBack(z *Sealed)
 // block against the set that has it at that moment: the live set, or the sealed one if a seal came
 // since End. It judges the sealed set with the changes of that set alone. It drops only what that
 // set does not need (§3).
+//
+// A judgement that fails is not reported. LetGo then goes on, drops nothing, and charges what it could
+// not judge as needed, so that the charge is never too low.
 func (s *Sets) LetGo() bool
 
 // Move changes the stored root of a read-only mount. It returns ErrInvalid if a set has a change.
@@ -1317,7 +1398,7 @@ func (z *Sealed) Counter() uint64
 func (z *Sealed) Root() inode.FileRecord             // the stored root below it
 func (z *Sealed) Held(r block.Ref) ([]byte, bool)    // the content stays good after LetGo
 func (z *Sealed) Files() []SealedFile                // made anew at each call
-func (z *Sealed) Dirs() []SealedDir
+func (z *Sealed) Dirs() []SealedDir                  // each with a changed name. Made anew at each call
 func (z *Sealed) Records() []SealedRecord            // each object of Files and Dirs too
 
 type SealedFile struct {
@@ -1328,8 +1409,8 @@ type SealedFile struct {
 
 type SealedDir struct {
 	Number  inode.Number
-	IsNew   bool
-	Changes []dir.Change
+	IsNew   bool         // it begins as an empty directory
+	Changes []dir.Change // at least one
 }
 
 type SealedRecord struct {
@@ -1360,9 +1441,10 @@ type SealedRecord struct {
 - **`LetGo` changes the charge** of the set that it judges, so it calls `Config.Charged` in its hold.
 - **The number of moves belongs to `Sets`** and is under the gate. `Apply` adds one to it if the step gave a directory another `Parent`
   with `SetRecord`. The seal, the end of a point and the giving back do not change it, since they change no parent.
-- **What `IsBelow` keeps in the `Need`:** the pair that it was asked for, the number of moves, the ancestor that it has reached, what
-  finds a loop (ADR 0065 §9), and the answer when the walk has ended. All of it has a fixed size and stays after `Drop`, so a call that
-  asks for more room does not walk again from the target. For another pair, or another number of moves, it begins again. A removed
+- **What `IsBelow` keeps in the `Need`:** the pair that it was asked for, the `Generation` of *d*, the number of moves, the ancestor that
+  it has reached, what finds a loop (ADR 0065 §9), and the answer when the walk has ended. All of it has a fixed size and stays after
+  `Drop`, so a call that asks for more room does not walk again from the target. For another pair, another `Generation` of *d*, or another
+  number of moves, it begins again. A removed
   ancestor needs no look of its own, as §3 says. So an ancestor whose parent is no used directory is damage, and gives `vfs.ErrIO`.
 - **The placer belongs to `Sets`.** It is not safe for concurrent use, so a lock of its own guards it, below the gate.
 - **An error that is not of this package** comes unchanged from `Missing`, from `Codec.Judge` or from a look-up.
@@ -1467,11 +1549,28 @@ What the contract of part P5b settles:
 
 **The walk, and what the point gets:**
 
+- **A step can move a directory only after it asked.** `SetRecord` gives `ErrInvalid` for a directory *n* with another `Parent` *p*, unless
+  `IsBelow(p, n)` has given false in the same run. "Another" means another than the newest one, that of the step included. So one step can
+  move one directory, to one new parent.
+- **`IsBelow` gives `ErrInvalid` for a directory that the same run created**, as *d* and as *top*. Its parent comes from this run, and the
+  next run can have another one without a move. So no parent that only the step has can come into an answer.
+- **An answer stays good for the whole run.** After the move, the directory lies below its new parent, and not the other way round. So a
+  second call for the same pair gives false again, and that is right.
+- **A noted walk belongs to a directory and not to its number.** Another call can remove *d*, and a new directory can get the number. Its
+  `Generation` shows that, and each run reads the record of *d* anyway. `Generation` of *top* need not be noted. If *d* is still the same
+  directory, all directories above it are too, so a new one with the number *top* is not among them.
+- **One duty is the caller's:** after each step, each directory but the root has a name in the directory that its `Parent` names. So a step
+  that creates or moves a directory links it there. `internal/change` does not check it. If it holds, `Free` refuses every directory that
+  is the `Parent` of another one, since the first one holds a name. So no ancestor of a directory in use loses its number. The backend of
+  ADR 0069 keeps this duty, and its tests must check it.
 - An ancestor whose parent is no used directory, and a loop, give a `*inode.RecordError` with `RuleParent`.
 - `IsBelow` reads the records of the directory and of the one that moves in each run, and their blocks are blocks of the change. The length
   of each block of the walk is compared as soon as a look has it.
 - `Files` has each new file and symlink. `Dirs` has only directories with a changed name. Neither has a freed object, which keeps no names
   and no data. The tree of a new object begins with the zero root.
+- **A hold of `ViewDir` is not bounded by `most`.** It also looks at each changed name that is again as in the stored root, because the live
+  set took back what the sealed set changed. The hold is shared. But a step that waits for its exclusive hold also makes later reads wait.
+  One measurement gave 11 ms for 60,000 such names in each set, which is about 120 MiB of charge. `--max-dirty` bounds their number.
 - The live totals for `FSSTAT` are ADR 0069's.
 
 #### `internal/point`
@@ -1619,7 +1718,9 @@ func ReturnPermit(ctx context.Context)
    now above the target, the call gets `vfs.ErrInval`. If not, the move succeeds. And an empty block: `Got` gets a nil slice for an old
    node of a file, for a block of the inode file, and for a leaf and a node of a directory. The next `Look` gives a
    `*MalformedError` with the `Ref` of that block, and not `ErrAgain`. `internal/change` has no small limits for the tree of a file, since
-   those of `internal/tree` are not exported. Joins that go up two levels are in the tests of P4a.
+   those of `internal/tree` are not exported. Joins that go up two levels are in the tests of P4a. Each refusal that keeps a move from
+   making a loop has a case too (§13). In one of them, another call swaps two names between `Look` and `Apply`. In another one, the target
+   is removed in between, and a directory below the one that moves gets its number.
 3. **Lost or wrong before the call.** For each row of §3: the call fails with its status, nothing has changed, and an unrelated call
    beside it becomes durable. One case is an object that always gives 500 beside a store that works. In others the block is there and
    does not match its parent, breaks the layout, or would make the directory too deep. No case halts the mount.
@@ -1814,7 +1915,7 @@ The table holds while the mount is `Writable`. Once it has ended, whatever a run
 | P4c | `internal/budget`. Done on 2026-12-28 | `coder` | P1 | the rules of §8, without a point |
 | P4d | The permits in `internal/sunrpc`. Done on 2026-12-28 | `coder` | P1 | 11, with a handler that waits |
 | P5a | `internal/change`: file data, views, held blocks, with `Step.Object` and `Step.Counter`. Done on 2026-12-28 | `coder` | P3, P4a | 2, 12, without a store |
-| P5b | `internal/change`: records, directories, numbers, the walk upward | `coder` | P2, P4b | 2, 3, 4, without a store |
+| P5b | `internal/change`: records, directories, numbers, the walk upward. Done on 2026-12-28 | `coder` | P2, P4b | 2, 3, 4, without a store |
 | P6a | `internal/point`: steps 1 to 3 of §4 | `coder` | P5a, P5b | 2, 4, 13, 15 |
 | P6b | `internal/point`: the interface of §15 for the bucket, the end, the giving back | `coder` | P6a | 8, 9 |
 | P6c | `internal/point`: triggers, waits, health, mode, refresh, stop | `coder` | P4c, P4d, P6b | 3, 5, 6, 7, 9 to 13 |
@@ -1895,7 +1996,8 @@ only the titles were known here.
    and after 1 and 7 uploads at once, which is a small point. The swap is not measured yet.
 2. **With the code:** the bytes that one `CREATE` stores against the derived 140 and 268 KiB, the longest exclusive hold of the gate
    and the wait for it with 64 and 256 writers, how often a removal fetches a neighbour, and a step with 10^5 changes in a directory.
-   Also the live memory against each row of the tables of §8 (§14, 13).
+   Also the live memory against each row of the tables of §8 (§14, 13). One hold is measured already: `ViewDir` took 11 ms over 60,000
+   names in each set that cancel out (§13).
 
 ## Assumptions
 
@@ -1970,6 +2072,22 @@ Each is my judgement.
     worked example, a full charge for every block at `End`, or a higher charge for each name.
 31. A judgement of `LetGo` that fails makes the charge too high, and nothing is logged for it (§13). `LetGo` returns only whether there is
     more, and this is a fault of strata that no known history reaches.
+32. `SetRecord` refuses a move for which the step did not ask, and `IsBelow` a directory that the run created (§13). The first contract let
+    `IsBelow` use the parents that the step had set. Then an answer noted before such a change could be wrong after it, in the same run or
+    in the next one. The other ways were a comment alone, or to refuse `IsBelow` after a move and a second move in one step. Those would
+    still accept a move for which nobody asked. A step of v0.3 moves at most one directory, so nothing that is needed is refused.
+    - **The `Generation` of the target** (§13) is 64 random bits, and no step can change it. A new directory with the same number has the
+      same one with a chance of 2^-64 (ADR 0065 §4). The counter of `change` would not do: each change of the directory moves it, so a
+      `chmod` would begin the walk again.
+    - **That each directory has a name in its `Parent`** is the caller's duty (§13). A step that breaks it can store a parent that is not
+      in use: it moves a directory below one that it frees, or it creates one with a `Parent` in which it does not link it. A later
+      creation that gets the number can then close a loop. Checks for the two cases alone would not replace the duty. A directory that is
+      linked nowhere passes them, and the next step can then free its parent. To look for the name itself would cost a search by number.
+    - **A changed plain bucket** can break the duty in the stored root. Then a loop can be stored, as such a bucket can have one already. A
+      walk that meets it ends with `vfs.ErrIO`.
+33. Exemption E27 (§10). The coordinator of this work asked about the walk, the marks and the failed judgement. The flags of one run are
+    there too, since `SetRecord` now depends on one of them. What a step makes of an object needs no exemption: `Codec` judges each such
+    step, and refuses the wrong ones (ADR 0065 §6).
 
 ## Alternatives considered
 
@@ -2025,7 +2143,7 @@ cannot read. Here the point has the block, or the call was refused. The duties t
 
 - `docs/DESIGN.md` §5 (the "deferred" of step 1, held blocks, `SETATTR`, the triggers), §9, §11, §12, §14, §15 and §16, and the status
   after a store failure in §4. `docs/vocabulary.md` (§10, §11). `docs/adr/exemptions.md` has the rows E22 to E25, with their symbols. The
-  row E26 and the change of ADR 0065 §7 and §16 came with the contract of part P5b.
+  row E26 and the change of ADR 0065 §7 and §16 came with the contract of part P5b, and the row E27 with its code.
 - Cross-references in ADR 0042 (`SETATTR` and the failed point are settled here), in ADRs 0064 to 0066 at the sections above and for
   `Missing`, in ADR 0067, whose §9 also has the rule for an idle read that is cut off, and in ADRs 0002, 0003, 0005, 0012, 0014 §7, 0023 and 0033 (what holds for the new backend is here).
 - ADR 0063 §17: the `PUT` times of 2026-12-23. Its §6, §9 and §12: the held blocks, and who fetches during a point and a stop. ADR

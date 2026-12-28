@@ -29,7 +29,7 @@ type object struct {
 	isNew bool
 
 	// isFree says that the set freed it, and freedFrom is the directory that it was
-	// in. Then the entry has no attributes and no data.
+	// in. Then the entry has no attributes, no data and no names.
 	isFree    bool
 	freedFrom inode.Number
 
@@ -40,6 +40,10 @@ type object struct {
 	// one.
 	data *file
 
+	// names are the changed names of a directory. If they come back to what lies below
+	// the set, none is left, and the entry stays.
+	names names
+
 	// wasSealed is the mark "once sealed" of E26: a point that failed had the object as
 	// a new one, and an attempt of that point can still land. So its number is not used
 	// again before the set with this entry is stored.
@@ -48,10 +52,14 @@ type object struct {
 
 // charge is what the object is charged, but for its held blocks and its record (§8).
 func (o *object) charge(slot uint64) int64 {
-	if o.data == nil {
-		return kib
+	sum := int64(kib)
+	if o.data != nil {
+		sum += o.data.charge(slot)
 	}
-	return kib + o.data.charge(slot)
+	if o.names.len() > 0 {
+		sum += kib + o.names.charge()
+	}
+	return sum
 }
 
 // putUnder puts what a sealed set has of an object under o, which is in the live set
@@ -74,6 +82,7 @@ func (o *object) putUnder(below *object, slot uint64) {
 	case below.data != nil:
 		o.data.putUnder(below.data, slot)
 	}
+	o.names.putUnder(&below.names)
 }
 
 // isOnceSealed is what wasSealed must be after a giving back of the set that has o.
@@ -201,6 +210,17 @@ type stepObject struct {
 	// What planFile finds out.
 	order  []*stepSlot // slots, ascending
 	places []uint64    // the slots that can make new nodes (§8), ascending
+
+	// The names of a directory. liveNames and sealedNames are what the sets have of them,
+	// and are never nil.
+	liveNames, sealedNames *names
+	bytes, count           int64                  // of the entries now. A changed bucket can make them wrong
+	names                  map[uint64]*dir.Change // by cookie: what the step touched, with the entry before it
+	groups                 map[uint64][]dir.Entry // by hash: the entries now, for each hash that was looked up
+
+	// What planNames finds out.
+	changes []dir.Change // names, ascending
+	splits  []dir.Splits // one for each of changes, once nothing is lacked
 }
 
 // newStepObject is an object with the changes of both sets, and none of the step.
@@ -241,6 +261,10 @@ func (s *Sets) newStepObject(n inode.Number, stored inode.Record, isStored bool)
 		o.base = o.root.Size
 	}
 	o.size, o.low = o.base, o.base
+
+	o.liveNames, o.sealedNames = s.namesOf(n)
+	sums := o.setSums(dir.Whole())
+	o.bytes, o.count = int64(o.dir.Size)+sums.Bytes, int64(o.dir.Count)+sums.Count
 	return o
 }
 
@@ -286,22 +310,35 @@ type Object struct {
 }
 
 // Object is false for a number whose record is free.
+//
+// If a Lookup of the same run gave an entry with that number, this does what Avoid does,
+// unless the run itself freed the object.
 func (s *Step) Object(n inode.Number) (Object, bool, error) {
 	o, err := s.object(n)
-	if err != nil || !o.isThere {
+	if err != nil {
 		return Object{}, false, err
 	}
+	if !o.isThere {
+		if _, ok := s.run.named[n]; ok && !o.isFreed {
+			s.run.sets.avoid(n)
+		}
+		return Object{}, false, nil
+	}
 	if o.record.Type == vfs.TypeDir {
-		return Object{Record: o.record, Size: o.dir.Size, Used: o.dir.Size, Count: o.dir.Count}, true, nil
+		size, count := o.newestSums()
+		return Object{Record: o.record, Size: size, Used: size, Count: count}, true, nil
 	}
 	return Object{Record: o.record, Size: o.size, Used: o.used()}, true, nil
 }
 
 // SetRecord changes the attributes. It ignores Tree and Dir.
 //
-// It is always a change, also with the values that are there. A record that Codec
-// refuses is ErrInvalid. That goes for one that does not fit the size at the end of
-// the step too, but then Look and Apply say so.
+// It is always a change, also with the values that are there. A record that Codec refuses is ErrInvalid.
+// That goes for one that does not fit the size at the end of the step too, but then Look and Apply say so.
+//
+// A directory n gets another Parent only if IsBelow(r.Parent, n) has given false in this run. Else it is
+// ErrInvalid. The caller sees to it that each directory but the root has a name in its Parent after each
+// step. Then no move can make a loop, and Free refuses a directory that is the Parent of another one.
 func (s *Step) SetRecord(n inode.Number, r inode.Record) error {
 	o, err := s.used(n)
 	if err != nil {
@@ -309,6 +346,12 @@ func (s *Step) SetRecord(n inode.Number, r inode.Record) error {
 	}
 	if err := s.run.sets.judgeRecord(n, &o.record, r, standInSize(o.record.Type)); err != nil {
 		return err
+	}
+	if o.record.Type == vfs.TypeDir && r.Parent != o.record.Parent {
+		if !s.run.isNotBelow || s.run.pair != (pair{d: r.Parent, top: n}) {
+			return ErrInvalid
+		}
+		s.run.isMove = true
 	}
 	r.Tree, r.Dir = tree.Root{}, dir.Root{}
 	o.record, o.hasRecord, o.isChanged = r, true, true
@@ -321,6 +364,9 @@ func (s *Step) SetRecord(n inode.Number, r inode.Record) error {
 // A run can call it once. Each further call gives ErrInvalid, also if the first one was
 // refused. The new object has no data and no names, and Create ignores Tree and Dir.
 // If no number is left, the error is inode.ErrFull or inode.ErrNoGrowth.
+//
+// Create does not check that the Parent of a new directory is in use. The caller links the directory there
+// in the same step (SetRecord says why).
 func (s *Step) Create(d inode.Number, r inode.Record) (inode.Number, error) {
 	run := s.run
 	isFirst := run != nil && !run.hasCreate
@@ -362,19 +408,22 @@ func (s *Step) Create(d inode.Number, r inode.Record) (inode.Number, error) {
 		changesData: r.Type != vfs.TypeDir,
 		slot:        run.sets.slot,
 		slots:       make(map[uint64]*stepSlot),
+		liveNames:   &noNames,
+		sealedNames: &noNames,
 	}
 	return n, nil
 }
 
 // Free makes a record free, and drops the data of the object. d is the directory that it was in.
 //
-// The root directory and a directory with names give ErrInvalid.
+// The root directory and a directory that has a name now give ErrInvalid. The changes
+// that the live set keeps of the names go too.
 func (s *Step) Free(n, d inode.Number) error {
 	o, err := s.used(n)
 	if err != nil {
 		return err
 	}
-	if d == 0 || d > inode.MaxNumber || o.dir.Count > 0 {
+	if d == 0 || d > inode.MaxNumber || o.count > 0 {
 		return ErrInvalid
 	}
 	r := s.run
@@ -415,13 +464,16 @@ func (r *run) changeObject(o *stepObject) {
 	}
 	if o.isFreed {
 		to.isFree, to.freedFrom = true, o.freedFrom
-		to.hasRecord, to.record, to.data = false, inode.Record{}, nil
+		to.hasRecord, to.record, to.data, to.names = false, inode.Record{}, nil, names{}
 	} else {
 		if o.hasRecord {
 			to.hasRecord, to.record = true, o.record
 		}
 		if o.changesData {
 			to.data = r.changeFile(o)
+		}
+		if len(o.changes) > 0 {
+			to.names.apply(o.changes, o.splits)
 		}
 	}
 	t.count(to, o.slot)
@@ -629,6 +681,11 @@ func (s *Sets) Avoid(n inode.Number) {
 	}
 	s.gate.RLock()
 	defer s.gate.RUnlock()
+	s.avoid(n)
+}
+
+// avoid is Avoid for a holder of the gate, and for a number that an object can have.
+func (s *Sets) avoid(n inode.Number) {
 	s.numbers.avoid(n, inode.Number(s.slotsOf(s.live)*inode.PerBlock))
 	// Nobody avoids 0 by itself. So this says that the list was full, and then the placer
 	// learns no block any more.

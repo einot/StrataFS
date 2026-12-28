@@ -5,7 +5,6 @@
 // makes the new tree of a file from the old one and the change, and checks the
 // new one against both, before anything of it is stored. Missing names the old
 // blocks that such a change needs, so that the caller can fetch them first.
-// Nothing uses it yet.
 //
 // It reaches the bucket only through Blocks, and logs nothing. The caller has
 // the inode that a log record needs, and this package does not.

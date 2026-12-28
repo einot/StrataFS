@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"strata/internal/block"
+	"strata/internal/dir"
 	"strata/internal/inode"
 	"strata/internal/seal"
 	"strata/internal/tree"
@@ -28,6 +29,7 @@ const (
 	forChange purpose = 1 << iota // a look-up, or what the point makes anew
 	forNumber                     // the number of a creation. Another number does not need it
 	forHint                       // to teach the placer the last block. A creation can do without
+	forWalk                       // the way to an ancestor that IsBelow has reached. The change does not need it
 )
 
 // Need is what one call has got for its step. One goroutine uses it.
@@ -39,8 +41,15 @@ type Need struct {
 	copies map[spot]*copied
 	charge int64
 
+	// judged are the old blocks of directories that a dir.Missing of this call found
+	// sound, held by a set or not. So Apply does not hash each name of a leaf once more.
+	judged map[block.Ref]struct{}
+
 	// number is the inode number that the call holds for a new object in near, or 0.
 	number, near inode.Number
+
+	// walk is how far IsBelow has come. It holds no block, so Drop leaves it.
+	walk walk
 }
 
 // want says what a block of Refs is for.
@@ -56,6 +65,7 @@ func (s *Sets) NewNeed() *Need {
 		wants:  make(map[block.Ref]want),
 		blocks: make(map[block.Ref][]byte),
 		copies: make(map[spot]*copied),
+		judged: make(map[block.Ref]struct{}),
 	}
 }
 
@@ -71,11 +81,13 @@ func (n *Need) Refs() []block.Ref {
 func (n *Need) Got(r block.Ref, plaintext []byte) {
 	if slices.Contains(n.refs, r) {
 		n.blocks[r] = notNil(plaintext)
+		delete(n.judged, r)
 	}
 }
 
 // Lost says that a block of Refs cannot be had. It returns nil if the step can go another way, as a
-// creation that takes another number (§3). Else it returns err.
+// creation that takes another number (§3). Else it returns err. No step can go around a block that
+// IsBelow needs.
 //
 // It takes the gate, so nothing that holds it may call this.
 func (n *Need) Lost(r block.Ref, err error) error {
@@ -111,21 +123,24 @@ func (n *Need) undo() {
 	}
 }
 
-// Charge is the room that the step needs, by the last look. For each slot whose old bytes the step
-// copies, it has the larger of two: the capacity of the new buffer, and that of the sealed buffer or
-// the length of the old chunk that it copies (§8). A block of Refs is in it too.
+// Charge is the room that the step needs, by the last look. While a walk of IsBelow has not ended, it has
+// at least 195 KiB for new blocks, beside the old blocks that the change needs (§8). For each slot whose
+// old bytes the step copies, it has the larger of two: the capacity of the new buffer, and that of the
+// sealed buffer or the length of the old chunk that it copies (§8). A block of Refs is in it too, unless
+// only the walk needs it: the 195 KiB cover the way to one ancestor.
 func (n *Need) Charge() int64 {
 	return n.charge
 }
 
 // Drop lets go of all blocks and buffers, empties Refs, and gives an unused inode number back, so that a
-// later look can give another one. It keeps Charge as it was, until the next look. The Need can then be
-// used again. After an Apply that succeeded it does nothing.
+// later look can give another one. It keeps Charge as it was, until the next look, and what IsBelow has
+// noted of its walk. The Need can then be used again. After an Apply that succeeded it does nothing.
 func (n *Need) Drop() {
 	n.refs = nil
 	clear(n.wants)
 	clear(n.blocks)
 	clear(n.copies)
+	clear(n.judged)
 	n.undo()
 }
 
@@ -134,6 +149,9 @@ func (n *Need) Drop() {
 func (n *Need) settle(r *run) {
 	n.refs = r.lacked
 	n.charge = r.charge
+	if r.asksWalk {
+		n.walk = r.walk
+	}
 	clear(n.wants)
 	for _, ref := range r.lacked {
 		w := want{why: r.asked[ref]}
@@ -148,6 +166,11 @@ func (n *Need) settle(r *run) {
 	for ref := range n.blocks {
 		if _, ok := r.asked[ref]; !ok || r.sets.find(ref) != nil {
 			delete(n.blocks, ref)
+		}
+	}
+	for ref := range n.judged {
+		if _, ok := r.asked[ref]; !ok {
+			delete(n.judged, ref)
 		}
 	}
 	used := make(map[spot]struct{})
@@ -204,11 +227,12 @@ func (s *Sets) firstLook(n *Need, room int64, step func(*Step) error) ([]*copied
 	stepErr := r.do(step)
 	if r.isAgain {
 		// The step has used a number that was given up at its end. So it runs once more,
-		// with another one. If that has the same fate, the caller looks again.
+		// with another one. If that has the same fate, the caller looks again. The Need has
+		// nothing of the walk of the first run, so the second one walks the same way.
 		r = s.newRun(n)
 		stepErr = r.do(step)
 	}
-	err := r.result(stepErr, len(r.lacked) > 0 || r.isAgain, room)
+	err := r.result(stepErr, len(r.lacked) > 0 || r.lacksAnswer || r.isAgain, room)
 	n.settle(r)
 	if !r.isJudged || err != nil && err != ErrAgain {
 		return nil, err
@@ -226,7 +250,7 @@ func (s *Sets) Apply(n *Need, r Room, step func(*Step) error) (set uint64, err e
 	last := s.newRun(n)
 	last.isLast = true
 	stepErr := last.do(step)
-	isMissing := len(last.lacked) > 0 || last.lacksCopy || last.isAgain
+	isMissing := len(last.lacked) > 0 || last.lacksCopy || last.lacksAnswer || last.isAgain
 	if err := last.result(stepErr, isMissing, r.Size()); err != nil {
 		n.settle(last)
 		return 0, err
@@ -248,32 +272,53 @@ func (s *Sets) Apply(n *Need, r Room, step func(*Step) error) (set uint64, err e
 // run is one run of a step. It changes no set until change. What it finds out about
 // inode numbers goes at once to numbers, to Sets.isHintSettled and, for the number of a
 // creation, to the Need. That stays also if the run fails, but for the number, which
-// settle or Drop can give back.
+// settle or Drop can give back. Which blocks of directories are sound goes to the Need
+// at once too.
 type run struct {
 	sets    *Sets
 	need    *Need
 	records *inode.File // over the blocks that somebody holds
 	trees   *tree.Trees // the same, for the data of files
+	dirs    *dir.Dirs   // the same, for look-ups in directories
 
 	objects map[inode.Number]*stepObject // each object that the step has looked up
+	named   map[inode.Number]struct{}    // the numbers of the entries that Lookup gave
 
 	why     purpose                // of what is asked for now
 	asked   map[block.Ref]purpose  // the old blocks that the step needs, held or not
 	lacked  []block.Ref            // those that nobody holds, each once
-	claimed map[block.Ref]int64    // the lengths of these, as far as a parent says
+	claimed map[block.Ref]claim    // what a parent says of these, if one does
 	spans   map[block.Ref]tree.Run // the blocks of the inode file under each node of it that was asked for
+
+	// dirBlocks are those of asked that a directory needs. The mark says that Missing
+	// asked for the block, so the point makes it anew.
+	dirBlocks map[block.Ref]bool
 
 	// found is the old chunk that the last read came to, and copy is what the Need has
 	// for the slot of that read. locate sets and reads them.
 	found block.Ref
 	copy  *copied
 
-	// The creation.
+	// The creation. Exemption E27 (docs/adr/exemptions.md) covers hasCreate.
 	hasCreate bool         // Create was called, also if it was refused. No further call counts
 	near      inode.Number // the directory of that first call, or 0 if there was none
 	created   inode.Number // the number that it gave, or 0
 	isLast    bool         // in Apply, which takes no second number
 	isAgain   bool         // the number was given up, and another run takes the next one
+
+	// The walk upward. walk is a copy of that of the Need, which settle puts back.
+	// Exemption E27 (docs/adr/exemptions.md) covers asksWalk, lacksAnswer, isNotBelow and
+	// isMove: each is only ever set, and ends with the run.
+	asksWalk    bool // IsBelow was called
+	pair        pair // for these two, by its first call
+	walk        walk
+	lacksAnswer bool  // IsBelow gave ErrAgain
+	isNotBelow  bool  // IsBelow gave false for pair, so SetRecord may make pair.top a child of pair.d
+	walkErr     error // the first other error that it gave
+	isWalking   bool  // by needsFloor
+
+	// isMove says that SetRecord gave a directory another parent.
+	isMove bool
 
 	// What judge finds out.
 	blocks    []uint64 // of the inode file, with a record that the step changes, ascending
@@ -288,13 +333,15 @@ type run struct {
 
 func (s *Sets) newRun(n *Need) *run {
 	return &run{
-		sets:    s,
-		need:    n,
-		objects: make(map[inode.Number]*stepObject),
-		why:     forChange,
-		asked:   make(map[block.Ref]purpose),
-		claimed: make(map[block.Ref]int64),
-		spans:   make(map[block.Ref]tree.Run),
+		sets:      s,
+		need:      n,
+		objects:   make(map[inode.Number]*stepObject),
+		named:     make(map[inode.Number]struct{}),
+		why:       forChange,
+		asked:     make(map[block.Ref]purpose),
+		claimed:   make(map[block.Ref]claim),
+		spans:     make(map[block.Ref]tree.Run),
+		dirBlocks: make(map[block.Ref]bool),
 	}
 }
 
@@ -308,12 +355,19 @@ func (r *run) do(step func(*Step) error) error {
 	if r.trees, err = tree.New(heldOnly(r.fetch), r.sets.layout); err != nil {
 		return err
 	}
+	if r.dirs, err = dir.New(heldOnly(r.fetchName), r.sets.hasher); err != nil {
+		return err
+	}
 	st := &Step{run: r}
 	defer func() { st.run = nil }()
 	err = step(st)
+	if err == nil {
+		err = r.walkErr // the step has hidden that it has no answer
+	}
+	r.isWalking = r.needsFloor()
 	// A step that lacked a block has not said all that it changes. A part of it could
 	// need a block that the whole does not.
-	if err == nil && len(r.lacked) == 0 && !r.isAgain {
+	if err == nil && len(r.lacked) == 0 && !r.lacksAnswer && !r.isAgain {
 		err = r.judge()
 	}
 	r.measure()
@@ -361,7 +415,9 @@ func (r *run) peek(ref block.Ref) []byte {
 	return r.need.blocks[ref]
 }
 
-// held is the tree.Held of the run.
+// held is the tree.Held of the run, for all but the names of directories. The nodes of
+// files and the blocks of the inode file are cheap to judge, so it says of none that it
+// was judged.
 func (r *run) held(ref block.Ref) ([]byte, bool) {
 	r.asked[ref] |= r.why
 	return r.peek(ref), false
@@ -412,6 +468,11 @@ func (r *run) judge() error {
 	}
 	for _, n := range changed {
 		if err := r.planFile(r.objects[n]); err != nil {
+			return err
+		}
+	}
+	for _, n := range changed {
+		if err := r.planNames(r.objects[n]); err != nil {
 			return err
 		}
 	}
@@ -527,6 +588,17 @@ func (r *run) needRecords(blocks []uint64, slots uint64) (isLacked bool, err err
 	return len(refs) > 0, nil
 }
 
+// claim is what is known of a block without its bytes.
+type claim struct {
+	length int64
+	count  int64 // the entries in a leaf of a directory
+}
+
+// larger has the larger value of each part. One block can have two parents.
+func (c claim) larger(o claim) claim {
+	return claim{length: max(c.length, o.length), count: max(c.count, o.count)}
+}
+
 // measure finds the lengths of the lacked blocks. Only the entry of a parent says one,
 // so it goes down each tree over the nodes that the step asked for.
 func (r *run) measure() {
@@ -536,6 +608,7 @@ func (r *run) measure() {
 	r.measureInodes()
 	for _, o := range r.objects {
 		r.measureTree(r.sets.layout, o.root, nil)
+		r.measureNames(o.dir)
 	}
 }
 
@@ -569,7 +642,7 @@ func (r *run) measureNode(l tree.Layout, ref block.Ref, want tree.Expect, length
 	}
 	plaintext := r.peek(ref)
 	if plaintext == nil {
-		r.claimed[ref] = max(r.claimed[ref], length)
+		r.claimed[ref] = r.claimed[ref].larger(claim{length: length})
 		return
 	}
 	if want.Level == 0 {
@@ -597,23 +670,44 @@ func (r *run) measureNode(l tree.Layout, ref block.Ref, want tree.Expect, length
 	}
 }
 
+// blockCharge is what an old block that the step asked for adds to the charge of the
+// live set. If a set holds it already, that is only what neither pays yet. What the
+// point makes in its place counts only for a step that was judged.
+func (r *run) blockCharge(ref block.Ref) int64 {
+	c, ok := r.claimed[ref]
+	if plaintext := r.peek(ref); plaintext != nil {
+		c = claimOf(ref, plaintext)
+	} else if !ok {
+		c = claim{length: maxBlock, count: (maxBlock - dirHeader) / leastEntry}
+	}
+	cost := costOf(ref, c)
+	live, sealed := r.sets.heldBy(ref)
+	sum := int64(0)
+	if live.plaintext == nil && sealed.plaintext == nil {
+		sum += cost.kept
+	}
+	isMadeAnew, isOfDir := r.dirBlocks[ref]
+	if isOfDir && !live.isAsked && !sealed.isAsked {
+		sum += cost.rest
+	}
+	if isMadeAnew && r.isJudged && !live.isMadeAnew {
+		sum += cost.renewed
+	}
+	return sum
+}
+
 // sum is Need.Charge (§8). It counts no change of a step that was not judged.
 func (r *run) sum() int64 {
 	var sum int64
-	for ref := range r.asked {
-		// An old chunk is in the row of its slot.
-		if ref.Kind == seal.KindData || r.sets.find(ref) != nil {
-			continue
+	if r.isWalking {
+		sum = walkFloor
+	}
+	for ref, why := range r.asked {
+		// An old chunk is in the row of its slot, and the floor covers what only the walk
+		// needs.
+		if ref.Kind != seal.KindData && why != forWalk {
+			sum += r.blockCharge(ref)
 		}
-		if plaintext := r.need.blocks[ref]; plaintext != nil {
-			sum += heldCharge(plaintext)
-			continue
-		}
-		length, ok := r.claimed[ref]
-		if !ok {
-			length = maxBlock
-		}
-		sum += length + kib
 	}
 	if !r.isJudged {
 		// A judgement that failed can still have found an old chunk to fetch.
@@ -633,8 +727,9 @@ func (r *run) sum() int64 {
 			sum += kib
 		}
 		if !o.isThere {
-			continue // a freed object has no data
+			continue // a freed object has no data and no names
 		}
+		sum += o.namesCharge()
 		nodes := &newNodes{}
 		if o.live != nil {
 			nodes = &o.live.nodes
@@ -667,10 +762,13 @@ func addedNodes(nodes *newNodes, places []uint64, before, after uint64) int64 {
 // judged, and nothing is missing.
 func (r *run) change() {
 	s := r.sets
-	// The blocks come first: what the live set holds is needed from this step on.
+	// The blocks come first: what the live set holds is needed from this step on. None is
+	// there for the walk alone, since Apply walks nowhere.
 	for ref := range r.asked {
 		if ref.Kind != seal.KindData {
-			s.hold(ref, r.peek(ref))
+			isMadeAnew, isOfDir := r.dirBlocks[ref]
+			_, isJudged := r.need.judged[ref]
+			s.hold(ref, r.peek(ref), marks{isAsked: isOfDir, isMadeAnew: isMadeAnew, isJudged: isJudged})
 		}
 	}
 	for _, o := range r.objects {
@@ -688,6 +786,9 @@ func (r *run) change() {
 	if r.created != 0 {
 		s.numbers.use(r.created)
 		r.need.number = 0
+	}
+	if r.isMove {
+		s.moves++
 	}
 	s.counter++
 }

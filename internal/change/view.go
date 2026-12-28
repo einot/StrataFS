@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 
+	"strata/internal/dir"
 	"strata/internal/inode"
 	"strata/internal/tree"
 )
@@ -64,6 +65,12 @@ func (s *Sets) viewObject(n inode.Number) ObjectView {
 			v.Size = f.size
 			v.Added += f.added
 		}
+	}
+	liveNames, sealedNames := s.namesOf(n)
+	for _, t := range []*names{sealedNames, liveNames} {
+		sums := t.sums(dir.Whole())
+		v.Bytes += sums.Bytes
+		v.Count += sums.Count
 	}
 	return v
 }

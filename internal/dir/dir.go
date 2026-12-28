@@ -7,8 +7,8 @@
 // After lists, Walk meets every block, Splice changes a directory, and Check
 // judges the result of Splice before it is stored. Missing names the old blocks
 // that a step must have, so that Splice can later run without a fetch.
-// internal/inode uses only the root: Root, CheckRoot and InlineSize. Nothing else
-// uses the package yet.
+// internal/inode uses only the root: Root, CheckRoot and InlineSize. internal/change
+// uses the look-ups, Missing and what goes with them.
 //
 // It logs nothing and stores nothing: Splice returns the blocks to store. The
 // caller has the inode that a log record needs, and this package does not.

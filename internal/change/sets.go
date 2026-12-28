@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"strata/internal/block"
+	"strata/internal/dir"
 	"strata/internal/inode"
 	"strata/internal/seal"
 	"strata/internal/tree"
@@ -19,8 +20,10 @@ type Sets struct {
 	slot       uint64 // the length of a slot of a file
 	layout     tree.Layout
 	codec      inode.Codec
+	hasher     dir.Hasher
 	dataTrees  *tree.Trees
 	inodeTrees *tree.Trees
+	dirs       *dir.Dirs
 	charged    func(live, sealed int64)
 
 	// places has an element for each first look that computes. It is taken before the
@@ -42,6 +45,10 @@ type Sets struct {
 	sealed  *Sealed // nil if there is none
 	root    inode.FileRecord
 	counter uint64
+
+	// moves is how many steps gave a directory another parent. A walk of IsBelow is good
+	// only while it stays the same.
+	moves uint64
 
 	// told is the charge that Charged or Spend was given last.
 	toldLive, toldSealed int64
@@ -80,15 +87,16 @@ type set struct {
 
 	// These sums are kept so that no step has to look at every change.
 	objectsCharge int64 // of all objects, by object.charge
-	heldCharge    int64 // of the held blocks that this set is charged for
+	heldCharge    int64 // what this set is charged for held blocks, by Sets.heldCharges
 	chunks        int   // the changed chunks of all files
+	names         int   // the changed names of all directories
 }
 
 func newSet(number uint64) *set {
 	return &set{
 		number:  number,
 		objects: make(map[inode.Number]*object),
-		held:    &heldBlocks{blocks: make(map[block.Ref][]byte)},
+		held:    &heldBlocks{blocks: make(map[block.Ref]heldBlock)},
 	}
 }
 
@@ -96,6 +104,7 @@ func newSet(number uint64) *set {
 // of an object lies between an uncount and a count.
 func (t *set) count(o *object, slot uint64) {
 	t.objectsCharge += o.charge(slot)
+	t.names += o.names.len()
 	if o.data != nil {
 		t.chunks += o.data.chunks.len()
 	}
@@ -103,9 +112,15 @@ func (t *set) count(o *object, slot uint64) {
 
 func (t *set) uncount(o *object, slot uint64) {
 	t.objectsCharge -= o.charge(slot)
+	t.names -= o.names.len()
 	if o.data != nil {
 		t.chunks -= o.data.chunks.len()
 	}
+}
+
+// changes is the number that Counts gives.
+func (t *set) changes() int {
+	return len(t.objects) + t.chunks + t.names
 }
 
 // isEmpty reports whether the set has no change. It can hold blocks all the same.
@@ -194,13 +209,13 @@ func (s *Sets) newest() uint64 {
 	return 0
 }
 
-// Counts is the number of changes in each set.
+// Counts is the number of changes in each set: the objects, the chunks and the names.
 func (s *Sets) Counts() (live, sealed int) {
 	s.gate.RLock()
 	defer s.gate.RUnlock()
-	live = s.live.chunks + len(s.live.objects)
+	live = s.live.changes()
 	if s.sealed != nil {
-		sealed = s.sealed.set.chunks + len(s.sealed.set.objects)
+		sealed = s.sealed.set.changes()
 	}
 	return live, sealed
 }
@@ -242,11 +257,11 @@ func (s *Sets) End(z *Sealed, root inode.FileRecord, made []tree.Block) {
 		return
 	}
 	t := s.live
-	t.held.addAll(z.set.held)
+	t.held.addAll(z.set.held, true)
 	for _, b := range made {
 		// A step completes a chunk itself, so no Splice asks for an old one.
 		if b.Ref.Kind != seal.KindData {
-			t.held.add(b.Ref, b.Plaintext)
+			t.held.add(b.Ref, b.Plaintext, marks{})
 		}
 	}
 	t.heldCharge = t.held.charge()
@@ -305,17 +320,24 @@ func (s *Sets) GiveBack(z *Sealed) {
 	t.madeEnd = max(t.madeEnd, old.madeEnd)
 
 	// A block that the live set holds was asked for by one of its steps, so it is
-	// needed. The judging begins anew, since the set has other changes now.
-	var suspects map[block.Ref]struct{}
+	// needed. The judging begins anew, since the set has other changes now. It goes on
+	// also without a suspect: the sealed set can have directories that wait for it.
 	if old.list != nil {
-		suspects = old.list.suspects
+		suspects := old.list.suspects
 		for r := range t.held.blocks {
 			delete(suspects, r)
 		}
+		t.list = newLetting(t, suspects)
 	}
-	t.held.addAll(old.held)
-	t.heldCharge += old.heldCharge // what both held was charged there alone
-	t.list = newLetting(t, suspects)
+	// Of a block that both held, each part was charged to one of them, but for what the
+	// two points would have made in its place. Now there is one point.
+	t.heldCharge += old.heldCharge
+	for r, b := range old.held.blocks {
+		if b.isMadeAnew && t.held.blocks[r].isMadeAnew {
+			t.heldCharge -= costOf(r, claimOf(r, b.plaintext)).renewed
+		}
+	}
+	t.held.addAll(old.held, false)
 	s.sealed = nil
 	s.tell()
 }
@@ -374,7 +396,7 @@ func (z *Sealed) Files() []SealedFile {
 	return files
 }
 
-// Records is each changed object, each one of Files too.
+// Records is each changed object, each one of Files and Dirs too.
 //
 // Whether the point allocates, changes or releases a record follows from the stored
 // one. IsFree over a free record is an object that the set made and freed, and leaves

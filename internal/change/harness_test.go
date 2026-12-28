@@ -4,7 +4,9 @@ package change_test
 //
 //   - store, an object store over a map, and heldBlocks, which has only what a sealed set holds;
 //   - model, a file as plain bytes, and build, which makes the tree of one;
+//   - listing, the names of a directory, and overlay, what one step changes in it;
 //   - filesystem, an inode file with files on a store, its Sets, and what the test knows of them;
+//   - sparse, a large tree in which only the ways that a test needs exist;
 //   - call, one step from its first look to its change, which can stop between any two looks;
 //   - point, a consistency point that gets only held blocks.
 //
@@ -13,6 +15,7 @@ package change_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -21,12 +24,14 @@ import (
 	"maps"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"strata/internal/block"
 	"strata/internal/change"
+	"strata/internal/dir"
 	"strata/internal/inode"
 	"strata/internal/seal"
 	"strata/internal/tree"
@@ -40,7 +45,7 @@ const (
 	// nodeSlots is the number of entries that fit in a node of level 0 (ADR 0064 §2).
 	nodeSlots uint64 = 1638
 
-	// mostRounds is the number of looks after which a call fails.
+	// mostRounds is the number of looks after which a call fails, if the test does not set another.
 	mostRounds = 100
 
 	// muchRoom is the least B of ADR 0068 §8, more than any small step needs.
@@ -50,10 +55,25 @@ const (
 	smallFile = 64
 )
 
-// hasher is a dir.Hasher. No test has names yet, but New asks for one.
+// hasher is a dir.Hasher. A name that begins with # and 14 hex digits has that hash, but for 0.
+// So a test chooses where a name goes. A name of shortName has a hash below 2^27. Each other name has
+// a hash from its SHA-256.
 type hasher struct{}
 
+// shortName is one of 4,096 names of 3 bytes. Their hashes ascend with i, at equal distances.
+func shortName(i int) string {
+	return string([]byte{'~', byte('0' + i/64), byte('0' + i%64)})
+}
+
 func (hasher) DirHash(name string) uint64 {
+	if len(name) == 3 && name[0] == '~' && name[1]-'0' < 64 && name[2]-'0' < 64 {
+		return (uint64(name[1]-'0')*64 + uint64(name[2]-'0') + 1) << 14
+	}
+	if len(name) >= 15 && name[0] == '#' {
+		if hash, err := strconv.ParseUint(name[1:15], 16, 64); err == nil && hash > 0 {
+			return hash
+		}
+	}
 	sum := sha256.Sum256([]byte(name))
 	return max(1, binary.BigEndian.Uint64(sum[:])>>8)
 }
@@ -317,6 +337,131 @@ func (m *model) read(off, end uint64) []byte {
 	return out
 }
 
+// listing is the names of a directory.
+type listing struct {
+	entries map[uint64]dir.Entry // by cookie
+	cookies map[string]uint64    // by name
+	bytes   uint64
+}
+
+func newListing() *listing {
+	return &listing{entries: make(map[uint64]dir.Entry), cookies: make(map[string]uint64)}
+}
+
+func (l *listing) clone() *listing {
+	return &listing{entries: maps.Clone(l.entries), cookies: maps.Clone(l.cookies), bytes: l.bytes}
+}
+
+// set makes e the entry of a cookie. The zero Entry is none.
+func (l *listing) set(cookie uint64, e dir.Entry) {
+	old := l.entries[cookie]
+	if l.cookies[old.Name] == cookie {
+		delete(l.cookies, old.Name)
+	}
+	delete(l.entries, cookie)
+	if e != (dir.Entry{}) {
+		l.entries[cookie] = e
+		l.cookies[e.Name] = cookie
+	}
+	l.bytes += uint64(e.Size()) - uint64(old.Size())
+}
+
+// sorted gives the entries, ascending by cookie.
+func (l *listing) sorted() []dir.Entry {
+	var all []dir.Entry
+	for _, c := range slices.Sorted(maps.Keys(l.entries)) {
+		all = append(all, l.entries[c])
+	}
+	return all
+}
+
+// differences are the changes that make next of old, ascending. A nil listing is an empty one.
+func differences(old, next *listing) []dir.Change {
+	if old == nil {
+		old = newListing()
+	}
+	if next == nil {
+		next = newListing()
+	}
+	var all []dir.Change
+	for c, e := range next.entries {
+		if e != old.entries[c] {
+			all = append(all, dir.Change{Cookie: c, Old: old.entries[c], New: e})
+		}
+	}
+	for c, e := range old.entries {
+		if _, ok := next.entries[c]; !ok {
+			all = append(all, dir.Change{Cookie: c, Old: e})
+		}
+	}
+	slices.SortFunc(all, func(a, b dir.Change) int { return cmp.Compare(a.Cookie, b.Cookie) })
+	return all
+}
+
+// overlay is a listing with the changes of one step, which it does not have itself.
+type overlay struct {
+	base    *listing
+	over    map[uint64]dir.Entry
+	cookies map[string]uint64 // of the names in over. 0 is a name that is gone
+	bytes   uint64
+	count   int
+}
+
+func newOverlay(l *listing) *overlay {
+	return &overlay{base: l, over: make(map[uint64]dir.Entry), cookies: make(map[string]uint64), bytes: l.bytes, count: len(l.entries)}
+}
+
+func (v *overlay) at(cookie uint64) dir.Entry {
+	if e, ok := v.over[cookie]; ok {
+		return e
+	}
+	return v.base.entries[cookie]
+}
+
+func (v *overlay) find(name string) (dir.Entry, bool) {
+	cookie, ok := v.cookies[name]
+	if !ok {
+		cookie = v.base.cookies[name]
+	}
+	if cookie == 0 {
+		return dir.Entry{}, false
+	}
+	return v.at(cookie), true
+}
+
+// link is Link: a name that is there keeps its cookie, and a new one gets the lowest free one of
+// its hash (ADR 0066 §1).
+func (v *overlay) link(name string, to inode.Number, t vfs.FileType) {
+	old, ok := v.find(name)
+	cookie := old.Cookie
+	if !ok {
+		cookie = hasher{}.DirHash(name) << 7
+		for v.at(cookie) != (dir.Entry{}) {
+			cookie++
+		}
+		v.count++
+	}
+	e := dir.Entry{Cookie: cookie, Number: uint64(to), Type: t, Name: name}
+	v.bytes += uint64(e.Size()) - uint64(old.Size())
+	v.over[cookie], v.cookies[name] = e, cookie
+}
+
+// unlink is Unlink of a name that is there.
+func (v *overlay) unlink(name string) {
+	if old, ok := v.find(name); ok {
+		v.bytes -= uint64(old.Size())
+		v.count--
+		v.over[old.Cookie], v.cookies[name] = dir.Entry{}, 0
+	}
+}
+
+// commit puts the changes into the listing.
+func (v *overlay) commit() {
+	for c, e := range v.over {
+		v.base.set(c, e)
+	}
+}
+
 // builtFile is a file with its tree. Nobody changes it, so many filesystems can have it.
 type builtFile struct {
 	model  *model
@@ -428,6 +573,24 @@ type filesystem struct {
 	// with changed data, and the new ones (ADR 0068 §13).
 	rewritten map[inode.Number]bool
 
+	// names has the names of each directory whose names the test knows, and below those that the
+	// stored root has.
+	names, below map[inode.Number]*listing
+
+	// dirs reads the stored directories. walked has the names of some roots that it read.
+	dirs   *dir.Dirs
+	walked map[dir.Root]*listing
+
+	// hasher is that of the Sets. If it is nil, that is the plain one.
+	hasher dir.Hasher
+
+	// linked counts the numbers that newNumber gave.
+	linked inode.Number
+
+	// letsGoFirst makes each point call LetGo until it gives false, before its first Splice. A seal
+	// can then come before that (ADR 0068 §13). The tests of directories switch it on.
+	letsGoFirst bool
+
 	// quiet leaves the reads after each step to the test.
 	quiet bool
 
@@ -449,6 +612,8 @@ func newFilesystem(t testing.TB, slotSize uint64, files map[inode.Number]*builtF
 	f.avoided = make(map[inode.Number]bool)
 	f.once = make(map[inode.Number]bool)
 	f.rewritten = make(map[inode.Number]bool)
+	f.names = map[inode.Number]*listing{inode.Root: newListing()}
+	f.below = map[inode.Number]*listing{inode.Root: newListing()}
 	for n, b := range files {
 		records[n] = fileRecord(n, b.root)
 		f.objects[n] = object{record: plain(records[n])}
@@ -466,6 +631,9 @@ func newFilesystem(t testing.TB, slotSize uint64, files map[inode.Number]*builtF
 	}
 	if f.file, err = inode.NewFile(f.store, f.codec); err != nil {
 		t.Fatalf("NewFile = %v, want nil (ADR 0065 §12)", err)
+	}
+	if f.dirs, err = dir.New(f.store, hasher{}); err != nil {
+		t.Fatalf("dir.New = %v, want nil (ADR 0066 §11)", err)
 	}
 	var changed []inode.Changed
 	for _, n := range slices.Sorted(maps.Keys(records)) {
@@ -507,7 +675,11 @@ func (f *filesystem) stored(at inode.FileRecord, changed []inode.Changed) inode.
 // newSets makes other Sets on a stored root. charged can be nil.
 func (f *filesystem) newSets(root inode.FileRecord, counter uint64, charged func(live, sealed int64)) *change.Sets {
 	f.t.Helper()
-	s, err := change.New(change.Config{MaxChunk: uint32(f.slot), Hasher: hasher{}, Charged: charged}, root, counter)
+	var h dir.Hasher = hasher{}
+	if f.hasher != nil {
+		h = f.hasher
+	}
+	s, err := change.New(change.Config{MaxChunk: uint32(f.slot), Hasher: h, Charged: charged}, root, counter)
 	if err != nil || s == nil {
 		f.t.Fatalf("New = %p, %v, want Sets and nil (ADR 0068 §13)", s, err)
 	}
@@ -550,6 +722,454 @@ func (f *filesystem) restart() {
 	clear(f.once)
 }
 
+// family gives the records of the root directory and of these directories, by their parents. Each has a
+// name in its parent, if that is a directory of the family. The test knows them all from then on.
+func (f *filesystem) family(parents map[inode.Number]inode.Number) map[inode.Number]inode.Record {
+	f.t.Helper()
+	records := map[inode.Number]inode.Record{inode.Root: rootRecord()}
+	names := map[inode.Number]*listing{inode.Root: newListing()}
+	for n, parent := range parents {
+		records[n], names[n] = newDir(parent), newListing()
+	}
+	for n, parent := range parents {
+		if l := names[parent]; l != nil {
+			v := newOverlay(l)
+			v.link(fmt.Sprintf("d%d", n), n, vfs.TypeDir)
+			v.commit()
+		}
+	}
+	for n, l := range names {
+		r := records[n]
+		if len(l.entries) > 0 {
+			root, blocks, err := f.dirs.Splice(context.Background(), dir.Root{}, differences(nil, l))
+			f.must(err)
+			for _, b := range blocks {
+				f.store.put(b.Ref, b.Plaintext)
+			}
+			r.Dir = root
+		}
+		records[n] = r
+		f.objects[n] = object{record: plain(r)}
+		f.names[n], f.below[n] = l, l.clone()
+	}
+	return records
+}
+
+// plant puts a family and other records into the stored root, and makes new Sets on it.
+func (f *filesystem) plant(parents map[inode.Number]inode.Number, others map[inode.Number]inode.Record) {
+	f.t.Helper()
+	records := f.family(parents)
+	maps.Copy(records, others)
+	var changed []inode.Changed
+	for _, n := range slices.Sorted(maps.Keys(records)) {
+		raw, err := f.file.Read(context.Background(), f.root, n)
+		f.must(err)
+		if raw == (inode.Raw{}) {
+			raw, err = f.codec.Allocate(n, &raw, records[n])
+		} else {
+			raw, err = f.codec.Change(n, &raw, records[n])
+		}
+		f.must(err)
+		changed = append(changed, inode.Changed{Number: n, Raw: raw})
+	}
+	f.root = f.stored(f.root, changed)
+	f.restart()
+}
+
+// The numbers of the large trees that a sparse makes.
+const (
+	// midNodes is the number of children of a node of level 1. Each covers nodeSlots slots.
+	midNodes uint64 = 1024
+	midSlots        = midNodes * nodeSlots
+
+	// topNodes is the number of children of a top node of level 2. At most 1,281 fit in a file.
+	topNodes uint64 = 1100
+)
+
+// sparse makes the tree of a file, or of the inode file, in which most entries name blocks that do not
+// exist. Their spans and sums are sound, so only a fetch of such a block fails.
+type sparse struct {
+	f    *filesystem
+	slot uint64 // the length of a chunk
+	salt string // of the names that are made up
+	made int
+
+	// real has the chunks that exist, by slot. last is the length of the last one, if it is not a
+	// whole slot.
+	real map[uint64]seal.Name
+	last uint64
+
+	// alone has those slots of real of which zeros let nodes join at the levels 0 and 1. Such a slot is
+	// the first or the last one of its node, or is far from both ends.
+	alone map[uint64]bool
+
+	// lows and mids are the nodes of the levels 0 and 1 that exist, by their place.
+	lows, mids map[uint64]block.Ref
+
+	// isDir says that the first name of a leaf of leafOf is that of a directory.
+	isDir bool
+}
+
+func (f *filesystem) newSparse(slotSize uint64, salt string) *sparse {
+	return &sparse{f: f, slot: slotSize, salt: salt, real: make(map[uint64]seal.Name), alone: make(map[uint64]bool),
+		lows: make(map[uint64]block.Ref), mids: make(map[uint64]block.Ref)}
+}
+
+// name is a new name of a block that does not exist.
+func (s *sparse) name() seal.Name {
+	s.made++
+	return seal.Name(sha256.Sum256(fmt.Appendf(nil, "%s %d", s.salt, s.made)))
+}
+
+// chunk stores the chunk of a slot.
+func (s *sparse) chunk(k seal.Kind, i uint64, p []byte) block.Ref {
+	r := refOf(k, p)
+	s.f.store.put(r, p)
+	s.real[i] = r.Name
+	return r
+}
+
+// node stores a node, and gives the entry that its parent has for it.
+func (s *sparse) node(level int, entries []tree.Entry) tree.Entry {
+	s.f.t.Helper()
+	p, err := tree.EncodeNode(level, entries)
+	s.f.must(err)
+	r := refOf(seal.KindIndirect, p)
+	s.f.store.put(r, p)
+	e := tree.Entry{Name: r.Name}
+	e.Child.Entries = len(entries)
+	e.Child.HoleFirst, e.Child.HoleLast = entries[0].Hole(), entries[len(entries)-1].Hole()
+	for _, c := range entries {
+		e.Span += c.Span
+		switch {
+		case c.Hole():
+		case level == 0:
+			e.Child.Used += c.Span
+		default:
+			e.Child.Used += c.Child.Used
+		}
+	}
+	return e
+}
+
+// low is the entry of a node of level 0. It exists if it has a chunk that exists. If zeros in the node
+// beside it let the two join, it exists too, and has one chunk and one hole. Else it is only a name.
+func (s *sparse) low(at uint64) tree.Entry {
+	s.f.t.Helper()
+	isReal, isSmall := false, false
+	holes := make(map[uint64]bool)
+	for i := range s.real {
+		if i/nodeSlots == at {
+			isReal = true
+		}
+	}
+	for i := range s.alone {
+		switch in := i % nodeSlots; {
+		case i/nodeSlots == at^1:
+			isSmall = true
+		case i/nodeSlots != at:
+		case in == 0:
+			// The hole at the far end meets that of the small node.
+			holes[1], holes[nodeSlots-1] = true, true
+		case in == nodeSlots-1:
+			holes[0], holes[in-1] = true, true
+		default:
+			holes[in-1], holes[in+1] = true, true
+		}
+	}
+	var entries []tree.Entry
+	switch {
+	case isSmall:
+		// Its hole lies on the side of the node with the zeros.
+		entries = []tree.Entry{{Name: s.name(), Span: s.slot}, {Span: (nodeSlots - 1) * s.slot}}
+		if at%2 == 1 {
+			slices.Reverse(entries)
+		}
+	case isReal:
+		for in := range nodeSlots {
+			e := tree.Entry{Span: s.slot}
+			name, ok := s.real[at*nodeSlots+in]
+			switch {
+			case ok:
+				e.Name = name
+			case !holes[in]:
+				e.Name = s.name()
+			}
+			entries = append(entries, e)
+		}
+		if _, ok := s.real[(at+1)*nodeSlots-1]; ok && s.last > 0 && s.isEnd(at) {
+			entries[nodeSlots-1].Span = s.last
+		}
+	default:
+		return tree.Entry{Name: s.name(), Span: nodeSlots * s.slot, Child: tree.Shape{Used: nodeSlots * s.slot, Entries: int(nodeSlots)}}
+	}
+	e := s.node(0, entries)
+	s.lows[at] = block.Ref{Kind: seal.KindIndirect, Name: e.Name}
+	return e
+}
+
+// isEnd says whether no chunk that exists lies behind this node of level 0.
+func (s *sparse) isEnd(at uint64) bool {
+	for i := range s.real {
+		if i/nodeSlots > at {
+			return false
+		}
+	}
+	return true
+}
+
+// mid is the entry of a node of level 1, as low is that of one of level 0. One that can join the node
+// beside it has 287 children, since 1,023 and 287 are just as many as fit in one node.
+func (s *sparse) mid(at uint64) tree.Entry {
+	s.f.t.Helper()
+	isReal, isSmall := false, false
+	for i := range s.real {
+		if i/midSlots == at {
+			isReal = true
+		}
+	}
+	for i := range s.alone {
+		if i/midSlots == at^1 {
+			isSmall = true
+		}
+	}
+	var entries []tree.Entry
+	switch {
+	case isSmall:
+		// Each child has a chunk and a hole in turn. 62 cover two ranges, and 225 cover four.
+		half := tree.Shape{Used: nodeSlots / 2 * s.slot, Entries: int(nodeSlots), HoleLast: true}
+		for i := range 287 {
+			e := tree.Entry{Name: s.name(), Span: 4 * nodeSlots * s.slot, Child: half}
+			if i < 62 {
+				e.Span = 2 * nodeSlots * s.slot
+			}
+			entries = append(entries, e)
+		}
+	case isReal:
+		for in := range midNodes {
+			entries = append(entries, s.low(at*midNodes+in))
+		}
+	default:
+		return tree.Entry{Name: s.name(), Span: midSlots * s.slot, Child: tree.Shape{Used: midSlots * s.slot, Entries: int(midNodes)}}
+	}
+	e := s.node(1, entries)
+	s.mids[at] = block.Ref{Kind: seal.KindIndirect, Name: e.Name}
+	return e
+}
+
+// deep is a tree with three levels of nodes, whose top node has so many children.
+func (s *sparse) deep(count uint64) tree.Root {
+	s.f.t.Helper()
+	var entries []tree.Entry
+	for at := range count {
+		entries = append(entries, s.mid(at))
+	}
+	e := s.node(2, entries)
+	return tree.Root{Size: e.Span, Used: e.Child.Used, Depth: 3, Name: e.Name}
+}
+
+// flat is a tree with two levels of nodes, whose top node has so many children.
+func (s *sparse) flat(count uint64) tree.Root {
+	s.f.t.Helper()
+	var entries []tree.Entry
+	for at := range count {
+		entries = append(entries, s.low(at))
+	}
+	e := s.node(1, entries)
+	return tree.Root{Size: e.Span, Used: e.Child.Used, Depth: 2, Name: e.Name}
+}
+
+// sparseInodes begins an inode file with these records. Each of alone is the only record of its block,
+// and its removal lets nodes join.
+func (f *filesystem) sparseInodes(records map[inode.Number]inode.Record, alone ...inode.Number) *sparse {
+	f.t.Helper()
+	blocks := make(map[uint64][]byte)
+	for n, r := range records {
+		raw, err := f.codec.Allocate(n, new(inode.Raw), r)
+		f.must(err)
+		i := blockOf(n)
+		if blocks[i] == nil {
+			blocks[i] = make([]byte, 65_536)
+		}
+		copy(blocks[i][uint64(n)%inode.PerBlock*256:], raw[:])
+	}
+	s := f.newSparse(65_536, "the inode file")
+	for i, p := range blocks {
+		s.chunk(seal.KindInodeFile, i, p)
+	}
+	for _, n := range alone {
+		s.alone[blockOf(n)] = true
+	}
+	return s
+}
+
+// useInodes makes a tree of a sparse the inode file, and makes new Sets on it.
+func (f *filesystem) useInodes(root tree.Root) {
+	f.t.Helper()
+	f.root = inode.FileRecord{Tree: root, Inodes: 1_000_000, Bytes: 1 << 40}
+	f.restart()
+}
+
+// The most entries of 273 bytes that fit in a leaf, and the most children of a node of a directory.
+const (
+	leafNames = 240
+	dirNodes  = 1260
+)
+
+// cut cuts a range into equal parts, whose number is a power of two, and halves the first ones.
+func cut(r dir.Range, parts, halved int) []dir.Range {
+	bits := r.Bits
+	for p := parts; p > 1; p /= 2 {
+		bits--
+	}
+	var all []dir.Range
+	for i := range parts {
+		start := r.Start + uint64(i)<<bits
+		if i < halved {
+			half := uint64(1) << (bits - 1)
+			all = append(all, dir.Range{Start: start, Bits: bits - 1}, dir.Range{Start: start + half, Bits: bits - 1})
+		} else {
+			all = append(all, dir.Range{Start: start, Bits: bits})
+		}
+	}
+	return all
+}
+
+// leafOf stores a leaf with these names. The first one is that of the object n, and each other one has a
+// number that no other name has. It gives what the parent says of the leaf.
+func (s *sparse) leafOf(r dir.Range, n inode.Number, names []string) dir.Child {
+	s.f.t.Helper()
+	l := newListing()
+	for i, name := range names {
+		kind := vfs.TypeReg
+		if i > 0 {
+			n = s.f.newNumber()
+		} else if s.isDir {
+			kind = vfs.TypeDir
+		}
+		v := newOverlay(l)
+		v.link(name, n, kind)
+		v.commit()
+	}
+	p, err := dir.EncodeLeaf(r, l.sorted())
+	s.f.must(err)
+	ref := refOf(seal.KindDirent, p)
+	s.f.store.put(ref, p)
+	return dir.Child{Name: ref.Name, Range: r, Sum: dir.Sum{Bytes: l.bytes, Count: uint32(len(names))}}
+}
+
+// branch stores a node of a directory over r, with a child for each of ranges. Those of real exist. Each
+// other one is only a name, of a block that is as full as it can be, and so is all below it.
+func (s *sparse) branch(level int, r dir.Range, ranges []dir.Range, real ...dir.Child) dir.Child {
+	s.f.t.Helper()
+	full := dir.Sum{Bytes: leafNames * 273, Count: leafNames}
+	for range level - 1 {
+		full = dir.Sum{Nodes: dirNodes, Bytes: full.Bytes * dirNodes, Count: full.Count * dirNodes}
+	}
+	return s.branchOf(level, r, ranges, full, real...)
+}
+
+// branchOf is branch with another sum for each child that does not exist.
+func (s *sparse) branchOf(level int, r dir.Range, ranges []dir.Range, other dir.Sum, real ...dir.Child) dir.Child {
+	s.f.t.Helper()
+	var children []dir.Child
+	sum := dir.Sum{Nodes: len(ranges)}
+	for _, at := range ranges {
+		c := dir.Child{Range: at, Sum: other}
+		if i := slices.IndexFunc(real, func(c dir.Child) bool { return c.Range == at }); i >= 0 {
+			c = real[i]
+		} else {
+			c.Name = s.name()
+		}
+		children = append(children, c)
+		sum.Bytes += c.Sum.Bytes
+		sum.Count += c.Sum.Count
+	}
+	p, err := dir.EncodeNode(level, r, r == dir.Whole(), children)
+	s.f.must(err)
+	ref := refOf(seal.KindIndirect, p)
+	s.f.store.put(ref, p)
+	return dir.Child{Name: ref.Name, Range: r, Sum: sum}
+}
+
+// dirOver is the root of a directory with this top node.
+func dirOver(top dir.Child, level uint32) dir.Root {
+	return dir.Root{Size: top.Sum.Bytes, Count: top.Sum.Count, Depth: level, Name: top.Name}
+}
+
+// fullDir is a directory with a full leaf and two full nodes on one way, below a top node with two
+// children. The first name of the leaf is that of the file n. It gives the names of the leaf, whose range
+// begins with the hash 0, which no name has. Two directories with another salt share no block.
+func (f *filesystem) fullDir(salt string, n inode.Number) (dir.Root, []string) {
+	f.t.Helper()
+	s := f.newSparse(0, salt)
+	upper := cut(lowerHalf, 1024, 236)
+	lower := cut(upper[0], 1024, 236)
+	names := longNames(lower[0], leafNames)
+	leaf := s.leafOf(lower[0], n, names)
+	node := s.branch(1, upper[0], lower, leaf)
+	node = s.branch(2, lowerHalf, upper, node)
+	return dirOver(s.branch(3, dir.Whole(), []dir.Range{lowerHalf, upperHalf}, node), 3), names
+}
+
+// The entries of 21 bytes that fill a leaf, and the children of the top node of a denseDir.
+const (
+	denseNames = 3120
+	denseTops  = 88
+)
+
+// denseDir is a directory with a leaf that is full of names of 3 bytes and with two full nodes on one way,
+// below a top node with as many children as a directory can have there: with one more, it would have more
+// than 2^32 - 1 names. All else is as empty as it can be without a join. The first name of the leaf, which
+// it gives, is that of the object n. Two directories with another salt share no block.
+func (f *filesystem) denseDir(salt string, n inode.Number, isDir bool) (dir.Root, string) {
+	f.t.Helper()
+	s := f.newSparse(0, salt)
+	s.isDir = isDir
+
+	// Two leaves of 32,761 bytes do not fit in one, and neither do two nodes with 631 children. 121 is the
+	// least number of entries with so many bytes.
+	const half = 631
+	leaf := dir.Sum{Bytes: 32_761, Count: 121}
+	low := dir.Sum{Nodes: half, Bytes: half * leaf.Bytes, Count: half * leaf.Count}
+	mid := dir.Sum{Nodes: half, Bytes: half * low.Bytes, Count: half * low.Count}
+
+	tops := cut(dir.Whole(), 64, denseTops-64)
+	upper := cut(tops[0], 1024, 236)
+	lower := cut(upper[0], 1024, 236)
+	var names []string
+	for i := range denseNames {
+		names = append(names, shortName(i))
+	}
+	node := s.branchOf(1, upper[0], lower, leaf, s.leafOf(lower[0], n, names))
+	node = s.branchOf(2, tops[0], upper, low, node)
+	return dirOver(s.branchOf(3, dir.Whole(), tops, mid, node), 3), names[0]
+}
+
+// joiningDir is a directory in which the removal of the first name lets two leaves join, and by that two
+// nodes at each of the levels 1 and 2. That name is of the file n. What joins fills one block each time. It
+// also gives the leaf and the two nodes that the others join.
+func (f *filesystem) joiningDir(salt string, n inode.Number) (dir.Root, string, []block.Ref) {
+	f.t.Helper()
+	s := f.newSparse(0, salt)
+
+	// Of each pair of nodes, one has 1,000 children and the other one 261. One less fits in a node.
+	many := func(r dir.Range) []dir.Range { return cut(r, 512, 488) }
+	few := func(r dir.Range) []dir.Range { return cut(r, 256, 5) }
+	tops := cut(dir.Whole(), 2, 1)
+	upper := many(tops[0])
+	lower := many(upper[0])
+	names := longNames(lower[0], leafNames)
+	leaf := s.leafOf(lower[0], n, names)
+	small := s.leafOf(lower[1], f.newNumber(), longNames(lower[1], 1))
+	node := s.branch(1, upper[0], lower, leaf, small)
+	low := s.branch(1, upper[1], few(upper[1]))
+	node = s.branch(2, tops[0], upper, node, low)
+	mid := s.branch(2, tops[1], few(tops[1]))
+	joined := []block.Ref{{Kind: seal.KindDirent, Name: small.Name}, {Kind: seal.KindIndirect, Name: low.Name}, {Kind: seal.KindIndirect, Name: mid.Name}}
+	return dirOver(s.branch(3, dir.Whole(), tops, node, mid), 3), names[0], joined
+}
+
 // know loads an object of the stored root that no step changed yet. Only a file without data can
 // be loaded. An object that is known already, or free, stays as it is.
 func (f *filesystem) know(n inode.Number) {
@@ -566,6 +1186,9 @@ func (f *filesystem) know(n inode.Number) {
 	}
 	o := object{record: plain(r)}
 	f.objects[n] = o
+	if r.Type == vfs.TypeDir && r.Dir == (dir.Root{}) {
+		f.names[n], f.below[n] = newListing(), newListing()
+	}
 	if o.hasData() && f.models[n] == nil {
 		if r.Tree.Size != 0 {
 			f.fatal("the test names the object %d, which has data and no model", n)
@@ -667,13 +1290,21 @@ const (
 	opSet
 	opCreate
 	opFree
+	opLink
+	opUnlink
+	opLookup
+	opBelow
 )
+
+// errBelow is what the op of isBelow returns if the answer is true, as a RENAME into its own subtree
+// does.
+var errBelow = errors.New("the new parent lies below the directory that moves")
 
 // created stands for the number that Create gave in the same run of a step.
 const created inode.Number = 1<<62 + 1
 
 // op is one call of Write, or of Resize if isResize is true. With another kind it is one call of
-// SetRecord, Create or Free.
+// SetRecord, Create, Free, Link, Unlink, Lookup or IsBelow. The last four have the directory in n.
 type op struct {
 	n        inode.Number
 	isResize bool
@@ -684,6 +1315,92 @@ type op struct {
 	kind   opKind
 	record inode.Record
 	dir    inode.Number // of Create and Free
+
+	name   string
+	to     inode.Number // of Link. It can be created. For IsBelow it is top
+	toType vfs.FileType
+}
+
+// link is a Link of a file, and linkAs one of any type.
+func link(d inode.Number, name string, to inode.Number) op {
+	return linkAs(d, name, to, vfs.TypeReg)
+}
+
+func linkAs(d inode.Number, name string, to inode.Number, t vfs.FileType) op {
+	return op{kind: opLink, n: d, name: name, to: to, toType: t}
+}
+
+func unlink(d inode.Number, name string) op {
+	return op{kind: opUnlink, n: d, name: name}
+}
+
+func lookup(d inode.Number, name string) op {
+	return op{kind: opLookup, n: d, name: name}
+}
+
+// isBelow asks whether d is top or lies below it. If so, the step ends with errBelow.
+func isBelow(d, top inode.Number) op {
+	return op{kind: opBelow, n: d, to: top}
+}
+
+// nameOf is the name of a directory in the one that its Parent names. Each caller of the package must
+// keep it there, so a test that lost it is wrong.
+func (f *filesystem) nameOf(n inode.Number) string {
+	f.t.Helper()
+	parent := f.record(n).Parent
+	if l := f.names[parent]; l != nil {
+		for _, e := range l.entries {
+			if e.Number == uint64(n) {
+				return e.Name
+			}
+		}
+	}
+	f.fatal("the directory %d has no name in its parent %d, so the test itself is wrong", n, parent)
+	return ""
+}
+
+// move is a RENAME of the directory n into another directory. It keeps its name, and asks before its
+// SetRecord.
+func (f *filesystem) move(n, to inode.Number) []op {
+	f.t.Helper()
+	r, name := f.record(n), f.nameOf(n)
+	from := r.Parent
+	r.Parent = to
+	return []op{lookup(from, name), isBelow(to, n), unlink(from, name), linkAs(to, name, n, vfs.TypeDir), setRecord(n, r)}
+}
+
+// liesBelow is what IsBelow must say, by the parents that the test knows. It fails for a loop.
+func (f *filesystem) liesBelow(d, top inode.Number) bool {
+	f.t.Helper()
+	at := d
+	for range 1000 {
+		if at == top {
+			return true
+		}
+		if at == inode.Root {
+			return false
+		}
+		at = f.record(at).Parent
+	}
+	f.fatal("the parents of %d do not lead to the root directory, so a move has made a loop (ADR 0068 §3)", d)
+	return false
+}
+
+// firstLinked is the lowest number of an entry whose object no test makes.
+const firstLinked inode.Number = 1 << 30
+
+// newNumber is a number for an entry that no other entry has. So no two directories share a leaf.
+func (f *filesystem) newNumber() inode.Number {
+	f.linked++
+	return firstLinked + f.linked
+}
+
+// short is a name for a message.
+func short(name string) string {
+	if len(name) > 40 {
+		return fmt.Sprintf("%q and %d more bytes", name[:32], len(name)-32)
+	}
+	return strconv.Quote(name)
 }
 
 func setRecord(n inode.Number, r inode.Record) op {
@@ -714,6 +1431,14 @@ func (o op) String() string {
 		return fmt.Sprintf("Create in %d with type %d", o.dir, o.record.Type)
 	case o.kind == opFree:
 		return fmt.Sprintf("Free of %d in %d", o.n, o.dir)
+	case o.kind == opLink:
+		return fmt.Sprintf("Link of %s in %d to %d with type %d", short(o.name), o.n, o.to, o.toType)
+	case o.kind == opUnlink:
+		return fmt.Sprintf("Unlink of %s in %d", short(o.name), o.n)
+	case o.kind == opLookup:
+		return fmt.Sprintf("Lookup of %s in %d", short(o.name), o.n)
+	case o.kind == opBelow:
+		return fmt.Sprintf("IsBelow of %d and %d", o.n, o.to)
 	case o.isResize:
 		return fmt.Sprintf("Resize of %d to %d", o.n, o.size)
 	}
@@ -734,6 +1459,19 @@ func (o op) do(s *change.Step) error {
 		return err
 	case o.kind == opFree:
 		return s.Free(o.n, o.dir)
+	case o.kind == opLink:
+		return s.Link(o.n, o.name, o.to, o.toType)
+	case o.kind == opUnlink:
+		return s.Unlink(o.n, o.name)
+	case o.kind == opLookup:
+		_, _, err := s.Lookup(o.n, o.name)
+		return err
+	case o.kind == opBelow:
+		below, err := s.IsBelow(o.n, o.to)
+		if err == nil && below {
+			return errBelow
+		}
+		return err
 	case o.isResize:
 		return s.Resize(o.n, o.size)
 	}
@@ -744,6 +1482,9 @@ func (o op) do(s *change.Step) error {
 func (o op) with(made inode.Number) op {
 	if o.n == created {
 		o.n = made
+	}
+	if o.to == created {
+		o.to = made
 	}
 	return o
 }
@@ -828,6 +1569,10 @@ type call struct {
 	// room is what the call has. After an ErrRoom it is Charge and extra.
 	room, extra int64
 
+	// limit is the number of looks after which the call fails. After each ErrRoom a call fetches all its
+	// blocks again, so a step with many names can need more than mostRounds.
+	limit int
+
 	rounds, fetches, spends int
 	before, after           int64 // the live charge around the last apply
 	wrong                   error // what the step itself saw
@@ -841,7 +1586,7 @@ type call struct {
 
 // newCall is a call for any step. It has no room yet.
 func (f *filesystem) newCall(step func(*change.Step) error) *call {
-	return &call{f: f, ctx: context.Background(), need: f.sets.NewNeed(), step: step}
+	return &call{f: f, ctx: context.Background(), need: f.sets.NewNeed(), step: step, limit: mostRounds}
 }
 
 // call is a call for these ops, on copies of their bytes. Its step also checks the counter and
@@ -864,6 +1609,9 @@ func (f *filesystem) call(ops ...op) *call {
 		state := make(map[inode.Number]expected)
 		for _, o := range ops {
 			n, err := o.run(s, &c.made)
+			if got := errors.Is(err, errBelow); o.kind == opBelow && (got || err == nil) && got != f.liesBelow(o.n, o.to) {
+				c.wrong = fmt.Errorf("%v gives %v, want %v, by the newest parents (ADR 0068 §13)", o, got, !got)
+			}
 			if err != nil {
 				return err
 			}
@@ -877,8 +1625,17 @@ func (f *filesystem) call(ops ...op) *call {
 			if !ok {
 				want = f.expected(n)
 			}
-			want = want.after(o)
+			want = want.after(o.with(c.made))
 			state[n] = want
+			if want.names != nil && (o.kind == opLink || o.kind == opUnlink || o.kind == opLookup) {
+				e, isThere, err := s.Lookup(n, o.name)
+				if err != nil {
+					return err
+				}
+				if wantEntry, wantThere := want.names.find(o.name); e != wantEntry || isThere != wantThere {
+					c.wrong = fmt.Errorf("Lookup after %v = %+v, %v, want %+v, %v (ADR 0068 §13)", o, e, isThere, wantEntry, wantThere)
+				}
+			}
 			at, ok, err := s.Object(n)
 			if err != nil {
 				return err
@@ -898,6 +1655,7 @@ type expected struct {
 	isPresent bool
 	record    inode.Record
 	size      uint64
+	names     *overlay // of a directory whose names the test knows. Else nil
 }
 
 // expected is the state of an object before a step.
@@ -906,6 +1664,9 @@ func (f *filesystem) expected(n inode.Number) expected {
 	want := expected{isPresent: ok && !o.isGone, record: o.record}
 	if m := f.models[n]; m != nil && want.isPresent {
 		want.size = m.size
+	}
+	if l := f.names[n]; l != nil && want.isPresent {
+		want.names = newOverlay(l)
 	}
 	return want
 }
@@ -916,17 +1677,28 @@ func (e expected) after(o op) expected {
 	case opSet:
 		e.record = plain(o.record)
 	case opCreate:
-		return expected{isPresent: true, record: plain(o.record)}
+		e = expected{isPresent: true, record: plain(o.record)}
+		if o.record.Type == vfs.TypeDir {
+			e.names = newOverlay(newListing())
+		}
 	case opFree:
 		return expected{}
+	case opLink:
+		if e.names != nil {
+			e.names.link(o.name, o.to, o.toType)
+		}
+	case opUnlink:
+		if e.names != nil {
+			e.names.unlink(o.name)
+		}
+	case opLookup, opBelow:
 	default:
 		e.size = o.after(e.size)
 	}
 	return e
 }
 
-// compare compares what Object gave. The size of a directory is that of its names, and no test
-// of this stage changes those.
+// compare compares what Object gave. The size of a directory is that of its names.
 func (e expected) compare(at change.Object, ok bool) error {
 	switch {
 	case ok != e.isPresent:
@@ -937,6 +1709,9 @@ func (e expected) compare(at change.Object, ok bool) error {
 		return fmt.Errorf("the record is %+v, want %+v", at.Record, e.record)
 	case at.Size != e.size && e.record.Type != vfs.TypeDir:
 		return fmt.Errorf("the size is %d, want %d", at.Size, e.size)
+	case e.names != nil && (at.Size != e.names.bytes || at.Used != e.names.bytes || int(at.Count) != e.names.count):
+		return fmt.Errorf("the directory has Size %d, Used %d and Count %d, want %d, %d and %d", at.Size, at.Used, at.Count, e.names.bytes,
+			e.names.bytes, e.names.count)
 	}
 	return nil
 }
@@ -956,8 +1731,8 @@ func (c *call) drop() {
 
 // look does one Look with the room of the call. It checks Charge against that room.
 func (c *call) look() error {
-	if c.rounds++; c.rounds > mostRounds {
-		return fmt.Errorf("the call has not ended after %d looks, with a room of %d and a Charge of %d (ADR 0068 §3)", mostRounds, c.room,
+	if c.rounds++; c.rounds > c.limit {
+		return fmt.Errorf("the call has not ended after %d looks, with a room of %d and a Charge of %d (ADR 0068 §3)", c.limit, c.room,
 			c.need.Charge())
 	}
 	err := c.f.sets.Look(c.ctx, c.need, c.room, c.step)
@@ -1116,7 +1891,7 @@ func (f *filesystem) finish(c *call) uint64 {
 }
 
 // change does an op in the models and the objects, and says whether it is a change. Each call of
-// SetRecord, Create and Free is one (ADR 0068 §13).
+// SetRecord, Create, Free, Link and Unlink is one (ADR 0068 §13).
 func (f *filesystem) change(o op) bool {
 	switch o.kind {
 	case opSet:
@@ -1127,11 +1902,26 @@ func (f *filesystem) change(o op) bool {
 		if made.hasData() {
 			f.models[o.n] = newModel(f.slot, 0)
 			f.rewritten[o.n] = true
+		} else {
+			f.names[o.n] = newListing()
 		}
 	case opFree:
 		f.objects[o.n] = object{isGone: true, dir: o.dir}
 		delete(f.models, o.n)
 		delete(f.rewritten, o.n)
+		delete(f.names, o.n)
+	case opLink, opUnlink:
+		if l := f.names[o.n]; l != nil {
+			step := newOverlay(l)
+			if o.kind == opLink {
+				step.link(o.name, o.to, o.toType)
+			} else {
+				step.unlink(o.name)
+			}
+			step.commit()
+		}
+	case opLookup, opBelow:
+		return false
 	default:
 		if !o.apply(f.models[o.n]) {
 			return false
@@ -1371,14 +2161,129 @@ func (f *filesystem) checkObjects(sets *change.Sets, objects map[inode.Number]ob
 	return nil
 }
 
-// verify checks that every file reads as its model, the objects, and Newest and Counts. If full is
-// false, it reads only some windows of a file that is not small, and some objects.
+// storedNames reads the names that a root of a directory has, one time for each of the last roots.
+// The result is a copy.
+func (f *filesystem) storedNames(r dir.Root) (*listing, error) {
+	if l := f.walked[r]; l != nil {
+		return l.clone(), nil
+	}
+	l := newListing()
+	err := f.dirs.Walk(context.Background(), r, func(i dir.Item) (bool, error) {
+		for _, e := range i.Entries {
+			l.set(e.Cookie, e)
+		}
+		return true, i.Err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if f.walked == nil || len(f.walked) > 30 {
+		f.walked = make(map[dir.Root]*listing)
+	}
+	f.walked[r] = l
+	return l.clone(), nil
+}
+
+// readNames reads a directory as sets show it: the stored names in the Root of the view, and the
+// changes of ViewDir in pages of most. It gives the changes too.
+func (f *filesystem) readNames(sets *change.Sets, d inode.Number, most int) (*listing, []dir.Change, error) {
+	var changes []dir.Change
+	v := sets.ViewDir(d, 0, most)
+	for page := v; ; {
+		if len(page.Changes) > most || page.More && len(page.Changes) != most || page.ObjectView != v.ObjectView {
+			return nil, nil, fmt.Errorf("a page of ViewDir of %d has %d changes, More %v and the view %+v, want at most %d, just that if More is "+
+				"true, and the view of the first page, %+v (ADR 0068 §13)", d, len(page.Changes), page.More, page.ObjectView, most, v.ObjectView)
+		}
+		changes = append(changes, page.Changes...)
+		if !page.More {
+			break
+		}
+		page = sets.ViewDir(d, changes[len(changes)-1].Cookie, most)
+		if len(page.Changes) == 0 {
+			return nil, nil, fmt.Errorf("ViewDir of %d says that there is more, and the next page is empty (ADR 0068 §13)", d)
+		}
+	}
+	raw, err := f.file.Read(context.Background(), v.Root, d)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the record of %d in the Root of its view: %w (ADR 0068 §1)", d, err)
+	}
+	state, record, err := f.codec.Judge(d, &raw)
+	if err != nil || v.IsGone || v.IsNew != (state == inode.StateFree) {
+		return nil, nil, fmt.Errorf("the record of %d in the Root of its view is %v, %v, and the view has IsNew %v and IsGone %v (ADR 0068 §13)", d,
+			state, err, v.IsNew, v.IsGone)
+	}
+	if v.IsNew {
+		record = inode.Record{}
+	}
+	l, err := f.storedNames(record.Dir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the stored names of %d: %w (ADR 0066 §11)", d, err)
+	}
+	last := uint64(0)
+	for _, c := range changes {
+		if c.Cookie <= last || c.Old != l.entries[c.Cookie] || c.Old == c.New {
+			return nil, nil, fmt.Errorf("ViewDir of %d has the change %+v after the cookie %#x, want ascending cookies, an Old that Root has, "+
+				"which is %+v, and another New (ADR 0068 §13)", d, c, last, l.entries[c.Cookie])
+		}
+		last = c.Cookie
+	}
+	for _, c := range changes {
+		l.set(c.Cookie, c.New)
+	}
+	if int64(l.bytes) != int64(record.Dir.Size)+v.Bytes || int64(len(l.entries)) != int64(record.Dir.Count)+v.Count {
+		return nil, nil, fmt.Errorf("the view of %d has Bytes %d and Count %d over %d and %d, want %d and %d in all (ADR 0068 §13)", d, v.Bytes,
+			v.Count, record.Dir.Size, record.Dir.Count, l.bytes, len(l.entries))
+	}
+	return l, changes, nil
+}
+
+// checkNames compares directories with what sets show: all if full is true, and else those of the
+// last step, those of also, and some small ones.
+func (f *filesystem) checkNames(sets *change.Sets, names map[inode.Number]*listing, full bool, also ...inode.Number) error {
+	numbers := slices.Sorted(maps.Keys(names))
+	if !full {
+		f.turn++
+		first := f.turn
+		some := uint64(max(1, len(numbers)/8))
+		kept := numbers[:0]
+		for i, d := range numbers {
+			isTurn := (uint64(i)+first)%some == 0 && len(names[d].entries) <= 64
+			if isTurn || slices.Contains(f.touched, d) || slices.Contains(also, d) {
+				kept = append(kept, d)
+			}
+		}
+		numbers = kept
+	}
+	for _, d := range numbers {
+		want := names[d]
+		most := 1000
+		if len(want.entries) < 300 {
+			f.turn++
+			most = []int{1000, 7, 64}[f.turn%3]
+		}
+		got, _, err := f.readNames(sets, d, most)
+		if err != nil {
+			return err
+		}
+		if wrong := differences(want, got); len(wrong) > 0 {
+			return fmt.Errorf("the directory %d has %d wrong names, the first one is %+v, where Old is what the test has (ADR 0068 §1)", d, len(wrong),
+				wrong[0])
+		}
+	}
+	return nil
+}
+
+// verify checks that every file reads as its model, the objects, the names, and Newest and Counts.
+// If full is false, it reads only some windows of a file that is not small, and some objects.
 func (f *filesystem) verify(full bool) {
 	f.t.Helper()
 	if err := f.reads(f.sets, f.models, full); err != nil {
 		f.fatal("%v", err)
 	}
 	if err := f.checkObjects(f.sets, f.objects, f.models, full); err != nil {
+		f.fatal("%v", err)
+	}
+	if err := f.checkNames(f.sets, f.names, full); err != nil {
 		f.fatal("%v", err)
 	}
 	if got, want := f.sets.Newest(), f.newest(); got != want {
@@ -1423,6 +2328,12 @@ type splicedFile struct {
 	edit      tree.Edit
 }
 
+// splicedDir is what a point made of one directory.
+type splicedDir struct {
+	number    inode.Number
+	old, next dir.Root
+}
+
 // point is one consistency point (ADR 0068 §4). Its Splice, Check and Edit get only blocks
 // that the sealed set holds.
 type point struct {
@@ -1441,6 +2352,15 @@ type point struct {
 	// rewritten is that of the filesystem before the seal.
 	rewritten map[inode.Number]bool
 
+	// names is the state at the seal too.
+	names map[inode.Number]*listing
+
+	// letsGoFirst is that of the filesystem.
+	letsGoFirst bool
+
+	// swap, if it is not nil, gives other blocks in place of those that Splice made of a directory.
+	swap func(d inode.Number, root dir.Root, blocks []tree.Block) (dir.Root, []tree.Block)
+
 	// numbers are those of Records, as build found them.
 	numbers []inode.Number
 
@@ -1449,6 +2369,7 @@ type point struct {
 
 	// What build made.
 	files     []splicedFile
+	dirs      []splicedDir
 	inodeEdit tree.Edit
 	root      inode.FileRecord
 	made      []tree.Block
@@ -1456,7 +2377,7 @@ type point struct {
 
 // pointOf is a point for a sealed set. Several can work on one set at the same time. Raw.
 func (f *filesystem) pointOf(z *change.Sealed) *point {
-	return &point{f: f, z: z, held: &heldBlocks{z: z}}
+	return &point{f: f, z: z, held: &heldBlocks{z: z}, letsGoFirst: f.letsGoFirst}
 }
 
 // seal seals the live set, and checks the number and the counter. It gives nil if the live set
@@ -1498,10 +2419,40 @@ func (f *filesystem) seal() *point {
 	if want := slices.Sorted(maps.Keys(p.rewritten)); !slices.Equal(files, want) {
 		f.fatal("Files of the sealed set has the objects %v, want %v, those with changed data and the new ones (ADR 0068 §13)", files, want)
 	}
+	p.names = make(map[inode.Number]*listing)
+	for d, l := range f.names {
+		p.names[d] = l.clone()
+	}
+	f.checkSealedDirs(p)
 	f.number++
 	f.dirty = false
 	f.running = p
 	return p
+}
+
+// checkSealedDirs checks that Dirs has just the directories whose names differ from those of the
+// stored root, each with just the changes that make the difference (ADR 0068 §13).
+func (f *filesystem) checkSealedDirs(p *point) {
+	f.t.Helper()
+	got := p.z.Dirs()
+	for _, d := range slices.Sorted(maps.Keys(p.names)) {
+		want := differences(f.below[d], p.names[d])
+		if len(want) == 0 {
+			continue
+		}
+		if len(got) == 0 || got[0].Number != d {
+			f.fatal("Dirs has %d more directories, and the next one is not %d, which has %d changed names (ADR 0068 §13)", len(got), d, len(want))
+		}
+		if got[0].IsNew != p.fresh[d] || !slices.Equal(got[0].Changes, want) {
+			f.fatal("Dirs has %d with IsNew %v and %d changes, want %v and %d changes, or others of them (ADR 0068 §13)", d, got[0].IsNew,
+				len(got[0].Changes), p.fresh[d], len(want))
+		}
+		got = got[1:]
+	}
+	if len(got) > 0 {
+		f.fatal("Dirs has %d with %d changes, and no name of it differs from the stored root, or it is gone (ADR 0068 §13)", got[0].Number,
+			len(got[0].Changes))
+	}
 }
 
 // pause runs between.
@@ -1554,15 +2505,67 @@ func (p *point) step(s change.SealedRecord, raw inode.Raw, state inode.State, st
 	if root != nil {
 		r.Tree = *root
 	}
+	if i := p.dirOf(s.Number); i >= 0 {
+		r.Dir = p.dirs[i].next
+	}
 	if isStored {
 		return p.f.codec.Change(s.Number, &raw, r)
 	}
 	return p.f.codec.Allocate(s.Number, &raw, r)
 }
 
-// build makes the new trees of all changed files, their records and the new inode file, each
-// with Splice and Check. It stores nothing. Raw.
+// dirOf is the index of a directory in dirs, or -1.
+func (p *point) dirOf(d inode.Number) int {
+	return slices.IndexFunc(p.dirs, func(s splicedDir) bool { return s.number == d })
+}
+
+// buildDirs makes the new trees of all changed directories. Raw.
+func (p *point) buildDirs(file *inode.File) error {
+	ctx := context.Background()
+	dirs, err := dir.New(p.held, hasher{})
+	if err != nil {
+		return err
+	}
+	last := inode.Number(0)
+	for _, s := range p.z.Dirs() {
+		if s.Number <= last {
+			return fmt.Errorf("Dirs has %d after %d, want ascending numbers (ADR 0068 §13)", s.Number, last)
+		}
+		last = s.Number
+		_, state, r, err := p.record(file, s.Number)
+		if err != nil {
+			return err
+		}
+		if s.IsNew != (state == inode.StateFree) {
+			return fmt.Errorf("Dirs has %d with IsNew %v, and its record in Sealed.Root is %v (ADR 0068 §13)", s.Number, s.IsNew, state)
+		}
+		p.pause()
+		root, blocks, err := dirs.Splice(ctx, r.Dir, s.Changes)
+		if err := p.held.fault(fmt.Sprintf("Splice of the directory %d", s.Number), err); err != nil {
+			return err
+		}
+		p.pause()
+		err = dirs.Check(ctx, r.Dir, s.Changes, root, blocks)
+		if err := p.held.fault(fmt.Sprintf("Check of the directory %d", s.Number), err); err != nil {
+			return err
+		}
+		if p.swap != nil {
+			root, blocks = p.swap(s.Number, root, blocks)
+		}
+		p.dirs = append(p.dirs, splicedDir{s.Number, r.Dir, root})
+		p.made = append(p.made, blocks...)
+	}
+	return nil
+}
+
+// build makes the new trees of all changed files and directories, their records and the new inode
+// file, each with Splice and Check. It stores nothing. Raw.
 func (p *point) build() error {
+	if p.letsGoFirst {
+		if err := drain(p.f.sets); err != nil {
+			return err
+		}
+	}
 	ctx := context.Background()
 	at := p.z.Root()
 	data, err := tree.New(p.held, p.f.layout)
@@ -1609,9 +2612,13 @@ func (p *point) build() error {
 		p.files = append(p.files, splicedFile{s.Number, r.Tree, root, s.Edit})
 		p.made = append(p.made, blocks...)
 	}
+	if err := p.buildDirs(file); err != nil {
+		return err
+	}
 	p.pause()
 	var changed []inode.Changed
 	last = 0
+	dirsLeft := len(p.dirs)
 	for _, s := range p.z.Records() {
 		if s.Number <= last {
 			return fmt.Errorf("Records has %d after %d, want ascending numbers (ADR 0068 §13)", s.Number, last)
@@ -1627,6 +2634,11 @@ func (p *point) build() error {
 			newTree = &root
 			delete(next, s.Number)
 		}
+		if p.dirOf(s.Number) >= 0 {
+			if dirsLeft--; s.IsFree {
+				return fmt.Errorf("Dirs has the freed directory %d (ADR 0068 §13)", s.Number)
+			}
+		}
 		if raw, err = p.step(s, raw, state, r, newTree); err != nil {
 			return fmt.Errorf("the new record of %d: %w (ADR 0065 §6)", s.Number, err)
 		}
@@ -1634,6 +2646,9 @@ func (p *point) build() error {
 	}
 	if len(next) > 0 {
 		return fmt.Errorf("Records leaves out %d objects of Files, want each of them (ADR 0068 §13)", len(next))
+	}
+	if dirsLeft != 0 {
+		return fmt.Errorf("Records leaves out %d objects of Dirs, want each of them (ADR 0068 §13)", dirsLeft)
 	}
 	e, count, total, err := file.Edit(ctx, at, changed)
 	if err := p.held.fault("Edit of the inode file", err); err != nil {
@@ -1676,6 +2691,23 @@ func (p *point) make() {
 	p.f.must(p.build())
 }
 
+// bareEnd is end without its checks, after make.
+func (p *point) bareEnd() {
+	f := p.f
+	f.t.Helper()
+	f.note("the point is stored")
+	f.must(p.commit())
+	f.root, f.running, f.letting = p.root, nil, true
+	for d, l := range p.names {
+		f.below[d] = l
+	}
+	for d := range f.below {
+		if p.objects[d].isGone {
+			delete(f.below, d)
+		}
+	}
+}
+
 // end ends the point as a stored one, after make if that was not called. New Sets on the new
 // root must read the state at the seal.
 func (p *point) end() {
@@ -1684,13 +2716,18 @@ func (p *point) end() {
 	if !p.built {
 		p.make()
 	}
-	f.note("the point is stored")
-	f.must(p.commit())
-	f.root, f.running, f.letting = p.root, nil, true
+	p.bareEnd()
 	sets := f.newSets(p.root, p.z.Counter(), nil)
 	err := f.reads(sets, p.want, false)
 	if err == nil {
 		err = f.checkObjects(sets, p.objects, p.want, false, p.numbers...)
+	}
+	if err == nil {
+		var changed []inode.Number
+		for _, s := range p.dirs {
+			changed = append(changed, s.number)
+		}
+		err = f.checkNames(sets, p.names, false, changed...)
 	}
 	if err != nil {
 		f.fatal("new Sets on the stored root, which must have the state at the seal: %v", err)
