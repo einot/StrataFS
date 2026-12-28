@@ -232,53 +232,56 @@ func (f *filesystem) eachLook(c *call, check func()) {
 	}
 }
 
-// TestChargeOfAnUnfinishedStep covers ADR 0068 §3 and §8: if a step lacked a block, Charge has
-// only the old blocks that it asked for. The records of fileA and fileC are in two blocks of the
-// inode file, so that has a node with 2 entries.
+// TestChargeOfAnUnfinishedStep covers ADR 0068 §3 and §8: if a step lacked a block, or a look met
+// an error in one, Charge has only the old blocks that were asked for. The records of fileA and
+// fileC are in two blocks of the inode file, so that has a node with 2 entries.
 func TestChargeOfAnUnfinishedStep(t *testing.T) {
 	// The node of the inode file and the block with the record of fileA, both fetched.
 	const record = 16 + 40*2 + kib + inodeCharge
 
 	t.Run("an old chunk to fetch counts as the largest one", func(t *testing.T) {
-		short := build(t, fullModel(slot, 500))
-		f := newFilesystem(t, slot, map[inode.Number]*builtFile{fileA: short, fileC: short})
-		old := refOf(seal.KindData, content(slot, 0)[:500])
-		c := f.call(write(fileA, 100, someBytes(1, 200)), write(fileC, 0, someBytes(2, 500)))
-		inner := c.step
-		var gave error
-		c.step = func(s *change.Step) error {
-			gave = inner(s)
-			return gave
-		}
-		asked, unfinished := false, false
-		f.eachLook(c, func() {
-			if !slices.Contains(c.need.Refs(), old) {
-				return
-			}
-			asked = true
-			if gave == nil {
-				return
-			}
-			unfinished = true
-			want := record + chunkCharge
-			for _, r := range c.need.Refs() {
-				if r.Kind == seal.KindInodeFile {
-					want += inodeCharge
+		// The files have other sizes, so that their nodes are two blocks. The last chunk of fileA has
+		// 500 bytes. The files are judged by ascending number, so fileA comes first.
+		large := build(t, fullModel(slot, 4*slot))
+		f := newFilesystem(t, slot, map[inode.Number]*builtFile{fileA: build(t, fullModel(slot, 3*slot+500)), fileC: large})
+		old := refOf(seal.KindData, content(slot, 3)[:500])
+		broken := block.Ref{Kind: seal.KindIndirect, Name: large.root.Name}
+		sound, err := f.store.Fetch(context.Background(), broken)
+		f.must(err)
+		ops := []op{write(fileA, 3*slot+100, someBytes(1, 200)), write(fileC, slot+100, someBytes(2, 200))}
+
+		// The reads of still need the node, so it is whole again at the end of try.
+		f.still("a step on a file whose node has a wrong magic", func() {
+			other := bytes.Clone(sound)
+			other[0] ^= 0xff
+			f.store.replace(broken, other)
+			c := f.call(ops...)
+			c.room = muchRoom
+
+			// shown says whether the last look lacked the old chunk of fileA and had both nodes.
+			shown := false
+			err := c.look()
+			for ; errors.Is(err, change.ErrAgain); err = c.look() {
+				refs := c.need.Refs()
+				shown = slices.Contains(refs, old) && !slices.Contains(refs, broken)
+				if shown {
+					// Both blocks with a record, both nodes, and the chunk.
+					want := record + inodeCharge + 2*nodeCharge(4) + chunkCharge
+					if got := c.need.Charge(); got != want {
+						f.fatal("Charge = %d for a look that does not judge all and asks for an old chunk of 500 bytes, want %d, with 4 KiB and 1 KiB "+
+							"for that chunk (ADR 0068 §8)", got, want)
+					}
 				}
+				f.must(c.fetch())
 			}
-			if got := c.need.Charge(); got != want {
-				f.fatal("Charge = %d for a step that lacked a block and asks for an old chunk of 500 bytes, want %d, with 4 KiB and 1 KiB for that "+
-					"chunk (ADR 0068 §8)", got, want)
+			c.need.Drop()
+			f.store.replace(broken, sound)
+			f.wantMalformed("a wrong magic, when nothing is missing", err, broken)
+			if !shown {
+				f.fatal("the look before the error of the node does not ask for the old chunk of the other file, so the case shows nothing (ADR 0068 §3)")
 			}
 		})
-		if !asked {
-			f.fatal("no look asks for the old chunk of a write to a part of it (ADR 0068 §3)")
-		}
-		if !unfinished {
-			// How many looks a step needs is not fixed, so this is no fault.
-			t.Log("the old chunk was asked for only after the step had run to its end, so this case shows nothing")
-		}
-		f.finish(c)
+		f.do(ops...)
 		f.settle()
 	})
 	t.Run("the changes are not judged", func(t *testing.T) {
@@ -566,8 +569,10 @@ func TestAnswerWithoutRoom(t *testing.T) {
 	f.settle()
 }
 
-// TestLargestCallsFit covers ADR 0068 §8: the largest calls fit in the least B, and a room of
-// internal/budget is enough for them.
+// TestLargestCallsFit covers the chunks of the largest calls of ADR 0068 §8: they fit in the least
+// B, and a room of internal/budget is enough for them. The files have small trees, so the full
+// nodes that §8 counts are not in it. TestChargeByHand and the internal tests cover the charge of
+// nodes, and the largest calls with full nodes come with P5b.
 func TestLargestCallsFit(t *testing.T) {
 	const length = 1 << 20
 	for _, chunk := range []uint64{4 << 10, 700 << 10, 1 << 20, 16 << 20} {

@@ -5,8 +5,10 @@
 // The package turns leaves and nodes into bytes and back, and checks them and the
 // root of a directory. Group finds a name, Place gives a new name its cookie,
 // After lists, Walk meets every block, Splice changes a directory, and Check
-// judges the result of Splice before it is stored. internal/inode uses only the
-// root: Root, CheckRoot and InlineSize. Nothing else uses the package yet.
+// judges the result of Splice before it is stored. Missing names the old blocks
+// that a step must have, so that Splice can later run without a fetch.
+// internal/inode uses only the root: Root, CheckRoot and InlineSize. Nothing else
+// uses the package yet.
 //
 // It logs nothing and stores nothing: Splice returns the blocks to store. The
 // caller has the inode that a log record needs, and this package does not.
@@ -15,7 +17,7 @@
 // make any block and name it correctly, so the name proves nothing about the
 // content. A block is therefore checked in full before any of it is used.
 //
-// Spec: docs/adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md §1, §2, §3, §5, §7, §8, §9, §11, §12
+// Spec: docs/adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md §1, §2, §3, §5, §7, §8, §9, §11, §12; docs/adr/0068-a-call-that-must-be-durable-waits-for-a-consistency-point-that-it-shares.md §3, §13
 package dir
 
 import (

@@ -49,6 +49,7 @@ code of the package and no decision of the owner changes.
 **Revised:** 2026-12-28 — with part P2 of ADR 0068, the model of the consistency point. The rule of §6 on a creation
 that a point has sealed now also stands in §16, at the mask for `Learn` and at `Give`. A reader of §16 alone could miss
 it. Test 22 says what it means for that test, and §16 asks for one more test. No rule and no code of the package changes.
+**Revised:** 2026-12-28, second — the test for #42 is in part P5b of ADR 0068, and not in P5a (§16). Nothing else changes.
 **Issue:** #15 (phase 3) and #107
 
 ## Context
@@ -1542,7 +1543,7 @@ wait by §6, which each list names since 2026-12-28:
 | The test of an unreadable inode-file block | The calls that need the block are refused, and all others are stored |
 | The two moves of §10, with the block of *m* unreadable at the point | Both are stored |
 | The `REMOVE` and the `CREATE` of §6, with a directory that cannot be saved | The case cannot arise |
-| A key of number and generation for open files | Not a rule of ADR 0068. Its *Open issues* gives #42 a test in part P5a |
+| A key of number and generation for open files | Not a rule of ADR 0068. Its *Open issues* gives #42 a test in part P5b |
 | `btime`, the live totals for `FSSTAT`, `Learn` with its mask, and `Undo` | Not named there. They stay as written |
 
 ### 17. The open issues that this format leaves room for

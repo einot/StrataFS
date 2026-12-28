@@ -1114,12 +1114,16 @@ func (w pair) ops(version uint64) []op {
 }
 
 // TestAllAtOnce covers ADR 0068 §2 and §3 under the race detector: writers, readers, points
-// that fail and that are stored, each made by 8 goroutines at once, and LetGo.
+// that fail and that are stored, each made by 8 goroutines at once, and LetGo. The writers go on
+// until one point was given back beside them, and a later one stored.
 func TestAllAtOnce(t *testing.T) {
 	versions := uint64(150)
 	if testing.Short() {
 		versions = 40
 	}
+
+	// With so many versions the writers end in any case, also if no point does.
+	limit := 50 * versions
 	f := newFilesystem(t, slot, map[inode.Number]*builtFile{
 		fileA: build(t, fullModel(slot, 20*slot+100)),
 		fileB: build(t, fullModel(slot, 12*slot)),
@@ -1139,7 +1143,10 @@ func TestAllAtOnce(t *testing.T) {
 
 	acked := make([]atomic.Uint64, len(pairs))
 	wrong := make(chan error, 1)
+	var failed atomic.Bool // somebody reported an error
+	var enough atomic.Bool // a point was given back, and a later one stored
 	report := func(err error) {
+		failed.Store(true)
 		select {
 		case wrong <- err:
 		default:
@@ -1161,7 +1168,7 @@ func TestAllAtOnce(t *testing.T) {
 		writers.Add(1)
 		go func() {
 			defer writers.Done()
-			for v := uint64(2); v <= versions; v++ {
+			for v := uint64(2); v <= limit && !failed.Load() && (v <= versions || !enough.Load()); v++ {
 				c := f.newCall(nil)
 				c.ops = w.ops(v)
 				c.step = stepOf(c.ops...)
@@ -1186,8 +1193,12 @@ func TestAllAtOnce(t *testing.T) {
 					report(err)
 					return
 				}
-				if v < low || v > versions {
-					report(fmt.Errorf("a view shows version %d of writer %d after the Apply of version %d (ADR 0068 §1)", v, k, low))
+
+				// The Apply of one more version can be done before acked has it.
+				high := acked[k].Load() + 1
+				if v < low || v > high {
+					report(fmt.Errorf("a view shows version %d of writer %d, want one from %d to %d, by the Apply calls that had ended before and "+
+						"after it (ADR 0068 §1)", v, k, low, high))
 					return
 				}
 			}
@@ -1204,7 +1215,7 @@ func TestAllAtOnce(t *testing.T) {
 	stored, back := 0, 0
 	go func() {
 		defer others.Done()
-		for i := 0; running(); i++ {
+		for running() {
 			z := f.sets.Seal()
 			if z == nil {
 				runtime.Gosched()
@@ -1215,7 +1226,9 @@ func TestAllAtOnce(t *testing.T) {
 				report(err)
 				return
 			}
-			if i%3 == 2 {
+
+			// The second point is given back, and then every third one.
+			if (stored+back)%3 == 1 {
 				f.sets.GiveBack(z)
 				back++
 				continue
@@ -1225,6 +1238,9 @@ func TestAllAtOnce(t *testing.T) {
 				return
 			}
 			stored++
+			if back > 0 {
+				enough.Store(true)
+			}
 		}
 	}()
 	writers.Wait()
@@ -1236,6 +1252,10 @@ func TestAllAtOnce(t *testing.T) {
 	default:
 	}
 	t.Logf("%d points were stored and %d given back", stored, back)
+	if stored == 0 || back == 0 || !enough.Load() {
+		t.Errorf("beside at most %d versions of each writer, %d points were stored and %d given back, want one given back and a later one stored, "+
+			"or the test shows too little (ADR 0068 §14)", limit, stored, back)
+	}
 
 	// The points of what is left. After each of them the sealed set is gone, so two are enough.
 	var root inode.FileRecord
@@ -1255,9 +1275,10 @@ func TestAllAtOnce(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	for i, w := range pairs {
+		last := acked[i].Load()
 		for what, sets := range map[string]*change.Sets{"the Sets": f.sets, "new Sets on the stored root": f.newSets(root, 1000, nil)} {
-			if v, err := w.version(f, sets); err != nil || v != versions {
-				t.Errorf("after all steps, %s show version %d of writer %d, with the error %v, want %d and nil (ADR 0068 §1)", what, v, i, err, versions)
+			if v, err := w.version(f, sets); err != nil || v != last {
+				t.Errorf("after all steps, %s show version %d of writer %d, with the error %v, want %d and nil (ADR 0068 §1)", what, v, i, err, last)
 			}
 		}
 	}

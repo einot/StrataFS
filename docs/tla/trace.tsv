@@ -166,3 +166,4 @@ FsinfoSwap	ProbeTheirs	internal/volume/swap.go	Volume.probe	Volume.turn, held by
 FsinfoSwap	Diverge	internal/volume/swap.go	Volume.diverge	Volume.turn, held by Swap, Settle or Refresh; Volume.mu, which it takes to set Volume.diverged	ADR 0067 section 8; ADR 0067 section 10
 FsinfoSwap	Refresh	internal/volume/refresh.go	Volume.refreshReadOnly	Volume.turn, held by Refresh; no Volume.mu around its read; Volume.mu, which it takes for the new base	ADR 0067 section 9
 # ConsistencyPoint has no rows yet. The module comes before its code, and its rows arrive with parts P5a to P6c of ADR 0068 section 16.
+# TreeData has no rows yet. The module comes before the code of its actions, and its rows arrive with parts P5a to P6c of ADR 0068 section 16.
