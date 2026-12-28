@@ -1400,9 +1400,80 @@ state `Free` of a record. Here it is the value of such a record.
 
 ## V19. Tree and data
 
-`docs/tla/TreeData.tla`, for ADR 0068 §1 and §11: one file of three slots and its mode. The module does not exist yet.
-Part P3 of ADR 0068 §16 writes it, before the code. Every name here is reserved, ADR 0068. That ADR names its properties
-and says what its actions do. It does not name the actions, the variables or the `Fixes` members, so part P3 does.
+`docs/tla/TreeData.tla`, for ADR 0068 §1 and §11: one file of three slots and its mode. Part P3 of ADR 0068 §16 wrote it,
+before the code. Only `Splice` and `ReadAt` exist, in `internal/tree`, and the module takes their contracts as given:
+`IsEdit`, `NeedsOldChunk` and `Spliced` stand for the first, and `OldByte` for the second. No code performs the actions
+yet, so `docs/tla/trace.tsv` has no row for them. Every name here is reserved, ADR 0068.
+
+**The machine.** `phase` holds a state of V16, as the string of its bare name. Only `"Idle"`, `"Building"` and `"Doubt"`
+occur here.
+
+**Actions.** *w* is a write and *n* a size:
+
+| Action | ADR 0068 | Meaning |
+|---|---|---|
+| `Init` | | a new process on a stored root |
+| `Write(w)` | §1, §3 | a write whose copies are made in the hold of its change |
+| `CopyChunk(w)` | §1, §3 | the first look of a write: it copies each chunk that it may not change where it is |
+| `ChangeCopy` | §1, §3 | the last look and the change of that write. It uses its copies only if the look-up still gives what was copied |
+| `Resize(n)` | §1, §3 | a truncate, down or up |
+| `Create` | §1 | the creation of the file, which is then in the live set and in no stored root |
+| `Chmod` | §1 | a change of the mode alone |
+| `TakeView` | §1 | the first half of a read: it collects its view in one hold |
+| `TakeOld` | §1 | the rest of a view, from the stored root in a second hold. It comes only without `ViewInOneHold` |
+| `UseView` | §1 | the second half of a read: it gets the bytes, and lets go of its view |
+| `Seal` | §2, §4 | as in V18 |
+| `End` | §4 | the point is stored: the new root becomes the stored root, and the sealed set goes. Without a doubt before it, it is the swap too |
+| `GiveBack` | §5 | as in V18 |
+| `SwapDoubt` | §5 | the swap ends in doubt. Its attempt can take effect at any later step |
+| `Land` | §5 | an attempt whose reply never came takes effect, as in V15 |
+| `Crash` | §6 | as in V18 |
+
+`Seal`, `End`, `GiveBack` and `SwapDoubt` are events of V16 too. By rule 5 each is one operator. `End` and `SwapDoubt` also
+cover the events `Upload` and `Attempt`.
+
+**Variables:**
+
+| Variable | Meaning |
+|---|---|
+| `stored` | the stored root |
+| `live`, `sealed` | the two sets |
+| `sealedAt` | a ghost: the place in `history` of the last seal whose set is still sealed; 0 is none |
+| `buffers` | the buffers of chunks that something refers to |
+| `view` | the view of the read that runs |
+| `copy` | the write that has made its copies and not its change |
+| `phase` | the state of V16 |
+| `attempt` | the root of the attempt that is in doubt |
+| `durable` | the durable root |
+| `pending` | the attempts without a reply that can still take effect |
+| `history` | a ghost: the file after each step of this process, from the root that it loaded |
+| `seals` | a ghost: the places in `history` where a seal came |
+| `cut` | a ghost: the bytes that were cut, as pairs of a cell and its value |
+| `steps`, `crashes` | how many steps were made, and how many processes ended |
+
+**Fields.** A file has `size`, `bytes` and `mode`. A root has the same three and the ghost `upTo`, the place of its seal in
+`history`. The mode 0 says that a root does not have the file. A set has `chunks`, `size`, `keep`, `mode` and `tree`, which
+stays empty with `NoRootInSet`. A chunk has `buf` and `len`. A buffer has `bytes` and `wasSealed`. A view has `at`, `size`,
+`old`, `parts` and `whole`, which is false until the view has all that it needs. A part has `buf`, `len` and `bytes`. A copy
+has `write`, `from` and `bytes`.
+
+**Constants.** `Fixes`, `Faults`, `MaxCrashes`, and the members `"StoreFails"` and `"InDoubt"` of `Faults` are as in V18. The
+rest is new in this module:
+
+| Constant | Values |
+|---|---|
+| `Writes` | the writes, each as a number of two digits: its first cell, and the cell after its last one. A write stays in one slot |
+| `Sizes` | the sizes that `Resize` sets |
+| `Others` | a subset of `"Chmod"` and `"Create"`: the other steps. With `"Create"` there is no file at first |
+| `Overlaps` | a subset of `"View"` and `"Copy"`: what can be open while other actions come |
+| `MaxSteps` | bound: the steps |
+
+**Definitions.** `AllFixes`, `AllFaults`, `AllWrites`, `Cells`, `Slots`, `Places`, `SlotOf`, `SlotLen`, `Smaller`, `Larger`,
+`FirstCell`, `EndCell`, `NoSize`, `NoKeep`, `Wrong`, `Values`, `NoBytes`, `NoCells`, `Ids`, `NewId`, `NewValue`, `NoBuffer`,
+`NoChunk`, `NoTree`, `NoChanges`, `NoSource`, `NoView`, `NoCopy`, `NoRoot`, `FirstRoot`, `DataOf`, `FileOf`, `HasChange`,
+`RefsOf`, `SweepBuffers`, `Shown`, `Visible`, `KeepNow`, `SizeNow`, `ModeNow`, `OldByte`, `OldBytes`, `SlotBytes`,
+`NewestFile`, `BytesOf`, `IsHole`, `IsWritable`, `SourceOf`, `Resized`, `CopySlots`, `SizeAfter`, `IsStale`, `DataStep`,
+`NeedsOldChunk`, `IsEdit`, `Spliced`, `NewRoot`, `Roots`, `RootOK`, `SetOK`, `OldCells`, `Vars`, `Next` and `Spec`.
 
 | Property | Says |
 |---|---|
@@ -1411,13 +1482,22 @@ and says what its actions do. It does not name the actions, the variables or the
 | `StoredIsOneState` | a stored root is the file at one seal |
 | `TreeIsNewest` | the record in a stored root has the tree of all data up to its seal, also if the last set changed only the mode |
 
-**The actions** are a write, a truncate, a `chmod`, a seal, a failed point, a doubt and a crash. A read has two, one that
-takes its view and one that uses it. A write to a sealed chunk has two, the copy and the change.
+**Fixes.** Each is a rule of ADR 0068 §1. No code has one yet:
 
-**Fixes.** Two rules of ADR 0068 §1 are members: no set holds a root, and a buffer that was sealed is never written.
+| Member | The rule |
+|---|---|
+| `NoRootInSet` | no set holds the root of a tree |
+| `SealedNeverWritten` | a buffer that was ever sealed is never written again |
+| `KeepIsLowest` | `Keep` is the lowest size since the set began, with the size at its beginning included, and not the newest one |
+| `KeepOfBothSets` | only a byte below the `Keep` of both sets comes from the stored root, also after the giving back (also §5) |
+| `CutHidesSealed` | a cut in the live set hides the sealed bytes past it, in a look-up and in the giving back (also §5) |
+| `CopyIsCompared` | a write uses its copy only if the look-up still gives the buffer and the length that it copied (also §3) |
+| `ViewCopiesUnsealed` | a view copies the bytes of a buffer that was never sealed |
+| `ViewInOneHold` | a view takes all that it needs in one hold |
 
 **Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four modules, a
-Go keyword or predeclared identifier, or a TLA+ reserved word. V18 has `StoredIsOneState` too, for its own module.
+Go keyword or predeclared identifier, or a TLA+ reserved word. V18 has `StoredIsOneState` and some of the actions and
+definitions too, and V15 has `Land`, in modules of their own.
 
 ## Operators of the standard modules
 
