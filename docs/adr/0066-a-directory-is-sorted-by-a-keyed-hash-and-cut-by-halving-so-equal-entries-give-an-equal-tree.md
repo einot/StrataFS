@@ -16,6 +16,13 @@ can read record 1. A block of a version that this release does not know is no lo
 `ErrMalformed`. No byte of the format changes, and the quotations of the owner stay as they were. Two places of §11 came later, with part P1 of
 ADR 0067: what `Splice` does with a lost block, and the list of what `Check` judges, which now names a listed block that does not decode.
 **Revised:** 2026-12-25 — §10 no longer says that ADR 0073 is not accepted. Its answer stands: `dirent` blocks are not compressed.
+**Revised:** 2026-12-27 — cross-references only, for ADR 0068, which meets the duties of §8 and §14. A point leaves no change out, and no
+step is taken back. A call that needs a lost block, or that would make the tree too deep, gets its error before it changes anything. One duty of
+§8 is replaced: after any other failure of `Splice` or `Check` the directory is not left out, and the mount stops writing (ADR 0068 §5). §8, §9, §11,
+§14, Assumptions 14 and 15, two bullets of *Consequences* and one alternative say so where they stood. §8, §9 and §11 also say which
+status changes: after a failure of the store, a call that changes something gets `vfs.ErrJukebox` and not `vfs.ErrIO`. ADR 0068 §13
+also gives the package a new method, `Missing`, with its signature. Part P4b of that ADR writes it. No byte of the format, no code of
+the package as it is and no decision of the owner changes.
 **Issue:** #15 (phase 3)
 
 ## Context
@@ -463,6 +470,12 @@ complete.
 today. The contract leaves the status open, and this ADR does not change that. ADR 0065 §9 gives the walk upward:
 constant memory, an end also in a loop, and one move at a time.
 
+**ADR 0068 §3 meets this in another way.** A call first gets every old block that `Splice` will need for its change, and `Missing`
+judges the blocks and the depth. So the call gets the error, and has changed nothing: `vfs.ErrIO` for a lost block, `vfs.ErrNoSpc` for a
+tree that would be too deep, and `vfs.ErrJukebox` after a failure of the store. At the point none of the three things below can still
+stand in the way. If one does, it is a fault of strata, and the mount becomes `Halted` (ADR 0068 §5). The text from here to the end of
+the list *What this demands* stays as the record of the duty, and says what `Splice` returns.
+
 **When a point cannot store a change.** The calls are judged when they come, but the tree is made only at the point. Three
 things can then stand in the way:
 
@@ -607,7 +620,8 @@ root breaks a rule above. It stays the last rule. It judges `used` first, and `R
 | Is damaged or newer, or cannot be fetched | `vfs.ErrIO` | `vfs.ErrIO` | gives the name without them |
 | Is free, or past the end of the file | `vfs.ErrIO` | takes the entry away, if both are from one stored root. Else `vfs.ErrIO` | gives the name without them |
 
-`vfs.ErrIO` changes nothing here.
+`vfs.ErrIO` changes nothing here. If the record cannot be fetched because the store failed, `REMOVE`, `RMDIR` and `RENAME` get
+`vfs.ErrJukebox` in place of it, and have changed nothing either (ADR 0068 §3).
 
 - **The parent is compared** because a false entry could else name a directory that is somewhere else. A walk down the tree would then
   never end, and an `RMDIR` through the entry would free a live directory.
@@ -633,7 +647,7 @@ root breaks a rule above. It stays the last rule. It judges `used` first, and `R
 |---|---|
 | `LOOKUP` | `vfs.ErrIO`, if the bad block is on the way to the hash of that name. All other names are found |
 | `CREATE`, and a `RENAME` onto a name | The same, since strata cannot know if the name exists. All other names can be created and replaced |
-| `REMOVE`, `RMDIR`, and a `RENAME` from a name | The same. Another name can be removed, unless the directory must then join the bad block. In that case the change is not stored (§8) |
+| `REMOVE`, `RMDIR`, and a `RENAME` from a name | The same. Another name can be removed, unless the directory must then join the bad block. In that case the change is not stored (§8): the call gets `vfs.ErrIO` and changes nothing (ADR 0068 §3) |
 | `READDIR` | The entries before the bad block, and then `vfs.ErrIO` |
 | `RMDIR` of the directory itself | `vfs.ErrNotEmpty`, since the count is in the record |
 | `GETATTR` | As for any directory |
@@ -1022,7 +1036,11 @@ one exception, and only `Splice` makes it. `Check` returns the plain error.
 | `ErrFull`, `ErrTooDeep` | `vfs.ErrNoSpc` |
 
 `Place` returns `ErrFull` when the call comes. `*LostError` and `ErrTooDeep` come only from `Splice`, so only at the point (§8). The table says which error
-fits them, if ADR 0068 answers a call with one.
+fits them, if ADR 0068 answers a call with one. It does: by its §13, `Missing` gives a call the error that `Splice` would give at the point.
+For a lost block that is the `*MalformedError` or the error of the fetch itself, and never a `*LostError`. The status is the same.
+
+ADR 0068 decides one case in another way. After a failure of the store, which is an error of the block layer too, a call that changes
+something gets `vfs.ErrJukebox`, and has changed nothing (its §3). A call that only reads keeps `vfs.ErrIO`.
 
 **The state and policy rules.** Nothing in this package has a named state. The life of a step at a point (§8) is ADR 0068's. The place of a walk is a path, and the cells of a splice are values
 of one call. The workers of `Each` are those of exemption E17, which covers them wherever `Each` is called from. The rules of §9
@@ -1283,6 +1301,20 @@ step in memory. So ADR 0068 must answer all of this first:
   moves of ADR 0065 §10 with the first one taken back. No tree in memory or in the bucket has a loop.
 - A number that an entry with a free record names is not given out after a `LOOKUP` of that entry.
 
+**How ADR 0068 meets the duties and the tests**, since 2026-12-25. The text above stays as it was written:
+
+| Duty or test | How it is met |
+|---|---|
+| Leave out changes after a `*LostError` or `ErrTooDeep`, up to 8 tries (§8) | The call gets the error in its step, so an addition is refused when it comes. At the point, either one is a fault of strata, and halts the mount (ADR 0068 §3, §5) |
+| Leave out the directory after `Splice` or `Check` failed in any other way (§8) | **Replaced: the mount becomes `Halted`** (§5 there). No call can be refused for it, since it shows only at the point |
+| What becomes of a step that is left out | No step is left out, and none is taken back. So the five questions above have no case |
+| Bound the memory of the changes of a directory | §8 there charges each name, each old block with its decoded form, and each new block |
+| The list of numbers that entries with free records name | §3 there: at most 65,536 numbers. When it is full, no freed number is used again until a restart |
+| A cookie in the hold that adds the name, and changes kept by cookie | §1 and §3 there |
+| A `REMOVE`, or a `RENAME` to another directory, beside a lost leaf, with a `CREATE` of another client | The `REMOVE` and the `RENAME` get `vfs.ErrIO` and change nothing. The `CREATE` is stored |
+| A leaf that is lost between the call and the point | The changes in its range are stored too |
+| `ErrTooDeep`, with small limits | The additions are refused when they come, with `vfs.ErrNoSpc`. The removals are stored |
+
 **The tests that it asks of ADR 0069:**
 
 - a cookie that nobody issued, and an entry whose record is damaged;
@@ -1311,7 +1343,8 @@ Each is my judgement and comes from no source, except where it says otherwise.
     chosen names for a fourth level.
 13. **A client that lists a directory passes on the last cookie that it got.** RFC 1813 asks for that.
 14. **A step that a point cannot store waits** (§8), because ADR 0065 §10 says so for the inode file. I apply it to directories.
-15. **8 tries for one directory** at a point (§8). The model needed at most 6.
+    No step meets it now: ADR 0068 §3 refuses the call instead.
+15. **8 tries for one directory** at a point (§8). The model needed at most 6. ADR 0068 needs none.
 16. **`Group` checks the first and the last entry of a leaf** (§9). One HMAC of about 1 µs is not measured.
 17. **8 blocks held for one listing**, as `internal/tree` holds at most 8.
 18. **An entry whose record is free can be removed** (§9). ADR 0065 §16 left open what such an entry means.
@@ -1342,7 +1375,8 @@ Each is my judgement and comes from no source, except where it says otherwise.
 - **`vfs.ErrAcces`, `vfs.ErrPerm` or `vfs.ErrExist` for `.snapshot`.** §7.
 - **To leave two halves apart if one of them is lost.** Every removal would then succeed. But a reader could not tell such a tree from a damaged one, and
   equal entries would no longer give an equal tree.
-- **To read the block beside it at each `REMOVE`.** It costs a fetch, and the block can still be lost before the point.
+- **To read the block beside it at each `REMOVE`.** It costs a fetch, and the block can still be lost before the point. ADR 0068 §3 does read it, and only when
+  the two could join. It holds the block until the point, so a later loss does no harm.
 - **To take back, here, a removal that cannot be stored, and to fail its call.** Others can have seen the removal and have their answers, and the times of the
   directory and later moves depend on it. That is a question of the consistency point and not of the structure. §14 gives it to ADR 0068.
 
@@ -1363,9 +1397,11 @@ Each is my judgement and comes from no source, except where it says otherwise.
 - A listing with attributes of more than about a million files does not fit the default cache. If the directory changed much, the limit is lower (§4).
 - Whoever reads an encrypted bucket sees the length of a name that is added, removed or renamed (§10).
 - Beside a lost block, some names cannot be removed until it is repaired (§8). Such a removal waits, and a `Commit` that covers it does not return nil. That
-  can last until a restart, which undoes the removal. Whether its client gets an error or waits is ADR 0068's question.
+  can last until a restart, which undoes the removal. Whether its client gets an error or waits is ADR 0068's question. It decided on the error: the
+  call gets `vfs.ErrIO` and changes nothing, so nothing waits and no `Commit` fails for it (ADR 0068 §3).
 - Somebody who may write in a directory can add 9 × 10^7 chosen names there. If then one more name needs a fourth level, the point leaves out **all** additions in
-  that directory, also those of others. They wait for as long as that name is tried, and a `Commit` that covers one does not return nil.
+  that directory, also those of others. They wait for as long as that name is tried, and a `Commit` that covers one does not return nil. Under ADR 0068 §3 only
+  the calls that would make the tree too deep are refused, with `vfs.ErrNoSpc`. Nothing else in the directory waits.
 - `rm -rf` cannot finish above an entry whose record is damaged, nor above one whose record is free (§9).
 - An entry whose record is free can come to name another live file, and a removal through it then frees that file (§9). Only a fault of strata, or somebody who
   writes a plain bucket, can make such an entry.
@@ -1375,7 +1411,7 @@ Each is my judgement and comes from no source, except where it says otherwise.
 
 ## What this does not decide
 
-- **The locks, and when a call waits.** ADR 0068.
+- **The locks, and when a call waits.** ADR 0068 §2, §7 and §9.
 - **How directories are read ahead.** ADR 0071. `After` gives one leaf for each call. A listing of 10^6 names that fetches one leaf after another takes about 20 s at 20 ms each.
 - **How a later filesystem finds names that differ only in case**, and its mark. v0.3 reserves nothing for it (§13, O3). ADR 0067 and a later ADR.
 - **The details of two versions of the format in one filesystem.** The owner accepted the direction (§13, O4). ADR 0067 §1 to §3 has them.

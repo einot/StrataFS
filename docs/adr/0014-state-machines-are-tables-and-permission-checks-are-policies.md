@@ -215,6 +215,12 @@ the bullet that a `Machine` "is made once, by the constructor of what owns it,
 and is never reassigned" (ADR 0040 §4); every other convention of §3 holds
 for it. `knownMu` stays a leaf lock, as §4 says. §3 gains a sentence pointing
 to ADR 0040. Nothing else changed.
+**Revised:** 2026-12-27 — cross-reference only, for ADR 0068, which decides
+the mount mode of the backend that replaces `internal/blobfs` (its §9 and
+§10). That machine has one state more than §7's, `Halted`, and a new change
+in `Diverged` or `Halted` gets `vfs.ErrROFS` there, where §7 has
+`vfs.ErrStale`. §7 gains a sentence pointing to ADR 0068. §7 itself holds for
+`internal/blobfs` until the cutover, and nothing else changed.
 **Issue:** #114
 
 ## Context
@@ -951,8 +957,9 @@ This is for the PR that wires the policy. It changes no behaviour.
 This is for the PR that converts the mount mode: #114's first conversion.
 The section was revised on 2026-10-27 against the code at `37abe5d`, which
 has ADR 0019, ADR 0020 and ADR 0021 in it (Assumption 36); the `Revised`
-line above says what moved. Pinned, in a new file `internal/blobfs/mode.go`,
-whose `Spec:` line cites §3 and §7 (Assumption 37):
+line above says what moved. The backend that replaces `internal/blobfs` has a
+mount mode of its own, which ADR 0068 §9 and §10 decide. Pinned, in a new file
+`internal/blobfs/mode.go`, whose `Spec:` line cites §3 and §7 (Assumption 37):
 
 ```go
 type mountMode uint32

@@ -44,6 +44,12 @@ refuses one, and a read-only mount warns (§7, §9). Corrected in place: §4; §
 *Revisions*; and the duties of ADR 0070. An `fsinfo` without a reservation has the same bytes as before, so V1 to V6 stand. V7 is new.
 **Clarified:** 2026-12-27, after part F2 — §9 says that the order of log lines for one `fsinfo` is not fixed. §12 says that `Next` also
 refuses a base with a zero `ID` and a `Since` that is not 0. Both are my judgement, and agree with the code of F2.
+**Revised:** 2026-12-27 — cross-references for ADR 0068, which meets the duties that §8 to §11, test 26 and *What this does not
+decide* hand to it. Each place now names the section. Two statements are corrected. In §8, no change that an earlier attempt held can
+be missing from the next point, since the mount holds every block that the change needs. In §9, no point starts in doubt, and
+`Settle` runs instead, so §9 has new numbers for what a doubt costs. One rule of `internal/volume` is new: an idle read that the
+caller cut off logs nothing (§9, test 54). Its code comes with part P6c of ADR 0068. No byte of the format and no verdict changed.
+After a review of the same day: that rule holds for a read-only mount too, whose failed read has a log line of its own (§9, test 54).
 
 ## Context
 
@@ -1179,7 +1185,7 @@ and the 32 bytes of `id`, as a big-endian number. 0 becomes 1. A replica that is
   has no such base, since `Open` refuses it (§7) and a later one is `Theirs` (below).
 
 It is written with `PutIfMatch` and the ETag of the base. Every block is stored before that (ADR
-0068). A reply with an ETag means that the attempt is stored, and it becomes the base.
+0068 §4). A reply with an ETag means that the attempt is stored, and it becomes the base.
 
 **Every other reply leaves the mount in doubt**, a 412 included. One read of `fsinfo` with its ETag
 settles it, as ADR 0022 decided for format 2. The first row that fits decides:
@@ -1198,7 +1204,7 @@ settles it, as ADR 0022 decided for format 2. The first row that fits decides:
 | Anything else | `Theirs` | It diverges, and logs the writer's label and epoch |
 
 - **The read runs at once**, and again before the next attempt and at each `Refresh` (§9) if the mount is still
-  in doubt. No attempt is sent in doubt.
+  in doubt. No attempt is sent in doubt. ADR 0068 §5 says when the mount calls `Settle` besides.
 - **`Older` is the owner's rule R4.** Somebody put an old `fsinfo` back, or the store answered with an
   old copy, as geo-replication can. Neither shows a second writer. So the points fail until a read
   shows something else, and no old state is written over.
@@ -1209,7 +1215,7 @@ settles it, as ADR 0022 decided for format 2. The first row that fits decides:
   and that mount is then refused with the text of §7.
 - **What happens to changes that are not stored** when a mount diverges. No later point stores them,
   and they are lost when strata ends. No `Commit` that covers one returned nil, so nothing that a client was told is
-  durable is lost. The mount refuses new changes, and goes on answering reads. ADR 0068 has the mode and its statuses.
+  durable is lost. The mount refuses new changes, and goes on answering reads. ADR 0068 §9 has the mode and its statuses.
   For a higher level the log says to start a release that knows it, or to mount with `--read-only`.
 - **A creation that fails after `Unchanged`** may still have a write under way. If that lands later,
   `strata create --resume` finds `fsinfo` and says to mount it. If `--resume` wrote its own `fsinfo` first, the late write is
@@ -1228,8 +1234,8 @@ writer. The `writer` is random and drawn for each mount, so now it is known to b
   was sent. The next attempt is made from the state in memory, which began at that base and holds
   every change that *a* had. So nothing that *a* stored is lost by it.
 - **The point *b* is repeated**, on the new base. No call is answered because of *a*.
-- **A change that *a* held can be missing from the next point**, if a block that it needs was lost in
-  between (ADR 0065 §10). It waits in memory, and its call has no answer yet. So no promise breaks.
+- **No change that *a* held is missing from the next point**, also if a block that it needs was lost in
+  between. The mount holds that block in memory since the call (ADR 0068 §3, §5).
 
 **What stays open of #141:**
 
@@ -1328,7 +1334,7 @@ finds only if the epoch is higher than its own.
 | A higher epoch, and record 1 of its root is newer, damaged or cannot be read | Keeps its old root, logs at `Error`, and tries again at the next refresh |
 
 - **Why the last row.** After such a move every path would fail, although the old root was served whole. The caller of
-  `Refresh` makes this check, since `Refresh` has no `inode.File` (§12). It is a duty of ADR 0068.
+  `Refresh` makes this check, since `Refresh` has no `inode.File` (§12). It is a duty of ADR 0068, which meets it in its §9.
 - **It keeps serving what it has.** Its blocks are checked by their names, so it can never show wrong
   data. If v0.4 has deleted one after W, the read fails with `vfs.ErrIO`, and never as a missing file.
 - **After a raise**, an object whose record or blocks a newer release writes can become unreadable for this mount
@@ -1359,19 +1365,33 @@ refused, although it can be newer than the root that is served. The mount goes o
 **A writable mount** is a reader too. If it has neither read nor written `fsinfo` for W/4, it reads it
 once and takes the verdict of §8, without an attempt unless one is open (§10). W/4 leaves time to try
 again within W/2. So an idle mount learns of a second writer, or of a raised level, within 6 hours by default.
-The read must not run beside an attempt.
+The read must not run beside an attempt. The point lock of ADR 0068 §2 orders the two, and a point that is due cancels
+the read (its §9).
 
 - **`Refresh` measures the time**, with `Options.Now`. The caller calls it every `RefreshEvery`, 60 s, for both kinds of
   mount. In `Known`, before W/4, it returns false and nil, and sends no request.
 - **In doubt, the read is due at once**, so each call of `Refresh` reads, until the doubt ends:
   - A mount in doubt does not know if its last point is stored. Its changes wait in memory, and a client whose call
     that point covers has no nil for it. W/4 is 6 hours by default, which is too long for both.
-  - A next point settles too. But none comes if a block of it cannot be stored, or if an idle read brought the doubt.
-  - It costs one `GET` a minute, as much as a read-only mount. The errors in the log come as often as there.
+  - `Swap` settles too (§8). But under ADR 0068 §5 no point starts in doubt, so none comes to do that. The mount calls `Settle`
+    instead, after 1, 2 and 4 s and then every 5 s while a call waits. If no call waits, the pause goes on to double, up to 30 s.
+  - After those first tries, it costs one read every 5 s while a call waits. If no call waits, the pause grows to 30 s, so it
+    then costs one read every 30 s. The lines in the log come as often.
   - A read is permitted at any time in doubt, also in `FsinfoSwap.tla`. It sends no attempt, so no property depends on
     when it runs.
 - **What counts as contact, in `Known`,** is a read that `Open` accepted or that gave a verdict, and a write whose reply had an
   ETag. Its time is that before the request. A read that decides nothing does not count, so the next call tries again.
+- **An idle read that strata itself cut off is no failure of the store.** The caller ends the context of the read, for a point
+  that is due or for the end of the mount. Then `Refresh` logs nothing and changes no state. That is normal work, and normal work
+  must not log a warning. The same holds for a read of a read-only mount, which only the end of the mount cuts off.
+  - `Refresh` tells the two apart by the context that the caller gave it. If the read decided nothing in `Known`, or failed on a
+    read-only mount, and `ctx.Err()` is not nil, it was cut off. A store that fails leaves that context alive. So the caller must
+    give such a read no deadline of its own, since that would hide a store that hangs.
+  - If the store fails in the same moment as the cut, one line is lost. The next call reads again, and logs it.
+  - A read that decided something keeps its verdict, also if the context has ended since. In doubt nothing changes: a read that
+    is cut off there logs the line for doubt.
+  - The code still logs a line for a cut read, in two places: `(*Volume).probe` for a writable mount, and
+    `(*Volume).refreshReadOnly` for a read-only one. Part P6c of ADR 0068 §16 changes both, with test 54 of §13.
 - **The time is that of the wall clock**, without Go's monotonic reading, which can stop while a computer sleeps (*Sources of
   §9*, below). If the clock went back, the read is due.
 - **What it returns:**
@@ -1382,7 +1402,7 @@ The read must not run beside an attempt.
 | `Ours`, `Earlier` | true, nil |
 | `Older`, `Theirs` | false, and the error that `Settle` gives (§8) |
 | None, in doubt | false, and the error that `Settle` gives |
-| None, in `Known` | false, and the error of the read. It matches no error of §8, since the mount still knows its base |
+| None, in `Known` | false, and the error of the read. It matches no error of §8, since the mount still knows its base. If the read was cut off, it matches the error of the context |
 
 *Sources of §9:* <https://pkg.go.dev/time>, read on 2026-12-24 through a tool that summarises a page: "On some systems the
 monotonic clock will stop if the computer goes to sleep", and `Round(0)` strips that reading.
@@ -1406,12 +1426,12 @@ time that its case happens, unless the table says otherwise. If one `fsinfo` bri
 | `Theirs`, no object | `Error` | `fsinfo is gone; this mount stores nothing more` | `our_epoch` |
 | `Theirs`, a higher level | `Error` | `the level of the filesystem was raised; this mount stores nothing more` | `our_epoch`, `err`: the `LevelError`, which has both levels and the ways on |
 | No verdict, in doubt | `Error` | `fsinfo is in doubt, and the read that would settle it decided nothing` | `our_epoch`, `err` |
-| No verdict, in `Known` | `Warn` | `fsinfo could not be read again` | `our_epoch`, `err` |
+| No verdict, in `Known`, and the caller did not cut the read off (above) | `Warn` | `fsinfo could not be read again` | `our_epoch`, `err` |
 | A 501, with the flag | `Warn` | `the store lacks conditional writes; concurrent mounts are unsafe` | |
 | A 501, without the flag | `Error` | `the store does not support conditional writes, and this mount may not write fsinfo unconditionally` | `our_epoch` |
 | No epoch is left | `Error` | the text of `ErrNoEpoch` | `our_epoch` |
 | A read-only mount, row 3 | `Error` | `fsinfo is not newer than the one this mount holds; the mount keeps its root` | `our_epoch`, `their_epoch`, `our_level`, `their_level`, `writer` |
-| A read-only mount, row 4 | `Error` | `fsinfo could not be used; the mount keeps its root` | `our_epoch`, `err` |
+| A read-only mount, row 4, and the caller did not cut the read off (above) | `Error` | `fsinfo could not be used; the mount keeps its root` | `our_epoch`, `err` |
 | The machine refuses an event | `Error` | `fsinfo knowledge: illegal transition` | `machine`, `from`, `event`, `err` (ADR 0014 §9) |
 
 - **`our_epoch`** is that of the base, which `Info` returns. For a read-only mount that is the last `fsinfo` that it accepted,
@@ -1457,7 +1477,7 @@ succeeds V2 of the vocabulary:
 | `InDoubt` | `ProbeEarlier` | `Known` |
 
 - `Older` and a read that decides nothing fire no event. `Theirs` moves the mount mode, which is
-  ADR 0068's machine, and leaves this one in doubt.
+  ADR 0068's machine (its §9 and §10), and leaves this one in doubt.
 - For an idle read of a writable mount that starts in `Known`, `Unchanged` fires nothing, and nor does
   a read that decides nothing. For any other verdict the mount fires `SwapUnknown` first. What that
   event means is then wider: the mount no longer knows `fsinfo`.
@@ -1469,7 +1489,7 @@ succeeds V2 of the vocabulary:
   After a reply with an ETag the point is stored, so there the call goes on and returns nil, as ADR 0022 §4 has it.
 - **A read-only `Volume` stays in `Known`** and fires no event.
 
-**That a mount has diverged is exempt from the state rule**, as E20. The mount mode of ADR 0068 has the state `Diverged`, and
+**That a mount has diverged is exempt from the state rule**, as E20. The mount mode of ADR 0068 §10 has the state `Diverged`, and
 does not exist yet. `Volume` must refuse all the same (§8), so it keeps the error of the divergence in one field, `diverged`.
 The field is set once, on `Theirs`, and nothing clears it. A table would refuse nothing, as for E17. A third state of the
 machine above would be a second copy of the mount mode, and `FsinfoSwap.tla` keeps the two apart. In its terms, `diverged` is
@@ -1502,7 +1522,7 @@ checks. The key gate stays `policy.OpenFilesystem`.
 ### 11. The TLA+ specification
 
 **A new module, `docs/tla/FsinfoSwap.tla`, comes before the code of the swap** (part P5b). ADR 0061 §9
-names only the two modules of ADR 0068. `ConsistencyPoint.tla` can then take a swap as one step
+names only the two modules of ADR 0068 (its §11). `ConsistencyPoint.tla` can then take a swap as one step
 that has the properties below, and does not have to model lost replies again.
 
 - **Who is in it:** two creations, one of them with `--resume`; two writable mounts; one read-only
@@ -2039,7 +2059,7 @@ code of strata. It is a whole `store.Store`, obeys `store.WithMaxBytes`, and rec
 | 23 | #141: a write that lands after the settling read. The mount does not diverge, and the next point holds every change. The same on a store that answers 501, with the flag: after `Earlier` no `Put` is sent for that attempt, and the next `fsinfo` has the earlier root among its retained ones | A mount that takes itself for another writer, or a retained root that is lost |
 | 24 | The same after a restart: the new mount diverges, and a third one loads the state | A late write that is lost without notice |
 | 25 | An older `fsinfo` for a writable and a read-only mount: nothing is written, and the served epoch does not fall | A rollback that is accepted |
-| 26 | Each row of the first table of §9 but the last, which ADR 0068 tests, and the idle read of a writable mount. A read-only mount that finds level 2 in three reads, each with a higher epoch, moves three times and logs the warning once. A second idle read after `Older`: with `Older` again the mount stays in doubt, and with `Unchanged` the doubt ends. No transition is illegal | A reader that stops, or goes back, or an idle read that fires `SwapUnknown` in doubt |
+| 26 | Each row of the first table of §9 but the last, which ADR 0068 tests (its §14, 12), and the idle read of a writable mount. A read-only mount that finds level 2 in three reads, each with a higher epoch, moves three times and logs the warning once. A second idle read after `Older`: with `Older` again the mount stays in doubt, and with `Unchanged` the doubt ends. No transition is illegal | A reader that stops, or goes back, or an idle read that fires `SwapUnknown` in doubt |
 | 27 | A `store.Store` whose `Delete` fails the test, under every test above | A `Delete` |
 | 28 | `RootDirectory` for a free, damaged, newer and missing record 1, and for a file | A mount without a root |
 | 37 | The requests of `Open`, in order and with their limits: for a success, and for each case of *Finding out what is there*. Each request in turn fails, or finds an ended context: the error of §7, and no other request. A bucket that does not exist, so that every request gives `store.ErrNotFound`, the `List` too. An `Open` that fails logs nothing | A guess after a failed read, advice to create a filesystem in a mistyped bucket, or a listing without a bound |
@@ -2052,6 +2072,7 @@ code of strata. It is a whole `store.Store`, obeys `store.WithMaxBytes`, and rec
 | 44 | What each write that was sent holds: `change` from the caller and from the base, `time`, `label` and `active`, an `attempt` for each `Swap`, and a `writer` for each `Volume` | An attempt that says the wrong thing, or two that look the same |
 | 52 | An `fsinfo` with a reservation, for a writable `Open`: the `*fsinfo.ReservedError` with the text of §7, no write and no line in the log. With a newer active root too: the `*inode.VersionError`. For a read-only `Open`: it succeeds, and logs the warning of §9 once, also if three later reads find a reservation. If only the first `Refresh` finds one, the warning comes there, and once | An older release that writes past a write cache, or a reader who does not know that changes are missing |
 | 53 | Somebody else takes a reservation while a writable mount runs. Its next `Swap` gives `ErrDiverged`, and so do an idle read and a settling read. No later call writes. The error holds no `*fsinfo.ReservedError` | A mount that stays in doubt for good, since its reads refuse the reservation |
+| 54 | The caller ends the context during an idle read, on a store that hangs until then: `Refresh` returns false and an error that matches `context.Canceled` and none of §8. No line is logged, `Info` is the same, the next `Refresh` reads at once, and the next `Swap` sends no read first. The same store that fails with the context alive: the Warn of §9. In doubt, a read that is cut off: `ErrInDoubt`, and the line for doubt. On a read-only mount, a read that is cut off in the same way: false, an error that matches `context.Canceled`, no line, and the same `Info`. The same store that fails there with the context alive: the Error of row 4 | A warning in the log for normal work, or a failure of the store that nobody sees |
 
 **Cases that tests 16 to 20 must have.** Each comes from a review of the plan of P6, and names the wrong implementation that
 it catches:
@@ -2194,6 +2215,7 @@ SHA-256 of the table.
 | F2 | The reservation, in `internal/fsinfo` and `internal/volume` | `coder` | the change of this ADR for ADR 0074, V7 | 5 with V7, 8, 49 to 53 |
 | F3 | The trace pass of `FsinfoSwap.tla` against the code of F2 | `architect` | F2 | the model checks |
 
+- **Test 54 belongs to no part here.** It comes with the caller of `Refresh`, in part P6c of ADR 0068 §16.
 - **F2 and F3 are parts of ADR 0074 §7.** F1 there is the change of this ADR and of the model. All three are on one branch and in
   one pull request, since the behaviour of a traced protocol changes (ADR 0013 §8). They come before any release writes format 3.
 - **F2 changes tests that exist:** those of the byte at offset 35 at level 1, those of the bytes after the retained roots at level 1,
@@ -2558,6 +2580,8 @@ Each is my judgement, unless it says that it is the session's. The owner's decis
     second reservation tells the reader nothing new.
 49. **In the model, a mount of the newer release is also one with the write cache** (§11), and `ReservedIsRefused` looks at what a swap
     replaced. The assumptions J15 to J17 of the module have the reasons.
+50. **A cut read is known by the context of the caller** (§9), and not by an error or an argument of its own. That such a read logs
+    nothing is the session's ruling of 2026-12-27, also for a read-only mount.
 
 ## Alternatives considered
 
@@ -2615,7 +2639,7 @@ Each is my judgement, unless it says that it is the session's. The owner's decis
   The ADR of the first level with a new form.
 - **A background job that writes old data again.** A later release, if one is wanted.
 - **How a replica is promoted**, and whether its epoch follows the source. #266.
-- **When a point runs, the order of uploads, and the mount mode.** ADR 0068.
+- **When a point runs, the order of uploads, and the mount mode.** ADR 0068 §7, §4 and §9.
 - **What `info` and `verify` print.** ADR 0070.
 - **A tool that rebuilds `strata-config` or `fsinfo`.**
 

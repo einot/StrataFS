@@ -36,6 +36,12 @@ same reason, describe the code before that ADR: a commit now makes its store
 calls holding no `FS.mu`, and the wait is for its two bounded holds, the seal
 and the apply. The decision, the three steps and the invariants are
 unchanged.
+**Revised:** 2026-12-27 — cross-reference only, for ADR 0068. In the backend
+that replaces `internal/blobfs`, its §1 and §2 decide how a read takes one
+view: from two sets of changes and the stored root, in one shared hold of the
+gate. What a `Read` returns (§1 here) holds there too. The locks and the three
+steps of this ADR hold for `internal/blobfs` until the cutover. The decision is
+unchanged.
 **Issue:** #41, #49
 
 ## Context

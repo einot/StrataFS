@@ -37,6 +37,11 @@ each record, always in a hold of `lifeMu` in which the server is
 `serverServing`, so `Shutdown`'s deadline still ends every blocked read. §4
 gains two sentences, and that bullet one. `Shutdown`, both machines and §10's
 tests are unchanged.
+**Revised:** 2026-12-27 — cross-reference only, for ADR 0068 §6. The backend
+that replaces `internal/blobfs` keeps the order of §3: no new call, up to 10 s
+to answer the running ones, then one last consistency point of up to 60 s.
+Points go on during the 10 s, since calls wait for them there. If `fsinfo` is
+in doubt, the settling read runs within the 60 s. The decision is unchanged.
 **Issue:** #82
 
 ## Context

@@ -44,6 +44,12 @@ which holds a reference to it. No decision of the owner changed.
 code writes a filesystem of format 3 for a user, since it changes the bytes of every block and of
 the configuration object. §4 says what a second upload of a block can now change. *Context* counts
 one ADR more. No earlier decision moved.
+**Revised:** 2026-12-27 — for ADRs 0068 and 0074. ADR 0068 defers no write during a consistency
+point, so its rows in §1 and §9 no longer say "`IN_CP` deferral". `SETATTR` waits too, so the row of
+`--async-namespace` in §1 names it, and §1 gains a row for `--max-dirty`. §3 and §8 name the sections
+of ADR 0068 that meet their points. §3 also says when a point starts under `--async-namespace`. §9 names
+ADR 0074, the write cache, which comes right after v0.3. §10 gains rows on `Commit`, on a diverged mount
+and on `--max-dirty`. §11 names a third way in which phases 1 to 4 are worse. No decision of the owner changed.
 **Issue:** #15; with #9, #14, #16, #17, #18, #54, #106, #111 and #153
 
 ## Context
@@ -136,7 +142,7 @@ and §16 now. §3, §4, §5, §7, §9 and §13 later, through the ADRs §9 names
 | Phase 3a, the inode file and handles | Allocation, generation, handle encoding, link counts, the create verifier | 0065 |
 | Phase 3b, directories | Keyed-hash order, hash cookies, the reserved name `.snapshot` | 0066 |
 | Phase 4, `fsinfo` | Format 3's `fsinfo`, `strata create`, mount and load, the refusal of format 2, the read-only refresh | 0067 |
-| Phase 4, the consistency point | `IN_CP` deferral, group commit, `--async-namespace`, the flip of `NfsDurability` | 0068 |
+| Phase 4, the consistency point | The two sets of changes, group commit, `--async-namespace`, the flip of `NfsDurability` | 0068 |
 | The cutover | `cmd/strata` on the new backend, `internal/blobfs` deleted, the flags D13 removes | 0069 |
 | Admin commands | `info` and `verify` on format 3 | 0070 |
 | Prefetch | On by default (D16) | 0071 |
@@ -160,7 +166,8 @@ and §16 now. §3, §4, §5, §7, §9 and §13 later, through the ADRs §9 names
 
 | Flag or command | v0.2.3 | v0.3 |
 |---|---|---|
-| `--async-namespace` | none | New. Without it, a namespace procedure waits for a consistency point (ADR 0042 §4) |
+| `--async-namespace` | none | New. Without it, a namespace procedure and a `SETATTR` wait for a consistency point (ADR 0042 §4, ADR 0068 §6) |
+| `--max-dirty` of 0 or less | no limit | Refused, `BREAKING:`. There is a least value (ADR 0068 §8) |
 | `--snapshot-retention` | the snapshots a prune pass keeps | Removed, `BREAKING:` |
 | `--verify-chunks` | `=false` turns verification off | Removed, `BREAKING:`. Every fetch is verified |
 | `--flash-cache-policy`, `--flash-cache-path`, `--flash-cache-size` | none | New (ADR 0072) |
@@ -276,9 +283,10 @@ and not measured:
   for each call, since each call waits for its own (decision 5). So an untar of
   100,000 files can leave about 20 to 40 GB of superseded metadata at the
   envelope.
-- With `--async-namespace`, the namespace procedures do not wait. A point then
-  runs at most once per `--commit-interval`, plus once for each `COMMIT` or
-  stable `WRITE`.
+- With `--async-namespace`, the namespace procedures and `SETATTR` do not wait. If
+  there are changes, a point then starts `--commit-interval` after the last seal.
+  It starts earlier for a `COMMIT` or a stable `WRITE`, and when a call waits for
+  room in memory (ADR 0068 §7, §8). Calls that wait at the same time share a point.
 - Deleted data is never freed. A workload that writes files once and keeps
   them pays little. A workload that rewrites or deletes data pays for every
   byte it ever wrote.
@@ -299,8 +307,8 @@ so that v0.4 does not have to rebuild them:
    in the block layer (ADR 0063).
 2. A consistency point knows every hash it references before its upload fan-out
    begins, and decides to skip an upload only after that list is complete (ADR
-   0068).
-3. One upload fan-out runs at a time (ADR 0068).
+   0068 §4).
+3. One upload fan-out runs at a time (ADR 0068 §4).
 4. An entry of the known set can be removed (ADR 0063).
 
 ### 4. The upload policy
@@ -500,8 +508,8 @@ accepted.
   4. The sweeper's TLA+ list lacks the delete in doubt, a crash in a batch, a
      mark that cannot fetch, and a change of W.
   5. A collision of cookies. ADR 0066 answers this one for v0.3.
-  6. The scope of the opt-out flag for `LINK` and `MKNOD`. ADR 0068 answers
-     this one for v0.3.
+  6. The scope of the opt-out flag for `LINK` and `MKNOD`. ADR 0068 §6 answers
+     this one for v0.3: the flag would cover both.
   7. Some numbers have no label.
   8. #83 should keep its `bug` label.
 - **The reader argument's caveat.** `reviewer` found that the argument for W
@@ -522,7 +530,7 @@ an item to another ADR of this table by saying so.
 | 0065 | The inode file and handles: allocation, generation (#107), handle encoding, `nlink` (ADR 0017), the create verifier (ADR 0041), locality of inode numbers | §4, §15 |
 | 0066 | Directories: the `dirent` format, keyed-hash order and its salt, the first-key index, the cookie, the zero verifier, the error for a full hash prefix, name rules (ADRs 0047 and 0052), `.snapshot` refused; `vfs.FS.ReadDir`'s doc comment | §4 |
 | 0067 | `fsinfo` format 3, create and mount: the codec with K, W, the change counter and the snapshot table; one-read load (ADR 0020); the opt-in (ADR 0021); a failed swap settled by one read (ADR 0022); `strata create` and resumable creation (the successor to ADR 0039); the refusal of format 2; the read-only refresh; the writer id and attempt nonce (#141); the spec `FsinfoSwap.tla` | §4, §5 |
-| 0068 | The consistency point and group commit: dirty state, `IN_CP` deferral, truncate atomicity (ADR 0012), the read view (ADR 0005), a later point carrying what an earlier one missed (ADR 0023), the budget (ADR 0003), triggers, shutdown (ADR 0033), group commit and `--async-namespace` (ADR 0042), the re-chunk rule, the state machines, the specs `ConsistencyPoint.tla` and `TreeData.tla`; `vfs.FS.Commit`'s promise | §5, §9 |
+| 0068 | The consistency point and group commit: dirty state, a write during a point, truncate atomicity (ADR 0012), the read view (ADR 0005), a later point carrying what an earlier one missed (ADR 0023), the budget (ADR 0003), triggers, shutdown (ADR 0033), group commit and `--async-namespace` (ADR 0042), the re-chunk rule, the state machines, the specs `ConsistencyPoint.tla` and `TreeData.tla`; `vfs.FS.Commit`'s promise | §5, §9 |
 | 0069 | Retiring the proof of concept: the cutover, deleting `internal/blobfs`, retiring `CommitProtocol`'s trace (an ADR 0013 revision), the `NfsDurability` trace again, exemptions E1, E3 to E5, E10, E11, E13 and E15 revoked, scope notes on the ADRs written for `blobfs`, the flags removed | §14, §16 |
 | 0070 | Admin commands on format 3 (the successor to ADR 0046): `info`; `verify` with and without the key, which never reads the flash cache; `snapshots` retired or showing the retained roots; `BREAKING:` output | none |
 | 0071 | Read-ahead and prefetch | §7 |
@@ -532,6 +540,9 @@ an item to another ADR of this table by saying so.
 The ADR for content-defined chunking (#18) takes the next free number after its
 measurement, in any release. The v0.4 ADRs for snapshots and the sweeper follow
 v0.3.
+
+ADR 0074, the write cache on a local disk, is not an ADR of v0.3. The cache comes right
+after v0.3 (its O3). Only its reservation is in format 3 from the start, through ADR 0067.
 
 ### 10. The `vfs` conformance suite
 
@@ -552,15 +563,21 @@ defect of one of them.
 
 | Difference | `blobfs` | The new backend | Authority |
 |---|---|---|---|
-| When a namespace change is durable | Only after a later `Commit` or stable `Write` that returns nil | When the call returns nil, unless `--async-namespace` is given | ADR 0042 §1 and §4; ADR 0068 |
+| When a namespace change or a `SetAttr` is durable | Only after a later `Commit` or stable `Write` that returns nil | When the call returns nil, unless `--async-namespace` is given | ADR 0042 §1 and §4; ADR 0068 §6 |
+| What `Commit` and a stable `Write` give when the store takes no change in time | The error of the store, as an I/O error | `vfs.ErrJukebox` after 2 minutes. Any other call that made its change gives `vfs.ErrIO` then, and the change stays | ADR 0068 §9, §12 |
+| A new change in a mount that has diverged | `vfs.ErrStale` | `vfs.ErrROFS`, also in a mount that is `Halted` | ADR 0068 §9 |
+| `--max-dirty` of 0 or less | No limit | Refused before anything starts | ADR 0068 §8, O6 |
 | The order of `ReadDir` | Real entries in byte order of name | Keyed-hash order, which no test can predict | Decision 6; ADR 0066 |
 | `ReadDir`'s verifier | Not zero. It changes when the directory changes. A call with a cookie that is not 0 and an old verifier that is not zero fails with `ErrBadCookie` | Always zero. A cookie the backend issued never fails with `ErrBadCookie`, and survives the insert or removal of other entries | ADR 0066 |
 | The value of `MaxFileSize` | 2^20 chunks (ADR 0007) | ADR 0064's | ADR 0064 |
 
 `blobfs`'s column describes its code as read at `f2da73b`. The new backend's
 column is the target that its ADRs fix, and it binds the suite only once those
-ADRs are accepted. What every backend must show about `ReadDir`, whatever it
-declares:
+ADRs are accepted. The three rows of ADR 0068 on `Commit`, on a diverged mount and
+on `--max-dirty` were added on 2026-12-27, from the code at `234a82d`. The suite cannot reach them through
+`vfs.FS` alone: they need a store that fails, a second writer, or the command line.
+The tests of ADR 0068 §14 and of the cutover (ADR 0069) cover them. What every
+backend must show about `ReadDir`, whatever it declares:
 
 - a listing that follows the cookies from 0 returns every entry exactly once;
 - no real entry has the cookie 0, 1 or 2;
@@ -575,7 +592,8 @@ The comment on `vfs.FS.ReadDir` states both kinds of verifier since ADR 0066 (it
   concept's bucket growth is corrected: it prunes its snapshots. The cost of
   one create is given at both ends of the scale.
 - **§14.** "Strictly better than the PoC" is replaced: phases 1 to 4 are worse
-  in bucket growth, and for cold reads of a small filesystem. The releases are
+  in bucket growth, and for cold reads of a small filesystem. Since 2026-12-27 it
+  names a third way, changes that a client sends one at a time (ADR 0068 §7). The releases are
   named. The paragraph on buckets in the proof of concept's format is now
   decided by §5 and §6. Hard links are out of v0.3. The opening paragraph names
   the conformance suite of §10.

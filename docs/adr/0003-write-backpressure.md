@@ -275,6 +275,12 @@
   pool. §6 and Assumption 19 each gain a sentence saying so. The decision is
   unchanged, and so is Assumption 19's choice not to bound the overshoot in the
   budget itself.
+- **Revised:** 2026-12-27 — cross-reference only, for ADR 0068, which decides
+  the budget of the backend that replaces `internal/blobfs`. Its §8 has what is
+  charged, the order in which calls get room, the limit of one set of changes,
+  and what stays outside. Its §9 has how long a call waits. A `--max-dirty` of 0
+  or less, which means no limit here, is refused there. This ADR holds for
+  `internal/blobfs` until the cutover, and its decision is unchanged.
 - **Issue:** #4 — *Buffered writes are unbounded: add backpressure*
 - **Affects:** `internal/blobfs`, `cmd/strata`, doc comment on `vfs.FS.Write`
 

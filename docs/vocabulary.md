@@ -87,6 +87,26 @@ the `Machine` of an `fsm.IllegalError`. Field `FS.mode`, an
 | `Diverge` | event | `mountDiverge` | `Diverge(m)` | `Writable` to `Diverged` | exists, with ADR 0014 §7's conversion (the note below) |
 | `Close` | event | `mountClose` | `Close(m)`; in NfsDurability `Close`, which `FinalCommit` conjoins with `CloseAfterFinal` | `Writable`, `ReadOnly` and `Diverged` to `Closed`, fired by `FS.Close` (ADR 0033 §5); NfsDurability models one, `Writable` to `Closed` | exists, as of `eaad27e` |
 | `Mutable` | predicate | `(*FS).mutable` | `Mutable(m)` | nil exactly when `Writable` | exists, `internal/blobfs/fs.go` |
+| `Halted` | state | `mountHalted` | `"Halted"` | strata does not trust the root that it was about to store. It takes no more changes, and reads go on. Only format 3 has it | reserved, ADR 0068 |
+| `Fault` | event | `mountFault` | `Fault` | `Writable` to `Halted`. Only format 3 has it | reserved, ADR 0068 |
+
+**The mount mode of format 3** is a machine of its own, in `internal/point/mode.go` (ADR 0068 §10).
+It is not in the code yet, and part P6c of ADR 0068 §16 brings it. Its Go types, its constants, its
+table `mountModes` and the name `"mode"` are those above. Its field is `Points.mode`. It has the
+states of the table above, `Halted` included, and these edges:
+
+| From | To | When | Event |
+|---|---|---|---|
+| `Writable` | `Diverged` | `internal/volume` returns `ErrDiverged` | `Diverge` |
+| `Writable` | `Halted` | a consistency point meets a fault of strata, or `Swap` returns `ErrNoEpoch` (ADR 0068 §5) | `Fault` |
+| `Writable`, `ReadOnly`, `Diverged`, `Halted` | `Closed` | the mount ends | `Close` |
+
+The event of the second edge cannot be `Halt`. The server of V5 has that event, and
+`NfsDurability.tla` holds both machines (rule 5).
+
+The Go symbols in the table above are those of `internal/blobfs`, which has no `Halted`. In
+`Diverged` and in `Halted`, format 3 answers a new change with `vfs.ErrROFS`. `internal/blobfs`
+answers `vfs.ErrStale` in `Diverged` (ADR 0068 §9).
 
 Before the conversion, at `043927f`, the mode was `FS.readOnly` and
 `FS.diverged`, and `commitLocked` set `FS.diverged` on any
@@ -845,6 +865,11 @@ from its first access to the charge or to `of.bytes` until its last, and a
   adoption or a divergence, and it reads no caller; it is a step the server
   takes on a store's answer, which ADR 0018 §2 keeps outside the policy rule
   (ADR 0022 §6). Exists, as of `71fee34`.
+- `MayChange` = `mayChange(mode, health)`, a plain function that will be in
+  `internal/point/gate.go`: the one place that decides whether a mount of
+  format 3 takes a change now, from the mount mode (V1) and the store health
+  (V17) and nothing else (ADR 0068 §10). Exemption E24 covers it. Reserved,
+  ADR 0068.
 
 ## V8. Chunk knowledge
 
@@ -1055,8 +1080,8 @@ every `Fire`. Nothing imports the package yet, so nothing fires an event outside
 | `ProbeEarlier` | event | `fsinfoProbeEarlier` | `ProbeEarlier(m, i)` | `InDoubt` to `Known`: the read showed an earlier attempt of this mount | exists, as of `15606aa` |
 
 `Older`, `Theirs` and a read that decides nothing fire no event of their own (ADR 0067 §10). `Volume.diverged` says that a
-read gave `Theirs`. It is no machine (E20). Until ADR 0068 brings the mount mode, it is what `"Diverged"` in `mode[m]`
-stands for.
+read gave `Theirs`. It is no machine (E20). It is what `"Diverged"` in the `mode[p]` of V15 stands for in `internal/volume`.
+The mount mode of format 3 is not in the code yet (V1). When part P6c of ADR 0068 brings it, `Volume.diverged` stays.
 
 **Checked against rule 1.** The bare names are UpperCamel ASCII letters. V2 has all but `ProbeEarlier`, for another
 machine, and no module holds both.
@@ -1072,7 +1097,9 @@ reserved, ADR 0067, unless another section has it.
 
 **Two machines.** The module holds the states of two machines (rule 3):
 
-- `mode[p]`, the mount mode, with `Writable`, `ReadOnly`, `Diverged` and `Diverge(m)` as in V1.
+- `mode[p]`, the mount mode, with the names `Writable`, `ReadOnly`, `Diverged` and `Diverge(m)` of V1. The Go symbols
+  of V1 are those of `internal/blobfs`, which this module does not trace to. V14 says what `"Diverged"` stands for in
+  `internal/volume`. The module has no `Halted`, since only ADR 0068's code can reach that.
 - `fsinfoKnowledge[p]`, with the states `Known` and `InDoubt`. Its events are `SwapOK`, `SwapUnknown(m)`,
   `ProbeOurs`, `ProbeUnchanged` and `ProbeEarlier`. V2 has the first four for format 2. No module holds both
   machines.
@@ -1190,6 +1217,142 @@ The code is in `internal/volume`, unless the list says otherwise:
 **Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four
 modules, a Go keyword or predeclared identifier, or a TLA+ reserved word. Actions and events are unique
 within the module (rule 5). V3 and V5 have some of these names in modules of their own.
+
+## V16. Point phase
+
+Where the consistency point of a mount has got to (ADR 0068 §10). It will be a machine in `internal/point/phase.go`,
+which part P6c of ADR 0068 §16 brings. Nothing of it is in the code yet, and every entry is reserved, ADR 0068. Its Go
+types are `pointPhase` and `phaseEvent`. Its table is `pointPhases`, named `"phase"`. Its field is `Points.phase`, an
+`*fsm.Machine[pointPhase, phaseEvent]` under `Points.mu`. No gate reads it.
+
+| Name | Kind | Go | Meaning |
+|---|---|---|---|
+| `Idle` | state | `phaseIdle` | no point runs, and `fsinfo` is not in doubt |
+| `Building` | state | `phaseBuilding` | steps 1 to 3 of ADR 0068 §4: the seal, and the new trees |
+| `Storing` | state | `phaseStoring` | step 4: the blocks are uploaded |
+| `Swapping` | state | `phaseSwapping` | step 5: the swap runs |
+| `Doubt` | state | `phaseDoubt` | `fsinfo` is in doubt, and `Settle` runs. No point starts. After a swap, the sealed set stays sealed and counts as not known to be stored |
+| `Stopped` | state | `phaseStopped` | no point starts again; terminal |
+
+| From | To | Event | Go | When |
+|---|---|---|---|---|
+| `Idle` | `Building` | `Seal` | `phaseSeal` | a point starts |
+| `Building` | `Storing` | `Upload` | `phaseUpload` | the list of blocks is complete |
+| `Storing` | `Swapping` | `Attempt` | `phaseAttempt` | every `Store` has returned nil |
+| `Swapping`, `Doubt` | `Idle` | `End` | `phaseEnd` | the point is stored |
+| `Building`, `Storing`, `Swapping`, `Doubt` | `Idle` | `GiveBack` | `phaseGiveBack` | the point is not stored, and its set is given back |
+| `Swapping` | `Doubt` | `SwapDoubt` | `phaseSwapDoubt` | `Swap` returns `ErrInDoubt` |
+| `Idle` | `Doubt` | `IdleDoubt` | `phaseIdleDoubt` | a `Refresh` ends in doubt |
+| `Doubt` | `Idle` | `DoubtOver` | `phaseDoubtOver` | a doubt without a sealed set ends |
+| every state but `Stopped` | `Stopped` | `Stop` | `phaseStop` | the mount becomes `Diverged` or `Halted` (V1), or a clean stop. That one comes only in `Idle` and in `Doubt` |
+
+In `Stopped`, no event is fired any more, whatever a call that still runs gives (ADR 0068 §10).
+
+`Attempt` is not named `Swap`, and `DoubtOver` is not named `Settle`. Those are actions of V18, and each also covers
+outcomes that this machine has as other events.
+
+`Doubt` and the `InDoubt` of V14 are not the same. V14 is what `internal/volume` knows of `fsinfo`. This one is what the
+point does about it.
+
+**Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four modules, a
+Go keyword or predeclared identifier, or a TLA+ reserved word. V5 has the state `Stopped` for its server, and V3 the
+strings `"Idle"` and `"Swap"`. States may repeat across machines (rule 5).
+
+## V17. Store health
+
+Whether the store answers a mount (ADR 0068 §9, §10). It will be a machine in `internal/point/health.go`, which part P6c
+of ADR 0068 §16 brings. Nothing of it is in the code yet, and every entry is reserved, ADR 0068. Its Go types are
+`storeHealth` and `healthEvent`. Its table is `storeHealths`, named `"health"`. Its field is `Points.health`, an
+`*fsm.Atomic[storeHealth, healthEvent]`, and every `Fire` on it is made under `Points.mu`.
+
+| Name | Kind | Go | Meaning |
+|---|---|---|---|
+| `Answering` | state | `healthAnswering` | a call may make its change and then wait for a point |
+| `Failing` | state | `healthFailing` | a call that would have to wait for a point is held before it changes anything |
+
+| From | To | Event | Go | When |
+|---|---|---|---|---|
+| `Answering`, `Failing` | `Failing` | `PointFailed` | `healthPointFailed` | a point fails |
+| `Answering`, `Failing` | `Failing` | `PointLate` | `healthPointLate` | a point has run for 30 s |
+| `Answering`, `Failing` | `Failing` | `DoubtBegan` | `healthDoubtBegan` | `fsinfo` is in doubt |
+| `Answering`, `Failing` | `Answering` | `PointStored` | `healthPointStored` | a point is stored, also at the end of a doubt |
+| `Failing` | `Answering` | `DoubtCleared` | `healthDoubtCleared` | a doubt ends without a stored point, and both sets are empty |
+
+The link of ADR 0018 §5 does not hold for the two events that lead from `Failing` to `Answering` (E25). The mount mode of
+format 3 (V1) and this state are the two arguments of the gate `MayChange` (V7, E24).
+
+**Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four modules, a Go
+keyword or predeclared identifier, or a TLA+ reserved word.
+
+## V18. Consistency point
+
+`docs/tla/ConsistencyPoint.tla`, for ADR 0068 §3 to §5 and §11. The module does not exist yet. Part P2 of ADR 0068 §16
+writes it, before the code. Every name here is reserved, ADR 0068. That part adds the parameters of the actions, the
+variables, the constants, and the names of the `Fixes` members.
+
+| Action | ADR 0068 | Meaning |
+|---|---|---|
+| `Look` | §3 | the first look of a step: which old blocks are not held |
+| `Fetch` | §3 | an old block is fetched for a step |
+| `Lose` | §11 | a block becomes unreadable or wrong, at any moment |
+| `Apply` | §3 | the last look and the change, in one hold |
+| `Refuse` | §3 | a call fails, and has changed nothing |
+| `Seal` | §2, §4 | the live set becomes the sealed set |
+| `StoreBlock` | §4 | a new block is uploaded |
+| `Swap` | §4, §5 | one attempt on `fsinfo`, with the five outcomes below |
+| `Settle` | §5 | a read ends a doubt, or does not |
+| `IdleDoubt` | §9 | the `Refresh` of an idle mount ends in doubt |
+| `End` | §4 | the new root becomes the stored root, and the sealed set goes |
+| `LetGo` | §3 | one part of the blocks that `End` kept is judged against the set that has it, and what that set does not need is dropped. That is the live set, or the sealed one if a `Seal` came since `End` |
+| `GiveBack` | §5 | the sealed set of a point that was not stored goes back under the live set |
+| `Reply` | §6, §9 | a call that waited gets its answer |
+| `Crash` | §6 | the process ends, and its memory is lost |
+
+**Four actions are events of the point phase (V16) too:** `Seal`, `End`, `GiveBack` and `IdleDoubt`. By rule 5 each is one
+operator. `Swap` covers the events `Attempt` and `SwapDoubt`. `Settle` covers `DoubtOver`, and can lead to `End` or to
+`GiveBack`.
+
+**The outcomes of `Swap`** are those that `FsinfoSwap.tla` (V15) allows one mount: stored, not stored, in doubt, stored
+late, and diverged. The durable root and the root in the bucket are two variables, which v0.3 moves together.
+
+| Property | Says |
+|---|---|
+| `RootIsStored` | each block that a root in the bucket names is in the bucket |
+| `StoredIsOneState` | a stored root is the state after all steps up to one seal |
+| `HeldIsEnough` | a point asks for no old block that its set does not hold |
+| `RefusedChangesNothing` | a call that was refused has changed no set |
+| `AnsweredIsDurable` | a change whose call got nil after a wait is in the durable root |
+| `NothingForgotten` | until the process ends, a change of a name or a record is in a set or in the durable root |
+| `NumberFree` | a number is given out again only if no view, no set and no possible late attempt names its old object |
+
+**Fixes.** Six rules of ADR 0068 §3 are members, and that ADR does not name them: the fetch before the step, the last look
+in the hold of the change, the blocks of a join, the blocks whose range grows, the blocks that the end of a point keeps,
+and the one hold that judges and drops a block.
+
+**Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four modules, a
+Go keyword or predeclared identifier, or a TLA+ reserved word. Go has no keyword `End`, and the reserved words of TLA+ are
+in capitals. V5 has `Apply`, `Refuse` and `Reply`, and V3, V5 and V15 have `Crash`, in modules of their own.
+
+## V19. Tree and data
+
+`docs/tla/TreeData.tla`, for ADR 0068 §1 and §11: one file of three slots and its mode. The module does not exist yet.
+Part P3 of ADR 0068 §16 writes it, before the code. Every name here is reserved, ADR 0068. That ADR names its properties
+and says what its actions do. It does not name the actions, the variables or the `Fixes` members, so part P3 does.
+
+| Property | Says |
+|---|---|
+| `NewestBytes` | a read gives the newest bytes of the moment of its view |
+| `CutStaysCut` | a byte that was cut never comes back |
+| `StoredIsOneState` | a stored root is the file at one seal |
+| `TreeIsNewest` | the record in a stored root has the tree of all data up to its seal, also if the last set changed only the mode |
+
+**The actions** are a write, a truncate, a `chmod`, a seal, a failed point, a doubt and a crash. A read has two, one that
+takes its view and one that uses it. A write to a sealed chunk has two, the copy and the change.
+
+**Fixes.** Two rules of ADR 0068 §1 are members: no set holds a root, and a buffer that was sealed is never written.
+
+**Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four modules, a
+Go keyword or predeclared identifier, or a TLA+ reserved word. V18 has `StoredIsOneState` too, for its own module.
 
 ## Operators of the standard modules
 

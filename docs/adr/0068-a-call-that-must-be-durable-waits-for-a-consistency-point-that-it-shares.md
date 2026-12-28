@@ -1,9 +1,28 @@
 # 0068. A call that must be durable waits for a consistency point that it shares
 
 **Status:** Accepted on 2026-12-25, on the owner's answers of that day (*The owner's decisions*). The swap and parallel uploads are
-measured before part P6b, and not before the acceptance (*To measure*). `docs/DESIGN.md`, `docs/vocabulary.md` and the cross-references
-in other ADRs follow in part P1. Until then, this ADR holds where `docs/DESIGN.md` §5 and §9 differ from it.
+measured before part P6b, and not before the acceptance (*To measure*). `docs/DESIGN.md`, `docs/vocabulary.md` and the other ADRs
+follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. No code of them is written yet.
 **Date:** 2026-12-25
+**Revised:** 2026-12-27 — with the first half of part P1. *Status* no longer says that the documents follow later. §1 cites the old text
+of `docs/DESIGN.md` §5 as past. §16 says what is done: P0 is on `main` as #310. *To measure* names the probe for the swap. *What the
+accepted ADR changes elsewhere* says where the duties of ADR 0064 stand, and which changes are made. No decision changed.
+**Revised:** 2026-12-27 — with the second half of part P1. The signatures are in: §13 for the packages, and §15 for the interface behind
+which a point is made durable. §10 has the events of the three machines, and the symbols of E22 to E25. §3 says how the sums of the
+changes are kept: by range, and not for each old block. §8 has a count of the largest calls that a reader can repeat. Three derived
+figures there went up, and no charge and no least value moved. §9 says what an idle read that is cut off logs. Assumptions 10 to 18 are
+new. No decision changed.
+**Revised:** 2026-12-27 — after a review of that second half. §8 counts the neighbours of a chunk that becomes all zeros, also in the
+inode file: `RENAME` needs 4.9 MiB and `REMOVE` 2.6 MiB, and no least value moves. §13 corrects what a cut leaves out of the count, and
+refuses an entry that claims more than its length can have. The move lock is taken by `Step`, after the room (§2, §3, §13). A block that
+is let go of is judged against the set that has it (§13). §10 says what an end does that comes late or twice. §9 names both places that
+log a cut read. Assumptions 19 to 22 are new. No decision changed.
+**Revised:** 2026-12-27 — after a second review. In a directory, `Missing` also names a node whose sums are false for certain (§13). A
+move of a directory keeps its place in the walk upward, and no block of an ancestor for its last look (§3, §8, §13). The move lock is
+never held during a fetch (§2). Assumptions 23 and 24 are new. No decision and no least value changed.
+**Revised:** 2026-12-28 — after a third review. The walk upward holds the whole way to one ancestor, up to 195 KiB, and not one block
+(§3, §8, §13). A move that comes just before the last look of another one is now a case of test 2, since `internal/point` cannot make it
+(§14). No decision and no least value changed.
 **Issue:** #44, #199 and #102. It says what is left of #42, #71, #106, #107, #141, #196 and #201. #266 sets what must stay
 possible
 
@@ -74,7 +93,7 @@ exclusively. So no view has a part from before such a moment and a part from aft
 so the view stays good.
 
 **A write during a point does not wait for the point.** If its chunk is in the sealed set, the write copies the chunk into the
-live set and changes the copy. This replaces the "deferred" of `docs/DESIGN.md` §5.
+live set and changes the copy. This replaced the "deferred" that `docs/DESIGN.md` §5 had until 2026-12-27.
 
 **A buffer that was ever sealed is never written again**, also after a failed point has given it back. A write to its chunk makes a
 copy, and so does growth of the chunk. A cut only gives the chunk a shorter length. So a view that refers to it stays right. A write
@@ -85,11 +104,16 @@ can see at its last look whether the look-up still gives the buffer and the leng
 | Lock, in the order in which they are taken | Held for | Held during a fetch |
 |---|---|---|
 | The point lock | One point, `Settle` or `Refresh`. It orders them | yes |
-| The move lock | The move of a directory to another parent, with the walk upward | yes, and only moves wait for it |
+| The move lock | The looks and the change of a step that moves a directory to another parent, with the walk upward | never |
 | The gate, shared | One view, or the first look of a step (§3) | never |
 | The gate, exclusive | The last look and the change of a step. The seal, the end of a point, the giving back. Each part of letting go of blocks (§3) | never |
 
 **A call holds none of them while it waits** for room, for the store or for a point.
+
+**A call takes its permit first, then its room, then the move lock, and then the gate.** So it can have room while it waits for the move
+lock. That wait ends, since whoever has the lock waits for no room, no store and no point. If a move has to wait for one of these after
+all, also for a fetch, it gives the move lock back before the wait. After the wait it takes the lock again, and starts again at its first
+look (§3). So two moves never wait for each other. Another move can come in between, and §3 says how the next look finds that.
 
 **Steps go one at a time.** No other step comes between the last look of a step and its change. So of two `CREATE`s of one name, the
 second finds it. Of two `REMOVE`s that together make a range fit in one block, the second sees the first, and gets the third block.
@@ -145,12 +169,39 @@ failure. So a damaged place refuses the changes that need it, and nothing else. 
    copied now that it did not copy, or if the look-up no longer gives the chunk that it copied, with the same length.
 
    **If a repeated first look or the last look needs more room** than the call has, the call leaves the gate. It lets go of every old
-   block that it fetched and of every chunk that it copied or completed. Then it gives its room back, asks for the larger amount, and
-   starts again at 1 when it has that (§8). This ends, since each time it asks for more, and the need of one call is bounded (§8).
+   block that it fetched and of every chunk that it copied or completed. A move gives the move lock back (§2). Then the call gives its
+   room back, asks for the larger amount, and starts again at 1 when it has that (§8). This ends, since each time it asks for more, and
+   the need of one call is bounded (§8).
 3. **The change**, in the same hold. The live set then holds all blocks that the change needs, also those that the sealed set holds
    already.
 
-The sums of what the sets change are kept for each old block, so the cost of a step does not grow with the number of changes.
+**The cost of a step does not grow with the number of changes.** The sets keep the sums of their changes by range, in an ordered
+structure. So `Missing` can ask for the sums of any range, and gets them without a look at each change (§13). A range means the same on
+each stored root. So nothing is counted again at a seal, at a giving back or at the end of a point.
+
+**The walk upward of a move holds no block for the last look.** A move of a directory to another parent reads the record of each
+ancestor of its target (ADR 0065 §9), and there can be any number of them. So the call keeps only its place in the walk, which has a
+fixed size, and the *number of moves*. That number grows by one with each step that gives a directory another parent, in the hold of
+that step.
+
+- **A first look goes on with the walk** from the ancestor that it has reached. If a block is missing, the call fetches it as any other.
+- **The call holds the way to one ancestor at most:** the nodes of the inode file down to its record, and the block. A look fetches
+  nothing, so it needs all of them at once. The call lets go of them only when the walk goes on to the next ancestor, or ends. What the
+  next way needs too, it keeps. A block that the stored root no longer names goes at the next look. §8 has the bound.
+- **If the number of moves has changed** since the walk began, the walk begins again at the target. A first look and the last look both
+  compare it.
+- **The last look reads no ancestor.** It looks up the target with the generation of its handle, and compares the number. If the number
+  has changed, the step goes back to 1.
+- **Why that is enough.** The target is still the same directory. A directory that holds a name cannot be removed, so each directory
+  above the target is still there too. Only a move changes a parent, and the number shows every move. So the chain is the one that was
+  walked.
+- **So two moves can never make a loop**, although a move gives the move lock back while it waits. The comparison and the change are in
+  one hold of the gate. The move lock only keeps other moves from overtaking one that has all its blocks. Under that lock, no other move
+  comes between a first look that misses nothing and the last look. So there a first look finds the new number. The last look compares it
+  too, so that `internal/change` is right without the lock.
+- **What a changed chain leads to:** a new walk, mostly over blocks that are in the cache by then. If the directory that moves is now
+  above the target, the call gets `vfs.ErrInval`. Each new walk means that another move has succeeded. If that goes on, the call ends at
+  its 30 s with `vfs.ErrJukebox`, and has changed nothing (§9).
 
 **Why the blocks are enough.** A step is judged against the stored root with all changes of both sets and with itself.
 
@@ -292,18 +343,60 @@ its swap. *n* counts bodies as they were sent, and no block that was skipped:
 is sooner sent. *B* is never above half of `--max-dirty`.
 
 **The least *B* is two chunks and 3 MiB, and not below 5 MiB.** *B* starts there. Every call fits in it, so each seal makes room for
-one. With the charge below, the largest calls need this at most (derived). A full block is 64 KiB, and has 1 KiB for its bookkeeping:
+one. With the charge below, the largest calls need this at most (derived). A full block is 64 KiB, and has 1 KiB for its bookkeeping. So
+26 full blocks are 26 × 65 KiB = 1,690 KiB, which is 1.65 MiB. *How the blocks are counted*, below, has each number:
 
 | The call | What it is charged | Sum |
 |---|---|---|
 | `WRITE`, past the old end and over the border of two slots | The old last chunk and the first slot, both made whole, and up to 1 MiB in the second slot. 26 full blocks are 1.65 MiB: 11 old and 7 new nodes of the file, and 4 old and 4 new blocks of the inode file. New entries and spare capacity are 0.3 MiB | 2 chunks and 2.95 MiB |
-| `RENAME` from one directory into another, onto a name | Of each directory, 1 old leaf and 2 full old nodes with their decoded forms, a small top node, and the new ones: 3.1 MiB for both. For four records, 26 full blocks of the inode file: 1.65 MiB | 4.8 MiB |
+| `RENAME` from one directory into another, onto a name | Of each directory, 1 old leaf and 2 full old nodes with their decoded forms, a small top node, and the new ones: 3.1 MiB for both. For four records, 26 full blocks of the inode file: 1.65 MiB. If the replaced record leaves a block of zeros, its neighbours: 0.2 MiB | 4.9 MiB |
 | `CREATE` that splits a leaf and nodes, and makes the inode file longer | One directory as above, and 18 full blocks of the inode file | 2.7 MiB |
-| `REMOVE` that joins | As `CREATE`, with 14 blocks. What joins fits in one block at each level, so old blocks are no more than one full one for each | 2.5 MiB |
+| `REMOVE` that joins | As `CREATE`, with 14 blocks. What joins fits in one block at each level, so old blocks are no more than one full one for each. If the removed record leaves a block of zeros, its neighbours: 0.2 MiB | 2.6 MiB |
 
 The parts of a split share their entries, so they add little. A directory has a small top node if its names are spread evenly: 2^32 names
 make at most about 90 children there. Whoever knows the hash key can choose names that need more. Such a call still gets room, by the
 rule for a call that needs more than *B*.
+
+**How the blocks are counted.** A file and the inode file have at most three levels of nodes, 0 to 2, and one top node. A directory has
+at most one leaf and nodes of the levels 1 to 3 on one way:
+
+| What | Old blocks | New blocks |
+|---|---|---|
+| Nodes of the file, for a `WRITE` in three slots: the old last one, the first and the second | The top node, and 3 nodes at each of the levels 1 and 0: 7. For two of the slots that become zeros, neighbours that together fill one node at each of the two levels: 4 | The top node and 3 at each level: 7 |
+| Inode file, one record | The top node, one node at each of the levels 1 and 0, and the block: 4 | 4 |
+| Inode file, two records | The top node, 2 at each level, and 2 blocks: 7 | 7 |
+| Inode file, two records of which one makes it longer | The same 7, and the way to the old end: 2 nodes | The same 7, and 2 nodes |
+| Inode file, four records | The top node, 4 at each level, and 4 blocks: 13 | 13 |
+| Inode file, a freed record whose block becomes all zeros | Beside the rows above, neighbours that together fill one node at each of the levels 1 and 0: 2 | No more |
+| One directory | A leaf at 5 × 64 + 1 = 321 KiB, and two full nodes at 8 × 64 + 1 = 513 KiB each: 1,347 KiB | A leaf and two nodes at 65 KiB each: 195 KiB |
+
+- So a `WRITE` has 11 + 7 + 4 + 4 = 26 blocks, `RENAME` 13 + 13 = 26, `CREATE` 9 + 9 = 18, and `REMOVE` 7 + 7 = 14. The neighbours in
+  the inode file come on top for `RENAME` and `REMOVE`.
+- One directory is 1,542 KiB, which is 1.5 MiB. Two are 3.0 MiB, and 3.1 MiB with their small top nodes.
+- **A place can have many neighbours, but together they fill at most one node at each level.** What joins fits in one block. `Missing`
+  judges that by the entries of the parents (§13). There a node without a chunk of zeros counts in full, unless it has only one entry. One
+  that has such a chunk from an earlier step is held since that step, with all that could join it. So in a file each doubling of a range
+  adds at most one new neighbour. There are at most 21 at level 0 and 11 at level 1 (ADR 0064 §2). Each costs 1 KiB beside its entries, so
+  one place needs about 35 KiB more than two full nodes.
+- **So `WRITE`s of zeros fit in the 26 blocks.** The slots of one `WRITE` lie side by side, so they are in at most two nodes of a level.
+  Over data it has 5 old nodes on the ways, 4 full neighbours, 5 new nodes and 8 blocks of the inode file: 22. Past the old end it has
+  at most 20, since only the old last slot can have neighbours. So at least 4 blocks, 260 KiB, are left for the 70 KiB of small neighbours.
+- **A cut has one place:** 3 old nodes, 2 full neighbours, 3 new nodes and 8 blocks of the inode file. That is 16.
+- **`RENAME` is the tightest.** It needs about 5,040 KiB of the 5,120 KiB of the least *B*: 3,174 for the directories, 1,690 for the inode
+  file, 165 for the neighbours there, and about 10 for the names and the records.
+- **False entries change nothing here.** The need follows from what the entries say, and `Missing` refuses two neighbours that should be
+  one. If a fetched block is longer than its entry says, the call ends with an error at its next look.
+- **The walk upward of a move holds at most 195 KiB more**, and only before its change (§3). The way to one ancestor has the top node, at
+  most one node at each of the levels 1 and 0, and the block. The top node is on the way to each changed record too, so it is counted
+  there. The other three are 3 × 65 KiB, for any depth that the inode file can have. At 10^8 inodes the top node is of level 1, and two
+  blocks are left, 130 KiB.
+- **The room for new blocks covers that**, since they do not exist before the change. But a new node can be shorter than an old one on
+  another way. So while a walk has not ended, the charge has at least 195 KiB for new blocks. The least *B* stays: the largest `RENAME`
+  has 1,235 KiB of new blocks, 845 in the inode file and 390 in the directories. A move with less than 195 KiB of them needs at most
+  about 5,040 − 1,235 + 195 = 4,000 KiB.
+- **In a directory** the neighbours are also at most one full block at a level. There can be 56 of them only if names were chosen for it.
+  Such a call can need more than *B*, as above. It waits until both sets are empty, which takes at most two points if the store answers.
+  Nobody passes it in the line (§13). Its wait ends after 30 s at most, with `vfs.ErrJukebox` (§9).
 
 **A call gets room** if the live set stays within *B*, and both sets together within 2 × *B*. A call that needs more than *B* gets it
 when both sets are empty and no other call has room. So the set that comes back after a failed point has at most 2 × *B*, however many
@@ -317,15 +410,15 @@ tries fail. The price is on slow links: memory takes a smaller burst there. The 
 | 1 Mbit/s | 5 MiB, the least | 42 s |
 
 **`--max-dirty`**, 256 MiB by default, stays the limit for the charge of both sets together. **The rule: changes keep in memory at most
-the charge, the old chunks of running steps, and a constant.** Nothing that grows with the number of changes is left out. This is all
-that a change, a set and a point keep, from the step to the end of the point:
+the charge, what the first two rows of the second table say of running steps, and a constant.** Nothing that grows with the number of
+changes is left out. This is all that a change, a set and a point keep, from the step to the end of the point:
 
 | What | When it is there | Its charge |
 |---|---|---|
 | The buffer of a changed chunk | From the step until the point is stored | Its capacity: 1 KiB, doubled until the whole length of the chunk fits (§1), and at most one chunk |
-| The rest of a changed chunk: its place in the set, in the lists of `Splice` and `Check`, and in the list of uploads | The same | 1 KiB. Derived: about 760 bytes |
-| A changed name: the old and the new entry, and their places in the set and in the lists | The same | 1 KiB and the bytes of both names. Derived: about 520 bytes without the names |
-| A changed record: attributes, new root, and the 264 bytes for `Edit` | The same | 1 KiB. Derived: about 750 bytes |
+| The rest of a changed chunk: its place in the set, in the lists of `Splice` and `Check`, and in the list of uploads | The same | 1 KiB. Derived: about 860 bytes |
+| A changed name: the old and the new entry, and their places in the set and in the lists | The same | 1 KiB and the bytes of both names. Derived: about 700 bytes without the names |
+| A changed record: attributes, new root, and the 264 bytes for `Edit` | The same | 1 KiB. Derived: about 850 bytes |
 | An old block of a file or of the inode file | While a set holds it | Its length and 1 KiB |
 | An old leaf of a directory | The same. `Splice` also keeps its decoded entries until it ends, 3.2 times the length | 5 times its length, and 1 KiB |
 | An old node of a directory | The same. `Splice` also keeps about 324 bytes for each child of 52, 6.2 times the length | 8 times its length, and 1 KiB |
@@ -334,6 +427,7 @@ that a change, a set and a point keep, from the step to the end of the point:
 | What is outside the charge | Its bound |
 |---|---|
 | The old chunk that a step completes | A step lets go of it as soon as its bytes are copied. The call reserves at least its size until the step ends. So such chunks take at most what running steps have reserved, which is at most *B* |
+| The way to one ancestor below the top node, while a move walks upward (§3) | 195 KiB for each running move, until its walk ends. The call has reserved at least that for its new blocks, which do not exist yet. So this too is within what running steps have reserved |
 | The lists of 8 `Splice` and `Check` calls that do not grow with the changes | 26 MiB. One file: 21 lists wait, each of 1,638 entries of 72 bytes, which are 2.4 MiB. About 7 more lists are in work, 0.8 MiB. One directory needs less, about 1.2 MiB |
 | What `Missing` decodes | 8 MiB. At most 8 first looks work at once, and a last look is alone. Each decodes about 1 MiB: a leaf and two full nodes. `Missing` keeps nothing after it returns |
 | The copies for encryption, compression and upload | 64 MiB with chunks of up to 1 MiB, or 138 MiB with deflate. With larger chunks up to 256 MiB (ADR 0063, ADR 0073) |
@@ -345,9 +439,16 @@ of 32 MiB (derived). The cache and the fetches have their own bounds (ADR 0063).
 buffers of its view. Those grow with the running calls and not with the changes. **All this is live memory.** Go collects only when the
 heap is about twice as large, by default. So the process can take about twice the sum.
 
-The figures come from reading `internal/tree`, `internal/dir` and `internal/inode`. The code of the sets and of `Missing` does not exist
-yet, so its part is an estimate. Part P1 checks it when it settles the types, and test 13 measures all of it. Until then, the charges
-above are the safe side of each derived figure.
+The figures come from reading `internal/tree`, `internal/dir` and `internal/inode`, and from the types of §13. The code of the sets and
+of `Missing` does not exist yet, so its part stays an estimate. Test 13 measures all of it. Until then, the charges above are the safe
+side of each derived figure. **The three flat ones, counted from the types** on a machine of 64 bits:
+
+- **A name:** a `dir.Change` is 88 bytes. A structure that is ordered by cookie has at most two nodes for each change. Each is 128 bytes:
+  a range, two children, the sums, and the split ranges (§13). So the set needs 344. `Splice` and `Check` keep the change in their
+  lists, up to three times, and the new entry of 40 bytes twice. Together about 700.
+- **A chunk:** about 760 for the lists of `Splice`, `Check` and the uploads. The count of zeros by range adds two nodes of 48 bytes.
+- **A record:** an `inode.Record` is 400 bytes, 304 of them for the two roots. So the set keeps the attributes alone, about 100 bytes
+  and 80 for their place. The point makes one `inode.Record` and the 264 bytes for `Edit`. Together about 850.
 
 - **A block that both sets hold is charged one time.** A block that a point hands over is charged its length and 1 KiB. The factor of a
   directory block comes back when the live set is found to need it (§3, *Letting go*). Until the rest is let go of, the live set can be
@@ -386,7 +487,7 @@ move lock or a point:
 
 So at least 16 places turn over each second, also while a store hangs under many reads. A `GETATTR` behind 300 queued calls then waits
 about 19 s in the worst case (derived), and not minutes. That needs the rule in every call that fetches. ADR 0069 must apply it to
-those that change nothing. `internal/sunrpc` puts the permits of a connection into the `ctx` of its calls.
+those that change nothing. `internal/sunrpc` puts the permits of a connection into the `ctx` of its calls (§13).
 
 **What a client can use against the server:** waiting calls keep their records, which ADRs 0056 and 0057 bound and `--max-dirty`
 does not count. Names with chosen hashes can close one directory for new names, if the user knows the hash key (ADR 0066). Many
@@ -448,8 +549,9 @@ across connections, and this ADR does not reopen that.
 `Halted`:
 
 - No point starts again. The reason is logged once, and nothing at each interval. This settles #102.
-- Calls that wait get `vfs.ErrIO`, and so does every `COMMIT`.
-- A new change gets `vfs.ErrROFS`. Today it is `vfs.ErrStale`, but a client then drops the object, which is still readable.
+- Calls that wait for a point get `vfs.ErrIO`, and so does every `COMMIT`.
+- A change that is not made yet gets `vfs.ErrROFS`, also if its call was waiting. Today it is `vfs.ErrStale`, but a client then drops the
+  object, which is still readable.
 - Reads go on, and show the changes that were not stored. So a user can still copy them out.
 - An older release does the same when the level rises under it: it only reads from then on.
 
@@ -463,6 +565,11 @@ moves. If not, the mount keeps its view, logs an Error, and does the same after 
 minutes, and nothing would become `Failing`. An idle read that is cut off decides nothing and changes nothing. In doubt the store is
 `Failing` already, and `Settle` goes on.
 
+**A read that was cut off logs nothing**, since normal work must not log a warning. `internal/volume` tells it from a failure of the store
+by the context (ADR 0067 §9). So the point cancels the context of that read, and gives it no deadline. A clean stop cuts off an idle read
+in the same way, also on a read-only mount. Part P6c brings this change of the two functions that log such a read, with test 54 of ADR
+0067 §13. They are `(*Volume).probe` for a writable mount, and `(*Volume).refreshReadOnly` for a read-only one.
+
 ### 10. State and policy
 
 | Machine | States and edges |
@@ -471,17 +578,92 @@ minutes, and nothing would become `Failing`. An idle read that is cut off decide
 | Point phase | `Idle` → `Building` → `Storing` → `Swapping` → `Idle`. `Swapping` → `Doubt` → `Idle`. `Idle` → `Doubt` when a `Refresh` ends in doubt. `Building`, `Storing` and `Swapping` go to `Idle` when the point fails. Every state goes to `Stopped` when the mount becomes `Diverged` or `Halted`. `Idle` and `Doubt` go to `Stopped` on a clean stop. From `Doubt`, the sealed set counts as not known to be stored |
 | Store health | `Answering` → `Failing` when a point fails or is late, or `fsinfo` is in doubt. Back when a point is stored, or when a doubt ends with both sets empty |
 
-Four exemptions, with their rows in `docs/adr/exemptions.md`. Their code does not exist yet. Part P1 adds its symbols to the rows, with
-the signatures of §13:
+**The three machines in Go.** All are in `internal/point`, as tables of `internal/fsm`. The bare names are in `docs/vocabulary.md` (V1,
+V16, V17). A Go constant has the prefix and then the bare name, and `String()` gives the bare name:
+
+| Machine | Types, and the prefix of the constants | Table, its name, and the field | File |
+|---|---|---|---|
+| Mount mode | `mountMode`, `mountEvent`; `mount` | `mountModes`, `"mode"`, `Points.mode` | `mode.go` |
+| Point phase | `pointPhase`, `phaseEvent`; `phase` | `pointPhases`, `"phase"`, `Points.phase` | `phase.go` |
+| Store health | `storeHealth`, `healthEvent`; `health` | `storeHealths`, `"health"`, `Points.health` | `health.go` |
+
+| Machine | Event | Edges | When |
+|---|---|---|---|
+| Mount mode | `Diverge` | `Writable` → `Diverged` | An error that matches `volume.ErrDiverged` |
+| | `Fault` | `Writable` → `Halted` | A fault of strata, or `ErrNoEpoch` (§5) |
+| | `Close` | `Writable`, `ReadOnly`, `Diverged`, `Halted` → `Closed` | The mount ends |
+| Point phase | `Seal` | `Idle` → `Building` | A point starts |
+| | `Upload` | `Building` → `Storing` | The list of blocks is complete |
+| | `Attempt` | `Storing` → `Swapping` | Every `Store` gave nil |
+| | `End` | `Swapping`, `Doubt` → `Idle` | The point is stored |
+| | `GiveBack` | `Building`, `Storing`, `Swapping`, `Doubt` → `Idle` | The point is not stored, and its set goes back |
+| | `SwapDoubt` | `Swapping` → `Doubt` | `Swap` gave `ErrInDoubt` |
+| | `IdleDoubt` | `Idle` → `Doubt` | A `Refresh` ended in doubt |
+| | `DoubtOver` | `Doubt` → `Idle` | A doubt without a sealed set ended |
+| | `Stop` | Every state but `Stopped` → `Stopped` | The mount becomes `Diverged` or `Halted`, or a clean stop. That one comes only in `Idle` and in `Doubt` |
+| Store health | `PointFailed`, `PointLate`, `DoubtBegan` | `Answering`, `Failing` → `Failing` | A point failed, a point has run for 30 s, or `fsinfo` is in doubt |
+| | `PointStored` | `Answering`, `Failing` → `Answering` | A point is stored, also at the end of a doubt |
+| | `DoubtCleared` | `Failing` → `Answering` | A doubt ended without a stored point, and both sets are empty |
+
+- **The event of the second row cannot be `Halt`.** The server of V5 has that event, and one module holds both machines.
+- **The three events to `Failing` can come again there.** A second failure is normal, so its edge leads back to the same state.
+- **`Points.mode` and `Points.health` are each an `fsm.Atomic`**, since each call reads them without a lock. The gate reads both, so both
+  are security-relevant (ADR 0018 §5). So every `Fire` on them is made under `Points.mu`, which their comments name.
+- **`Points.phase` is an `fsm.Machine`** under `Points.mu`. No gate and no policy reads it. So it is not security-relevant, and no
+  edge of it needs a policy or an exemption.
+
+**The first end of a mount counts, and later ones do nothing.** An *end* is what makes the mount `Diverged` or `Halted`: an error that a
+call of §15 returns, a fault of the point, or `Ended`, which can come at any time and more than once. Each one looks at the mode under
+`Points.mu`. Only in `Writable` does it fire `Diverge` or `Fault`, and then `Stop`, in the same hold. In every other mode it fires nothing
+and logs nothing. So the reason that the log names is the first one. In that first hold, and right after it:
+
+- **A point that runs is given up.** Its context is cancelled, and no new request starts. When its running call returns, nothing more is
+  fired in the phase or in the health, whatever that call gave. That holds also for a `Swap` that gives nil. So whoever drives the point
+  looks at the phase before each event, in the hold in which it fires.
+- **The sealed set stays as it is.** Neither `End` nor `GiveBack` of `Sets` is called any more, and the stored root of `Sets` does not
+  move. So a read goes on with the same stored root and both sets, and sees every change. That is right also if the swap was stored, since
+  the new root has nothing that the sets do not have.
+- **Calls that wait for a point** get `vfs.ErrIO` at once. Their change can be durable all the same (§12).
+- **Calls that have changed nothing yet** wake up from every wait, ask the gate again, and get `vfs.ErrROFS`.
+- **`Settle` and `Refresh`** are not called again. `Stop` makes no last point, and gives an error if a set has a change.
+
+**A clean stop fires `Stop` of the phase and `Close` of the mode in one hold of `Points.mu`**, after its last point, as ADR 0033 §5 makes
+the final commit and closes the mount in one hold. So the phase is never `Stopped` while the mode is `Writable`. An end that comes later,
+during `Close` of the `Store`, finds `Closed` and does nothing.
+
+**The gate for changes**, in `gate.go`, reads the mount mode and the store health and nothing else:
+
+```go
+// mayChange says whether a call may change something now.
+func mayChange(m mountMode, h storeHealth) gateVerdict
+```
+
+| Mount mode | Store health | Verdict | The call |
+|---|---|---|---|
+| `Writable` | `Answering` | `gateOpen` | goes on |
+| `Writable` | `Failing` | `gateHeld` | goes on only if it will not wait for a point. Else it is held, up to the 30 s of §9 |
+| `ReadOnly`, `Diverged`, `Halted` | any | `gateReadOnly` | gets `vfs.ErrROFS` |
+| `Closed` | any | `gateClosed` | gets `vfs.ErrJukebox`, as today (ADR 0033 §5) |
+| `Writable` | any other value | `gateReadOnly` | gets `vfs.ErrROFS` |
+| Any other value | any | `gateReadOnly` | gets `vfs.ErrROFS` |
+
+A call asks the gate when it comes, before each first look, and again in the hold of its last look. So a call that would have to wait
+changes nothing if the store was `Failing` at its last look. If the store becomes `Failing` just after that, the call has made its change,
+and waits as the last two rows of the table of §9 say.
+
+Four exemptions, with their rows in `docs/adr/exemptions.md`. Their code does not exist yet:
 
 - **E22, which set has a change or holds a block,** from the state rule. It is the place of the change and no field, and a hot path.
-  The models pin it.
+  The models pin it. The code is `Sets` and `Sealed`, in `internal/change/sets.go`.
 - **E23, the budget, the limit *B* and the permits,** from the state rule, as E1. They are amounts and have no named states, so a table
-  would refuse nothing. Tests 9 to 11 and 13 of §14 pin them.
+  would refuse nothing. Tests 9 to 11 and 13 of §14 pin them. The code is `Budget` and `Room`, in `internal/budget/budget.go`, and
+  `TakePermit`, `ReturnPermit` and what is behind them, in `internal/sunrpc/permit.go`.
 - **E24, the gate for changes,** from the policy rule's "in `internal/policy`". It is one pure function of the mount mode and the store
-  health. It judges the mount and not the caller, and refuses every unknown state, as E11.
+  health. It judges the mount and not the caller, and refuses every unknown state, as E11. The code is `mayChange`, in
+  `internal/point/gate.go`.
 - **E25, that the store health goes back to `Answering`,** from the link of ADR 0018 §5. It widens what the gate allows, and no caller
-  causes it. A stored point decides it, or the end of a doubt with both sets empty. Test 9 of §14 checks it.
+  causes it. A stored point decides it, or the end of a doubt with both sets empty. Test 9 of §14 checks it. The code is the events
+  `PointStored` and `DoubtCleared` from `Failing`, in `storeHealths`, in `internal/point/health.go`.
 
 E20 stays. No new policy is needed. Every permission check is asked again in the hold that makes the change (ADR 0032).
 
@@ -492,6 +674,7 @@ Both come before the code (ADR 0013).
 **`ConsistencyPoint.tla`**: a few steps over two directories, one of them with three leaves that can join and whose ranges can grow,
 two files and a few inode numbers. Actions: `Look`, `Fetch`, `Lose`, `Apply`, `Refuse`, `Seal`, `StoreBlock`, `Swap`, `Settle`,
 `IdleDoubt`, `End`, `LetGo`, `GiveBack`, `Reply`, `Crash`. `Look` and `Apply` are two actions, so another step can come between them.
+A `Seal` can come between `End` and `LetGo`, and then `LetGo` judges a block against the sealed set, if that has it (§13).
 `Lose` makes a block unreadable or wrong at any moment. `Swap` has the five outcomes that `FsinfoSwap.tla` allows one mount: stored,
 not stored, in doubt, stored late, diverged. The two modules meet there by argument, and TLC does not check it. The durable root and
 the root in the bucket are two variables, which v0.3 moves together (§15).
@@ -569,18 +752,563 @@ The second paragraph stays, word for word. A third one follows it:
 | `internal/point` | The point, the triggers, the waits, the mode, the refresh and the stop |
 | `internal/sunrpc` | The permits of a connection |
 
-The shape that the backend sees. The exact signatures, those of `Missing` included, are settled in part P1:
+The signatures below are settled, and so is what the comments and the lists say. A part can add names that are not exported. If a
+signature cannot work, the part reports that and does not change it. The methods of `vfs.FS`, the listing and the cutover are ADR 0069's.
+
+`internal/change` imports neither `internal/budget` nor `internal/point`. `internal/point` imports both, and not `internal/sunrpc`: it
+gets the permits as a function.
+
+#### `Missing` in `internal/tree`
 
 ```go
-func (p *Points) Enter(ctx context.Context, need int64) (*Pass, error)  // permit, mode, health and room; it holds no lock
-func (p *Pass) Step(step func(*change.Step) error) (Ticket, error)      // §3; refuses after 30 s
-func (p *Points) Wait(ctx context.Context, t Ticket) error              // nil only if the step is durable
-func (p *Points) Flush(ctx context.Context) error                       // for COMMIT
-func (p *Points) Stop(ctx context.Context) error                        // the last point
+// Held gives the content of an old block that the caller has, and nil if the caller does not
+// have it. Nobody may change the content. judged says that an earlier Missing had this block and
+// gave no error.
+type Held func(r block.Ref) (plaintext []byte, judged bool)
+
+// Run is the slots from First to End, without End.
+type Run struct{ First, End uint64 }
+
+// Pending is what the sets and one step change in a file.
+type Pending struct {
+	Keep uint64 // the lowest size since the stored root, that of the step included
+	Size uint64 // the size after the step
+	Runs []Run  // the slots of the chunks that the step changes. Each is not empty, and begins at the end of the last or later
+
+	// Zeros is the number of chunks in the slots from first to end that the sets or the step
+	// make all zeros. It may be too high and never too low. nil stands for none.
+	Zeros func(first, end uint64) uint64
+
+	// Leaves asks for the old leaf in each slot of Runs too. Only the inode file needs it.
+	Leaves bool
+}
+
+// Missing names the old blocks that a Splice of the changes needs at the places of the step and
+// that held does not have. It may name too many, and never too few.
+func (t *Trees) Missing(old Root, p Pending, held Held) ([]block.Ref, error)
 ```
 
-`step` can run more than once, and changes something only in its last run. A move of a directory takes the move lock between `Enter`
-and `Step`. The methods of `vfs.FS`, the listing and the cutover are ADR 0069's.
+- **The places** are the slots of `Runs` that begin before `Keep`. If `Size` is above `Keep`, or `Keep` below the old size, the last slot
+  that begins before `Keep` is a place too.
+- **At each place** it needs the old nodes on the way. If the file is cut, or `Zeros` is not 0 in a range around the place, it also needs
+  what a join could take. At each level below that of the old top node, that is each old node in the longest range around the place that
+  could now fit in one node. A node of a higher level hides what is below it. If its range could be in a join, and it has one entry or
+  holds a chunk of zeros, it is needed too. If it has more entries, no such chunk, and ends at `Keep` or before it, its range cannot fit
+  at a lower level.
+- **What a range could hold at least** follows from the entries of the parents. Data and growth never lower it. It is the greatest of three
+  numbers, since each of them is a lower bound. In each, holes that touch count one, also across what is left out:
+  1. All old entries in the range, less 2 for each chunk of zeros in it at level 0, 6 at level 1 and 14 at level 2 (derived: a loss of
+     *a* entries is a loss of at most 2*a* + 2 one level up).
+  2. The entries of those old nodes in the range that have no chunk of zeros. Above level 0, a node with one entry is left out, since a
+     join at a lower level can have taken it in.
+  3. The number of each half of the range. A range never has fewer entries than a part of it (ADR 0064 §2).
+- **Two kinds of old entries count as nothing in all three.** The first kind lies in the range that was found around the place one level
+  lower. The second kind begins at `Keep` or later. It does not count as a hole either. If the file grew again, what is there now only
+  adds, so the number stays a lower bound.
+- **Why the second and the third number.** `Zeros` also counts zeros that were written where a hole was. The first number alone would then
+  fall without a limit, and name many full neighbours. The bound of §8 rests on all three.
+- **A range can go on past the end of the file.** There it gets longer and gains no entry, as in `Splice`. So nothing is counted there.
+- **An entry above level 0 must fit its length.** Let an entry cover *n* slots of the file. If its child is of level 0, that has at most
+  *n* entries. If its child is of a higher level, that has at most ⌈*n* ÷ `base`⌉. True entries always obey this, since each entry of
+  such a child has at least one whole range of `base` slots, or ends the file. If an entry of a held node claims more, `Missing` gives
+  `ErrLayout`. The decoder and `Splice` do not look at this.
+- **Why that rule is needed.** False entries of nodes that nobody fetched can pass every other rule, and later steps then fill the top
+  node (ADR 0064 §8). An example is a top node with 1,306 cells of 1,638 slots that each claim 1,310 entries, and then a hole. Two writes
+  far apart in that hole make 1,311 entries, and `Splice` gives `ErrLayout` at the point. With the rule, two neighbours that do not fit
+  in one node of level 1 are each at least 1,024 × 1,638 slots long, and so is each hole between cells. So the top node of a file of 2^31
+  slots has at most 1,281 entries, whatever later steps do. The limit is 1,310.
+- **`Splice` also reads a neighbour only to decide.** If a node of a higher level has one entry, and exactly the range beside the place,
+  `Splice` reads it before it knows whether the two join. The rule covers that: at the level of that node, both ranges are one entry each,
+  and two entries always fit.
+- **It never names a chunk of file data.** The step copies the old bytes itself (§3), so the changed chunk at `Keep` is there, unless its
+  slot is a hole. Then `Splice` asks for no chunk. With `Leaves` it names the old leaves, and checks the length of each one that is held.
+- **With `Keep` 0** it looks at nothing of `old`, and names nothing. It still judges `Size` and `Runs`.
+- **The contract**, else `ErrInvalid`: `Keep` is above neither `Size` nor the old size, and no `Run` ends behind the last slot of a file of
+  `Size` bytes. No `Runs` are right too, for a step that only changes the size.
+
+**In the inode file**, `internal/change` calls this method, and `internal/inode` gets no new one. `Runs` has the blocks of the records that
+the step changes. `Leaves` is true, since `File.Edit` reads those blocks. `Keep` is the old size, since the file never gets shorter. `Zeros` counts
+the blocks in which no record is in use any more. The step itself judges each record that it uses, with `Codec.Judge`.
+
+#### `Missing` in `internal/dir`
+
+A nonempty range is *split* at a level if it does not fit in one block of that level and both of its halves hold entries. A range then
+touches as many blocks of a level as it has split ranges in it, and one more. It counts as one of its own ranges.
+
+```go
+// Splits says for which ranges around the cookie of one change that changed. Bit b of element l
+// stands for the range of 2^b hashes, at level l.
+type Splits struct {
+	Made   [MaxDepth]uint64 // split now, and not before
+	Undone [MaxDepth]uint64 // split before, and not now
+}
+
+// Sums is what the changes of the sets add to a range of the stored directory.
+type Sums struct {
+	Bytes, Count int64           // of the entries in the range
+	Splits       [MaxDepth]int64 // by level: the ranges in it that are split now, less those in the stored directory
+}
+
+// Missing names the old blocks that a Splice of all changes needs at the places of the step and
+// that held does not have. It may name too many, and never too few. If it names none, it returns
+// one Splits for each change of the step.
+func (d *Dirs) Missing(old Root, sets func(Range) Sums, step []Change, held tree.Held) ([]block.Ref, []Splits, error)
+```
+
+- **What it needs.** Take a place and a level. Take the longest range around the place that fits in one block of the level after the step.
+  Each old block of the level whose range meets that one is needed. That is the way to the place, each join, and each block whose range
+  grows into an emptied half (§3). A directory that goes back into its record needs all of its blocks by the same rule.
+- **A range that fits at a level fits at every higher one**, whatever its blocks claim. So the range that a level gives is never shorter
+  than that of the level below. If all entries fit in one leaf, every old block is needed.
+- **How many blocks of a level a range touches after the step:** none if it is empty, and one if it fits at that level. Else it is one
+  more than the split ranges in it. Those are the ones in the stored directory, with what the sets and the step add or take away. The
+  stored directory has one split range less than blocks there, by the entries of the parents, and none if the range was empty.
+- **What is below a node that is not held is not known.** So a range around that node does not fit at a level below the node's, unless
+  its bytes fit in one leaf.
+- **An old node that claims two children or more, and at most one leaf of bytes, is false for certain.** A true one would be a leaf. If
+  such a node meets a range that is needed at its level, `Missing` names the one with the lowest range, and beside it only the blocks on
+  the ways. That node, or one below it, then gives the error. So false claims cannot make a call fetch many blocks.
+- **Why these rules are needed.** `Splice` reads such a node when the whole new directory would fit in one leaf (`findFalseSums`). The
+  numbers of children alone do not show it: a node that claims 3 children in 100 bytes can stand beside others whose numbers add up to
+  more than one node. In a true directory the rules name nothing more.
+- **`sets`** gives the sums of both sets without the step. `Missing` can ask for each sound `Range`. nil stands for no changes.
+- **`step`** has all changes of the step in this directory, ascending by cookie, and at least one. `Missing` judges the state after all of
+  them, and none between two of them. A range that holds several of them is only in the `Splits` of the first.
+- **A `Change` whose `Old` equals its `New`** changes nothing. `Missing` then says what the changes of the sets need at that place. The
+  letting go uses it (§3), and `Splice` refuses it.
+- **It does not compare `Old`** with what the directory holds, since it does not see the entries of the sets. The step has just looked.
+- **The sums are exact.** So the depth is exact too, and a name that came and went leaves nothing behind.
+- **The caller keeps a `Splits` by range and not by cookie.** The net of one range at one level is −1, 0 or 1. If the last change in a range
+  goes, its net is 0. The sums of the live set count from the state at the last seal, and those of the sealed set from the stored root.
+  So the giving back adds them, and the end of a point drops the sealed ones.
+
+#### What holds for both
+
+- **They keep nothing after they return**, and start no goroutine. They fetch nothing, so they have no context. Any number of calls can
+  run at the same time.
+- **The caller fetches what they name, and calls again** until they name nothing. They find what is below a missing block only then.
+- **`held` is asked for each block that is needed.** So the caller can learn from it which blocks a change needs. It marks those as judged
+  when a call gave no error and named nothing.
+- **Each held block is judged at each call**, by what its parent says of it. Only what the block shows alone is left out if `judged` is
+  true: the form of each entry of a leaf, and the hash of its name. 3,448 names in one leaf would take milliseconds else.
+- **The result** ascends by level from the top, then by place, and has no `Ref` twice. After an error it is nil. An error comes also if
+  other blocks are missing.
+
+| Error | From | Why | The call gets |
+|---|---|---|---|
+| `*MalformedError`, of `tree` or `dir` | both | A held block or the old root breaks a rule, or does not match its parent. `Ref` is the zero one for the root. For a directory it is never inside a `*LostError`, since `Missing` leaves nothing out | `vfs.ErrIO` |
+| `tree.ErrLayout` | `tree` | A held node is not on the grid, an entry in it claims more than its length can have, or the old size does not fit its depth | `vfs.ErrIO` |
+| `tree.ErrTooLarge` | `tree` | `Size` is above the largest file | `vfs.ErrFBig` |
+| `dir.ErrTooDeep` | `dir` | The tree would need a level above `MaxDepth` | `vfs.ErrNoSpc` |
+| `dir.ErrFull` | `dir` | The directory would have more than `MaxEntries` | `vfs.ErrNoSpc` |
+| `ErrInvalid` of the package | both | An argument breaks its contract, a sum below 0 included | `vfs.ErrIO`, since it is a fault of strata |
+
+The errors come in the order of `Splice`. `ErrFull` and `ErrTooDeep` come only when no block is missing.
+
+#### `internal/budget`
+
+```go
+// ErrInvalid is the result for an argument that breaks a contract.
+var ErrInvalid = errors.New("invalid argument")
+
+// LeastLimit is the least B: two chunks and 3 MiB, and not below 5 MiB.
+func LeastLimit(maxChunk uint32) int64
+
+// LeastMaxDirty is the least --max-dirty: twice LeastLimit.
+func LeastMaxDirty(maxChunk uint32) int64
+
+type Config struct {
+	MaxDirty int64  // --max-dirty
+	MaxChunk uint32 // the largest chunk of the filesystem
+	Waits    func() // called each time that a call begins to wait for room; nil for none
+}
+
+// New returns ErrInvalid for a MaxDirty below LeastMaxDirty.
+func New(c Config) (*Budget, error)
+
+// Budget gives out the room of §8. All its methods can run at the same time.
+type Budget struct{ /* unexported */ }
+
+// Take waits for room. After the end of ctx it returns ctx.Err(), and no room is taken. need is above
+// 0, else ErrInvalid. bulk calls come after all others that wait.
+func (b *Budget) Take(ctx context.Context, need int64, bulk bool) (*Room, error)
+
+// Set says what the two sets are charged now. The caller orders its calls.
+func (b *Budget) Set(live, sealed int64)
+
+// Stored tells of a stored point that sent this many bytes in this time, and sets B by §8. A
+// number that is not above 0 changes nothing.
+func (b *Budget) Stored(sent int64, took time.Duration)
+
+// SetSpace bounds both sets and all rooms together, beside MaxDirty. It begins at math.MaxInt64.
+func (b *Budget) SetSpace(n int64)
+
+func (b *Budget) Limit() int64   // B
+func (b *Budget) Waiting() int   // the calls that wait for room
+
+// Room is what one call has. One goroutine uses it.
+type Room struct{ /* unexported */ }
+
+func (r *Room) Size() int64 // 0 after Return and Spend
+
+// Return gives the room back. A second call does nothing.
+func (r *Room) Return()
+
+// Spend is Set and Return in one step, so that no other call gets the room between them.
+func (r *Room) Spend(live, sealed int64)
+```
+
+- **A room counts with the live set.** Take *live*, *sealed*, and *rooms* as the sum of all rooms. A call gets room for *need* if
+  *live* + *rooms* + *need* ≤ *B*, and *live* + *sealed* + *rooms* + *need* ≤ 2 × *B*. A *need* above *B* gets room if all three are 0.
+- **The order** is that of the calls of `Take`, first of those that are not bulk. If the first of them does not fit, nobody passes it.
+- **A `ctx` that has ended before `Take`** gives its error, also if there is room.
+- **The line is looked at again** after each `Set`, `Stored`, `SetSpace`, `Return` and `Spend`, and when a call leaves it.
+- **`Waits` runs without a lock**, when the call is already in the line. It wakes the point (§7).
+- **The rule for *B* cannot overflow** for any `sent` and `took`. *B* stays between `LeastLimit` and half of `MaxDirty`.
+- **`SetSpace` holds for every call**, also for a *need* above *B*. v0.3 never calls it (§15).
+
+#### `internal/change`
+
+```go
+var (
+	ErrAgain   = errors.New("something is missing for this step")    // get what Need.Refs names, and look again
+	ErrRoom    = errors.New("the step needs more room than it has")  // Need.Charge says how much
+	ErrInvalid = errors.New("invalid argument")
+)
+
+type Config struct {
+	MaxChunk uint32
+	Hasher   dir.Hasher
+	Charged  func(live, sealed int64) // Budget.Set. Called in each exclusive hold that changes the charge, but for that of Apply
+}
+
+// New makes two empty sets on a stored root. counter is that of ADR 0065 §8.
+func New(c Config, root inode.FileRecord, counter uint64) (*Sets, error)
+
+// Sets is the live set, the sealed set, the held blocks, the stored root, the gate and the placer.
+// All its methods can run at the same time.
+type Sets struct{ /* unexported */ }
+
+// Room is what Apply needs of a *budget.Room.
+type Room interface {
+	Size() int64
+	Spend(live, sealed int64)
+}
+
+// Look is a first look of §3. At most 8 calls compute at once. A call waits for its place before the
+// gate, and not longer than ctx. If something is missing it returns ErrAgain, whatever step returned.
+func (s *Sets) Look(ctx context.Context, n *Need, step func(*Step) error) error
+
+// Apply is the last look and the change. It returns ErrAgain, ErrRoom or the error of step, and has
+// then changed nothing. Else it returns the number of the set to wait for: the live one if step
+// changed something, else that of Newest.
+func (s *Sets) Apply(n *Need, r Room, step func(*Step) error) (set uint64, err error)
+
+// Newest is the number of the live set, or of the sealed one if the live one is empty, or 0.
+func (s *Sets) Newest() uint64
+
+// Counts is the number of changes in each set.
+func (s *Sets) Counts() (live, sealed int)
+
+// Need is what one call has got for its step. One goroutine uses it.
+type Need struct{ /* unexported */ }
+
+func (s *Sets) NewNeed() *Need
+
+// Refs is the blocks to fetch now, of every kind, each once.
+func (n *Need) Refs() []block.Ref
+
+// Got hands over a block of Refs. The Need lets go of a data chunk when the next look has copied it.
+func (n *Need) Got(r block.Ref, plaintext []byte)
+
+// Lost says that a block of Refs cannot be had. It returns nil if the step can go another way, as a
+// creation that takes another number (§3). Else it returns err.
+func (n *Need) Lost(r block.Ref, err error) error
+
+// Charge is the room that the step needs, by the last look. While a walk of IsBelow has not ended, it has
+// at least 195 KiB for new blocks, beside the old blocks that the change needs (§8).
+func (n *Need) Charge() int64
+
+// Drop lets go of all blocks and buffers, and gives an unused inode number back. The Need can then
+// be used again. After an Apply that succeeded it does nothing.
+func (n *Need) Drop()
+```
+
+What a step can do. A method that lacks a block returns `ErrAgain`, and the step returns that unchanged. A step sees its own changes:
+
+```go
+// Object is an object with the changes of both sets. Tree and Dir of its Record are zero, since no
+// set holds a root (§1).
+type Object struct {
+	Record     inode.Record
+	Size, Used uint64
+	Count      uint32 // the names in a directory
+}
+
+// Object is false for a number whose record is free.
+func (s *Step) Object(n inode.Number) (Object, bool, error)
+
+// Counter is the value of the counter of change that all records of this step take.
+func (s *Step) Counter() uint64
+
+// SetRecord changes the attributes. It ignores Tree and Dir.
+func (s *Step) SetRecord(n inode.Number, r inode.Record) error
+
+// Create gives a new object near directory d its number. All runs of one step get the same one.
+func (s *Step) Create(d inode.Number, r inode.Record) (inode.Number, error)
+
+// Free makes a record free, and drops the data of the object. d is the directory that it was in.
+func (s *Step) Free(n, d inode.Number) error
+
+// IsBelow says whether directory d is top or lies below it. It walks upward from d (ADR 0065 §9), and
+// the Need keeps its place (§3). A step asks it for one pair at most.
+func (s *Step) IsBelow(d, top inode.Number) (bool, error)
+
+func (s *Step) Lookup(d inode.Number, name string) (dir.Entry, bool, error)
+
+// Link adds a name, or replaces what it names. Unlink removes one, which must be there.
+func (s *Step) Link(d inode.Number, name string, to inode.Number, t vfs.FileType) error
+func (s *Step) Unlink(d inode.Number, name string) error
+
+func (s *Step) Write(n inode.Number, off uint64, p []byte) error
+func (s *Step) Resize(n inode.Number, size uint64) error
+```
+
+What a read gets. Each method is one shared hold of the gate, and fetches nothing. The caller then reads the stored root of that moment:
+
+```go
+type ObjectView struct {
+	Root      inode.FileRecord // the stored root of this moment
+	IsNew     bool             // the object is not in Root
+	IsGone    bool             // the sets removed it
+	HasRecord bool             // a set has its attributes
+	Record    inode.Record     // Tree and Dir are zero
+	HasSize   bool             // a set has the size of the file
+	Size      uint64
+	Added     uint64 // the bytes of the changed chunks of a file, for Used
+	Bytes     int64  // what the sets add to the bytes and to the names of a directory
+	Count     int64
+}
+
+// FileView is the bytes of one range. What no Part has comes from the tree in Root below Keep, and is
+// zero from Keep on.
+type FileView struct {
+	ObjectView
+	Keep  uint64
+	Parts []tree.Part // ascending. Nobody may change P
+}
+
+// DirView is the changed names after one cookie.
+type DirView struct {
+	ObjectView
+	Changes []dir.Change // ascending
+	More    bool         // there are changes after the last one
+}
+
+func (s *Sets) ViewObject(n inode.Number) ObjectView
+func (s *Sets) ViewFile(n inode.Number, off, end uint64) FileView
+func (s *Sets) ViewDir(d inode.Number, after uint64, most int) DirView
+```
+
+What the point gets:
+
+```go
+// Seal returns nil if the live set is empty, or if there is a sealed set.
+func (s *Sets) Seal() *Sealed
+
+// End makes root the stored root (§4, step 6). made has all new blocks.
+func (s *Sets) End(z *Sealed, root inode.FileRecord, made []tree.Block)
+
+// GiveBack puts the sealed set under the live set (§5).
+func (s *Sets) GiveBack(z *Sealed)
+
+// LetGo judges one part of the blocks that End kept, and says whether there is more. It judges each
+// block against the set that has it at that moment: the live set, or the sealed one if a seal came
+// since End. It drops only what that set does not need (§3).
+func (s *Sets) LetGo() bool
+
+// Move changes the stored root of a read-only mount. It returns ErrInvalid if a set has a change.
+func (s *Sets) Move(root inode.FileRecord) error
+
+// Sealed is the sealed set. Its changes stay as they are until End or GiveBack. Until then LetGo can
+// take away a held block, but none that a Splice, a Check or an Edit of this set asks for. All its
+// methods can run at the same time as each other and as those of Sets. The slices ascend by Number,
+// and nobody may change them.
+type Sealed struct{ /* unexported */ }
+
+func (z *Sealed) Number() uint64
+func (z *Sealed) Counter() uint64
+func (z *Sealed) Root() inode.FileRecord             // the stored root below it
+func (z *Sealed) Held(r block.Ref) ([]byte, bool)    // the content stays good after LetGo
+func (z *Sealed) Files() []SealedFile                // made anew at each call
+func (z *Sealed) Dirs() []SealedDir
+func (z *Sealed) Records() []SealedRecord            // each object of Files and Dirs too
+
+type SealedFile struct {
+	Number inode.Number
+	IsNew  bool // it begins as an empty file
+	Edit   tree.Edit
+}
+
+type SealedDir struct {
+	Number  inode.Number
+	IsNew   bool
+	Changes []dir.Change
+}
+
+type SealedRecord struct {
+	Number    inode.Number
+	IsFree    bool
+	HasRecord bool         // a set has attributes. Else those of the stored root stay
+	Record    inode.Record // Tree and Dir are zero, and the point sets them
+}
+```
+
+- **The limit of 8 first looks is here**, inside `Sets`. The place is taken before the gate and given back after it (§3). `Apply` and the
+  views need none.
+- **`Used` of a file with changed data is an estimate** until the point: the stored value and the bytes of the changed chunks, and at most
+  the size. For a directory, `Size` and `Used` are both the exact bytes of its entries (ADR 0066 §8).
+- **The held blocks have a lock of their own**, below the gate. The point reads them with `Held` from up to 8 goroutines and without the
+  gate, while `LetGo` and steps change them in a hold of the gate. So `Held` takes that lock for the look-up alone. The other methods of
+  `Sealed` need no lock, since what they read does not change until `End` or `GiveBack`. The point calls neither of the two before all
+  its `Splice`, `Check` and `Edit` calls have ended.
+- **`LetGo` changes the charge** of the set that it judges, so it calls `Config.Charged` in its hold.
+- **The number of moves belongs to `Sets`** and is under the gate. `Apply` adds one to it if the step gave a directory another `Parent`
+  with `SetRecord`. The seal, the end of a point and the giving back do not change it, since they change no parent.
+- **What `IsBelow` keeps in the `Need`:** the pair that it was asked for, the number of moves, the ancestor that it has reached, what
+  finds a loop (ADR 0065 §9), and the answer when the walk has ended. For another pair, or another number of moves, it begins again. A
+  removed ancestor needs no look of its own, as §3 says. So an ancestor whose parent is no used directory is damage, and gives `vfs.ErrIO`.
+- **The placer belongs to `Sets`.** It is not safe for concurrent use, so a lock of its own guards it, below the gate.
+- **An error that is not of this package** comes unchanged from `Missing`, from `Codec.Judge` or from a look-up.
+
+#### `internal/point`
+
+```go
+var ErrInvalid = errors.New("invalid argument")
+
+type Config struct {
+	Store     Store       // §15
+	Blocks    tree.Blocks // every fetch goes through it, and every name comes from it
+	Hasher    dir.Hasher
+	MaxChunk  uint32
+	MaxDirty  int64
+	Interval  time.Duration // --commit-interval
+	ReadOnly  bool
+	Permit    func(ctx context.Context, bulk bool) error // sunrpc.TakePermit; nil for none
+	Clock     Clock                                      // nil for that of the system
+	Log       *slog.Logger
+}
+
+// Clock is a clock that a test can move.
+type Clock interface {
+	Now() time.Time
+	After(d time.Duration) <-chan time.Time
+}
+
+// New starts the point, which runs until Stop. The stored root is Store.Durable.
+func New(c Config) (*Points, error)
+
+// Points is the consistency points of one mount. All its methods can run at the same time.
+type Points struct{ /* unexported */ }
+
+// Call says what the caller is about to do.
+type Call struct {
+	Room       int64 // a first guess of what the step needs. 0 is right for a call that does not know
+	Bulk       bool  // a WRITE with UNSTABLE
+	Waits      bool  // the caller will call Wait
+	Repeatable bool  // the client can send it again after its change, as a stable WRITE (§9)
+}
+
+// Enter waits for the permit, the gate and the room, and starts the clock of the call. It holds no
+// lock when it returns.
+func (p *Points) Enter(ctx context.Context, c Call) (*Pass, error)
+
+// Pass is one call that can change something. One goroutine uses it.
+type Pass struct{ /* unexported */ }
+
+// LockMoves says that the step moves a directory to another parent. It takes no lock and does not wait.
+// Each later Step of this Pass then has the move lock (§2) while it looks and changes.
+func (a *Pass) LockMoves()
+
+// Step makes the change by §3. step can run many times, and changes something only in its last run.
+// After LockMoves it takes the move lock before its first look, gives it back before each wait for
+// room or for the store, and has given it back when it returns. After an error, Step can be called again.
+func (a *Pass) Step(step func(*change.Step) error) (Ticket, error)
+
+// End gives back the room. A second call does nothing. Every Pass needs it, before Wait.
+func (a *Pass) End()
+
+// Ticket is what a call waits for. The zero Ticket waits for nothing.
+type Ticket struct{ /* unexported */ }
+
+// Wait returns nil only if the step is durable.
+func (p *Points) Wait(ctx context.Context, t Ticket) error
+
+// Flush is COMMIT: it waits for all that the sets have now.
+func (p *Points) Flush(ctx context.Context) error
+
+// Sets is for views. Nobody else calls its other methods.
+func (p *Points) Sets() *change.Sets
+
+// Mutable is true in Writable alone. ACCESS asks it.
+func (p *Points) Mutable() bool
+
+// Stop makes the last point (§6). It returns an error if something is not known to be stored. After
+// it, each change gets vfs.ErrJukebox. A second call returns what the first did.
+func (p *Points) Stop(ctx context.Context) error
+```
+
+- **The clock of a call** starts in `Enter` or in `Flush`, and the `Ticket` carries it. If `ctx` ends first, that counts as the end of the
+  clock.
+- **Each error matches a `vfs.Status`** by `errors.As`, and names its cause. If `step` returns an error that matches one, `Step` returns it
+  unchanged. Else `Step` adds that of the table above. For the other errors:
+
+| Error | Status |
+|---|---|
+| A lost block, a damaged or newer record, `inode.ErrNoGrowth`, and everything that no other row has | `vfs.ErrIO` |
+| Another failure of a fetch, and the end of the clock or of `ctx` before the change | `vfs.ErrJukebox` |
+| `inode.ErrFull` | `vfs.ErrNoSpc` |
+| `inode.ErrTooMany` | `vfs.ErrMLink` |
+
+- **A second `Enter`** while the call has a `Pass` could wait for its own room. So a call has one `Pass` at a time.
+- **`step` takes no lock and waits for nothing.** It asks its policy in each run (ADR 0032).
+- **How a `RENAME` gets the move lock.** Only a look-up shows that it moves a directory to another parent. So its `step` then returns an
+  error of the caller's own, unless `LockMoves` was called. `errors.Is` still finds that error in what `Step` returns. The caller calls
+  `LockMoves`, and then `Step` again. The first `Step` has changed nothing, and the call keeps its room and its clock. After `LockMoves`,
+  its `step` asks `IsBelow` whether the target lies below the directory that moves.
+- **While a call waits for the move lock** it has its room, and no place among the 8 first looks. At its first wait, and after a new
+  request for room, it has no fetched block. After a fetch it keeps what it has fetched, since it would else never get on. Its room covers
+  those blocks. The wait ends with the clock of the call at the latest.
+
+#### The permits in `internal/sunrpc`
+
+```go
+// ErrCallEnded is the result of TakePermit after the reply of the call.
+var ErrCallEnded = errors.New("sunrpc: the call has ended")
+
+// TakePermit takes a permit of the connection for the call that ctx belongs to, and waits for one
+// until ctx ends. Then it returns ctx.Err(). It returns nil at once if the call has a permit already,
+// or if ctx is not that of a call.
+func TakePermit(ctx context.Context, bulk bool) error
+
+// ReturnPermit gives the permit back before the call ends. Without a permit it does nothing.
+func ReturnPermit(ctx context.Context)
+```
+
+- **`serveConn` puts the permits into the `ctx`** of each call that it starts, with a key that only this package has. A context that was
+  made from it has them too.
+- **A connection has 48 permits, and bulk calls have at most 32 of them.** `Server` has both numbers beside `maxInFlight`, so that a test
+  can lower them.
+- **When a permit gets free**, it goes to the longest waiting call that is not bulk. If there is none, it goes to the longest waiting bulk call,
+  if fewer than 32 are bulk.
+- **The end of a call gives its permit back**: after the reply is written or dropped, also after a panic, and before the place of the call
+  is free.
+- **The limit of 1 s is the caller's.** `Enter` and ADR 0069 call `TakePermit` with a context that ends after it, and turn its error into
+  `vfs.ErrJukebox`.
+- **`TakePermit` looks in this order:** a context without a call gives nil. A call that has ended gives `ErrCallEnded`. A call that has a
+  permit gives nil. A context that has ended gives its error, also if a permit is free.
+- **Both functions can run at the same time**, also for one call. If two takes of one call wait, one permit answers both. If the call ends
+  while a take waits, that take gives `ErrCallEnded`.
 
 ### 14. How it is verified
 
@@ -588,9 +1316,11 @@ and `Step`. The methods of `vfs.FS`, the listing and the cutover are ADR 0069's.
 2. **Held is enough.** Random histories of steps, seals, failed points and stored points, with small limits and with the real ones.
    `Splice`, `Check` and `Edit` get only the held blocks. If one asks for another block, the test fails. Many removals at once,
    joins that go up two levels, a node with one child, and chunks of zeros each occur. The held blocks do not grow over 1,000 points
-   under steady work. Three cases have their own tests. Steps in parallel: two `REMOVE`s in two leaves that only together make a range
-   fit, and two `CREATE`s of one name. A half that is emptied and sealed, into which a name comes during the point. And steps that
-   come to need a block just when it is let go of.
+   under steady work. Four cases have their own tests. Steps in parallel: two `REMOVE`s in two leaves that only together make a range
+   fit, and two `CREATE`s of one name. A half that is emptied and sealed, into which a name comes during the point. Steps that come to
+   need a block just when it is let go of. And two moves of directories, by `Look` and `Apply` of `internal/change` alone: a `Look` ends
+   the walk of the first move, the second one is applied, and then the `Apply` of the first gives `ErrAgain` and changes nothing. Its
+   next looks walk again. If its directory is now above the target, the call gets `vfs.ErrInval`. If not, the move succeeds.
 3. **Lost or wrong before the call.** For each row of §3: the call fails with its status, nothing has changed, and an unrelated call
    beside it becomes durable. One case is an object that always gives 500 beside a store that works. In others the block is there and
    does not match its parent, breaks the layout, or would make the directory too deep. No case halts the mount.
@@ -598,7 +1328,11 @@ and `Step`. The methods of `vfs.FS`, the listing and the cutover are ADR 0069's.
 5. #44: 32 stable writers to 32 files that all begin while a swap is held need one more swap, also beside a damaged file.
 6. #199: a truncate into a chunk that is damaged, and one that is missing, fails at once. Other files are stored. A truncate to 0
    and a whole write of that chunk succeed.
-7. #102: a diverged mount makes no request and no log line in 10 intervals. The same for `Halted`.
+7. #102: a diverged mount makes no request and no log line in 10 intervals. The same for `Halted`. `Ended` comes in each phase, two times,
+   with a divergence and with another error in both orders: the first one decides the mode and is the only one in the log. It comes while
+   `Put` and while `Swap` runs, and that `Swap` then gives nil: no event is refused, the calls that wait for a point get `vfs.ErrIO`, a
+   call that waits for room gets `vfs.ErrROFS`, and a read still shows every change. It also comes during `Close` of the `Store`, and then
+   does nothing.
 8. A crash at each step of §4, on a store that records requests: a new mount finds the old root or the new one, whole. A `Store`
    before the last `Check`, and a `Swap` before the last `Store`, each fail the test.
 9. Every call of §9's table ends at its time, with its status: with a store that dies at the swap, one that hangs, and an `fsinfo`
@@ -627,8 +1361,17 @@ and `Step`. The methods of `vfs.FS`, the listing and the cutover are ADR 0069's.
     `vfs.ErrJukebox` after 30 s and has changed nothing. When the store is back, all answered names are stored. And under the same flag,
     names scattered over a directory of 10^6 entries, created and removed. One more case has full sets, and a seal between the two looks
     of many `WRITE`s that each complete a chunk: while they wait for the larger room, they keep no old block and no buffer of a chunk.
-    The largest `RENAME`, `CREATE` and `REMOVE` of §8 fit in the least *B*. Each changed chunk has the length that `Splice` asks for,
-    also after a cut, growth and a giving back. The race detector runs over writers, readers, points and a stop together.
+    The largest `RENAME`, `CREATE` and `REMOVE` of §8 fit in the least *B*, also if the freed record leaves a block of zeros with
+    neighbours. Two moves of directories to other parents run at the same time with the least *B* of 5 MiB. The one that has the move lock
+    comes to need 4.8 MiB, and the other one has that room and waits for the lock. Both get nil, and neither gets `vfs.ErrJukebox`. The
+    largest `RENAME` moves a directory below 100 ancestors, whose blocks are not in the cache. Each block is under another node of level 0
+    of the inode file, and some are under other nodes of level 1 where small limits make that cheap. Most entries of those nodes can name
+    blocks that do not exist. The call succeeds at the least *B*. Beside the blocks for its change, it never holds more than the way to
+    one ancestor. While such a walk waits for a fetch, another call moves an ancestor. If the directory that moves is then above the
+    target, the call gets `vfs.ErrInval`, and the tree has no loop. If it is not, the walk begins again, and the call gets nil. The same
+    if the walk has ended, and the call waits for the fetch of another block. Each changed chunk has the length that `Splice` asks for,
+    also after a cut, growth and a giving back. The race detector runs over writers, readers, points and a stop together, and over
+    `LetGo` after a seal beside 8 `Splice` calls that read the same set.
 14. By hand before the release: a Linux and a macOS client, a store that hangs for 5 minutes, and a `MKDIR`, a `REMOVE` and a
     `RENAME` that wait. No call is done twice. The same with a wait of 10 minutes in a test build shows if a longer wait is safe (O2).
 15. **The tree in a live record.** Data is sealed, a `chmod` comes during the point, two points are stored, and a new mount reads all
@@ -655,27 +1398,112 @@ would remain only for a machine without one, and a later level can still add it.
 - Look-ups, `Splice`, answers, the budget and freed numbers use the *durable* root. Only `internal/volume` knows the bucket's.
 - Reads go through `tree.Blocks` and never through `*block.Layer`, since a block can be only on the disk. Such a block is never
   *Known* to the block layer.
-- `Stopped` can be reached from every phase, since a divergence can then come at any time.
+- `Stopped` can be reached from every phase, since a divergence can then come at any time. §10 says what becomes of a point that runs.
+
+**The interface**, in `internal/point`, in the file `store.go`:
+
+```go
+// Store makes points durable. In v0.3 that is the bucket. Points calls Put, Swap, Settle and Refresh
+// one at a time, and the other methods at any time.
+type Store interface {
+	// Durable is the last root that is known to be durable, with its counter of change.
+	Durable() (root inode.FileRecord, change uint64)
+
+	// Put stores the blocks, 32 at once and in any order (§4, step 4). They come children first. After
+	// an error it starts no more, and returns when the running ones have ended.
+	Put(ctx context.Context, blocks []tree.Block) (Report, error)
+
+	// Swap makes root durable (§4, step 5). Every block of the root was stored by Put before, or is in
+	// an older durable root.
+	Swap(ctx context.Context, root inode.FileRecord, change uint64) (Report, error)
+
+	// Settle tries once to end a doubt. nil means that it ended, and Durable says how.
+	Settle(ctx context.Context) error
+
+	// Refresh looks for another writer (§9), and reports whether Durable changed.
+	Refresh(ctx context.Context) (bool, error)
+
+	// Watch names who hears of what happens without a call. It is called once, before all others.
+	Watch(l Listener)
+
+	// Quiet is called when a clean stop begins, and Close at its end. After Close nothing is called.
+	Quiet()
+	Close(ctx context.Context) error
+}
+
+// Report is what B follows (§8).
+type Report struct {
+	Sent int64         // the bytes of bodies as they were sent, without those that were skipped
+	Took time.Duration // how long the call ran
+}
+
+// Listener can be called at any time after Watch, and from any goroutine. It does not wait.
+type Listener interface {
+	// Ended says that nothing more can be stored. The mount becomes Diverged if err matches
+	// volume.ErrDiverged, and Halted for every other err. If it has ended already, or cannot write,
+	// this does nothing (§10).
+	Ended(err error)
+
+	// Space says for how much charge the store has room from now on.
+	Space(n int64)
+}
+
+// NewBucket is the Store of v0.3.
+func NewBucket(v *volume.Volume, l *block.Layer) Store
+```
+
+| What comes out | How the caller sees it | What Points does |
+|---|---|---|
+| Stored | `Swap` gives nil | `End`, `PointStored`, and `Budget.Stored` with the sum of both reports |
+| Not stored | `Put` gives any error that matches no other row, or `Swap` one that matches `volume.ErrNotStored` | `GiveBack`, `PointFailed`, and the next try of §5 |
+| In doubt | `Swap` or `Refresh` gives `volume.ErrInDoubt` | `SwapDoubt` or `IdleDoubt`, `DoubtBegan`, and `Settle` until it gives nil or another row |
+| Diverged | Any call, or `Ended`, gives `volume.ErrDiverged` | `Diverge` and `Stop` |
+| Any other error of `Swap` or `Settle`, `volume.ErrNoEpoch` and `volume.ErrInvalid` included | The same | `Fault` and `Stop` |
+| Any other error of `Refresh` | The same | Nothing. The mount still knows what is durable (ADR 0067 §9) |
+
+A point that was stored only at the end of a doubt gives no measure for *B*, since its time has the doubt in it.
+
+The table holds while the mount is `Writable`. Once it has ended, whatever a running call gives does nothing, nil from `Swap` included
+(§10).
+
+**The write cache can stand behind it** without a change of a caller. The rows are those of ADR 0074 §1:
+
+| ADR 0074 | With this interface |
+|---|---|
+| A point is durable on the disk first | `Put` writes to the disk, and `Swap` makes the local root durable. `Durable` gives that root. The upload runs behind |
+| A block is only on the disk | `Config.Blocks` reads it there. `Points` never sees a `*block.Layer` |
+| The store is away, and the disk has room | `Put` and `Swap` give nil, so the health stays `Answering` |
+| The disk is full. Room is there before the step | `Space` goes to `Budget.SetSpace`. So calls wait for room before their step, and no point fails for it. What a point writes is never more than its charge |
+| The disk breaks | `Put` or `Swap` gives an error, so the store is `Failing` until a try succeeds. Then the store behind the interface is the bucket alone |
+| A block that is only on the broken disk cannot be read | `Ended` with an error that is no divergence, so `Halted` |
+| Another writer is found during an upload | `Ended` with `volume.ErrDiverged` |
+| *B* follows the time | That of the disk, since a set is then free when the disk has it |
+| A clean stop that cannot upload everything | `Close` gives an error that says how much is left |
+
+`NewBucket` calls neither method of its `Listener`. Its `Settle`, `Refresh` and `Swap` are those of `internal/volume`, `Durable` is
+`Info`, `Quiet` is `StopPrefetch`, and `Close` is that of the block layer.
 
 ### 16. The parts
 
 | # | What | Worker | Waits for | Tests of §14 |
 |---|---|---|---|---|
-| P0 | A probe for the conditional `PUT` in `cmd/strata-measure` | `junior-coder` | its text in `docs/strata-measure.md` | its own |
-| P1 | `docs/DESIGN.md`, `docs/vocabulary.md`, the cross-references, the exact signatures of §13 and of the interface of §15, the symbols of E22 to E25 | `architect` | nothing | |
+| P0 | A probe for the conditional `PUT` in `cmd/strata-measure`. Done: on `main` as #310 | `junior-coder` | its text in `docs/strata-measure.md` | its own |
+| P1 | `docs/DESIGN.md`, `docs/vocabulary.md`, the cross-references, the signatures of §13, the interface of §15, and the symbols of E22 to E25. Done on 2026-12-27 | `architect` | nothing | |
 | P2, P3 | `docs/tla/ConsistencyPoint.tla`, then `docs/tla/TreeData.tla` | `architect` | P1 | 1 |
-| P4a, P4b | `Missing` in `internal/tree`, and in `internal/dir` | `coder` | P1 | 2, for one tree |
+| P4a | `Missing` in `internal/tree`, with `Held`, `Run` and `Pending` | `coder` | P1 | 2, for one file |
+| P4b | `Missing` in `internal/dir` | `coder` | P1, and P4a for the type `tree.Held` | 2, for one directory |
 | P4c | `internal/budget` | `coder` | P1 | the rules of §8, without a point |
 | P4d | The permits in `internal/sunrpc` | `coder` | P1 | 11, with a handler that waits |
 | P5a | `internal/change`: file data, views, held blocks | `coder` | P3, P4a | 2, 12, without a store |
-| P5b | `internal/change`: records, directories, numbers | `coder` | P2, P4b | 2, 3, 4, without a store |
+| P5b | `internal/change`: records, directories, numbers, the walk upward | `coder` | P2, P4b | 2, 3, 4, without a store |
 | P6a | `internal/point`: steps 1 to 3 of §4 | `coder` | P5a, P5b | 2, 4, 13, 15 |
 | P6b | `internal/point`: the interface of §15 for the bucket, the end, the giving back | `coder` | P6a | 8, 9 |
 | P6c | `internal/point`: triggers, waits, health, mode, refresh, stop | `coder` | P4c, P4d, P6b | 3, 5, 6, 7, 9 to 13 |
 | P7 | The text of `internal/vfs`, with the first `vfs.FS` of the new backend (ADR 0069) | `architect` | P6c | the conformance suite, 14 |
 
-`test-author` writes the tests of each part beside it, from this ADR. P4a to P4d have separate packages, and P5a and P5b separate
-files. They can run together if each gets its own worktree. The others run in series.
+`test-author` writes the tests of each part beside it, from this ADR. P4a, P4c and P4d have separate packages, and P5a and P5b separate
+files. Those that are named together can run at the same time if each gets its own worktree. P4b needs only the type `tree.Held` of P4a.
+So it can start when a commit has that type, beside the rest of P4a. The others run in series.
 
 ## The owner's decisions
 
@@ -743,8 +1571,9 @@ only the titles were known here.
 ## To measure
 
 1. **Before P6b, on the owner's store:** `strata-measure --probe throughput`. It exists. It decides if 32 uploads at once are right,
-   and replaces the guesses of §7. Then the conditional `PUT`, 200 times in a row on one key, alone and after 1 and 7 uploads at once,
-   which is a small point. That needs P0.
+   and replaces the guesses of §7. Then `strata --check`, which shows if the store obeys the condition of a `PUT`. Then
+   `strata-measure --probe swap` (`docs/strata-measure.md` §7.7). It times the conditional `PUT` 200 times in a row on one key, alone
+   and after 1 and 7 uploads at once, which is a small point. The swap is not measured yet.
 2. **With the code:** the bytes that one `CREATE` stores against the derived 140 and 268 KiB, the longest exclusive hold of the gate
    and the wait for it with 64 and 256 writers, how often a removal fetches a neighbour, and a step with 10^5 changes in a directory.
    Also the live memory against each row of the tables of §8 (§14, 13).
@@ -763,6 +1592,29 @@ Each is my judgement.
 7. That the macOS client tries again after `vfs.ErrJukebox` is from memory. For Linux, ADR 0033 read the code.
 8. The new packages, the methods and their names, and the name `Halted`.
 9. An operator whose store never takes one block prefers a mount that waits to one that drops data.
+10. All signatures of §13 and §15, and the names in them. No code has shown yet that they work together.
+11. `Missing` names no chunk of file data, since the step has the bytes. The numbers 2, 6 and 14 for a zero chunk and the three lower
+    bounds of §13 are derived, and the tests of P4a must confirm them.
+12. The sums of a directory are kept by range, with the split ranges. The first text of §3 kept them for each old block.
+13. A `RENAME` in one directory is judged after both of its changes. So a tree that would be too deep only between them is no error.
+14. `Used` of a file with changed data is an estimate until the point (§13). It can be too high by the bytes that a chunk replaces.
+15. A call that needs a permit gets one before the bulk calls, whoever came first. The permit stays with the call until its reply is
+    written.
+16. A closed mount answers a change with `vfs.ErrJukebox`, as `internal/blobfs` does (§10). An ended context before the change does too.
+17. A point that was in doubt gives no measure for *B* (§15).
+18. `SetSpace` and `Listener` are there only for ADR 0074. v0.3 has them so that W1 changes no caller.
+19. `Missing` refuses an entry that claims more than its length can have (§13). The decoder and `Splice` stay as they are, so such a file can
+    still be read, and a truncate to 0 repairs it.
+20. The move lock comes after the room, and `Step` takes it and gives it back (§2, §13). Another way would be to take it first and to
+    reserve the largest need of a move before that. Each move would then wait for nearly the whole of the least *B*.
+21. The first end of a mount decides, and a later one is not logged (§10). So a divergence that comes after `Halted` is in no log.
+22. The numbers of neighbours in §8 are derived from the grid and from `couldJoin` in `internal/tree/splice.go`. Test 13 measures them.
+23. The number of moves, and the place in the walk upward (§3). A list of the ancestors in the call was the other way. It grows with the
+    depth, which a client chooses, and to check it the last look would need their records, and so their blocks. With the number, the move
+    lock no longer prevents loops. It stays, so that a move that has all its blocks is not overtaken. The floor of 195 KiB in the charge
+    of a walk is derived from the largest depth, also where the inode file has fewer levels (§8).
+24. `Missing` names a node of a directory whose claims are false for certain, only where a join could need it (§13). It does not refuse
+    every call that meets one. `Splice` can still make such a call's change, so the damage would refuse more than it must.
 
 ## Alternatives considered
 
@@ -790,7 +1642,8 @@ any time, since each point has a complete list of its new blocks, children first
 ## What the accepted ADR changes elsewhere
 
 **Duties of accepted ADRs that are met in another way, and one that is replaced.** They asked how a point gets past a block that it
-cannot read. Here the point has the block, or the call was refused:
+cannot read. Here the point has the block, or the call was refused. The duties that this ADR cites as ADR 0064 §14 stand in
+*Consequences* there, under "The duties of ADR 0068":
 
 | Where | What it asks | How it is met |
 |---|---|---|
@@ -812,14 +1665,15 @@ cannot read. Here the point has the block, or the call was refused:
 | ADR 0065 §16 | Count the memory of `Edit` | As asked: 64 KiB for each block with a changed record, and 1 KiB for each record, which has its 264 bytes |
 | ADR 0066 §14 | Bound the memory of the changes of a directory | As asked: each name, each old block with its decoded form, and each new block is charged, and `--max-dirty` bounds the charge |
 
-**The files that change**, in part P1 unless a line says otherwise:
+**The files that change**, in part P1 unless a line says otherwise. All changes of P1 are made since 2026-12-27:
 
-- `docs/DESIGN.md` §5 (the "deferred" of step 1, held blocks, `SETATTR`, the triggers), §9 and §16. `docs/vocabulary.md` (§10, §11).
-  `docs/adr/exemptions.md` has the rows E22 to E25 already, and P1 adds their symbols.
+- `docs/DESIGN.md` §5 (the "deferred" of step 1, held blocks, `SETATTR`, the triggers), §9, §11, §12, §14, §15 and §16, and the status
+  after a store failure in §4. `docs/vocabulary.md` (§10, §11). `docs/adr/exemptions.md` has the rows E22 to E25, with their symbols.
 - Cross-references in ADR 0042 (`SETATTR` and the failed point are settled here), in ADRs 0064 to 0066 at the sections above and for
-  `Missing`, in ADR 0067, and in ADRs 0002, 0003, 0005, 0012, 0014 §7, 0023 and 0033 (what holds for the new backend is here).
-- ADR 0063 §17: the `PUT` times of 2026-12-23. ADR 0061 §9 and §10: the row 0068 without "deferral", and conformance rows for
-  `Commit`, for the status of a diverged mount, and for `--max-dirty` 0.
+  `Missing`, in ADR 0067, whose §9 also has the rule for an idle read that is cut off, and in ADRs 0002, 0003, 0005, 0012, 0014 §7, 0023 and 0033 (what holds for the new backend is here).
+- ADR 0063 §17: the `PUT` times of 2026-12-23. Its §6, §9 and §12: the held blocks, and who fetches during a point and a stop. ADR
+  0061 §9 and §10: the row 0068 without "deferral", and conformance rows for `Commit`, for the status of a diverged mount, and for
+  `--max-dirty` 0. Its §1, §3 and §11: `SETATTR`, when a point starts, and what gets worse.
 - At the cutover, `README.md` on what a crash can undo and on `--max-dirty`, and `CHANGES`, as ADR 0061 §12 says: names and
   attributes wait by default, `--async-namespace`, and `BREAKING:` for `--max-dirty`.
 

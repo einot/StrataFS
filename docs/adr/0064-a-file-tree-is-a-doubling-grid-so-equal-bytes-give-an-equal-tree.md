@@ -59,6 +59,10 @@ ADR 0067. A node of a version that this release does not know is no longer damag
 compression. The figures of §9 change: at 16 MiB, 7 chunks can be fetched at once and not 8. The cap of
 16 MiB stays. A span and every size of this ADR count bytes before compression. No decision, name or
 vector changed.
+**Revised:** 2026-12-27 — cross-references only, for ADR 0068, which meets the duties of *Consequences*. §6, §12, §14 and
+*Consequences* say where. One duty is replaced. A file for which `Check` gives `ErrMismatch` is not left out of a point: the mount
+stops writing (ADR 0068 §5). ADR 0068 §13 also gives the package a new method, `Missing`, with its signature. Part P4a of that ADR
+writes it. The format, the package as it is and the four decisions of 2026-12-23 did not change.
 **Issue:** #15 (phase 2), with #18, #111, #260, #266 and #278
 
 ## Context
@@ -751,6 +755,10 @@ ask ADR 0068 for an order, and the list above already has it.
 **A splice can wait and fail.** It can fetch nodes and one leaf. So it runs with no lock on the
 namespace, and ADR 0068 decides what a failure of one file does to the others (*Consequences*).
 
+ADR 0068 §3 decided it. A call gets every old block that the splice will need before it changes anything, and `Missing`,
+a new method of this package, says which. So at a point the splice fetches nothing from the bucket. The numbers below say
+what a call can have to fetch.
+
 **What is fetched**, beside the one leaf. All *D*, for at most 2^31 slots:
 
 | Change | Nodes fetched, at most |
@@ -802,7 +810,7 @@ of the file. Each one is collected, split, encoded and named, and its list is le
 - **A neighbour that is joined** gives its entries to the list. Of the node itself only the name and the place are still needed.
 
 So **ADR 0068 must count nodes and these lists too**, and not only dirty bytes. It can end a point early or
-take fewer files at once.
+take fewer files at once. The tables of ADR 0068 §8 do that.
 
 #### The check before each save
 
@@ -946,7 +954,8 @@ fetch. For 256 changed chunks it looks at some hundreds of nodes, most of them i
 
 **What follows from `ErrMismatch`.** It is a fault of strata and not of the bucket. Nothing of the file is stored, and
 its old root stays. §12 says what is logged. The same splice would fail again, so the file cannot be saved until its
-content is written in another way, such as into a new file.
+content is written in another way, such as into a new file. ADR 0068 §5 goes further: the whole mount stops writing, as
+`Halted`.
 
 ### 7. Truncate, growth, and what must be readable
 
@@ -1622,6 +1631,9 @@ recommends to the backend:
 | The caller's `ctx` | as it is |
 | `block.ErrClosed` | as a call on a closed mount (ADR 0033) |
 
+ADR 0068 decides one row in another way. After a store's failure, a call that changes something gets `vfs.ErrJukebox`, and has
+changed nothing (its §3). A read keeps `vfs.ErrIO`.
+
 ### 13. How it is verified
 
 `Blocks` is a fake over a map in every test here. None needs a real S3. Only O4 does. Most
@@ -2092,6 +2104,7 @@ T11.block.5 indirect 1c3dc3bafbcbac73cca518ac08aa724504cd051319faffd358499b9b6d5
   waived the other. So P2 to P6 may merge (ADR 0063 §17, O4).
 - P3 needs P2. P4 and P5 need P3. P6 needs P5, and P7 needs P6.
 - All of them are for `coder`: they parse bytes from the bucket, or decide what is written.
+- A later part adds `Missing` to the package: P4a of ADR 0068 §16.
 
 ### 15. Documents changed with the acceptance
 
@@ -2344,11 +2357,12 @@ doubling grid is 9, and that of the fixed grid is 3.
 
 - The splice is more code than on a fixed grid, and a second piece of code checks it.
 - A write of zeros or a truncate can fail because a neighbour is damaged (§7).
-- A file that `Check` refuses cannot be saved until its content is written in another way.
+- A file that `Check` refuses cannot be saved until its content is written in another way. ADR 0068 §5 goes further: the
+  mount then stops writing.
 - Growing a file with a short last chunk fetches that chunk once. In practice an append has it
   already.
 - With 4 KiB chunks, scattered writes need about 32 times their size in memory for nodes, and 96
-  times in the worst case (§6). ADR 0068 has to bound it.
+  times in the worst case (§6). ADR 0068 has to bound it, and does in its §8.
 - A plain filesystem cannot have chunks above 16 MiB.
 - An insertion near the start of a file rewrites the later nodes, also after #18 (§3).
 
@@ -2395,10 +2409,24 @@ a new version of what holds it, and a new level (ADR 0067 §1, §3). The cap nee
   How it does this is its own decision. So is what a `Commit` of another file returns meanwhile.
 - **A splice that must fetch for a second** does not hold up the calls of other files.
 
+**How ADR 0068 meets them**, since 2026-12-25. The list above stays as it was written:
+
+| Duty | How it is met |
+|---|---|
+| Dirty chunks and `Keep` | ADR 0068 §1, and its test 12 |
+| Splice only from a stored root | §1 and §5 there: each point begins at the stored root |
+| `Check` before the first `Store`, and every `Store` before the swap | §4 there |
+| The memory of nodes and lists | §8 there |
+| `used` is never reported as 0 for data | Not named there. It stays as written |
+| One file that cannot be saved must not stop the others | Its changes are refused when they come, also after `ErrLayout`. The call judges the blocks that it holds, and has changed nothing (§3 there) |
+| The same after `ErrMismatch` from `Check` | **Replaced: the mount becomes `Halted`** (§5 there). No call can be refused for it, since it shows only at the point. It is a fault of strata itself, and what else that fault has made wrong is not known |
+| A splice that must fetch | It fetches nothing at a point (§3 there). A call that fetches holds no lock that other calls need (§2 there) |
+
 ## What this does not decide
 
-- **When a consistency point runs, and what a write waits for.** ADR 0068.
-- **Whether blocks are uploaded children first.** ADR 0068, if #266 or v0.4 needs it (§6).
+- **When a consistency point runs, and what a write waits for.** ADR 0068 §7 and §9.
+- **Whether blocks are uploaded children first.** ADR 0068 §4 uploads them in any order. #266 or v0.4 can still ask for
+  one (§6).
 - **Chunks cut on content.** #18, by measured gains.
 - **Cloning a range between files.** The grid allows it for whole slots at the same alignment. The
   API would gain a chunk that is a name and not bytes.
