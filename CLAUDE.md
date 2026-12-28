@@ -327,12 +327,13 @@ A PR that changes only governance docs the session owns needs no review.
 Merge with `gh pr merge --squash --match-head-commit <sha>`. Never enable
 auto-merge.
 
-**Merged branches.** A merged branch stays on the remote while a document or a
-comment cites a commit that is only on that branch. By the repo owner's order
-of 2026-12-13, the others may go when the owner asks for a clean-up. Delete a
-branch only if its tip is the merged pull request's head. GitHub keeps that
-commit as `refs/pull/N/head`. Never delete a branch that was not merged, such
-as `draft/reclaim-adr`.
+**Merged branches.** By the repo owner's order of 2026-12-28, a merged branch
+may be deleted from the remote, also while a document or a comment cites one of
+its commits. Delete a branch only if its tip is the merged pull request's head.
+GitHub keeps that commit, with its history, as `refs/pull/N/head`. A plain clone
+does not have it: open the commit on GitHub, or run
+`git fetch origin refs/pull/N/head`. Never delete a branch that was not merged,
+such as `draft/reclaim-adr`.
 
 **Security audit.** By the repo owner's order of 2026-12-13,
 `security-auditor` runs once before each release, not after each change. The
