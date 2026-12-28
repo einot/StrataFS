@@ -27,6 +27,10 @@ never held during a fetch (§2). Assumptions 23 and 24 are new. No decision and 
 **Revised:** 2026-12-28 — with the code of parts P4a, P4c and P4d. *Status*, §8 and §10 say which code exists. §13 has one more rule for
 `internal/change`: a held block is never a nil slice, also if it is empty. Test 2 of §14 has a case for it. No signature and no decision
 changed.
+**Revised:** 2026-12-28 — with part P2, `docs/tla/ConsistencyPoint.tla`. §3 and §13 now say with which changes the letting go judges a
+block after a seal: those of the sealed set alone. §11 names the nine rules that are members of `Fixes`, and counts the configurations.
+§14 has two new cases: the letting go after a seal, and a number that a late attempt names (ADR 0065 §16). Assumptions 25 to 27 are new.
+§11 also says what the runs of that day showed: no hole in the design. No signature and no decision changed.
 **Issue:** #44, #199 and #102. It says what is left of #42, #71, #106, #107, #141, #196 and #201. #266 sets what must stay
 possible
 
@@ -220,6 +224,9 @@ that step.
   and dropped in one exclusive hold, so no step comes between. A step that had counted on such a block finds it missing at its last
   look. If a seal comes first, the rest is judged against the sealed set, which then has it. All parts are done before the next point
   ends. Without this, the held blocks would grow without a bound.
+- **After a seal, that judging counts the changes of the sealed set alone**, and not those of the live set. Take a `REMOVE` that empties a
+  half and is sealed, and a `CREATE` in that half during the point. With both sets, no range has grown, so the block beside the half seems
+  not needed. But the new root has the removal alone. There the range has grown, and the point after it needs that block for the `CREATE`.
 
 This is an argument, and reviews found holes in earlier forms of it. The model and a strong test must confirm it (§14, 2).
 
@@ -673,11 +680,12 @@ E20 stays. No new policy is needed. Every permission check is asked again in the
 
 ### 11. The specifications
 
-Both come before the code (ADR 0013).
+Both come before the code (ADR 0013). `ConsistencyPoint.tla` is written since 2026-12-28. `TreeData.tla` follows (§16).
 
-**`ConsistencyPoint.tla`**: a few steps over two directories, one of them with three leaves that can join and whose ranges can grow,
-two files and a few inode numbers. Actions: `Look`, `Fetch`, `Lose`, `Apply`, `Refuse`, `Seal`, `StoreBlock`, `Swap`, `Settle`,
-`IdleDoubt`, `End`, `LetGo`, `GiveBack`, `Reply`, `Crash`. `Look` and `Apply` are two actions, so another step can come between them.
+**`ConsistencyPoint.tla`**: a few steps over two directories, one of them with three leaves that can join and whose ranges can grow.
+At first it has four names, for four of six inode numbers. Actions: `Look`, `Fetch`, `Lose`, `Apply`, `Refuse`, `Seal`, `StoreBlock`,
+`Swap`, `Settle`, `IdleDoubt`, `End`, `LetGo`, `GiveBack`, `Reply`, `Crash`. `Look` and `Apply` are two actions, so another step can
+come between them.
 A `Seal` can come between `End` and `LetGo`, and then `LetGo` judges a block against the sealed set, if that has it (§13).
 `Lose` makes a block unreadable or wrong at any moment. `Swap` has the five outcomes that `FsinfoSwap.tla` allows one mount: stored,
 not stored, in doubt, stored late, diverged. The two modules meet there by argument, and TLC does not check it. The durable root and
@@ -691,11 +699,31 @@ the root in the bucket are two variables, which v0.3 moves together (§15).
 | `RefusedChangesNothing` | A call that was refused has changed no set |
 | `AnsweredIsDurable` | A change whose call got nil after a wait is in the durable root |
 | `NothingForgotten` | Until the process ends, a change of a name or a record is in a set or in the durable root |
-| `NumberFree` | A number is given out again only if no view, no set and no possible late attempt names its old object |
+| `NumberFree` | A number is given out again only if no view, no set and no possible late attempt of the running process names its old object (Assumption 25) |
 
-Six rules of §3 are members of `Fixes`, each with a configuration that must fail without it: the fetch before the step, the last look
-in the hold of the change, the blocks of a join, those whose range grows, those that the end of a point keeps, and the one hold that
-judges and drops a block.
+An error that a call gets after its step, after the 2 minutes or when the mount ends (§9, §10), has no action: its change stays in its
+set and can become durable (§12), and `RefusedChangesNothing` does not speak of that call.
+
+Nine rules are members of `Fixes`, each with a configuration that must fail without it:
+
+| Member | The rule | Where |
+|---|---|---|
+| `FetchBeforeStep` | The fetch before the step | §3 |
+| `LastLookInHold` | The last look in the hold of the change | §3 |
+| `HoldJoinBlocks` | A step holds the blocks of a join | §3 |
+| `HoldGrownBlocks` | A step holds the blocks whose range grows | §3 |
+| `EndKeepsBlocks` | The end of a point keeps the blocks of both sets and the new ones | §3 |
+| `LetGoInOneHold` | One hold judges and drops a block | §3 |
+| `JudgeSealedAlone` | After a seal, a block is judged with the changes of the sealed set alone | §3 |
+| `StoreBeforeSwap` | The swap comes only after every `Store` gave nil | §4 |
+| `LateNumberWaits` | A number that a possible late attempt of the running process names is not given out | ADR 0065 §6, §16 |
+
+There are 10 configurations that must hold and 14 that must fail. Each property has at least one that must violate it. The header of the
+module has its reductions and its other assumptions.
+
+**What the runs showed.** The session ran all 24 on 2026-12-28. The 10 that must hold do, and the largest has 576,159 distinct states.
+The 14 that must fail do, each by its own property. So the model shows no hole in §3 to §5 within its bounds, and each of the nine
+rules is needed. `docs/tla/README.md` has the counts.
 
 **`TreeData.tla`**: one file of three slots and its mode, with write, truncate, `chmod`, seal, a failed point, a doubt and a crash. A
 read has two actions, one that takes its view and one that uses it. A write to a sealed chunk has two, the copy and the change.
@@ -879,7 +907,7 @@ func (d *Dirs) Missing(old Root, sets func(Range) Sums, step []Change, held tree
 - **`step`** has all changes of the step in this directory, ascending by cookie, and at least one. `Missing` judges the state after all of
   them, and none between two of them. A range that holds several of them is only in the `Splits` of the first.
 - **A `Change` whose `Old` equals its `New`** changes nothing. `Missing` then says what the changes of the sets need at that place. The
-  letting go uses it (§3), and `Splice` refuses it.
+  letting go uses it (§3), and `Splice` refuses it. If the letting go judges the sealed set, `sets` gives the sums of that set alone.
 - **It does not compare `Old`** with what the directory holds, since it does not see the entries of the sets. The step has just looked.
 - **The sums are exact.** So the depth is exact too, and a name that came and went leaves nothing behind.
 - **The caller keeps a `Splits` by range and not by cookie.** The net of one range at one level is −1, 0 or 1. If the last change in a range
@@ -1129,7 +1157,8 @@ func (s *Sets) GiveBack(z *Sealed)
 
 // LetGo judges one part of the blocks that End kept, and says whether there is more. It judges each
 // block against the set that has it at that moment: the live set, or the sealed one if a seal came
-// since End. It drops only what that set does not need (§3).
+// since End. It judges the sealed set with the changes of that set alone. It drops only what that
+// set does not need (§3).
 func (s *Sets) LetGo() bool
 
 // Move changes the stored root of a read-only mount. It returns ErrInvalid if a set has a change.
@@ -1325,13 +1354,15 @@ func ReturnPermit(ctx context.Context)
 2. **Held is enough.** Random histories of steps, seals, failed points and stored points, with small limits and with the real ones.
    `Splice`, `Check` and `Edit` get only the held blocks. If one asks for another block, the test fails. Many removals at once,
    joins that go up two levels, a node with one child, and chunks of zeros each occur. The held blocks do not grow over 1,000 points
-   under steady work. Five cases have their own tests. Steps in parallel: two `REMOVE`s in two leaves that only together make a range
-   fit, and two `CREATE`s of one name. A half that is emptied and sealed, into which a name comes during the point. Steps that come to
-   need a block just when it is let go of. Two moves of directories, by `Look` and `Apply` of `internal/change` alone: a `Look` ends
-   the walk of the first move, the second one is applied, and then the `Apply` of the first gives `ErrAgain` and changes nothing. Its
-   next looks walk again. If its directory is now above the target, the call gets `vfs.ErrInval`. If not, the move succeeds. And an
-   empty block: `Got` gets a nil slice for an old node of a file, for a block of the inode file, and for a leaf and a node of a
-   directory. The next `Look` gives a `*MalformedError` with the `Ref` of that block, and not `ErrAgain`.
+   under steady work. Six cases have their own tests. Steps in parallel: two `REMOVE`s in two leaves that only together make a range
+   fit, and two `CREATE`s of one name. A half that is emptied and sealed, into which a name comes during the point. The same with a seal
+   between the end of a point and the letting go: the `REMOVE` is sealed, the `CREATE` is applied, and only then `LetGo` runs to its end.
+   The next point and the one after it find every block held (§3). Steps that come to need a block just when it is let go of. Two moves
+   of directories, by `Look` and `Apply` of `internal/change` alone: a `Look` ends the walk of the first move, the second one is applied,
+   and then the `Apply` of the first gives `ErrAgain` and changes nothing. Its next looks walk again. If its directory is
+   now above the target, the call gets `vfs.ErrInval`. If not, the move succeeds. And an empty block: `Got` gets a nil slice for an old
+   node of a file, for a block of the inode file, and for a leaf and a node of a directory. The next `Look` gives a
+   `*MalformedError` with the `Ref` of that block, and not `ErrAgain`.
 3. **Lost or wrong before the call.** For each row of §3: the call fails with its status, nothing has changed, and an unrelated call
    beside it becomes durable. One case is an object that always gives 500 beside a store that works. In others the block is there and
    does not match its parent, breaks the layout, or would make the directory too deep. No case halts the mount.
@@ -1365,8 +1396,10 @@ func ReturnPermit(ctx context.Context)
     fixed: a first write copies a sealed chunk and waits for a fetch, the point fails, a second write to that chunk is answered, the
     chunk is sealed again, and the first write goes on. The bytes of both are there. The same with a read in place of the first write,
     and with a cut in place of the second. In one more, a seal comes between the two looks of a write to a chunk of the live set.
-13. The tests that ADR 0065 §16 and ADR 0066 §14 ask for, as *What the accepted ADR changes elsewhere* reads them. The live memory
-    after a collection, measured in each step of §4, is never above the rule of §8. Four cases: 4 KiB at the start of each of 4,000
+13. The tests that ADR 0065 §16 and ADR 0066 §14 ask for, as *What the accepted ADR changes elsewhere* reads them. One of them is the
+    number of a sealed creation whose point failed: the test must forget the block and learn it again before the next point, since only
+    the mask can offer that number so early. The live memory after a collection, measured in each step of §4, is never above the rule
+    of §8. Four cases: 4 KiB at the start of each of 4,000
     slots of a sparse file. Files with a short last chunk that grow by a `WRITE` far behind it and by a `SETATTR`. Empty `CREATE`s in a
     new directory under `--async-namespace`, with a store that is away: they stop at the bound, and each further one gets
     `vfs.ErrJukebox` after 30 s and has changed nothing. When the store is back, all answered names are stored. And under the same flag,
@@ -1500,7 +1533,7 @@ The table holds while the mount is `Writable`. Once it has ended, whatever a run
 |---|---|---|---|---|
 | P0 | A probe for the conditional `PUT` in `cmd/strata-measure`. Done: on `main` as #310 | `junior-coder` | its text in `docs/strata-measure.md` | its own |
 | P1 | `docs/DESIGN.md`, `docs/vocabulary.md`, the cross-references, the signatures of §13, the interface of §15, and the symbols of E22 to E25. Done on 2026-12-27 | `architect` | nothing | |
-| P2, P3 | `docs/tla/ConsistencyPoint.tla`, then `docs/tla/TreeData.tla` | `architect` | P1 | 1 |
+| P2, P3 | `docs/tla/ConsistencyPoint.tla`, then `docs/tla/TreeData.tla`. P2 is done on 2026-12-28 (§11) | `architect` | P1 | 1 |
 | P4a | `Missing` in `internal/tree`, with `Held`, `Run` and `Pending` | `coder` | P1 | 2, for one file |
 | P4b | `Missing` in `internal/dir` | `coder` | P1, and P4a for the type `tree.Held` | 2, for one directory |
 | P4c | `internal/budget` | `coder` | P1 | the rules of §8, without a point |
@@ -1626,6 +1659,15 @@ Each is my judgement.
     of a walk is derived from the largest depth, also where the inode file has fewer levels (§8).
 24. `Missing` names a node of a directory whose claims are false for certain, only where a join could need it (§13). It does not refuse
     every call that meets one. `Splice` can still make such a call's change, so the damage would refuse more than it must.
+25. `NumberFree` counts the attempts of the running process only (§11). An attempt of an earlier process can still take effect too, and can
+    name an object at a number that the new process gives out. The new process cannot know that. Both name the same base, so only one of
+    the two can ever become durable. If the old one does, the mount diverges and stores nothing more. If the new one does, the store
+    refuses the old one. Nobody was told that the old object is durable. This is what stays open of #141. The configuration
+    `ConsistencyPoint_CrashReuse` has this case. That the store refuses the old one is taken from `FsinfoSwap.tla` there.
+26. After a seal, the letting go counts the changes of the sealed set alone (§3). The first text of §3 did not say it. The rule is derived
+    from the history that §3 gives, and the run of `ConsistencyPoint_NoJudgeSealedAlone` confirmed that history.
+27. The sizes in `ConsistencyPoint.tla` stand for the real ones: two names in a leaf, two records in a block, and no nodes above the
+    leaves. So the model shows no join at a higher level and no lost node. Test 2 of §14 must.
 
 ## Alternatives considered
 

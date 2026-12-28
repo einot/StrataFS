@@ -1286,34 +1286,88 @@ keyword or predeclared identifier, or a TLA+ reserved word.
 
 ## V18. Consistency point
 
-`docs/tla/ConsistencyPoint.tla`, for ADR 0068 §3 to §5 and §11. The module does not exist yet. Part P2 of ADR 0068 §16
-writes it, before the code. Every name here is reserved, ADR 0068. That part adds the parameters of the actions, the
-variables, the constants, and the names of the `Fixes` members.
+`docs/tla/ConsistencyPoint.tla`, for ADR 0068 §3 to §5 and §11, and for the rule on numbers of ADR 0065 §6 and §16. Part P2
+of ADR 0068 §16 wrote it, before the code. No code performs its actions yet, so `docs/tla/trace.tsv` has no row for it.
+Every name here is reserved, ADR 0068.
+
+**The machine.** `phase` holds the state of V16, as the string of its bare name.
+
+**Actions.** *c* is a call, *b* a block, *o* an outcome, and *part* a set of blocks:
 
 | Action | ADR 0068 | Meaning |
 |---|---|---|
-| `Look` | §3 | the first look of a step: which old blocks are not held |
-| `Fetch` | §3 | an old block is fetched for a step |
-| `Lose` | §11 | a block becomes unreadable or wrong, at any moment |
-| `Apply` | §3 | the last look and the change, in one hold |
-| `Refuse` | §3 | a call fails, and has changed nothing |
+| `Init` | | a new process on a stored root; no call has begun |
+| `Look(c)` | §3 | the first look of a step: which old blocks are not held |
+| `Fetch(c)` | §3 | the old blocks that the look named are fetched for a step |
+| `Lose(b)` | §11 | a block becomes unreadable or wrong, at any moment |
+| `Apply(c)` | §3 | the last look and the change, in one hold |
+| `Refuse(c)` | §3 | a call fails, and has changed nothing |
 | `Seal` | §2, §4 | the live set becomes the sealed set |
 | `StoreBlock` | §4 | a new block is uploaded |
-| `Swap` | §4, §5 | one attempt on `fsinfo`, with the five outcomes below |
-| `Settle` | §5 | a read ends a doubt, or does not |
+| `Swap(o)` | §4, §5 | one attempt on `fsinfo`, with the five outcomes below |
+| `Settle` | §5 | a read ends a doubt |
 | `IdleDoubt` | §9 | the `Refresh` of an idle mount ends in doubt |
 | `End` | §4 | the new root becomes the stored root, and the sealed set goes |
-| `LetGo` | §3 | one part of the blocks that `End` kept is judged against the set that has it, and what that set does not need is dropped. That is the live set, or the sealed one if a `Seal` came since `End` |
+| `LetGo(part)` | §3 | one part of the blocks that `End` kept is judged against the set that has it, and what that set does not need is dropped. That is the live set, or the sealed one if a `Seal` came since `End` |
 | `GiveBack` | §5 | the sealed set of a point that was not stored goes back under the live set |
-| `Reply` | §6, §9 | a call that waited gets its answer |
+| `Reply(c)` | §6, §9 | a call that waited gets nil |
 | `Crash` | §6 | the process ends, and its memory is lost |
 
 **Four actions are events of the point phase (V16) too:** `Seal`, `End`, `GiveBack` and `IdleDoubt`. By rule 5 each is one
-operator. `Swap` covers the events `Attempt` and `SwapDoubt`. `Settle` covers `DoubtOver`, and can lead to `End` or to
-`GiveBack`.
+operator. The first `StoreBlock` of a point covers the event `Upload`. `Swap` covers the events `Attempt` and `SwapDoubt`,
+and `Stop` after a divergence. If a point has no new block, its `Swap` covers `Upload` too. `Settle` covers `DoubtOver`,
+and `Stop` after a divergence. It can also lead to `End` or to `GiveBack`.
 
-**The outcomes of `Swap`** are those that `FsinfoSwap.tla` (V15) allows one mount: stored, not stored, in doubt, stored
-late, and diverged. The durable root and the root in the bucket are two variables, which v0.3 moves together.
+**The outcomes of `Swap`** are those that `FsinfoSwap.tla` (V15) allows one mount: `"Stored"`, `"NotStored"`, `"InDoubt"`,
+`"Late"` and `"Diverged"`. `Swap("Late")` is a step of its own: an attempt that was sent before takes effect now. The
+durable root and the root in the bucket are two variables, which v0.3 moves together.
+
+**Variables:**
+
+| Variable | Meaning |
+|---|---|
+| `pc[c]` | where a call has got to, as one of the strings below; no machine, since which set has a change is E22 |
+| `number[c]` | the inode number that a call is about, or that a creation took; 0 is none |
+| `asked[c]` | the old blocks that the last look named and that are not fetched yet |
+| `got[c]` | the old blocks that a call has fetched |
+| `stored` | the stored root: the last root that this process knows to be durable |
+| `live`, `sealed` | the two sets |
+| `hasSealed` | there is a sealed set |
+| `toJudge` | the blocks that `End` kept and that no `LetGo` has judged yet |
+| `condemned` | without `LetGoInOneHold`: the blocks that are judged as not needed and not dropped yet |
+| `phase` | the state of V16 |
+| `outcome` | what is known of the attempt of the running point: `"None"`, `"Stored"` or `"NotStored"` |
+| `durable` | the durable root |
+| `inBucket` | the root that `fsinfo` names |
+| `seen` | what `fsinfo` is to this process: `"Base"`, `"Open"`, `"Earlier"` or `"Theirs"` |
+| `pending` | the attempts without a reply that can still take effect |
+| `uploaded` | the blocks that were uploaded |
+| `lost` | the blocks that nobody can read any more |
+| `history` | a ghost: the state after each step of this process, from the root that it loaded |
+| `crashes` | how many times the process ended |
+
+**Strings.** `pc[c]`: `"Idle"`, `"Looked"`, `"InLive"`, `"InSealed"`, `"InRoot"`, `"Answered"`, `"Refused"` and `"Cut"`. The
+kinds of a block: `"Name"` for a leaf of a directory and `"Record"` for a block of the inode file.
+
+**Fields.** A root has `names`, `records` and the ghost `holds`, the calls whose changes it has. A set has the same three, for
+its changes alone, and `held`, the old blocks that it holds. An attempt has `root` and `from`, one of the strings of `seen`.
+
+**Constants.** `Fixes` and `Faults` have the names they have in V3. The rest is new in this module:
+
+| Constant | Values |
+|---|---|
+| `Calls` | the calls of the configuration, a subset of `"Remove0"`, `"Remove0Too"`, `"Remove2"`, `"Remove4"`, `"Create2"`, `"Create4"`, `"Create4Too"`, `"Move3"` and `"Chmod"`. The digit is a place |
+| `Faults` | a subset of `"StoreFails"`, `"NotStored"`, `"InDoubt"` and `"IdleDoubt"` |
+| `Parts` | `"Single"`: each part of `LetGo` is one block. `"Whole"`: all blocks are one part |
+| `MaxLosses`, `MaxCrashes` | bounds: the lost blocks, and the crashes |
+
+**Definitions.** `AllFixes`, `AllFaults`, `Removals`, `Creations`, `AllCalls`, `Places`, `NoPlace`, `Numbers`, `SlotOf`, `Free`,
+`Plain`, `Altered`, `Made`, `Same`, `ChmodNumber`, `Source`, `Goal`, `Touched`, `Ranges`, `LeafLimit`, `EntriesIn`, `Fits`,
+`Cells`, `LongestFit`, `Leaf`, `RecordBlocks`, `BlocksOf`, `Index`, `AreBlocks`, `FirstRoot`, `NoChanges`, `Step`, `Merge`, `Over`,
+`ChangedPlaces`, `ChangedNumbers`, `NeedAt`, `NeedsOf`, `Asks`, `SealedView`, `NewestView`, `Possible`, `FoundNow`,
+`NumberNow`, `NeedsFor`, `HeldFor`, `LateRoots`, `Unused`, `Taken`, `PickFor`, `MustLookAgain`, `Overwritten`, `MoveCalls`,
+`NewBlocks`, `SwapReady`, `Sent`, `KeptNeeds`, `LetGoChoices`, `RootOK`, `SetOK`, `CallVars`, `SetVars`, `PointVars`,
+`BucketVars`, `ObjectVars`, `RunVars`, `Vars`, `Next` and `Spec`.
 
 | Property | Says |
 |---|---|
@@ -1323,15 +1377,26 @@ late, and diverged. The durable root and the root in the bucket are two variable
 | `RefusedChangesNothing` | a call that was refused has changed no set |
 | `AnsweredIsDurable` | a change whose call got nil after a wait is in the durable root |
 | `NothingForgotten` | until the process ends, a change of a name or a record is in a set or in the durable root |
-| `NumberFree` | a number is given out again only if no view, no set and no possible late attempt names its old object |
+| `NumberFree` | a number is given out again only if no view, no set and no possible late attempt of the running process names its old object (ADR 0068, Assumption 25) |
 
-**Fixes.** Six rules of ADR 0068 §3 are members, and that ADR does not name them: the fetch before the step, the last look
-in the hold of the change, the blocks of a join, the blocks whose range grows, the blocks that the end of a point keeps,
-and the one hold that judges and drops a block.
+**Fixes.** Each is a rule of the design. No code has one yet:
+
+| Member | The rule | Where |
+|---|---|---|
+| `FetchBeforeStep` | a call has every old block that its change needs before it changes anything | ADR 0068 §3 |
+| `LastLookInHold` | the last look is made in the hold that makes the change | ADR 0068 §3 |
+| `HoldJoinBlocks` | a step holds the blocks that could now join | ADR 0068 §3 |
+| `HoldGrownBlocks` | a step holds the blocks whose range grows into an emptied half | ADR 0068 §3 |
+| `EndKeepsBlocks` | the end of a point keeps the blocks of both sets and the new ones | ADR 0068 §3 |
+| `LetGoInOneHold` | a block is judged and dropped in one hold | ADR 0068 §3 |
+| `JudgeSealedAlone` | after a seal, a block is judged with the changes of the sealed set alone | ADR 0068 §3 |
+| `StoreBeforeSwap` | the swap comes only after every `Store` gave nil | ADR 0068 §4 |
+| `LateNumberWaits` | a number that a possible late attempt of the running process names is not given out (ADR 0068, Assumption 25) | ADR 0065 §6, §16 |
 
 **Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four modules, a
 Go keyword or predeclared identifier, or a TLA+ reserved word. Go has no keyword `End`, and the reserved words of TLA+ are
-in capitals. V5 has `Apply`, `Refuse` and `Reply`, and V3, V5 and V15 have `Crash`, in modules of their own.
+in capitals. V5 has `Apply`, `Refuse` and `Reply`, and V3, V5 and V15 have `Crash`, in modules of their own. V13 has the
+state `Free` of a record. Here it is the value of such a record.
 
 ## V19. Tree and data
 

@@ -46,6 +46,9 @@ and §12 also say which status changes: after a failure of the store, a call tha
 and not `vfs.ErrIO`. §9 changes how two moves of directories are kept apart: by a number that the call compares
 when it makes its change. The move lock is no longer held during a fetch, and §16 follows. No rule of the format, no
 code of the package and no decision of the owner changes.
+**Revised:** 2026-12-28 — with part P2 of ADR 0068, the model of the consistency point. The rule of §6 on a creation
+that a point has sealed now also stands in §16, at the mask for `Learn` and at `Give`. A reader of §16 alone could miss
+it. Test 22 says what it means for that test, and §16 asks for one more test. No rule and no code of the package changes.
 **Issue:** #15 (phase 3) and #107
 
 ## Context
@@ -1281,7 +1284,7 @@ package, except where the table says *inside*. The layout of regular files is th
 | 19 | An `indirect` block of 65,536 bytes that has no hole, read as a block in a plain filesystem, has no record that is used or free. Fuzz `DecodeFile` |
 | 20 | One directory: after `Learn` of block 0, the first 254 objects in the root directory get 2 to 255, in this order |
 | 21 | 1,000 directories in the root directory first, then 10 files in each: at most 1.1 times the least number of blocks |
-| 22 | *Inside*, with small limits: random calls, against a list of the numbers that are used and of those that a call holds from `Take`. Each mask for `Learn` has a 1 only for a number on neither. No `Take` gives a number on either, a number of a block that was never learned or begun, or 0 or 1. One case is fixed: `Take`, `Forget` of its block, `Learn` of it, `Take` |
+| 22 | *Inside*, with small limits: random calls, against a list of the numbers that are used and of those that a call holds from `Take`. Each mask for `Learn` has a 1 only for a number on neither. No `Take` gives a number on either, a number of a block that was never learned or begun, or 0 or 1. One case is fixed: `Take`, `Forget` of its block, `Learn` of it, `Take`. A number that waits for a later point (§6) counts as used in this list. To the placer the two are the same, so the test needs no case for it here. §16 has the one for the caller |
 | 23 | After `Give(n, D)` in a known block with at least 8 free records, a later `Take(D)` whose earlier steps have none gives a number of that block. That holds after *D*'s first 32 too, and for a *D* that the placer did not follow yet. After `Give(n, D)` in an unknown block and a `Learn` of it with 8 to 31 free records, a `Take(D)` after *D*'s first 32 does not choose that block |
 | 24 | After `NewPlacer(end)`, and with nothing learned, `Take` gives `end`. `NewPlacer` refuses 0, 2, 255, 257 and `MaxNumber` + 257 |
 | 25 | After `NewPlacer(MaxNumber + 1)`, `Take(1)` gives `ErrFull`. After `Learn` of block 5 with one free record, `Take(1)` gives that number, and then `ErrFull` again |
@@ -1480,6 +1483,12 @@ The handle of R1 is `01 00 00 00 00 00 00 00 01 01 02 03 04 05 06 07 08`. That o
     is not on that list. A mask of the stored block alone could offer a number that is used. A
     mask without the list could offer one that is taken and not yet allocated, after its block was
     forgotten and learned again.
+  - The mask also has no 1 for a number that waits by §6: a point has sealed its creation, and the
+    record was freed since then. Such a number can be free in all three views. But an attempt of a
+    point that failed can still take effect late, and it names the old object (#141). So the number
+    waits until a later point is stored. After that, no earlier attempt can take effect. Keep a list
+    of these numbers too. No `Give` offers one of them before that either. `Learn` cannot check any
+    of this, and its comment in §12 names only the three views and the numbers of running calls.
   - Call `Forget` for a block that cannot be fetched.
   - If the block of a number from `Take` is not in memory, keep the number, fetch the block
     without the lock, and look everything up again. If the creation then fails, call `Undo`.
@@ -1512,10 +1521,14 @@ It owes these tests:
   Creations in that block still succeed after the next point;
 - a creation that waits for a fetch while its block is forgotten and learned again. No other call
   gets its number;
+- a creation that a point has sealed, whose swap is not stored and can still take effect. The object
+  is removed, and its block is forgotten and learned again. No creation gets the number until a later
+  point is stored, and after that one does;
 - the `btime` of an object equals its first `ctime`. It is the same after a `WRITE`, a `SETATTR`,
   a `RENAME` and a restart. Nothing else reads the field, so only this test finds a wrong value.
 
-**How ADR 0068 meets them**, since 2026-12-25. The two lists above stay as they were written:
+**How ADR 0068 meets them**, since 2026-12-25. The two lists above stay as they were written, but for the numbers that
+wait by §6, which each list names since 2026-12-28:
 
 | Duty | How it is met |
 |---|---|

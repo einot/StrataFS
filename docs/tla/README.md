@@ -162,6 +162,38 @@ This file says what the directory holds, how to read it and how to run it.
   | `FsinfoSwap_Reader` | a read-only mount and a newer writable mount, two runs each | crashes, lost replies, old copies, a restore or a removal |
   | `FsinfoSwap_Reserve` | two writable mounts, two attempts each; the newer one can take a reservation and raise the level | lost replies, late writes, old copies |
 
+- **`ConsistencyPoint.tla`**: how a call gets the old blocks that its change
+  needs, how a consistency point stores all changes up to one moment, and what
+  is known after a failure (ADR 0068 §11). It comes before its code, so it has
+  no row in `trace.tsv`. Its nine `Fixes` members are rules of the design: seven
+  of ADR 0068 §3, one of its §4, and one of ADR 0065 §6 and §16.
+  `docs/vocabulary.md`, V18, lists them. It meets `FsinfoSwap.tla` by argument
+  only, as its header says.
+- **Its 24 configurations**, `ConsistencyPoint.cfg` and
+  `ConsistencyPoint_*.cfg`: ten MustHold and fourteen MustFail. Each MustHold
+  one lists every property of the module. Each `Fixes` member has at least one
+  MustFail configuration that removes it, and each property has at least one
+  that is there to violate it. Their rows were calibrated from the session's
+  runs of 2026-12-28. Two are at tier full for their size. With one worker,
+  `ConsistencyPoint_SealCrash` took 90 seconds and
+  `ConsistencyPoint_ReuseFailed` 28. The others are at tier smoke, since each
+  took a few seconds at most. Five still larger ones, which are not here, found
+  no violation in about 21 million distinct states, but did not finish. The
+  MustHold ones:
+
+  | MustHold configuration | The calls | What can go wrong | Distinct states |
+  |---|---|---|---|
+  | `ConsistencyPoint` | two removals in two leaves | one lost block | 3,751 |
+  | `ConsistencyPoint_Seal` | a change of attributes, a removal, and a creation of the same name | nothing; a seal comes between the end of a point and the letting go | 1,754 |
+  | `ConsistencyPoint_Lost` | a removal and a creation | two lost blocks, failed uploads | 13,029 |
+  | `ConsistencyPoint_Failed` | a move and a removal | failed uploads and swaps, late writes | 1,647 |
+  | `ConsistencyPoint_Doubt` | a removal, and a creation of the same name | swaps in doubt, late writes, the doubt of an idle mount | 542 |
+  | `ConsistencyPoint_Crash` | a change of attributes and a move | a crash, swaps in doubt, late writes | 1,761 |
+  | `ConsistencyPoint_Reuse` | a creation, a removal, and a second creation of the same name | swaps in doubt, late writes | 10,955 |
+  | `ConsistencyPoint_CrashReuse` | two creations of one name | a crash, swaps in doubt, late writes of an earlier process that name the same number | 1,153 |
+  | `ConsistencyPoint_SealCrash` | those of `ConsistencyPoint_Seal`, and a second removal | a crash, failed swaps, swaps in doubt, late writes | 576,159 |
+  | `ConsistencyPoint_ReuseFailed` | those of `ConsistencyPoint_Reuse`, and a move to the same name | failed uploads and swaps, swaps in doubt, late writes | 180,847 |
+
 - **The three tables** (*Tables*): `trace.tsv`, `manifest.tsv` and
   `tools.tsv`. A row of `manifest.tsv` whose `exit` and `log` are `-` is not
   calibrated yet (*Running*).
@@ -185,8 +217,9 @@ This file says what the directory holds, how to read it and how to run it.
     specified for availability: its wait (§4), and its accounting (§2), with
     a file removed under it.
 
-  The redesign's consistency point and sweeper (`docs/DESIGN.md` §5, §8)
-  follow, each before its code. Every module is plain TLA+ in ASCII, with no
+  Two modules of the redesign follow, each before its code: `TreeData.tla`,
+  one file's data in the sets and in a stored root (ADR 0068 §11), and the
+  sweeper (`docs/DESIGN.md` §8). Every module is plain TLA+ in ASCII, with no
   PlusCal, and extends only `Naturals`, `FiniteSets`, `Sequences` and `TLC`
   (ADR 0013 §3).
 - **Their configurations, and their rows** in the three tables.
@@ -229,6 +262,7 @@ All but the first two changed comments only.
 `FsinfoSwap.tla` has four: one for the reservation of ADR 0074, and three for
 trace passes, which changed comments only: the first one, the one at part C1 of
 ADR 0073, and the one at part F2 of ADR 0067.
+`ConsistencyPoint.tla` has none.
 In the first two modules, each action's comment names the Go symbols that
 `trace.tsv` gives it. In `FsinfoSwap.tla` only `trace.tsv` names them.
 
