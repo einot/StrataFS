@@ -1,11 +1,11 @@
 # 0068. A call that must be durable waits for a consistency point that it shares
 
-**Status:** Accepted on 2026-12-25, on the owner's answers of that day (*The owner's decisions*). The swap and parallel uploads are
-measured before part P6b, and not before the acceptance (*To measure*). `docs/DESIGN.md`, `docs/vocabulary.md` and the other ADRs
-follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. Of their code, parts P4a to P4d, P5a, P5b and P6a are
-written: `Missing` in `internal/tree` and in `internal/dir`, `internal/budget`, the permits in `internal/sunrpc`, `internal/change`, and
-the first part of `internal/point`. `internal/change` uses `Missing` of both packages, and `internal/point` uses `internal/change` and
-`internal/budget`. Nothing uses the permits or `internal/point` yet.
+**Status:** Accepted on 2026-12-25, on the owner's answers of that day (*The owner's decisions*). The swap and parallel uploads were
+measured on 2026-12-28, after the acceptance and before part P6b (*To measure*). `docs/DESIGN.md`, `docs/vocabulary.md` and the other ADRs
+follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. Of their code, parts P4a to P4d, P5a, P5b, P6a and P6b
+are written: `Missing` in `internal/tree` and in `internal/dir`, `internal/budget`, the permits in `internal/sunrpc`, `internal/change`, and
+all of `internal/point` but what P6c brings. `internal/change` uses `Missing` of both packages. `internal/point` uses `internal/change` and
+`internal/budget`, and `NewBucket` puts it on `internal/volume` and `internal/block`. Nothing uses the permits or `internal/point` yet.
 **Date:** 2026-12-25
 **Revised:** 2026-12-27 — with the first half of part P1. *Status* no longer says that the documents follow later. §1 cites the old text
 of `docs/DESIGN.md` §5 as past. §16 says what is done: P0 is on `main` as #310. *To measure* names the probe for the swap. *What the
@@ -74,6 +74,19 @@ has the limits as built: two for the rounding, one for `Check` of the inode file
 §10 and §16 say which code exists. §13 and Assumption 36 now say that the clock of a call is read in each run of `step`, and not before
 `Look` or `Apply`. Assumption 10 says what the code has shown. §8 and test 13 say that one collection can count a list that is dead already.
 No signature, no value and no decision of the owner changed.
+**Revised:** 2026-12-28 — with the owner's measurements and the contract of part P6b. *To measure* has the times of the swap and of a small
+point, and the rates of uploads and fetches at once. A small point is faster than the simulation of §7 said, so §2, §7, §15 and
+*Consequences* have new numbers, and say which of them are derived. 32 uploads at once stay (Assumption 43). §13 has a list of what is
+settled for P6b: the upload, the swap, the end of a doubt, the end of a point, the giving back, and what each error means. **One rule
+changed:** when a doubt ends, the mount compares the root and the counter of `change`, and not the root alone (§5). **One case is new:** a
+`Store` that refuses the block itself halts the mount (§5, §15). §8 says where the copies of an upload count. §10 has exemption E29. Tests 8,
+9 and 13 of §14 and the stages in §16 follow, and Assumptions 43 to 49 are new. No signature of §15, no value and no decision of the owner
+changed.
+**Revised:** 2026-12-28 — with the code of part P6b. The code follows the contract of §13 without a change. *Status*, §10 and §16 say which
+code exists. §11 has another reason why the rows of `trace.tsv` come in one pass, since `Swap` and `Settle` have code now. Test 9 of §14 has
+two more cases: a doubt that the real `Settle` cannot end, and the `ctx` that reaches each method of the `Store`. *To measure* has the
+memory of an upload, and Assumption 10 says what the code has shown. §7 corrects two derived times, and Assumption 5 says that the rate of 32
+uploads was measured. No signature, no value, no rule and no decision of the owner changed.
 **Issue:** #44, #199 and #102. It says what is left of #42, #71, #106, #107, #141, #196 and #201. #266 sets what must stay
 possible
 
@@ -95,7 +108,8 @@ operations in the NFS version 3 protocol are synchronous."
 
 **What was measured.** The owner ran `strata-measure --probe latency` on their ECS on 2026-12-23: 50 requests of each kind, one
 at a time, without an error. The client was meant to be a Linux server near the store. The output does not confirm that. Not
-measured: a conditional `PUT`, any request beside others, and any local disk.
+measured on that day: a conditional `PUT`, any request beside others, and any local disk. The first two were measured on 2026-12-28 (*To
+measure*).
 
 | Request | Median | p90 | p99 |
 |---|---|---|---|
@@ -174,8 +188,8 @@ second finds it. Of two `REMOVE`s that together make a range fit in one block, t
 All steps share the inode file, so a lock for each directory or file would not be enough. A hold copies the 1 MiB of one `WRITE`, and
 the bytes of a buffer that was never sealed when that must grow, less than one chunk. After a cut, growth can also make up to one chunk
 of zeros in it. Every other copy of a chunk is made before the hold, from a buffer that was sealed or from an old chunk. With 64
-`WRITE`s of 1 MiB at once, the last waits about 7 ms, at 10 GB/s from memory, and longer if buffers grow. A point takes 60 ms or more.
-Nothing was measured (*To measure*).
+`WRITE`s of 1 MiB at once, the last waits about 7 ms, at 10 GB/s from memory, and longer if buffers grow. That is derived. A point with one
+upload took 42 ms at the median, and larger ones take longer (*To measure*).
 
 **The seal** makes the live set the sealed set, puts an empty set in its place, notes the counter of `change`, and gives the set
 the next number. It copies no data. So a point has each step whole or not at all, a truncate with its size included (ADR 0012).
@@ -319,6 +333,7 @@ it is. What the block layer copies for itself is in its own bounds (§8).
 | What fails | What happens |
 |---|---|
 | A `Store` fails, or `Swap` gives `ErrNotStored` | The point ends. No new `Store` starts. Its changes stay, and it is tried again |
+| A `Store` gives `block.ErrInvalid` or `block.ErrChanged` | The mount becomes `Halted`. The block itself is wrong, or its bytes changed after it got its name. Both are faults of strata, and nothing wrong was stored |
 | `Swap` gives `ErrInDoubt` | The sealed set stays sealed, and no other point starts. `Settle` runs until the doubt ends |
 | `Swap`, `Settle` or `Refresh` gives `ErrDiverged` | The mount becomes `Diverged` (§9) |
 | An old block is needed and not held | A fault of strata. The point fetches it, and logs a Warn. After a store failure the point ends and is tried again. If the block is lost, the mount becomes `Halted` |
@@ -333,9 +348,14 @@ chunk that reaches past the live `Keep` gets a shorter length, or goes. If the f
 of its own there (§3), and that one stays. The next point makes everything again from the stored root. It does reuse uploads: the block
 layer knows the blocks that it stored, and skips them.
 
-**When a doubt ends**, the mount compares `Info().Active` with the root of the point in doubt. If they are equal, the point is
-stored, and step 6 follows. If not, the set goes back as above. After an `Earlier`, `fsinfo` has an older attempt of this mount.
-The next point still starts from the stored root and has every change since, so nothing of the old attempt is lost.
+**When a doubt ends**, the mount compares both values of `Store.Durable`, the root and the counter of `change`, with those of the point in
+doubt. If both are equal, the point is stored, and step 6 follows. If not, the set goes back as above. After an `Earlier`, `fsinfo` has an
+older attempt of this mount. The next point still starts from the stored root and has every change since, so nothing of the old attempt is
+lost.
+
+**The root alone does not prove it.** Changes that undo each other can lead back to an old root. In one process, equal counters mean the same
+steps, since each step that changes something raises the counter by one. An older attempt can have both values too, if no step came after it.
+It then has every change of the point in doubt, so to call the point stored is right.
 
 **The next try**, of a point and of `Settle`, comes after 1 s, then 2 s, then 4 s, and then every 5 s while a call waits. If no
 call waits, the pause goes on to double, up to 30 s.
@@ -381,23 +401,43 @@ and not *k*. While points succeed, a call waits for at most two: the rest of the
 sealed one if the live set is empty. If both are empty, it returns at once. A call that succeeds because of a change of another call
 waits as `COMMIT` does. Examples are a `CREATE` that finds a name that is not stored yet, and an `EXCLUSIVE` one that is sent again.
 
-**A small point** needs one round of uploads and one swap. The session simulated it from the measured percentiles, with a 4 KiB
-`PUT` over an old object in place of the swap. That is rough: it takes the requests as independent, and the store as no slower
-under parallel load. With one upload it takes 59 ms at the median, 105 ms at p90 and 65 ms in the mean. With seven it takes 92, 142
-and 97 ms.
+**A small point** needs one round of uploads and one swap. The owner measured it on 2026-12-28 (*To measure*). The means are estimates, from
+straight lines between the percentiles (Assumption 48):
 
-**What work costs.** The counts are derived, and the times follow from the means. "Small" is a filesystem that begins with a
-hundred files. The *envelope* has 10^8.
+| A small point | Median | p90 | p99 | Mean, estimated |
+|---|---|---|---|---|
+| One upload of 64 KiB, then the swap | 41.5 ms | 71.5 ms | 107.9 ms | About 47 ms |
+| Seven uploads of 64 KiB at once, then the swap | 75.2 ms | 124.1 ms | 183.5 ms | About 83 ms |
+
+Before that, a simulation had given 59 and 105 ms for one upload, and 92 and 142 ms for seven, at the median and at p90. So the store is
+faster than that at the median and at p90.
+
+**What work costs.** The counts are derived. The times follow from the means above and from the measured rates, so they are derived too, and
+hold for this one store. "Small" is a filesystem that begins with a hundred files. The *envelope* has 10^8.
 
 | Work | Points | Uploads and swaps | Time | Metadata that stays behind |
 |---|---|---|---|---|
-| 1,000 small files with `CREATE`, `WRITE`, `COMMIT`, one call at a time | 2,000 | 8,500 small, 10,000 to 14,000 at the envelope | 2.5 to 3 min | 195 MiB small, 350 to 550 MiB at the envelope |
-| The same with `--async-namespace` | 1,000 | 5,700 small, 6,000 to 10,000 | 1.5 min | 130 MiB small, 200 to 400 MiB |
-| The same without the flag, 64 calls at once and in step, small directory | 32 | 1,100 to 1,300 | 3 to 8 s, a guess, since nothing was measured in parallel | 2 to 13 MiB |
-| 10 GiB in a row, chunks of 1 MiB | About 85 | 10,700 | 25 to 30 s, a guess for the same reason, or 90 s on a link of 1 Gbit/s | 20 MiB, and at most about 85 MiB of chunks that a point caught half full |
+| 1,000 small files with `CREATE`, `WRITE`, `COMMIT`, one call at a time | 2,000 | 8,500 small, 10,000 to 14,000 at the envelope | 2 to 2.5 min | 195 MiB small, 350 to 550 MiB at the envelope |
+| The same with `--async-namespace` | 1,000 | 5,700 small, 6,000 to 10,000 | 70 to 95 s | 130 MiB small, 200 to 400 MiB |
+| The same without the flag, 64 calls at once and in step, small directory | 32 | 1,100 to 1,300 | 2 to 5 s, and at least 1.6 s | 2 to 13 MiB |
+| 10 GiB in a row, chunks of 1 MiB | About 85 | 10,700 | 29 to 35 s, or 90 s on a link of 1 Gbit/s | 20 MiB, and at most about 85 MiB of chunks that a point caught half full |
 
-The rows count no `SETATTR`. Each one adds 65 to 81 ms for a client that sends one call at a time. **Such a client
-gets about 11 to 14 stable calls per second.** No group commit can help it. §15 says what can.
+- **The least 1.6 s** are about 1,070 to 1,270 uploads at the measured 1,121 per second, and 32 swaps of about 19 ms: together 1.56 to
+  1.74 s. The rest is the slowest upload of each point.
+- **The 29 to 35 s** are 10 GiB at the measured 374 MiB/s, which is 27.4 s, and 85 swaps and slowest uploads. The 90 s follow from the link
+  alone.
+
+The rows count no `SETATTR`. Each one adds about 47 to 65 ms for a client that sends one call at a time, with one to four uploads. **Such a
+client gets about 12 to 21 stable calls per second.** That is derived from the means for seven uploads and for one. No group commit can help
+it. §15 says what can.
+
+**32 uploads at once stay.** With blocks of 1 MiB they gave 374 MiB/s, which is three times a link of 1 Gbit/s. 64 at once gave 25% more,
+and 128 at once 71% more. Assumption 43 has the reasons and the price.
+
+**A point with many small blocks** gains more from a larger number: 64 at once gave 80% more for blocks of 64 KiB. It is worth nothing now,
+since such a point is short already. A new block of 64 KiB is charged 65 KiB, so a full set of 128 MiB has at most about 2,000 of them.
+At 1,121 per second they take 1.8 s, and 1.0 s with 64 at once. Both are far below the 12 s of §8, so *B* gets as large either way (derived).
+Bodies of a few KiB were not measured at once. A set full of them can keep *B* small, since *B* follows the bytes that were sent (§8).
 
 ### 8. The bounds
 
@@ -516,7 +556,7 @@ This is all that a change, a set and a point keep, from the step to the end of t
 | The way to one ancestor below the top node, while a move walks upward (§3) | 195 KiB for each running move, until its walk ends. The call has reserved at least that for its new blocks, which do not exist yet. So this too is within what running steps have reserved |
 | The lists of 8 `Splice` and `Check` calls that do not grow with the changes | 26 MiB. One file: 21 lists wait, each of 1,638 entries of 72 bytes, which are 2.4 MiB. About 7 more lists are in work, 0.8 MiB. One directory needs less, about 1.2 MiB |
 | What `Missing` decodes | 8 MiB. At most 8 first looks work at once, and a last look is alone. Each decodes about 1 MiB: a leaf and two full nodes. `Missing` keeps nothing after it returns |
-| The copies for encryption, compression and upload | 64 MiB with chunks of up to 1 MiB, or 138 MiB with deflate. With larger chunks up to 256 MiB (ADR 0063, ADR 0073) |
+| The copies for encryption, compression and upload: for each running `Store`, one copy of the plaintext and one body | 64 MiB with chunks of up to 1 MiB, or 138 MiB with deflate. With larger chunks up to 256 MiB (ADR 0063, ADR 0073). At most 32 run at once, and a block that waits has no copy (§13) |
 | A buffer that grows, while it is copied | One chunk, since that is in an exclusive hold |
 | The placer, and the list of 65,536 numbers of §3 | About 7 MiB, rounded up. The placer was measured at its limits: at most 2.4 MB with Go 1.27.4 (ADR 0065, Assumption 7). The list is at most 4 MiB: 64 bytes for each number, an estimate for a map that has just grown |
 
@@ -786,7 +826,7 @@ A call asks the gate when it comes, before each first look, and again in the hol
 changes nothing if the store was `Failing` at its last look. If the store becomes `Failing` just after that, the call has made its change,
 and waits as the last two rows of the table of §9 say.
 
-Seven exemptions, with their rows in `docs/adr/exemptions.md`. The code of E22, E23, E26, E27 and E28 exists. That of E24 and E25 does not
+Eight exemptions, with their rows in `docs/adr/exemptions.md`. The code of E22, E23 and E26 to E29 exists. That of E24 and E25 does not
 exist yet:
 
 - **E22, which set has a change or holds a block,** from the state rule. It is the place of the change and no field, and a hot path.
@@ -828,11 +868,30 @@ exist yet:
   change, and whether `End` was called. Each is only ever set, and ends with the `Pass`. To set one again is legal, so a table would refuse
   nothing. The last two have one rule together: `Step` refuses after either. One goroutine has the `Pass`. The tests of `internal/point` pin
   the behaviour. The code is `locksMoves`, `isDone` and `isEnded` of `Pass`, in `internal/point/pass.go`.
+- **E29, how the uploads of one point stop,** from the state rule, with the reasons of E17. It is whether new uploads may start, the first
+  error of each kind, and a panic. Each is only ever set, a later one is legal and replaces none, and all end with their call of `Put`. So
+  a table would refuse nothing. One mutex guards them. The tests of `internal/point` pin the behaviour. The code is `uploads`, in
+  `internal/point/bucket.go`.
 
 E20 stays. No new policy is needed. Every permission check is asked again in the hold that makes the change (ADR 0032).
 
 **Part P6a fires no event.** `build` runs in the phase `Building`, and whoever drives the point fires `Seal` before it and `Upload` after it.
 So the three machines come whole, with P6c, and no table is ever there with a part of its edges.
+
+**Part P6b fires none either.** Its functions return an `outcome` (§13). That is a result, and nothing keeps it or decides by an older one.
+P6c fires the events around them. The table says where, and which event follows each outcome:
+
+| Event of the phase | Where P6c fires it |
+|---|---|
+| `Seal` | With `Sets.Seal`, before `advance` |
+| `Upload`, `Attempt` | In `advance`: after `build`, and between `Put` and `Swap` |
+| `End` | Before `end`, after `outcomeStored` |
+| `GiveBack` | Before `end`, after `outcomeNotStored` |
+| `SwapDoubt` | After `outcomeInDoubt` of `advance`. After that of `settle`, the phase stays `Doubt` |
+| `Stop` | After `outcomeDiverged` and `outcomeFault`, with `Diverge` or `Fault` of the mount mode |
+| `IdleDoubt`, `DoubtOver` | Around a doubt without a sealed set, which P6b does not have |
+
+If the phase is `Stopped` when `advance` or `settle` returns, P6c calls neither `end` nor `letGo`, as the text above asks.
 
 ### 11. The specifications
 
@@ -916,9 +975,12 @@ module has its reductions, its assumptions, and the rules that no configuration 
 5,057,458 distinct states. So the model shows no hole in what §1, §3 and §5 say of file data within its bounds, and each of the eight
 rules is needed. `docs/tla/README.md` has the counts.
 
-**How the code is tied to the two modules.** Part P6c brings the last code of their actions. The rows of `docs/tla/trace.tsv` for both modules,
-and the `TLA+:` lines in the code, come then in one pass, since an action such as `Swap` or `Settle` has no code before. Until then, tests
-replay the histories that the models gave. Test 15 of §14 is that of `TreeData_RootInSet`, and test 2 has those of `ConsistencyPoint`.
+**How the code is tied to the two modules.** Part P6c brings the last code of their actions, `IdleDoubt` and `Reply`. It also brings the code
+that drives a point. That code calls the functions behind `Seal`, `Swap`, `Settle`, `End` and `GiveBack`, holds the point lock around them,
+and fires the events of the phase, some of them inside `advance` (§10). A row names the functions that perform an action. So rows that came
+before P6c would change with it. The rows of `docs/tla/trace.tsv` for both modules, and the `TLA+:` lines in the code, therefore come in one
+pass with P6c. Until then, tests replay the histories that the models gave. Test 15 of §14 is that of `TreeData_RootInSet`, and test 2 has
+those of `ConsistencyPoint`.
 
 `NfsDurability_AnsweredBeforeCommit` flips to `MustHold` when the new backend answers calls, which is at the cutover.
 
@@ -1943,6 +2005,181 @@ point or a pause is not lost. Without the second condition, a store that refuses
 `block` is the key, and `set` the number of the set. `reason` is `missing`, `damaged`, `malformed`, `newer` or `store failure`. `build` does
 not log the error that it returns. Whoever ends the mount for it does that once (§10).
 
+What the contract of part P6b settles:
+
+**What P6b has.** `NewBucket`, steps 4 to 6 of §4, the end of a doubt and the giving back. `newPoints` keeps `Config.Store` in the field
+`store` of `Points`, and still calls no method of it but `Durable`. P6b has no goroutine that runs points, no trigger, no pause, no timer and
+no machine. They come with P6c. So nobody outside the package can make a `Points`, and nothing uses `internal/point` yet.
+
+**The functions for P6c**, in `internal/point/run.go`:
+
+```go
+// outcome says how a try to store a point has ended (§15). It is a result, and nothing keeps it as a state.
+type outcome uint8
+
+const (
+	outcomeStored    outcome = iota + 1
+	outcomeNotStored         // the set goes back, and a new point is tried
+	outcomeInDoubt           // settle comes next
+	outcomeDiverged          // the mount becomes Diverged
+	outcomeFault             // the mount becomes Halted
+)
+
+// pointRun is one sealed set on its way into the store. One goroutine at a time uses it.
+type pointRun struct {
+	set    *change.Sealed
+	built  built  // zero after every outcome but outcomeStored and outcomeInDoubt
+	report Report // for Budget.Stored, the sum of both reports. It is zero if the point gives no measure for B
+}
+
+// advance is steps 2 to 5 of §4 for r.set, which Sets.Seal gave: build, Put and Swap. It changes no set.
+// The error is nil for outcomeStored alone.
+func (p *Points) advance(ctx context.Context, r *pointRun) (outcome, error)
+
+// settle tries once to end the doubt in which advance has left r. It changes no set. The error is nil for
+// outcomeStored alone.
+func (p *Points) settle(ctx context.Context, r *pointRun) (outcome, error)
+
+// end is the hold of step 6 of §4 after outcomeStored, and the giving back after outcomeNotStored. From
+// then on no call gets room until letGo has returned. After any other outcome it does nothing.
+func (p *Points) end(r *pointRun, o outcome)
+
+// letGo lets go of what the live set does not need, and then calls get room again. It comes after each
+// end that did something.
+func (p *Points) letGo()
+```
+
+`outcome` has a `String` method: `stored`, `not stored`, `in doubt`, `diverged`, `fault`, and `outcome(n)` for any other value.
+
+**One point**, as P6c drives it: `Sets.Seal`, `advance`, then `settle` until the outcome is no longer in doubt, then `end`, then the answers to
+the calls that waited, and then `letGo`. The next seal comes after `letGo`. `end` and `letGo` are two functions so that the answers can come
+between them (§4, step 6).
+
+**`advance`, step by step:**
+
+1. `build`. A `*faultError` is `outcomeFault`. Any other error is `outcomeNotStored`.
+2. `Store.Put` with `built.blocks`, also if that is empty.
+3. A look at `ctx`. If it has ended, the outcome is `outcomeNotStored` with `ctx.Err()`, and `Swap` is not called.
+4. `Store.Swap` with `built.root` and `built.change`, also if there was no block and if the root is the old one.
+
+- **What an error means.** The first row that matches counts. `P` is `Put`, `S` is `Swap`, and `D` is `Settle`:
+
+| The error matches | From | The outcome |
+|---|---|---|
+| `volume.ErrDiverged` | P, S, D | `outcomeDiverged` |
+| `volume.ErrInDoubt` | S, D | `outcomeInDoubt` |
+| `volume.ErrNotStored` | S | `outcomeNotStored` |
+| `block.ErrInvalid`, `block.ErrChanged` | P | `outcomeFault` |
+| Any other, `block.ErrClosed` and the end of `ctx` included | P | `outcomeNotStored` |
+| Any other, `volume.ErrNoEpoch` and `volume.ErrInvalid` included | S, D | `outcomeFault` |
+
+- **The error comes back as it is**, so that P6c can log it and give it to `Diverge` or `Fault`.
+- **`settle` calls `Store.Settle` once.** After nil it compares both values of `Durable` with `built.root` and `built.change` (§5). If both are
+  equal, the outcome is `outcomeStored`. Else it is `outcomeNotStored`, with an error of this package. The report stays zero, so the point gives
+  no measure for *B* (§15).
+- **What `r` keeps.** After `outcomeStored`, `end` needs the new blocks. In doubt, a later `end` can need them. After every other outcome `r`
+  lets go of them at once. A mount that is `Halted` or `Diverged` goes on, and needs only its sets.
+- **A panic** in `build` or in a method of `Store` goes on to the caller of `advance` or `settle`. The set is still sealed then.
+
+**`end` and `letGo`, step by step:**
+
+1. `end` calls `Budget.SetSpace(0)`. After that, no call gets room.
+2. After `outcomeStored`: `Sets.End` with the new root and the new blocks, and then `Budget.Stored` with the report. After `outcomeNotStored`:
+   `Sets.GiveBack`.
+3. `end` lets go of the set and of all blocks in `r`. So no chunk of the point is kept while the letting go runs.
+4. `letGo` calls `Sets.LetGo` until it gives false, also after a giving back. There the first call gives false, since the letting go of the
+   point before had ended before the seal.
+5. `letGo` calls `Budget.SetSpace(math.MaxInt64)`.
+
+- **No room between 1 and 5.** That took up to 34.4 ms after a full set, on one machine (*To measure*). A call that has its room already goes on,
+  between any two holds of the gate.
+- **None of the two takes a `ctx`.** They make no request, and a half end is of no use to anybody.
+- **ADR 0074 joins its own number** with these two calls of `SetSpace` (*`internal/budget`* above).
+
+**The locks.** `advance` and `settle` take no lock that a call of a client needs, since the methods of `Sealed` need none. `end` and `letGo`
+take the gate only inside `Sets`, exclusively, one time for each call of `End`, `GiveBack` and `LetGo`. The point lock comes with P6c. It is
+held from `Sets.Seal` until `letGo` has returned, and around each `settle`. Until then, a test runs one function at a time.
+
+**`Put` of the bucket**, in `internal/point/bucket.go`:
+
+- **At most 32 calls of `Layer.Store` run at once**, each in a goroutine of `Put` and none in that of the caller. They start in the order of
+  the list. The number is a constant beside `Put`. The block layer has the same number of slots (ADR 0063 §13), and bounds the memory.
+- **After the first error, no new one starts.** Those that run are not cancelled. A block that they store is known to the block layer, so the
+  next point skips it. `Put` returns when all of them have ended. That can take the four tries of a `PUT`, about 2 minutes on a store that hangs
+  (§9). The health is `Failing` after 30 s anyway.
+- **It looks at `ctx` before each start.** The running ones have the same `ctx`, so they end soon after it. If `ctx` ends after the last block
+  is stored, `Put` still gives nil, and `advance` looks once more.
+- **nil means that `Layer.Store` gave nil for every block.** An upload that ends without a result, by `runtime.Goexit`, is an error of this
+  package.
+- **Which error counts:** first `block.ErrInvalid` or `block.ErrChanged`, then `ctx.Err()` as it is if `ctx` has ended, and else the first one
+  that came. The one that comes first of several can depend on the timing.
+- **A panic of an upload** stops new starts. When all have ended, it goes on in the goroutine that called `Put`, before any error.
+- **An empty list** gives nil and a report with `Sent` 0, and makes no request.
+
+**What `NewBucket` gives for the other methods:**
+
+| Method | What it does |
+|---|---|
+| `Durable` | `Info().Active` and `Info().Change` of one call of `Volume.Info` |
+| `Swap` | `Volume.Swap`. Its error comes back as it is |
+| `Settle`, `Refresh` | Those of `Volume` |
+| `Watch` | Nothing. It never calls the `Listener` |
+| `Quiet` | `Layer.StopPrefetch` |
+| `Close` | `Layer.Close`, which cancels what runs and returns when it has ended. It gives nil, and does not look at `ctx` |
+
+Both arguments of `NewBucket` must be there, on one bucket, and the layer must have the `Sealer` of the volume. `NewBucket` makes no request and
+does not check that.
+
+**The report:**
+
+- **`Sent` of `Put`** is what `Data.PutBytes` and `Meta.PutBytes` of `Layer.Stats` grew by during the call. That counts bodies as they were sent
+  and no block that was skipped. It is right because only `Put` calls `Layer.Store`, and one `Put` runs at a time.
+- **`Sent` of `Swap`** is 0. So a point that uploaded nothing gives no measure for *B*, since `Budget.Stored` ignores 0 bytes.
+- **`Took`** is the time of the whole call, by the monotonic clock of the system and not by `Config.Clock`. That of `Swap` has a settling read in
+  it, if there was one.
+- **After an error** the report is zero.
+
+**A point after a failed one:**
+
+- It builds everything again from the stored root, with the changes of both sets. Most of its data chunks are the same, and so are the metadata
+  blocks if no change came since.
+- The block layer skips what it has stored, so only the rest is sent. `Sent` has only that rest. *B* follows it, as §8 says of skipped blocks.
+- `Durable` does not move after `ErrNotStored`, but for an `Earlier`. Then it has the older attempt, and the stored root of `Sets` stays. The next
+  `Swap` makes them equal again.
+
+**Where `ctx` can end:**
+
+| In | What comes out |
+|---|---|
+| `build` | `outcomeNotStored` with `ctx.Err()`, but a fault counts first |
+| `Put`, or before `Swap` | `outcomeNotStored`. Nothing in the bucket names the new blocks |
+| `Swap`, before its write | `outcomeNotStored`: `volume.ErrNotStored` beside `ctx.Err()` |
+| `Swap`, during its write | Mostly `outcomeInDoubt`, since the read that would settle it has the same `ctx`. `settle` then needs another one |
+| `settle` | `outcomeInDoubt` |
+
+**What is logged.** P6b adds no line. `internal/volume` logs each verdict on `fsinfo` itself. P6c logs each failed try one time, with the error
+in the attribute `err` and never in the message. The text of a `*block.Error` has the key and the kind. What the store said is cleaned and cut
+in `internal/store` (ADR 0037), and the handler of the log quotes each value. No name of a file is in any of it.
+
+**The memory of `Put`.** The list of blocks and the blocks are in the charge (§8). Beside that, each running `Store` has a copy of its plaintext
+and one body, and a block that has not started has nothing. So `Put` needs at most 32 × 2 bodies, whatever the length of the list is. That is the
+row *The copies for encryption, compression and upload* of §8. The block cache keeps stored blocks in its own budget.
+
+**What each rule stands for in `ConsistencyPoint.tla`:**
+
+| In the code | The action | The rule or the property |
+|---|---|---|
+| `Put` | `StoreBlock` | |
+| `Swap` only after `Put` gave nil | `Swap` | `StoreBeforeSwap`, `RootIsStored` |
+| The outcomes of `advance` | The outcomes of `Swap`. `outcomeFault` has none | |
+| `settle`, with the comparison of root and counter | `Settle` | `StoredIsOneState`, `AnsweredIsDurable` |
+| `end` after `outcomeStored` | `End` | `EndKeepsBlocks` |
+| `letGo` | `LetGo` | `LetGoInOneHold`, `HeldIsEnough` |
+| `end` after `outcomeNotStored` | `GiveBack` | `NothingForgotten` |
+
+The model did not change. It has no fault of strata, so nothing there stands for `outcomeFault`. The rows of `docs/tla/trace.tsv` come with P6c
+(§11).
+
 #### The permits in `internal/sunrpc`
 
 ```go
@@ -2005,13 +2242,23 @@ func ReturnPermit(ctx context.Context)
    call that waits for room gets `vfs.ErrROFS`, and a read still shows every change. It also comes during `Close` of the `Store`, and then
    does nothing.
 8. A crash at each step of §4, on a store that records requests: a new mount finds the old root or the new one, whole. A `Store`
-   before the last `Check`, and a `Swap` before the last `Store`, each fail the test.
+   before the last `Check`, and a `Swap` before the last `Store`, each fail the test. Part P6b has this test, with the real
+   `internal/volume` and `internal/block`: the store stops before and after each of its writes. Each time, a new mount reads every object.
+   The outcome of the first try is fixed too, since a second `Swap` settles a doubt itself and would hide a wrong one. A stop at the write of
+   a block is `outcomeNotStored`. A stop at the write of `fsinfo` is `outcomeInDoubt`, whether it was done or not, and the set stays sealed.
+   When the store is back, `settle` gives `outcomeStored` only if that write was done. In one more case a single upload fails, and the store
+   goes on working. The outcome is `outcomeNotStored`, and `fsinfo` is not written.
 9. Every call of §9's table ends at its time, with its status: with a store that dies at the swap, one that hangs, and an `fsinfo`
    that reads as older. A call whose fetch returns after 31 s changes nothing. A point fails when the set has only one change: the
    next tries come, and the health returns to `Answering`. The `Refresh` of an idle mount reads an older `fsinfo`, and later the right
    one: the health returns without a point. A store hangs in the read of an idle `Refresh`, and a `MKDIR` comes: 30 s later the health
    is `Failing`, and new calls change nothing. After 100 failed tries beside a bulk copy, the set is charged at most `--max-dirty` and
-   66,560 bytes.
+   66,560 bytes. **Part P6b has what needs no clock and no waiting call:** each error of `Put`, `Swap` and `Settle` gives the outcome of §13,
+   and leaves the set sealed. A doubt ends as stored, as not stored, with an older attempt, and with another writer. After each
+   `outcomeNotStored` the set goes back, and the next point stores every change one time. `ctx` ends in each step. No call gets room between
+   `end` and the end of `letGo`. The test looks at that also inside the letting go, which has at least three parts there. After `end`, the
+   `pointRun` keeps nothing. A `Store` that follows a script can hide a fault of the real one. So a doubt that `Settle` cannot end is also
+   tested on the real `Store`. And `Put`, `Swap`, `Settle` and the volume behind them are each shown to get the `ctx` of their caller.
 10. A store that is slow and works, at 10 and at 1 Mbit/s, on a clock of the test: a large copy, a `COMMIT` of a file that is
     written all the time, and `MKDIR`s beside them, from the first call after the start. No call gets an error but `vfs.ErrJukebox`,
     each `COMMIT` gets nil at its first try, and *B* follows §8. The copy is first text and then data that does not compress. One
@@ -2087,6 +2334,9 @@ func ReturnPermit(ctx context.Context)
     **Points that fail one after the other** have a test of their own. Three points fail, while the live set changes the same places again.
     Then one is stored over a live set that is not empty. The live memory grows by at most what the charge grows and 64 KiB, at each moment
     that is measured. After the third failed point it is at most 64 KiB above that after the first. So a giving back leaves nothing behind.
+    **An upload is measured** with part P6b. `Put` gets a list of 64 chunks of 256 KiB, and then one of 128, without a block cache. All 32
+    uploads of it hang in the store. The live memory above that before `Put` is at most 32 × (2 × 256 KiB) and 1 MiB each time, and it is
+    not more than 256 KiB higher with the longer list. So a block that waits has no copy.
     **What somebody runs by hand**, as benchmarks, since the time of a shared runner says little: the longest call of `LetGo` over the
     directory of 10^6 entries, and how long no call gets room after a full set of 128 MiB. The results go into *To measure*.
 14. By hand before the release: a Linux and a macOS client, a store that hangs for 5 minutes, and a `MKDIR`, a `REMOVE` and a
@@ -2098,7 +2348,7 @@ func ReturnPermit(ctx context.Context)
 
 | | What it is | One call | 1,000 small files | In the way |
 |---|---|---|---|---|
-| (a) | This design | 59 to 92 ms at the median | 2.5 to 3 min, 8,500 requests | Nothing |
+| (a) | This design | 42 to 75 ms at the median, measured with one upload and with seven | 2 to 2.5 min, 8,500 requests | Nothing |
 | (b) | An intent log in the bucket: one small object for each group of waiting calls. A mount replays the log | 11 ms at the median, 44 ms at p90. About 50 calls per second | About 40 s, 2,000 small objects and a few points | A second writer must be able to close the log. The replay is a second way to change names. It needs a new level |
 | (c) | Smaller uploads for a point | At best about half of (a) | | The formats close it. A block of the inode file is 64 KiB whatever is in it |
 | (d) | The write cache of ADR 0074 | Under 1 ms on a good NVMe disk, several ms on others, from memory | Seconds, and 1 to 3 points in the bucket | ADR 0074 |
@@ -2176,10 +2426,14 @@ func NewBucket(v *volume.Volume, l *block.Layer) Store
 | Not stored | `Put` gives any error that matches no other row, or `Swap` one that matches `volume.ErrNotStored` | `GiveBack`, `PointFailed`, and the next try of §5 |
 | In doubt | `Swap` or `Refresh` gives `volume.ErrInDoubt` | `SwapDoubt` or `IdleDoubt`, `DoubtBegan`, and `Settle` until it gives nil or another row |
 | Diverged | Any call, or `Ended`, gives `volume.ErrDiverged` | `Diverge` and `Stop` |
+| A block that is wrong | `Put` gives `block.ErrInvalid` or `block.ErrChanged` | `Fault` and `Stop` |
 | Any other error of `Swap` or `Settle`, `volume.ErrNoEpoch` and `volume.ErrInvalid` included | The same | `Fault` and `Stop` |
 | Any other error of `Refresh` | The same | Nothing. The mount still knows what is durable (ADR 0067 §9) |
 
 A point that was stored only at the end of a doubt gives no measure for *B*, since its time has the doubt in it.
+
+After `Settle` gave nil, "stored" means that both values of `Durable` are those of the point (§5). Every other store behind this interface
+must use the same errors. A plain error of `Swap`, one that matches none of the first four rows, halts the mount.
 
 The table holds while the mount is `Writable`. Once it has ended, whatever a running call gives does nothing, nil from `Swap` included
 (§10).
@@ -2199,7 +2453,7 @@ The table holds while the mount is `Writable`. Once it has ended, whatever a run
 | A clean stop that cannot upload everything | `Close` gives an error that says how much is left |
 
 `NewBucket` calls neither method of its `Listener`. Its `Settle`, `Refresh` and `Swap` are those of `internal/volume`, `Durable` is
-`Info`, `Quiet` is `StopPrefetch`, and `Close` is that of the block layer.
+`Info`, `Quiet` is `StopPrefetch`, and `Close` is that of the block layer. §13 has the details, and what `Put` does.
 
 ### 16. The parts
 
@@ -2215,7 +2469,7 @@ The table holds while the mount is `Writable`. Once it has ended, whatever a run
 | P5a | `internal/change`: file data, views, held blocks, with `Step.Object` and `Step.Counter`. Done on 2026-12-28 | `coder` | P3, P4a | 2, 12, without a store |
 | P5b | `internal/change`: records, directories, numbers, the walk upward. Done on 2026-12-28 | `coder` | P2, P4b | 2, 3, 4, without a store |
 | P6a | `internal/point`: the loop of a call (§3), steps 1 to 3 of §4, and the types of §15. In three stages, below. Done on 2026-12-28 | `coder` | P4c, P5a, P5b | 2, 4, 13, 15 |
-| P6b | `internal/point`: `NewBucket`, steps 4 to 6 of §4, the giving back | `coder` | P6a | 8, 9 |
+| P6b | `internal/point`: `NewBucket`, steps 4 to 6 of §4, the end of a doubt, the giving back. In two stages, below. Done on 2026-12-28 | `coder` | P6a | 8, the part of 9 without a clock, and the memory of an upload of 13 |
 | P6c | `internal/point`: `New`, triggers, waits, the three machines, the gate, refresh, stop | `coder` | P4c, P4d, P6b | 3, 5, 6, 7, 9 to 13 |
 | P7 | The text of `internal/vfs`, with the first `vfs.FS` of the new backend (ADR 0069) | `architect` | P6c | the conformance suite, 14 |
 
@@ -2236,6 +2490,13 @@ So it can start when a commit has that type, beside the rest of P4a. The others 
 - `build` needs one entry of 24 bytes for each object with contents, so that the blocks come in the order of the numbers.
 - `build` reads a block of old records one time for all objects in it, and lets go of it after the last of them.
 - Go rounds the size of a block up (§8).
+
+**The stages of P6b.** In both, `coder` and `test-author` work at the same time from §13:
+
+1. **`NewBucket`**, in `bucket.go`, with tests on the real `internal/volume` and `internal/block` over a store in memory. The memory of an
+   upload (13) is one of them.
+2. **`advance`, `settle`, `end` and `letGo`**, in `run.go`, with tests on a `Store` that follows a script. Then the crash test (8), which needs
+   both stages.
 
 ## The owner's decisions
 
@@ -2302,13 +2563,43 @@ only the titles were known here.
 
 ## To measure
 
-1. **Before P6b, on the owner's store:** `strata-measure --probe throughput`. It exists. It decides if 32 uploads at once are right,
-   and replaces the guesses of §7. Then `strata --check`, which shows if the store obeys the condition of a `PUT`. Then
-   `strata-measure --probe swap` (`docs/strata-measure.md` §7.7). It times the conditional `PUT` 200 times in a row on one key, alone
-   and after 1 and 7 uploads at once, which is a small point. The swap is not measured yet.
+1. **On the owner's store, before P6b.** Done on 2026-12-28. The results are below.
 2. **With the code:** the bytes that one `CREATE` stores against the derived 140 and 268 KiB, the longest exclusive hold of the gate
    and the wait for it with 64 and 256 writers, how often a removal fetches a neighbour, and a step with 10^5 changes in a directory. One
    hold is measured already: `ViewDir` took 11 ms over 60,000 names in each set that cancel out (§13).
+
+**Measured on the owner's store, on 2026-12-28.** The owner ran strata at `6397bbb` with Go 1.24.13 against their ECS, in Docker on a Linux
+host with 8 processors (amd64). No request of the two probes failed. All numbers are for this one store and this one client.
+
+**The condition of a `PUT`:** `strata --check` passed all ten rows. So the store takes a `PUT` with the right ETag and refuses one with a stale
+ETag.
+
+**The swap and a small point:** `strata-measure --probe swap`, 200 of each, one after the other. `docs/strata-measure.md` §7.7 says what each
+row times:
+
+| Row | Body | Median | p90 | p99 |
+|---|---|---|---|---|
+| `swap`: one conditional `PUT` | 5,100 bytes | 8.016 ms | 40.103 ms | 71.989 ms |
+| `point-1`: one upload, then the swap | 64 KiB | 41.535 ms | 71.513 ms | 107.893 ms |
+| `point-7`: seven uploads at once, then the swap | 64 KiB | 75.182 ms | 124.128 ms | 183.463 ms |
+
+**Many requests at once:** `strata-measure --probe throughput`. Each step ends after 10 s or 512 MiB. For blocks of 1 MiB, the requests each
+second are the same number as the MiB each second. The client used at most 54% of its processors:
+
+| At once | `PUT` of 64 KiB, MiB/s | Requests/s | `PUT` of 1 MiB, MiB/s | `GET` of 64 KiB, MiB/s | Requests/s | `GET` of 1 MiB, MiB/s |
+|---|---|---|---|---|---|---|
+| 1 | 2.0 | 31.9 | 15.0 | 9.9 | 158.3 | 41.1 |
+| 2 | 3.9 | 62.3 | 30.0 | 21.2 | 338.5 | 83.2 |
+| 4 | 7.6 | 121.4 | 59.0 | 44.3 | 708.4 | 154.6 |
+| 8 | 15.8 | 252.1 | 110.4 | 91.1 | 1,457.6 | 309.9 |
+| 16 | 32.7 | 523.4 | 196.0 | 161.7 | 2,586.9 | 514.4 |
+| 32 | 70.1 | 1,121.3 | 373.9 | 292.3 | 4,677.5 | 745.4 |
+| 64 | 126.1 | 2,017.5 | 465.8 | 443.3 | 7,092.9 | 710.9 |
+| 128 | 207.6 | 3,320.9 | 639.8 | 496.6 | 7,945.5 | 225.0 |
+
+- **What they decide:** 32 uploads at once stay (§7, Assumption 43). No value that the owner has accepted has to move for them.
+- **For ADR 0071:** `GET` of 1 MiB falls from 745 to 225 MiB/s between 32 and 128 at once.
+- **What stays unmeasured:** uploads of a few KiB at once, two mounts at once, uploads beside fetches, and any other store.
 
 **Measured with part P6a, on 2026-12-28.** All numbers are from one Mac with Go 1.27.4, as the session relayed them. Another machine or
 another version of Go can give others.
@@ -2370,6 +2661,11 @@ and 800 chunks and with 400 and 800 names. The growth stayed within the rule at 
 | Changed records | 120.5 MiB | 105.2 MiB | 6.0 ms |
 | Changed chunks | 120.3 MiB | 120.2 MiB | 0.03 ms |
 
+**Measured with part P6b, on 2026-12-28**, on one Mac, as the session relayed it. **The memory of an upload** (§14, 13): 32 uploads hang in
+the store, and the blocks are chunks of 256 KiB. The live memory above that before `Put` was 16,847,296 bytes with a list of 64 chunks, and
+16,810,864 with one of 128. Two copies for each upload are 16,777,216 bytes, and the limit of the test is 17,825,792. So a block that waits
+has no copy.
+
 ## Assumptions
 
 Each is my judgement.
@@ -2380,16 +2676,18 @@ Each is my judgement.
 4. The times of §5 and §9, but for the 2 minutes (O2). The numbers of §8, the least `--max-dirty`, and that bulk calls come last. The flat
    charges, the factor 8 of a node, the 48 bytes for each entry of a leaf and the 3 KiB of a split are generous on purpose. So is the limit
    of 8 first looks at once.
-5. The bound of 65,536 numbers in §3. 8 files or directories, and 32 uploads, at once in a point. One exclusive hold for all steps. At
+5. The bound of 65,536 numbers in §3. 8 files or directories, and 32 uploads (43), at once in a point. One exclusive hold for all steps. At
    most 1,024 places in one hold of `LetGo`, 8 names in one call of `Missing` there, and 512 KiB of blocks (§13). By the 2 ms that ADR 0066
    §9 derives for a leaf of about 1,700 names, a hold with 16 such leaves would take about 30 ms. The longest hold that was measured took
-   0.88 ms, on one fast machine (*To measure*). The other numbers are not measured.
+   0.88 ms, on one fast machine (*To measure*). The rate of 32 uploads at once was measured on one store (43). The other numbers are not
+   measured.
 6. `vfs.ErrROFS` in a diverged or halted mount. `ErrNoEpoch` and `ErrInvalid` from `Swap` halt the mount.
 7. That the macOS client tries again after `vfs.ErrJukebox` is from memory. For Linux, ADR 0033 read the code.
 8. The new packages, the methods and their names, and the name `Halted`.
 9. An operator whose store never takes one block prefers a mount that waits to one that drops data.
-10. All signatures of §13 and §15, and the names in them. The code and the tests of P6a show that those of a call and of steps 1 to 3 of §4
-    work together, but nothing has shown it yet for what P6b and P6c write, nor for the permits of `internal/sunrpc` with `internal/point`.
+10. All signatures of §13 and §15, and the names in them. The code and the tests of P6a and P6b show that those of a call, of steps 1 to 6 of
+    §4, of the end of a doubt and of the giving back work together. The crash test (§14, 8) runs them on the real `internal/volume` and
+    `internal/block`. Nothing has shown it yet for what P6c writes, nor for the permits of `internal/sunrpc` with `internal/point`.
 11. `Missing` names no chunk of file data, since the step has the bytes. The numbers 2, 6 and 14 for a zero chunk and the three lower
     bounds of §13 are derived, and the tests of P4a must confirm them.
 12. The sums of a directory are kept by range, with the split ranges. The first text of §3 kept them for each old block.
@@ -2500,6 +2798,28 @@ Each is my judgement.
 
     The price is that a user must count with up to a quarter of `--max-dirty` more. Sets of file data with the default chunk size do not need
     it. Go also takes up to twice the live memory (§8), so the quarter is the smaller part of what `--max-dirty` does not show.
+43. 32 uploads at once stay, for a point and in the block layer. **This departs from the rule of ADR 0063 §13**, which asks for the smallest
+    number that reaches 90% of the best rate. By the measured steps that is 128, for both sizes. The rule does not count the memory, and it
+    does not ask if anybody can use the rate:
+    - **What 32 give:** 374 MiB/s with blocks of 1 MiB, about 3 Gbit/s. A client on 1 Gbit/s cannot use more.
+    - **What more would cost:** 64 at once need 64 MiB more for their copies, or up to 118 MiB more with deflate, where the bound of 256 MiB
+      stops them (derived). That is in the constant of §8, which every mount has whatever its link is. 128 at once need up to 192 MiB more.
+    - **What 64 would win:** 25% with blocks of 1 MiB, and 80% with blocks of 64 KiB. §7 says why the second wins nothing for a point now.
+    - **When to look again:** if somebody with a link of 10 Gbit/s writes much, or if small files at once turn out slow. To allow 64 for
+      metadata alone costs little memory, since such an upload needs 128 KiB. The number is in one place of `internal/point` and in one of
+      `internal/block`.
+44. A `Store` that gives `block.ErrInvalid` or `block.ErrChanged` halts the mount (§5). The first text did not name this case. A second try
+    would fail too, or it would hide that somebody writes into a sealed buffer. All other errors of a `Store` are tried again, a failure of
+    the sealer included, since they can pass.
+45. After a failed upload the running ones go on, and nothing cancels them (§13). To cancel them would end the point sooner. But their blocks
+    would be sent again, and a `PUT` that was cut can take effect all the same.
+46. After a doubt, the root and the counter are compared, and not the root alone (§5).
+47. The names in `run.go` and `bucket.go`, exemption E29, and that the end of a point has two functions (§13). One function would need a way
+    to answer the waiting calls in its middle.
+48. The means of §7: about 19 ms for a swap, 47 ms for a point with one upload, and 83 ms for one with seven. The probe prints no mean. They
+    are estimated by straight lines between the percentiles, so they can be wrong by a few ms.
+49. `Report.Sent` of a swap is 0, although `fsinfo` has up to some KiB (§13). Else a point without an upload would give a measure for *B* that
+    says nothing about uploads. `Took` has the time of a settling read in it, which can only make *B* smaller.
 
 ## Alternatives considered
 
@@ -2517,7 +2837,7 @@ Each is my judgement.
 the exception of §3. Many clients share a point. A store that is briefly away causes a pause and not an error. A slow uplink needs no
 setting.
 
-**Worse:** a program that makes files one at a time gets about 11 to 14 calls per second. Old metadata stays in the bucket until
+**Worse:** a program that makes files one at a time gets about 12 to 21 calls per second (§7). Old metadata stays in the bucket until
 v0.4. After an error, a change can still become durable. Some calls fetch before they are answered. `Missing` must never name too few
 blocks. A fault of strata itself in one file stops the changes of the whole mount. Hard to change later is the promise that a call
 changes nothing if it fails for a damaged block.
@@ -2555,8 +2875,10 @@ cannot read. Here the point has the block, or the call was refused. The duties t
 
 - `docs/DESIGN.md` §5 (the "deferred" of step 1, held blocks, `SETATTR`, the triggers), §9, §11, §12, §14, §15 and §16, and the status
   after a store failure in §4. `docs/vocabulary.md` (§10, §11). `docs/adr/exemptions.md` has the rows E22 to E25, with their symbols. The
-  row E26 and the change of ADR 0065 §7 and §16 came with the contract of part P5b, the row E27 with its code, and the row E28 with the
-  contract of part P6a.
+  row E26 and the change of ADR 0065 §7 and §16 came with the contract of part P5b, the row E27 with its code, the row E28 with the
+  contract of part P6a, and the row E29 with that of part P6b.
+- With the contract of part P6b: the new numbers of §7 in `docs/DESIGN.md` §9, §12 and §14 and in ADR 0074, and the row `Uploads` of ADR 0063
+  §13 (Assumption 43).
 - Cross-references in ADR 0042 (`SETATTR` and the failed point are settled here), in ADRs 0064 to 0066 at the sections above and for
   `Missing`, in ADR 0067, whose §9 also has the rule for an idle read that is cut off, and in ADRs 0002, 0003, 0005, 0012, 0014 §7, 0023 and 0033 (what holds for the new backend is here).
 - ADR 0063 §17: the `PUT` times of 2026-12-23. Its §6, §9 and §12: the held blocks, and who fetches during a point and a stop. ADR
@@ -2577,7 +2899,8 @@ cannot read. Here the point has the block, or the call was refused. The duties t
 
 All web pages were read on 2026-12-25, through a tool that returns excerpts. `nfs(5)` and `clnt.c` were read twice.
 
-- The owner's run of `strata-measure` on 2026-12-23, as the session relayed it. The simulation of §7 is the session's.
+- The owner's run of `strata-measure` on 2026-12-23, as the session relayed it. The simulation that §7 names is the session's.
+- The owner's runs of `strata --check` and of `strata-measure --probe swap` and `--probe throughput` on 2026-12-28, as the session relayed them.
 - RFC 1813, <https://www.rfc-editor.org/rfc/rfc1813.txt>: §1.6 and §4.7, quoted above. §2.6, `NFS3ERR_JUKEBOX`. §3, that the lists
   of errors "are not intended to be the definitive statement", so it is allowed for `COMMIT` and `WRITE` too. §3.3.7, the three
   kinds of write and the verifier. §3.3.21, `COMMIT`, which asks only for the data and metadata of the file.

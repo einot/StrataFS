@@ -6,11 +6,13 @@ W1 (§7), in a revision of this ADR. No code of the cache is written before that
 **Date:** 2026-12-25
 **Clarified:** 2026-12-27, after part F2 — §2 says that each swap that takes, changes or removes a reservation has a new `attempt`, and
 that the command of §3 has a `writer` of its own. Both follow from the verdicts of ADR 0067 §8. No decision of the owner changed.
+**Clarified:** 2026-12-28 — *Context* and O3 have the numbers that ADR 0068 §7 derives from the owner's measurement of that day. They were
+59 to 92 ms and 11 to 14 saves per second, from a simulation. No decision changed.
 **Issue:** none yet
 
 ## Context
 
-**What forced a decision now.** ADR 0068 makes a call wait until a consistency point is in the bucket. That takes 59 to 92 ms at
+**What forced a decision now.** ADR 0068 makes a call wait until a consistency point is in the bucket. That takes 42 to 75 ms at
 the median. A disk in the same machine can answer much faster. The owner wants such a cache. No release has written format 3 yet,
 so the first format can still learn the reservation that the cache needs.
 
@@ -253,7 +255,7 @@ parts, which is a guess.
 
 **The answer:** "Right after v0.3 (Recommended)".
 
-**What follows:** in v0.3, a program that saves one small thing at a time gets about 11 to 14 saves per second, or uses
+**What follows:** in v0.3, a program that saves one small thing at a time gets about 12 to 21 saves per second, or uses
 `--async-namespace`. v0.3 has the seam of ADR 0068 §15, so nothing is rebuilt. W1 waits until ADR 0068 is in code.
 
 ### O4. The first format carries the reservation

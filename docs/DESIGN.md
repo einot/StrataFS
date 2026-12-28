@@ -1324,9 +1324,9 @@ they did not.
 That argument covers the data of UNSTABLE writes and nothing else. A client
 never re-sends a CREATE, REMOVE, RENAME or SETATTR that was answered, so those calls
 wait for a consistency point before the reply, unless the operator opts them
-out (section 5). That wait is about 59 to 92 ms at the median, by a simulation from
-request times that were measured on one ECS store. So a client that sends one such call
-at a time gets about 11 to 14 of them each second
+out (section 5). For a small point, that wait was 42 to 75 ms at the median, measured on one
+ECS store with one upload and with seven. So a client that sends one such call
+at a time gets about 12 to 21 of them each second, which is derived
 ([ADR 0068](adr/0068-a-call-that-must-be-durable-waits-for-a-consistency-point-that-it-shares.md)
 §7).
 
@@ -1422,8 +1422,8 @@ Worth stating plainly, because the PoC is better at some things:
   §4).
 - **Changes that a client sends one at a time.** The PoC answers a namespace call and a
   SETATTR from memory. Here each of them waits for a consistency point. So a client that
-  makes files one at a time gets about 11 to 14 calls per second. That number is derived
-  from a simulation, and nobody has measured it (section 9). Many calls at once share a
+  makes files one at a time gets about 12 to 21 calls per second. That number is derived
+  from the measured time of a small point on one store (section 9). Many calls at once share a
   point. The flag `--async-namespace` turns the wait off, and a crash can then undo calls
   that were answered.
 - **Implementation complexity is several times larger.** Indirect-block walking,
@@ -1542,8 +1542,8 @@ three ways:
   file, stays in the bucket until phase 6 exists. Section 15 gives the cost.
 - **Cold reads of a small filesystem** (section 12).
 - **Changes that a client sends one at a time** (section 12). A client that makes files one
-  at a time gets about 11 to 14 calls per second, since namespace calls and SETATTR now
-  wait. That number is derived and not measured. Section 9 has its source, and
+  at a time gets about 12 to 21 calls per second, since namespace calls and SETATTR now
+  wait. That number is derived from a measured time. Section 9 has its source, and
   `--async-namespace` turns the wait off.
 
 Phases 5 and 6 are the features the PoC cannot have at all.
