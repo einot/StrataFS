@@ -2,7 +2,8 @@
 
 **Status:** Accepted on 2026-12-25, on the owner's answers of that day (*The owner's decisions*). The swap and parallel uploads are
 measured before part P6b, and not before the acceptance (*To measure*). `docs/DESIGN.md`, `docs/vocabulary.md` and the other ADRs
-follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. No code of them is written yet.
+follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. Of their code, parts P4a, P4c and P4d are written:
+`Missing` in `internal/tree`, `internal/budget`, and the permits in `internal/sunrpc`. No other package uses them yet.
 **Date:** 2026-12-25
 **Revised:** 2026-12-27 — with the first half of part P1. *Status* no longer says that the documents follow later. §1 cites the old text
 of `docs/DESIGN.md` §5 as past. §16 says what is done: P0 is on `main` as #310. *To measure* names the probe for the swap. *What the
@@ -23,6 +24,9 @@ never held during a fetch (§2). Assumptions 23 and 24 are new. No decision and 
 **Revised:** 2026-12-28 — after a third review. The walk upward holds the whole way to one ancestor, up to 195 KiB, and not one block
 (§3, §8, §13). A move that comes just before the last look of another one is now a case of test 2, since `internal/point` cannot make it
 (§14). No decision and no least value changed.
+**Revised:** 2026-12-28 — with the code of parts P4a, P4c and P4d. *Status*, §8 and §10 say which code exists. §13 has one more rule for
+`internal/change`: a held block is never a nil slice, also if it is empty. Test 2 of §14 has a case for it. No signature and no decision
+changed.
 **Issue:** #44, #199 and #102. It says what is left of #42, #71, #106, #107, #141, #196 and #201. #266 sets what must stay
 possible
 
@@ -439,9 +443,9 @@ of 32 MiB (derived). The cache and the fetches have their own bounds (ADR 0063).
 buffers of its view. Those grow with the running calls and not with the changes. **All this is live memory.** Go collects only when the
 heap is about twice as large, by default. So the process can take about twice the sum.
 
-The figures come from reading `internal/tree`, `internal/dir` and `internal/inode`, and from the types of §13. The code of the sets and
-of `Missing` does not exist yet, so its part stays an estimate. Test 13 measures all of it. Until then, the charges above are the safe
-side of each derived figure. **The three flat ones, counted from the types** on a machine of 64 bits:
+The figures come from reading `internal/tree`, `internal/dir` and `internal/inode`, and from the types of §13. The code of the sets
+and of `Missing` in `internal/dir` does not exist yet, so its part stays an estimate. Test 13 measures all of it. Until then, the
+charges above are the safe side of each derived figure. **The three flat ones, counted from the types** on a machine of 64 bits:
 
 - **A name:** a `dir.Change` is 88 bytes. A structure that is ordered by cookie has at most two nodes for each change. Each is 128 bytes:
   a range, two children, the sums, and the split ranges (§13). So the set needs 344. `Splice` and `Check` keep the change in their
@@ -651,7 +655,7 @@ A call asks the gate when it comes, before each first look, and again in the hol
 changes nothing if the store was `Failing` at its last look. If the store becomes `Failing` just after that, the call has made its change,
 and waits as the last two rows of the table of §9 say.
 
-Four exemptions, with their rows in `docs/adr/exemptions.md`. Their code does not exist yet:
+Four exemptions, with their rows in `docs/adr/exemptions.md`. The code of E23 exists, and that of the other three does not yet:
 
 - **E22, which set has a change or holds a block,** from the state rule. It is the place of the change and no field, and a hot path.
   The models pin it. The code is `Sets` and `Sealed`, in `internal/change/sets.go`.
@@ -1018,7 +1022,8 @@ func (s *Sets) NewNeed() *Need
 // Refs is the blocks to fetch now, of every kind, each once.
 func (n *Need) Refs() []block.Ref
 
-// Got hands over a block of Refs. The Need lets go of a data chunk when the next look has copied it.
+// Got hands over a block of Refs. The Need lets go of a data chunk when the next look has copied it. A
+// nil plaintext is an empty block, and the Need keeps it as an empty slice that is not nil.
 func (n *Need) Got(r block.Ref, plaintext []byte)
 
 // Lost says that a block of Refs cannot be had. It returns nil if the step can go another way, as a
@@ -1172,6 +1177,10 @@ type SealedRecord struct {
   gate, while `LetGo` and steps change them in a hold of the gate. So `Held` takes that lock for the look-up alone. The other methods of
   `Sealed` need no lock, since what they read does not change until `End` or `GiveBack`. The point calls neither of the two before all
   its `Splice`, `Check` and `Edit` calls have ended.
+- **A held block is never a nil slice.** `tree.Held` gives nil for a block that the caller does not have. But `Fetch` of `internal/block`
+  can give nil for an empty block, and does so in an encrypted filesystem. So `Got` makes such a block an empty slice that is not nil, and
+  the sets and `tree.Held` pass that on. No sound old block is empty, so `Missing` then gives its `*MalformedError`, and the call gets
+  `vfs.ErrIO`. Without this rule, `Missing` would name the block at each look, until the call ends at its 30 s with `vfs.ErrJukebox`.
 - **`LetGo` changes the charge** of the set that it judges, so it calls `Config.Charged` in its hold.
 - **The number of moves belongs to `Sets`** and is under the gate. `Apply` adds one to it if the step gave a directory another `Parent`
   with `SetRecord`. The seal, the end of a point and the giving back do not change it, since they change no parent.
@@ -1316,11 +1325,13 @@ func ReturnPermit(ctx context.Context)
 2. **Held is enough.** Random histories of steps, seals, failed points and stored points, with small limits and with the real ones.
    `Splice`, `Check` and `Edit` get only the held blocks. If one asks for another block, the test fails. Many removals at once,
    joins that go up two levels, a node with one child, and chunks of zeros each occur. The held blocks do not grow over 1,000 points
-   under steady work. Four cases have their own tests. Steps in parallel: two `REMOVE`s in two leaves that only together make a range
+   under steady work. Five cases have their own tests. Steps in parallel: two `REMOVE`s in two leaves that only together make a range
    fit, and two `CREATE`s of one name. A half that is emptied and sealed, into which a name comes during the point. Steps that come to
-   need a block just when it is let go of. And two moves of directories, by `Look` and `Apply` of `internal/change` alone: a `Look` ends
+   need a block just when it is let go of. Two moves of directories, by `Look` and `Apply` of `internal/change` alone: a `Look` ends
    the walk of the first move, the second one is applied, and then the `Apply` of the first gives `ErrAgain` and changes nothing. Its
-   next looks walk again. If its directory is now above the target, the call gets `vfs.ErrInval`. If not, the move succeeds.
+   next looks walk again. If its directory is now above the target, the call gets `vfs.ErrInval`. If not, the move succeeds. And an
+   empty block: `Got` gets a nil slice for an old node of a file, for a block of the inode file, and for a leaf and a node of a
+   directory. The next `Look` gives a `*MalformedError` with the `Ref` of that block, and not `ErrAgain`.
 3. **Lost or wrong before the call.** For each row of §3: the call fails with its status, nothing has changed, and an unrelated call
    beside it becomes durable. One case is an object that always gives 500 beside a store that works. In others the block is there and
    does not match its parent, breaks the layout, or would make the directory too deep. No case halts the mount.
