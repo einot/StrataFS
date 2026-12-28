@@ -123,6 +123,7 @@ type testClock struct {
 	now    time.Time
 	timers []testTimer
 	asked  []time.Duration // the arguments of After
+	isIdle bool            // After keeps nothing, and no time ever comes. For tests that measure memory
 }
 
 type testTimer struct {
@@ -139,6 +140,9 @@ func (c *testClock) Now() time.Time {
 func (c *testClock) After(d time.Duration) <-chan time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.isIdle {
+		return nil
+	}
 	c.asked = append(c.asked, d)
 	timer := testTimer{c.now.Add(d), make(chan time.Time, 1)}
 	if d <= 0 {
@@ -202,7 +206,7 @@ func (h *testHold) let() {
 	h.once.Do(func() { close(h.release) })
 }
 
-// testBlocks is a tree.Blocks over a map.
+// testBlocks is a tree.Blocks over a map, or over a file outside the Go heap.
 type testBlocks struct {
 	mu            sync.Mutex
 	blocks        map[block.Ref][]byte
@@ -213,10 +217,34 @@ type testBlocks struct {
 	refused       error                   // of each fetch, if it is not nil
 	lies          int                     // so many of the next names of lieKind are wrong
 	lieKind       seal.Kind
+
+	// Tests that measure memory use these. The two functions run first in each Name and Fetch, without the
+	// lock. A test sets them while nobody uses the blocks.
+	disk    *testDisk // has the blocks in place of the map. Then fetched stays empty
+	begun   int       // how many fetches began
+	onName  func(block.Ref)
+	onFetch func(block.Ref)
+}
+
+// testNewBlocks has its blocks in disk, or in a map if that is nil.
+func testNewBlocks(disk *testDisk) *testBlocks {
+	return &testBlocks{blocks: make(map[block.Ref][]byte), faults: make(map[block.Ref]error), holds: make(map[block.Ref]*testHold), disk: disk}
+}
+
+// load gives a new copy of a block. The caller has the lock.
+func (b *testBlocks) load(r block.Ref) ([]byte, bool) {
+	if b.disk != nil {
+		return b.disk.load(r)
+	}
+	p, ok := b.blocks[r]
+	return bytes.Clone(p), ok
 }
 
 func (b *testBlocks) Name(k seal.Kind, plaintext []byte) (block.Ref, error) {
 	r := testRefOf(k, plaintext)
+	if b.onName != nil {
+		b.onName(r)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.lies > 0 && k == b.lieKind {
@@ -227,8 +255,14 @@ func (b *testBlocks) Name(k seal.Kind, plaintext []byte) (block.Ref, error) {
 }
 
 func (b *testBlocks) Fetch(ctx context.Context, r block.Ref) ([]byte, error) {
+	if b.onFetch != nil {
+		b.onFetch(r)
+	}
 	b.mu.Lock()
-	b.fetched = append(b.fetched, r)
+	b.begun++
+	if b.disk == nil {
+		b.fetched = append(b.fetched, r)
+	}
 	b.running++
 	b.most = max(b.most, b.running)
 	h := b.holds[r]
@@ -264,11 +298,11 @@ func (b *testBlocks) Fetch(ctx context.Context, r block.Ref) ([]byte, error) {
 	if err := b.faults[r]; err != nil {
 		return nil, err
 	}
-	p, ok := b.blocks[r]
+	p, ok := b.load(r)
 	if !ok {
 		return nil, testFetchError(r, fmt.Errorf("%w: gone", block.ErrMissing))
 	}
-	return bytes.Clone(p), nil
+	return p, nil
 }
 
 // put stores blocks.
@@ -276,7 +310,11 @@ func (b *testBlocks) put(blocks []tree.Block) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, made := range blocks {
-		b.blocks[made.Ref] = bytes.Clone(made.Plaintext)
+		if b.disk != nil {
+			b.disk.save(made.Ref, made.Plaintext)
+		} else {
+			b.blocks[made.Ref] = bytes.Clone(made.Plaintext)
+		}
 	}
 }
 
@@ -443,6 +481,10 @@ type testFile struct {
 	chunks int
 	isDir  bool
 	names  []string
+
+	size  int      // of a file without whole chunks: the length of its only chunk, at least 109
+	ghost bool     // that chunk does not exist
+	root  dir.Root // of a directory without names: its tree, whose blocks the test has stored
 }
 
 // testChanges makes a new name of each entry, for a directory that has none of them.
@@ -530,10 +572,16 @@ func testNew(t testing.TB, chunk uint32, files ...testFile) *testFS {
 // and no goroutine.
 func testStocked(t testing.TB, chunk uint32, files ...testFile) *testFS {
 	t.Helper()
+	return testStockedOn(t, testNewBlocks(nil), chunk, files...)
+}
+
+// testStockedOn is testStocked with these blocks.
+func testStockedOn(t testing.TB, blocks *testBlocks, chunk uint32, files ...testFile) *testFS {
+	t.Helper()
 	before := runtime.NumGoroutine()
 	fs := &testFS{t: t, chunk: chunk, clock: &testClock{now: testStart}, log: &testLog{}, store: &testStore{t: t, counter: testCounter}}
 	fs.hasher, fs.maxDirty = testHasher{}, 256*testMiB
-	fs.blocks = &testBlocks{blocks: make(map[block.Ref][]byte), faults: make(map[block.Ref]error), holds: make(map[block.Ref]*testHold)}
+	fs.blocks = blocks
 	fs.inodes = make(map[uint64]block.Ref)
 	fs.data = make(map[inode.Number][]block.Ref)
 	t.Cleanup(func() { fs.finish(before) })
@@ -552,6 +600,7 @@ func testStocked(t testing.TB, chunk uint32, files ...testFile) *testFS {
 		if file.isDir {
 			r := testDirRecord(inode.Root)
 			r.Generation += uint64(file.n)
+			r.Dir = file.root
 			if len(file.names) > 0 {
 				var entries []dir.Entry
 				for i, name := range file.names {
@@ -580,6 +629,15 @@ func testStocked(t testing.TB, chunk uint32, files ...testFile) *testFS {
 			fs.must(err)
 			fs.blocks.put(blocks)
 			r.Tree = root
+		} else if file.size > 0 {
+			p := bytes.Clone(testNoise()[:file.size])
+			binary.LittleEndian.PutUint64(p, uint64(file.n))
+			root, blocks, err := fs.trees.Splice(ctx, tree.Root{}, tree.Edit{Size: uint64(file.size), Chunks: []tree.Chunk{{Data: p}}})
+			fs.must(err)
+			if !file.ghost {
+				fs.blocks.put(blocks)
+			}
+			r.Tree = root
 		}
 		records[file.n] = r
 	}
@@ -598,9 +656,9 @@ func testStocked(t testing.TB, chunk uint32, files ...testFile) *testFS {
 	fs.must(err)
 	inodeTrees, err := tree.New(fs.blocks, tree.InodeFileLayout())
 	fs.must(err)
-	root, blocks, err := inodeTrees.Splice(ctx, inode.FileRecord{}.Tree, e)
+	root, made, err := inodeTrees.Splice(ctx, inode.FileRecord{}.Tree, e)
 	fs.must(err)
-	fs.blocks.put(blocks)
+	fs.blocks.put(made)
 	fs.store.root = inode.FileRecord{Tree: root, Inodes: inodes, Bytes: total}
 
 	for n := range records {
@@ -1193,6 +1251,7 @@ func (fs *testFS) stored(z *change.Sealed, b built) {
 	fs.p.budget.SetSpace(0)
 	fs.p.sets.End(z, b.root, b.blocks)
 	fs.p.budget.Stored(sent, time.Second)
+	b = built{} // so that no chunk stays while the letting go runs
 	fs.letGo()
 	fs.p.budget.SetSpace(math.MaxInt64)
 }

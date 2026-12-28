@@ -2,9 +2,10 @@
 
 **Status:** Accepted on 2026-12-25, on the owner's answers of that day (*The owner's decisions*). The swap and parallel uploads are
 measured before part P6b, and not before the acceptance (*To measure*). `docs/DESIGN.md`, `docs/vocabulary.md` and the other ADRs
-follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. Of their code, parts P4a to P4d, P5a and P5b are
-written: `Missing` in `internal/tree` and in `internal/dir`, `internal/budget`, the permits in `internal/sunrpc`, and `internal/change`.
-`internal/change` uses `Missing` of both packages. No other package uses any of them yet.
+follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. Of their code, parts P4a to P4d, P5a, P5b and P6a are
+written: `Missing` in `internal/tree` and in `internal/dir`, `internal/budget`, the permits in `internal/sunrpc`, `internal/change`, and
+the first part of `internal/point`. `internal/change` uses `Missing` of both packages, and `internal/point` uses `internal/change` and
+`internal/budget`. Nothing uses the permits or `internal/point` yet.
 **Date:** 2026-12-25
 **Revised:** 2026-12-27 — with the first half of part P1. *Status* no longer says that the documents follow later. §1 cites the old text
 of `docs/DESIGN.md` §5 as past. §16 says what is done: P0 is on `main` as #310. *To measure* names the probe for the swap. *What the
@@ -66,6 +67,11 @@ give, and what is logged. The table of errors has two new rows, and one that is 
 build, and which somebody runs by hand. §16 has the stages of P6a, and says what is left for P6b and P6c. §10 has exemption E28, §11 says when
 the rows of `trace.tsv` come, and Assumptions 34 to 41 are new. No other signature, no other charge, no least value and no decision of the
 owner changed.
+**Revised:** 2026-12-28 — with the code of part P6a and its measurements. **The rule of §8 has one more part:** Go rounds the size of a block
+up, so the live memory can be above the charge, by at most a quarter of it. No charge changed, and Assumption 42 says why. The measured
+numbers are in *To measure*, and §8 and Assumptions 5, 30 and 41 follow them. §13 no longer says that `tree.Each` does not fit. Test 13 of §14
+has the limits as built: two for the rounding, one for `Check` of the inode file, and one for points that fail one after the other. *Status*,
+§10 and §16 say which code exists. No signature, no value and no decision of the owner changed.
 **Issue:** #44, #199 and #102. It says what is left of #42, #71, #106, #107, #141, #196 and #201. #266 sets what must stay
 possible
 
@@ -480,9 +486,14 @@ have fallen since. Then no call gets room until the sets are smaller.
 | 1 Mbit/s | 5 MiB, the least | 42 s |
 
 **`--max-dirty`**, 256 MiB by default, stays the limit for the charge of both sets together. *What can pass the limit*, below, has the few
-exceptions. **The rule: changes keep in memory at most the charge, what the first three rows of the second table say of running steps, and
-a constant.** Nothing that grows with the number of changes is left out, but for directories that share a block, as that text says. This is
-all that a change, a set and a point keep, from the step to the end of the point:
+exceptions. **The rule has two parts:**
+
+- **What changes ask of Go** is at most the charge, what the first three rows of the second table say of running steps, and a constant.
+  Nothing that grows with the number of changes is left out, but for directories that share a block, as that text says.
+- **What Go takes for it can be more**, since Go rounds sizes up. So the live memory can be higher, by at most a quarter of the charge and of
+  those three rows. *What Go rounds up*, below, says when.
+
+This is all that a change, a set and a point keep, from the step to the end of the point:
 
 | What | When it is there | Its charge |
 |---|---|---|
@@ -512,9 +523,24 @@ of 32 MiB (derived). The cache and the fetches have their own bounds (ADR 0063).
 buffers of its view. Those grow with the running calls and not with the changes. **All this is live memory.** Go collects only when the
 heap is about twice as large, by default. So the process can take about twice the sum.
 
-The figures come from reading `internal/tree`, `internal/dir` and `internal/inode`, and from the types of §13. The code of the sets and
-of `Missing` exists, and its memory was not measured. So these figures stay an estimate. Test 13 measures all of it. Until then, the charges above are the safe side of each derived figure. **The three flat ones, counted from
-the types** on a machine of 64 bits:
+**What Go rounds up.** Go gives memory of more than 32 KiB in whole pages of 8 KiB, and smaller memory in fixed sizes. The charge counts the
+length that was asked for:
+
+- **The bound.** 32,769 bytes take 40,960, which is a quarter more. For every larger piece the part that is lost is smaller. A piece above
+  1 KiB and up to 32 KiB takes at most a fifth more. Smaller pieces are in the flat charges, which stayed above the measured memory.
+- **Where nothing is lost:** a full node, a block of the inode file, and a chunk whose size is a multiple of 8 KiB, as the default is.
+- **Where the most is lost:** in leaves and nodes a little above 32 KiB. A full leaf that splits gives two such leaves. A chunk size
+  above 32 KiB that is no multiple of 8 KiB loses too.
+- **What was measured.** Two cases were above the charge, both with names scattered over a large directory:
+  - **Full leaves:** 4.7% after `End`, until the letting go. At every other moment the live memory was below the charge.
+  - **Leaves a little above 32 KiB**, the worst case that is known: at most 16.7% in `build`, and 21.5% after `End`. After the steps and after
+    the letting go it was not above the charge.
+- **What a user counts with:** `--max-dirty`, at most a quarter of it, and the constant. With the default, the quarter is 64 MiB. Assumption 42
+  says why the charge stays as it is.
+
+The figures of the tables come from reading `internal/tree`, `internal/dir` and `internal/inode`, and from the types of §13. Test 13 has
+measured what grows with the changes, on one machine (*To measure*). The constant is still derived, and one case with many `WRITE`s at once
+stayed below it. **The three flat charges, counted from the types** on a machine of 64 bits:
 
 - **A name:** a `dir.Change` is 88 bytes. A structure that is ordered by cookie has at most two nodes for each change. Each is 128 bytes:
   a range, two children, the sums, and the split ranges (§13). So the set needs 344. `Splice` and `Check` keep the change in their
@@ -529,6 +555,8 @@ the types** on a machine of 64 bits:
     files before that (§13). Then at most about 880 are left.
   - **The margin.** The new block does not exist before `Edit`, and its charge is at least 260 bytes for each of its 256 records. So about
     1,796 bytes are there for the 1,350. If the point kept its lists, about 1,610 would be needed with the new block, which still fits.
+  - **Measured**, without the old and the new blocks of the inode file, of 256 bytes each for a record: at most about 1,370 bytes before
+    `Edit`, and about 610 after.
 
 - **A block that both sets hold is charged one time.** A block that a point hands over is charged its length and 1 KiB. What `Splice` needs
   for a directory block beside that comes back when the live set is found to need the block (§3, *Letting go*). The live set can then be
@@ -755,7 +783,7 @@ A call asks the gate when it comes, before each first look, and again in the hol
 changes nothing if the store was `Failing` at its last look. If the store becomes `Failing` just after that, the call has made its change,
 and waits as the last two rows of the table of §9 say.
 
-Seven exemptions, with their rows in `docs/adr/exemptions.md`. The code of E22, E23, E26 and E27 exists. That of E24, E25 and E28 does not
+Seven exemptions, with their rows in `docs/adr/exemptions.md`. The code of E22, E23, E26, E27 and E28 exists. That of E24 and E25 does not
 exist yet:
 
 - **E22, which set has a change or holds a block,** from the state rule. It is the place of the change and no field, and a hot path.
@@ -1565,7 +1593,7 @@ What the contract of part P5b settles:
   if no judgement of `LetGo` failed, and if no two directories of one root share a block. The lines below have both cases.
 - **Why.** A new name adds 3 times its entry and 48 bytes to the leaf that the next set may need. It was charged 1 KiB, its own bytes and its
   entry, which is at least 685 bytes more. One more block costs the next set at most 2,660 bytes, and the split paid 3,072. This is an
-  argument, and test 13 of §14 checks it.
+  argument. Test 13 of §14 checks it, and found no charge above the limit over stored, failed and slow points (*To measure*).
 - **The charge of a directory block is by block, and not by directory.** That is right as long as no two directories of one root share a
   block. In v0.3 that holds for each sound root: an entry has the number of its object, and each object has one entry, since `LINK` is
   refused (ADR 0061, D15). §8 says what a changed plain bucket can do.
@@ -1889,10 +1917,12 @@ point or a pause is not lost. Without the second condition, a store that refuses
 - **`build` looks at `ctx` itself:** before each object, before `Edit`, and before the last `Splice`. The packages below look at it only in a
   fetch, and a sound set needs none. If `ctx` ends after the last look, `build` can still succeed.
 - **After the first error no new object starts**, and `build` returns when those that run have ended. An error in one object does not cancel
-  the others: each gets the `ctx` of `build` itself. So `tree.Each` does not fit, since it cancels them. Of all that `build` has found by then,
-  a fault counts first, then the end of `ctx`, then a store failure. Before `build` returns a store failure it looks at `ctx` once more. If
-  `ctx` has ended, the error is `ctx.Err()`. Of several faults the lowest number counts, so one of the inode file comes first. If two objects
-  have a fault, it can depend on the timing which of them was found.
+  the others: each gets the `ctx` of `build` itself. `tree.Each` gives the 8 at once, for the objects and for the fetches of a step. It
+  cancels the others if its callback returns an error. So the callback notes the error of its object in a place of its own and returns nil.
+  In `build` it first looks whether an error was noted, and then starts nothing.
+- **Which error counts.** Of all that `build` has found by then, a fault counts first, then the end of `ctx`, then a store failure. Before
+  `build` returns a store failure it looks at `ctx` once more. If `ctx` has ended, the error is `ctx.Err()`. Of several faults the lowest
+  number counts, so one of the inode file comes first. If two objects have a fault, it can depend on the timing which of them was found.
 - **A panic** goes on in the goroutine that called `build`.
 
 **What is logged.** Neither line has a name of a file or the text of a store:
@@ -2030,13 +2060,24 @@ func ReturnPermit(ctx context.Context)
     the largest part of the charge. For these the memory is also read in step 1 of the point, when it has read the last old block of the inode
     file. With the old and the new blocks of that file, each further record may add at most 1,750 bytes there, and 1,580 bytes at the first
     `Name` of the last `Splice`. By §8, about 1,610 and 1,390 are needed, and about 2,056 are charged. So these two limits show a fault that
-    the margin of the charge would hide.
+    the margin of the charge would hide. A third limit is for what `build` itself adds in step 1: at most 864 bytes for each further record.
+    Sound code adds 736, and code that keeps every old block of records adds 992.
     **What runs in each build:** all but the two measurements below, with the race detector. All tests of `internal/point` together take at
     most about 90 s on 2 cores. There the scattered names lie in a directory with a full leaf for each of them, and not in one of 10^6
     entries. The live memory is read while `build` runs, from `/gc/heap/live:bytes` after a collection. Each case runs with *n* and with
-    2 × *n* changes. The live memory may grow by at most what the charge grows, so that the constant of §8 does not hide a fault. The blocks
-    of the test lie outside the heap of Go, and each fetch gives a new copy. Else a held block would share its memory with the test, and
-    seem to cost nothing.
+    2 × *n* changes. The live memory may grow by at most what the charge grows and 64 KiB, so that the constant of §8 does not hide a fault.
+    The blocks of the test lie outside the heap of Go, and each fetch gives a new copy. Else a held block would share its memory with the
+    test, and seem to cost nothing.
+    **For what Go rounds up** (§8) two limits are higher. After `End`, what the new blocks above 32 KiB lose to whole pages of 8 KiB comes on
+    top, computed from their lengths. In one more case all leaves of the directory are a little above 32 KiB. There the live memory may grow
+    by five quarters of what the charge grows, and 64 KiB, at each moment.
+    **`Check` is measured too**, at the first and at the last `Name` that it makes again, for the contents of a file and for the inode file. For
+    the inode file the charge leaves so much room that a deep copy of the `Edit` would not show. So one more limit holds there: at these two
+    moments the live memory is at most 1 KiB for each further block, and 64 KiB, above that at the first node of the inode file. The 1 KiB is
+    what §8 charges for a new block beside its length.
+    **Points that fail one after the other** have a test of their own. Three points fail, while the live set changes the same places again.
+    Then one is stored over a live set that is not empty. The live memory grows by at most what the charge grows and 64 KiB, at each moment
+    that is measured. After the third failed point it is at most 64 KiB above that after the first. So a giving back leaves nothing behind.
     **What somebody runs by hand**, as benchmarks, since the time of a shared runner says little: the longest call of `LetGo` over the
     directory of 10^6 entries, and how long no call gets room after a full set of 128 MiB. The results go into *To measure*.
 14. By hand before the release: a Linux and a macOS client, a store that hangs for 5 minutes, and a `MKDIR`, a `REMOVE` and a
@@ -2164,7 +2205,7 @@ The table holds while the mount is `Writable`. Once it has ended, whatever a run
 | P4d | The permits in `internal/sunrpc`. Done on 2026-12-28 | `coder` | P1 | 11, with a handler that waits |
 | P5a | `internal/change`: file data, views, held blocks, with `Step.Object` and `Step.Counter`. Done on 2026-12-28 | `coder` | P3, P4a | 2, 12, without a store |
 | P5b | `internal/change`: records, directories, numbers, the walk upward. Done on 2026-12-28 | `coder` | P2, P4b | 2, 3, 4, without a store |
-| P6a | `internal/point`: the loop of a call (§3), steps 1 to 3 of §4, and the types of §15. In three stages, below | `coder` | P4c, P5a, P5b | 2, 4, 13, 15 |
+| P6a | `internal/point`: the loop of a call (§3), steps 1 to 3 of §4, and the types of §15. In three stages, below. Done on 2026-12-28 | `coder` | P4c, P5a, P5b | 2, 4, 13, 15 |
 | P6b | `internal/point`: `NewBucket`, steps 4 to 6 of §4, the giving back | `coder` | P6a | 8, 9 |
 | P6c | `internal/point`: `New`, triggers, waits, the three machines, the gate, refresh, stop | `coder` | P4c, P4d, P6b | 3, 5, 6, 7, 9 to 13 |
 | P7 | The text of `internal/vfs`, with the first `vfs.FS` of the new backend (ADR 0069) | `architect` | P6c | the conformance suite, 14 |
@@ -2180,6 +2221,12 @@ So it can start when a commit has that type, beside the rest of P4a. The others 
 2. **Steps 2 and 3 of §4:** `build`. Also the 1.5 KiB for a changed record in `internal/change` (§8), and the tests there that have the old
    number. The tests of `build` stand in for P6b: a `Store` in memory, and the end of a point in the order of §13.
 3. **The measuring cases of test 13.** They are tests alone, and code only if one of them finds a fault.
+
+**What the code and the tests of P6a showed**, beside the numbers of *To measure*:
+
+- `build` needs one entry of 24 bytes for each object with contents, so that the blocks come in the order of the numbers.
+- `build` reads a block of old records one time for all objects in it, and lets go of it after the last of them.
+- Go rounds the size of a block up (§8).
 
 ## The owner's decisions
 
@@ -2251,9 +2298,68 @@ only the titles were known here.
    `strata-measure --probe swap` (`docs/strata-measure.md` §7.7). It times the conditional `PUT` 200 times in a row on one key, alone
    and after 1 and 7 uploads at once, which is a small point. The swap is not measured yet.
 2. **With the code:** the bytes that one `CREATE` stores against the derived 140 and 268 KiB, the longest exclusive hold of the gate
-   and the wait for it with 64 and 256 writers, how often a removal fetches a neighbour, and a step with 10^5 changes in a directory.
-   Also the live memory against each row of the tables of §8 (§14, 13). One hold is measured already: `ViewDir` took 11 ms over 60,000
-   names in each set that cancel out (§13).
+   and the wait for it with 64 and 256 writers, how often a removal fetches a neighbour, and a step with 10^5 changes in a directory. One
+   hold is measured already: `ViewDir` took 11 ms over 60,000 names in each set that cancel out (§13).
+
+**Measured with part P6a, on 2026-12-28.** All numbers are from one Mac with Go 1.27.4, as the session relayed them. Another machine or
+another version of Go can give others.
+
+**The live memory** (§8, §14, 13) is that of `/gc/heap/live:bytes` after a collection, with the race detector. Each number is the growth for
+one more change, from *n* to 2 × *n* changes, in bytes:
+
+| Case | Moment | Live memory | Charge |
+|---|---|---|---|
+| Names scattered over full leaves, one new or one removed for each change | After the steps | 66,114 | 283,983 |
+| The same | At the last `Name` of a leaf in `build`, the highest | 255,099 | 283,983 |
+| The same | After `build` | 140,124 | 283,983 |
+| The same | After `End`, before the letting go. **Above the charge**, by what Go rounds up | 139,897 | 133,650 |
+| The same | After the letting go | About 0 | 0 |
+| Names scattered over leaves of 32,856 bytes, with *n* = 60 | After the steps | 41,496 | 141,090 |
+| The same | At the first `Name` | 123,609 | 141,090 |
+| The same | At `Name` *n* / 2. **2.2% above the charge** | 144,132 | 141,090 |
+| The same | At the last `Name` of a leaf in `build`, the highest. **16.7% above the charge** | 164,722 | 141,090 |
+| The same | At the first `Name` of the inode file | 82,593 | 141,090 |
+| The same | After `End`, before the letting go. **21.5% above the charge** | 82,358 | 67,760 |
+| The same | After the letting go | About 0 | 0 |
+| 4 KiB at the start of each slot of 8 KiB | The highest before `Check` | 8,592 | 9,249 |
+| The same | At the first and at the last `Name` of `Check` | 8,626 and 8,625 | 9,249 |
+| Files with a short last chunk that grow | The highest | 18,983 | 22,094 |
+| Empty files in a new directory | The highest | 1,925 | 2,868 |
+
+**A changed record**, by a `SETATTR` of 10,240 and of 20,480 neighbouring files. The numbers have the old and the new blocks of the inode file
+in them. The charge is 2,056 until `End`:
+
+| Moment | The attributes | The size 0 and the attributes | Derived |
+|---|---|---|---|
+| After the steps | 766 | 862 | |
+| In step 1 of `build`, at the last old block of records | 1,503 | 1,624 | 1,510 and 1,610 |
+| Of that, what `build` adds | 736 | 760 | 736 |
+| At the first `Name` of the inode file, after `Edit` | 1,023 | 1,120 | 1,300 and 1,390 |
+| At the first and at the last `Name` of `Check` of the inode file | 1,024 and 1,025 | 1,120 and 1,120 | |
+| After `End` | 515 | 515 | The charge is 520 |
+
+**Points that fail one after the other** (§14, 13): after the third failed point the live memory was not above that after the first, with 400
+and 800 chunks and with 400 and 800 names. The growth stayed within the rule at each of 17 moments.
+
+**Many calls at once:**
+
+- 16 `WRITE`s had fetched their old chunks when a seal came between their two looks. While they waited for more room, 60 KB more were live
+  than before them. The limit of the test is 4 MiB, so all had let go of their chunks.
+- 96 `WRITE`s to a chunk of 1 MiB each, by 32 callers and with a *B* of 32 MiB: at most 59 MB were live, and the sets and the rooms had 66 MB.
+- Over stored, failed and slow points, both sets together were charged at most 16,768,832 bytes. The limit was 16,843,776, which is a
+  `--max-dirty` of 16 MiB and 66,560 bytes.
+
+**The end of a point**, one run of each benchmark on an Apple M5 Pro with 18 cores, without the race detector:
+
+- The longest call of `LetGo` took 0.88 ms, and all 25 calls together 17.6 ms. The names have about 20 bytes and are scattered over 10^6
+  entries, with steps during the point in the same leaves.
+- No call gets room from `SetSpace(0)` before `End` until the letting go has ended:
+
+| The sealed set is full of | Its charge | The charge of the live set | No room for |
+|---|---|---|---|
+| Names in a large directory | 120.1 MiB | 29.2 MiB, since both sets share the held leaves | 34.4 ms |
+| Changed records | 120.5 MiB | 105.2 MiB | 6.0 ms |
+| Changed chunks | 120.3 MiB | 120.2 MiB | 0.03 ms |
 
 ## Assumptions
 
@@ -2266,8 +2372,9 @@ Each is my judgement.
    charges, the factor 8 of a node, the 48 bytes for each entry of a leaf and the 3 KiB of a split are generous on purpose. So is the limit
    of 8 first looks at once.
 5. The bound of 65,536 numbers in §3. 8 files or directories, and 32 uploads, at once in a point. One exclusive hold for all steps. At
-   most 1,024 places in one hold of `LetGo`, 8 names in one call of `Missing` there, and 512 KiB of blocks (§13). None of them is measured.
-   By the 2 ms that ADR 0066 §9 derives for a leaf of about 1,700 names, a hold with 16 such leaves takes about 30 ms.
+   most 1,024 places in one hold of `LetGo`, 8 names in one call of `Missing` there, and 512 KiB of blocks (§13). By the 2 ms that ADR 0066
+   §9 derives for a leaf of about 1,700 names, a hold with 16 such leaves would take about 30 ms. The longest hold that was measured took
+   0.88 ms, on one fast machine (*To measure*). The other numbers are not measured.
 6. `vfs.ErrROFS` in a diverged or halted mount. `ErrNoEpoch` and `ErrInvalid` from `Swap` halt the mount.
 7. That the macOS client tries again after `vfs.ErrJukebox` is from memory. For Linux, ADR 0033 read the code.
 8. The new packages, the methods and their names, and the name `Halted`.
@@ -2324,8 +2431,9 @@ Each is my judgement.
     are where the reviews of this part found most faults, and no sound filesystem of v0.3 needs it. ADR 0063 §5 calls the input of a plain
     filesystem hostile, so this is a gap that is accepted and not one that was overlooked.
 30. No call gets room between the end of a point and the end of the letting go (§4). The price is that calls that wait for room wait for the
-    letting go too, which is not measured. The other ways were a charge that can pass `--max-dirty` for a whole outage, by about 45% in a
-    worked example, a full charge for every block at `End`, or a higher charge for each name.
+    letting go too. That took up to 34.4 ms after a sealed set of about 120 MiB, on one fast machine (*To measure*). The other ways were a
+    charge that can pass `--max-dirty` for a whole outage, by about 45% in a worked example, a full charge for every block at `End`, or a
+    higher charge for each name.
 31. A judgement of `LetGo` that fails makes the charge too high, and nothing is logged for it (§13). `LetGo` returns only whether there is
     more, and this is a fault of strata that no known history reaches.
 32. `SetRecord` refuses a move for which the step did not ask, and `IsBelow` a directory that the run created (§13). The first contract let
@@ -2365,9 +2473,21 @@ Each is my judgement.
 40. The order of the errors of `build`: a fault, then the end of `ctx`, then a store failure (§13). A second try would meet the fault again, so
     nothing is won by hiding it.
 41. A set and its point need at most about 1,350 bytes for a changed record before `Edit`, and about 880 after, beside the new block (§8). That
-    is counted from the types, and not measured. Test 13 measures both. The charge is 1.5 KiB, which leaves about 445 bytes with the unused
-    charge of the new block. The other way was to keep 1 KiB and to give the point the files and the records one after the other. That needs a
-    new method of `internal/change`, and saves so little that the next new field would break the rule again.
+    is counted from the types. Test 13 measured about 1,370 and 610, on one machine (*To measure*). The charge is 1.5 KiB, which leaves about
+    425 bytes with the unused charge of the new block. The other way was to keep 1 KiB and to give the point the files and the records one
+    after the other. That needs a new method of `internal/change`, and saves so little that the next new field would break the rule again.
+42. What Go rounds up is a part of the rule of §8, and not of the charge. The bound of a quarter follows from the sizes that Go 1.27.4 gives
+    (*Sources*). Another version can have others. The other ways:
+    - **To charge the held blocks what Go takes for them.** That mends only the moment after `End`. In `build`, the copy of the text of a leaf,
+      its entries and the new leaves are rounded too. For leaves of 32,856 bytes that way adds 8,104 bytes to the charge of a change, and
+      23,632 are missing there (*To measure*).
+    - **To charge every block and every buffer what Go takes.** The largest `RENAME` would then need up to about 5,090 of the 5,120 KiB of
+      the least *B* (derived). So little is left that the next change could move the least values, which the owner has accepted. The argument
+      that the end of a point never raises the charge would have to be made again. And the charge would depend on the version of Go.
+    - **To put it into the constant.** It grows with `--max-dirty`, so it is none.
+
+    The price is that a user must count with up to a quarter of `--max-dirty` more. Sets of file data with the default chunk size do not need
+    it. Go also takes up to twice the live memory (§8), so the quarter is the smaller part of what `--max-dirty` does not show.
 
 ## Alternatives considered
 
@@ -2423,7 +2543,8 @@ cannot read. Here the point has the block, or the call was refused. The duties t
 
 - `docs/DESIGN.md` §5 (the "deferred" of step 1, held blocks, `SETATTR`, the triggers), §9, §11, §12, §14, §15 and §16, and the status
   after a store failure in §4. `docs/vocabulary.md` (§10, §11). `docs/adr/exemptions.md` has the rows E22 to E25, with their symbols. The
-  row E26 and the change of ADR 0065 §7 and §16 came with the contract of part P5b, and the row E27 with its code.
+  row E26 and the change of ADR 0065 §7 and §16 came with the contract of part P5b, the row E27 with its code, and the row E28 with the
+  contract of part P6a.
 - Cross-references in ADR 0042 (`SETATTR` and the failed point are settled here), in ADRs 0064 to 0066 at the sections above and for
   `Missing`, in ADR 0067, whose §9 also has the rule for an idle read that is cut off, and in ADRs 0002, 0003, 0005, 0012, 0014 §7, 0023 and 0033 (what holds for the new backend is here).
 - ADR 0063 §17: the `PUT` times of 2026-12-23. Its §6, §9 and §12: the held blocks, and who fetches during a point and a stop. ADR
@@ -2465,3 +2586,5 @@ All web pages were read on 2026-12-25, through a tool that returns excerpts. `nf
 - The code of this repository at `d90062c`, in part. For §3 and §8: `Splice` and `Check` in `internal/tree` and `internal/dir`, and
   `Edit` in `internal/inode`. For §8: `internal/sunrpc/rpc.go`, and `internal/block/store.go`. That the heap can reach twice the live
   memory is from `docs/strata-measure.md`. For §9: `internal/store/s3.go` and `internal/volume/refresh.go`.
+- Go 1.27.4, `src/internal/runtime/gc/sizeclasses.go`, read in the installed copy on 2026-12-28: the fixed sizes up to 32,768 bytes, and the
+  page of 8,192 bytes. That larger memory comes in whole pages was measured by the session.
