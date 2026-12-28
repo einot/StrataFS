@@ -1,6 +1,6 @@
 package change_test
 
-// The harness of the tests of internal/change, part P5a of ADR 0068. It has:
+// The harness of the tests of internal/change, parts P5a and P5b of ADR 0068. It has:
 //
 //   - store, an object store over a map, and heldBlocks, which has only what a sealed set holds;
 //   - model, a file as plain bytes, and build, which makes the tree of one;
@@ -50,7 +50,7 @@ const (
 	smallFile = 64
 )
 
-// hasher is a dir.Hasher. P5a has no names, but New asks for one.
+// hasher is a dir.Hasher. No test has names yet, but New asks for one.
 type hasher struct{}
 
 func (hasher) DirHash(name string) uint64 {
@@ -363,6 +363,26 @@ func fileRecord(n inode.Number, root tree.Root) inode.Record {
 		BTime: 3, Change: 1, NLink: 1, Tree: root}
 }
 
+// plain is a record without its tree and its directory, as SetRecord and Create take it and as
+// Object gives it.
+func plain(r inode.Record) inode.Record {
+	var zero inode.Record
+	r.Tree, r.Dir = zero.Tree, zero.Dir
+	return r
+}
+
+// object is what a test knows of an object: its record without the tree, or that it is gone.
+type object struct {
+	record inode.Record
+	isGone bool
+	dir    inode.Number // the directory of its Free
+}
+
+// hasData says whether the object is present and has a model of its bytes.
+func (o object) hasData() bool {
+	return !o.isGone && o.record.Type != vfs.TypeDir
+}
+
 // firstCounter is the counter of change that the Sets of a new filesystem begin with.
 const firstCounter uint64 = 7
 
@@ -393,6 +413,21 @@ type filesystem struct {
 	turn    uint64
 	history []string
 
+	// objects has each object that a test named, also those that are gone. models has the bytes of
+	// each file and symlink in it. A test that takes a model away forgets that object.
+	objects map[inode.Number]object
+	touched []inode.Number // the objects of the last step
+
+	// What no creation may get, beside a number that is in use (ADR 0068 §13): those that a call
+	// holds, those of Avoid, and those that a failed point had sealed as new.
+	holders map[*call]inode.Number
+	avoided map[inode.Number]bool
+	once    map[inode.Number]bool
+
+	// rewritten has the files and symlinks that Files must have when the live set is sealed: those
+	// with changed data, and the new ones (ADR 0068 §13).
+	rewritten map[inode.Number]bool
+
 	// quiet leaves the reads after each step to the test.
 	quiet bool
 
@@ -409,8 +444,14 @@ func newFilesystem(t testing.TB, slotSize uint64, files map[inode.Number]*builtF
 	records := map[inode.Number]inode.Record{inode.Root: rootRecord()}
 	f := &filesystem{t: t, slot: slotSize, store: newStore(), layout: dataLayout(t, slotSize), models: make(map[inode.Number]*model),
 		counter: firstCounter, number: 1, hot: make(map[inode.Number]uint64), leaves: make(map[uint64]block.Ref)}
+	f.objects = map[inode.Number]object{inode.Root: {record: rootRecord()}}
+	f.holders = make(map[*call]inode.Number)
+	f.avoided = make(map[inode.Number]bool)
+	f.once = make(map[inode.Number]bool)
+	f.rewritten = make(map[inode.Number]bool)
 	for n, b := range files {
 		records[n] = fileRecord(n, b.root)
+		f.objects[n] = object{record: plain(records[n])}
 		f.models[n] = b.model.clone()
 		for _, made := range b.blocks {
 			f.store.put(made.Ref, made.Plaintext)
@@ -473,6 +514,119 @@ func (f *filesystem) newSets(root inode.FileRecord, counter uint64, charged func
 	return s
 }
 
+// stock puts records into the stored root, with the blocks of their trees, and makes new Sets on
+// it. It is for the beginning of a test. The objects are known only when a test names them.
+func (f *filesystem) stock(records map[inode.Number]inode.Record, blocks ...tree.Block) {
+	f.t.Helper()
+	for _, b := range blocks {
+		f.store.put(b.Ref, b.Plaintext)
+	}
+	var changed []inode.Changed
+	for _, n := range slices.Sorted(maps.Keys(records)) {
+		raw, err := f.codec.Allocate(n, new(inode.Raw), records[n])
+		if err != nil {
+			f.t.Fatalf("Allocate of %d = %v, want nil (ADR 0065 §6)", n, err)
+		}
+		changed = append(changed, inode.Changed{Number: n, Raw: raw})
+	}
+	if len(changed) > 0 {
+		f.root = f.stored(f.root, changed)
+	}
+	f.restart()
+}
+
+// restart makes new Sets on the stored root, as a new mount does. The old ones must be empty.
+func (f *filesystem) restart() {
+	f.t.Helper()
+	if f.dirty || f.running != nil {
+		f.fatal("the test makes new Sets, and the old ones have changes")
+	}
+	f.note("new Sets on the stored root")
+	f.setCharge(0, 0)
+	f.sets = f.newSets(f.root, f.counter, f.setCharge)
+	f.number = 1
+	clear(f.holders)
+	clear(f.avoided)
+	clear(f.once)
+}
+
+// know loads an object of the stored root that no step changed yet. Only a file without data can
+// be loaded. An object that is known already, or free, stays as it is.
+func (f *filesystem) know(n inode.Number) {
+	f.t.Helper()
+	if _, ok := f.objects[n]; ok || n == 0 || n > inode.MaxNumber {
+		return
+	}
+	raw, err := f.file.Read(context.Background(), f.root, n)
+	f.must(err)
+	state, r, err := f.codec.Judge(n, &raw)
+	f.must(err)
+	if state != inode.StateUsed {
+		return
+	}
+	o := object{record: plain(r)}
+	f.objects[n] = o
+	if o.hasData() && f.models[n] == nil {
+		if r.Tree.Size != 0 {
+			f.fatal("the test names the object %d, which has data and no model", n)
+		}
+		f.models[n] = newModel(f.slot, 0)
+	}
+}
+
+// record is the record of an object that is present, without its tree.
+func (f *filesystem) record(n inode.Number) inode.Record {
+	f.t.Helper()
+	f.know(n)
+	o, ok := f.objects[n]
+	if !ok || o.isGone {
+		f.fatal("the test asks for the record of %d, which is not present", n)
+	}
+	return o.record
+}
+
+// avoid is Avoid.
+func (f *filesystem) avoid(n inode.Number) {
+	f.note("Avoid of %d", n)
+	f.avoided[n] = true
+	f.sets.Avoid(n)
+}
+
+// mayGet checks a number that Create gave to a call (ADR 0068 §13). Raw.
+func (f *filesystem) mayGet(c *call, n inode.Number) error {
+	what := ""
+	switch o, ok := f.objects[n]; {
+	case n < 2 || n > inode.MaxNumber:
+		what = "is no number for a new object"
+	case ok && !o.isGone:
+		what = "is in use"
+	case f.avoided[n]:
+		what = "was given to Avoid"
+	case f.once[n]:
+		what = "was sealed as new by a point that failed"
+	case f.running != nil && f.running.fresh[n]:
+		what = "is new in the sealed set"
+	}
+	for other, held := range f.holders {
+		if other != c && held == n {
+			what = "is held by another call"
+		}
+	}
+	if what == "" {
+		raw, err := f.file.Read(context.Background(), f.root, n)
+		if err != nil {
+			return fmt.Errorf("Create gives %d, and the stored record cannot be read: %w (ADR 0068 §13)", n, err)
+		}
+		if raw != (inode.Raw{}) {
+			what = "has a stored record"
+		}
+	}
+	if what != "" {
+		return fmt.Errorf("Create gives %d, which %s (ADR 0065 §6, ADR 0068 §13)", n, what)
+	}
+	return nil
+}
+
 func (f *filesystem) setCharge(live, sealed int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -505,13 +659,43 @@ func (f *filesystem) must(err error) {
 	}
 }
 
-// op is one call of Write, or of Resize if isResize is true.
+// opKind says which method of Step an op calls.
+type opKind uint8
+
+const (
+	opData opKind = iota // Write or Resize
+	opSet
+	opCreate
+	opFree
+)
+
+// created stands for the number that Create gave in the same run of a step.
+const created inode.Number = 1<<62 + 1
+
+// op is one call of Write, or of Resize if isResize is true. With another kind it is one call of
+// SetRecord, Create or Free.
 type op struct {
 	n        inode.Number
 	isResize bool
 	off      uint64
 	p        []byte
 	size     uint64
+
+	kind   opKind
+	record inode.Record
+	dir    inode.Number // of Create and Free
+}
+
+func setRecord(n inode.Number, r inode.Record) op {
+	return op{kind: opSet, n: n, record: r}
+}
+
+func create(d inode.Number, r inode.Record) op {
+	return op{kind: opCreate, n: created, record: r, dir: d}
+}
+
+func free(n, d inode.Number) op {
+	return op{kind: opFree, n: n, dir: d}
 }
 
 func write(n inode.Number, off uint64, p []byte) op {
@@ -523,7 +707,14 @@ func resize(n inode.Number, size uint64) op {
 }
 
 func (o op) String() string {
-	if o.isResize {
+	switch {
+	case o.kind == opSet:
+		return fmt.Sprintf("SetRecord of %d with type %d, mode %#o", o.n, o.record.Type, o.record.Mode)
+	case o.kind == opCreate:
+		return fmt.Sprintf("Create in %d with type %d", o.dir, o.record.Type)
+	case o.kind == opFree:
+		return fmt.Sprintf("Free of %d in %d", o.n, o.dir)
+	case o.isResize:
 		return fmt.Sprintf("Resize of %d to %d", o.n, o.size)
 	}
 	what := "data"
@@ -533,12 +724,42 @@ func (o op) String() string {
 	return fmt.Sprintf("Write to %d at %d of %d bytes of %s", o.n, o.off, len(o.p), what)
 }
 
-// do is the op in a step.
+// do is the op in a step. Its number must not be that of created.
 func (o op) do(s *change.Step) error {
-	if o.isResize {
+	switch {
+	case o.kind == opSet:
+		return s.SetRecord(o.n, o.record)
+	case o.kind == opCreate:
+		_, err := s.Create(o.dir, o.record)
+		return err
+	case o.kind == opFree:
+		return s.Free(o.n, o.dir)
+	case o.isResize:
 		return s.Resize(o.n, o.size)
 	}
 	return s.Write(o.n, o.off, o.p)
+}
+
+// with is the op with this number in place of created.
+func (o op) with(made inode.Number) op {
+	if o.n == created {
+		o.n = made
+	}
+	return o
+}
+
+// run is do for an op that can name created. made is the number of this run of the step, and
+// Create sets it. It returns the number of the op's object.
+func (o op) run(s *change.Step, made *inode.Number) (inode.Number, error) {
+	if o.kind == opCreate {
+		n, err := s.Create(o.dir, o.record)
+		if err == nil {
+			*made = n
+		}
+		return n, err
+	}
+	o = o.with(*made)
+	return o.n, o.do(s)
 }
 
 // after is the size of a file of this size after the op.
@@ -566,8 +787,9 @@ func (o op) apply(m *model) bool {
 // stepOf is a step that does these ops, and returns the first error unchanged.
 func stepOf(ops ...op) func(*change.Step) error {
 	return func(s *change.Step) error {
+		var made inode.Number
 		for _, o := range ops {
-			if err := o.do(s); err != nil {
+			if _, err := o.run(s, &made); err != nil {
 				return err
 			}
 		}
@@ -609,6 +831,12 @@ type call struct {
 	rounds, fetches, spends int
 	before, after           int64 // the live charge around the last apply
 	wrong                   error // what the step itself saw
+
+	// made is the number that Create gave in the last run of a step of f.call, or 0.
+	made inode.Number
+
+	// asks counts the fetches of each block after an ErrAgain.
+	asks map[block.Ref]int
 }
 
 // newCall is a call for any step. It has no room yet.
@@ -622,33 +850,108 @@ func (f *filesystem) call(ops ...op) *call {
 	ops = slices.Clone(ops)
 	for i := range ops {
 		ops[i].p = bytes.Clone(ops[i].p)
+		if ops[i].n != created {
+			f.know(ops[i].n)
+		}
 	}
 	var c *call
 	c = f.newCall(func(s *change.Step) error {
+		c.release()
+		c.made = 0
 		if got := s.Counter(); got != f.counter+1 {
 			c.wrong = fmt.Errorf("Step.Counter = %d after %d, want one more (ADR 0065 §8)", got, f.counter)
 		}
-		sizes := make(map[inode.Number]uint64)
+		state := make(map[inode.Number]expected)
 		for _, o := range ops {
-			if _, ok := sizes[o.n]; !ok {
-				sizes[o.n] = f.models[o.n].size
-			}
-			if err := o.do(s); err != nil {
-				return err
-			}
-			sizes[o.n] = o.after(sizes[o.n])
-			at, ok, err := s.Object(o.n)
+			n, err := o.run(s, &c.made)
 			if err != nil {
 				return err
 			}
-			if !ok || at.Size != sizes[o.n] {
-				c.wrong = fmt.Errorf("Object of %d after %v = size %d, %v, want size %d, true (ADR 0068 §13)", o.n, o, at.Size, ok, sizes[o.n])
+			if o.kind == opCreate {
+				if err := f.mayGet(c, n); err != nil {
+					c.wrong = err
+				}
+				f.holders[c] = n
+			}
+			want, ok := state[n]
+			if !ok {
+				want = f.expected(n)
+			}
+			want = want.after(o)
+			state[n] = want
+			at, ok, err := s.Object(n)
+			if err != nil {
+				return err
+			}
+			if err := want.compare(at, ok); err != nil {
+				c.wrong = fmt.Errorf("Object of %d after %v: %w (ADR 0068 §13)", n, o, err)
 			}
 		}
 		return nil
 	})
 	c.ops = ops
 	return c
+}
+
+// expected is what Object must give for an object inside a step.
+type expected struct {
+	isPresent bool
+	record    inode.Record
+	size      uint64
+}
+
+// expected is the state of an object before a step.
+func (f *filesystem) expected(n inode.Number) expected {
+	o, ok := f.objects[n]
+	want := expected{isPresent: ok && !o.isGone, record: o.record}
+	if m := f.models[n]; m != nil && want.isPresent {
+		want.size = m.size
+	}
+	return want
+}
+
+// after is the state after one more op.
+func (e expected) after(o op) expected {
+	switch o.kind {
+	case opSet:
+		e.record = plain(o.record)
+	case opCreate:
+		return expected{isPresent: true, record: plain(o.record)}
+	case opFree:
+		return expected{}
+	default:
+		e.size = o.after(e.size)
+	}
+	return e
+}
+
+// compare compares what Object gave. The size of a directory is that of its names, and no test
+// of this stage changes those.
+func (e expected) compare(at change.Object, ok bool) error {
+	switch {
+	case ok != e.isPresent:
+		return fmt.Errorf("it is present: %v, want %v", ok, e.isPresent)
+	case !ok:
+		return nil
+	case at.Record != e.record:
+		return fmt.Errorf("the record is %+v, want %+v", at.Record, e.record)
+	case at.Size != e.size && e.record.Type != vfs.TypeDir:
+		return fmt.Errorf("the size is %d, want %d", at.Size, e.size)
+	}
+	return nil
+}
+
+// release says that the call holds no number any more, as far as the test knows.
+func (c *call) release() {
+	if c.made != 0 {
+		delete(c.f.holders, c)
+	}
+}
+
+// drop is Drop. The number of the call goes back.
+func (c *call) drop() {
+	c.need.Drop()
+	c.release()
 }
 
 // look does one Look with the room of the call. It checks Charge against that room.
@@ -676,7 +979,7 @@ func (c *call) handle(err error) error {
 	switch {
 	case errors.Is(err, change.ErrRoom):
 		charge := c.need.Charge()
-		c.need.Drop()
+		c.drop()
 		if after := c.need.Charge(); after != charge || len(c.need.Refs()) != 0 {
 			return fmt.Errorf("after Drop, Charge is %d and Refs has %d blocks, want %d and none (ADR 0068 §13)", after, len(c.need.Refs()),
 				charge)
@@ -694,7 +997,11 @@ func (c *call) handle(err error) error {
 func (c *call) fetch() error {
 	refs := slices.Clone(c.need.Refs())
 	seen := make(map[block.Ref]bool)
+	if c.asks == nil {
+		c.asks = make(map[block.Ref]int)
+	}
 	for _, r := range refs {
+		c.asks[r]++
 		if seen[r] {
 			return fmt.Errorf("Refs names %v twice (ADR 0068 §13)", r)
 		}
@@ -718,7 +1025,7 @@ func (c *call) prepare() error {
 			return nil
 		}
 		if err := c.handle(err); err != nil {
-			c.need.Drop()
+			c.drop()
 			return err
 		}
 	}
@@ -753,7 +1060,7 @@ func (c *call) run() (uint64, error) {
 			return set, nil
 		}
 		if err := c.handle(err); err != nil {
-			c.need.Drop()
+			c.drop()
 			return 0, err
 		}
 	}
@@ -780,16 +1087,15 @@ func (f *filesystem) finish(c *call) uint64 {
 		f.fatal("the step %v: %v", c.ops, err)
 	}
 	changed := false
+	f.touched = f.touched[:0]
 	for _, o := range c.ops {
-		if o.apply(f.models[o.n]) {
+		o = o.with(c.made)
+		f.touched = append(f.touched, o.n)
+		if f.change(o) {
 			changed = true
-			if !o.isResize {
-				f.hot[o.n] = o.off / f.slot
-			} else {
-				f.hot[o.n] = o.size / f.slot
-			}
 		}
 	}
+	c.release()
 	c.clobber()
 	want, spends := f.newest(), 0
 	if changed {
@@ -807,6 +1113,36 @@ func (f *filesystem) finish(c *call) uint64 {
 		f.verify(false)
 	}
 	return set
+}
+
+// change does an op in the models and the objects, and says whether it is a change. Each call of
+// SetRecord, Create and Free is one (ADR 0068 §13).
+func (f *filesystem) change(o op) bool {
+	switch o.kind {
+	case opSet:
+		f.objects[o.n] = object{record: plain(o.record)}
+	case opCreate:
+		made := object{record: plain(o.record)}
+		f.objects[o.n] = made
+		if made.hasData() {
+			f.models[o.n] = newModel(f.slot, 0)
+			f.rewritten[o.n] = true
+		}
+	case opFree:
+		f.objects[o.n] = object{isGone: true, dir: o.dir}
+		delete(f.models, o.n)
+		delete(f.rewritten, o.n)
+	default:
+		if !o.apply(f.models[o.n]) {
+			return false
+		}
+		f.rewritten[o.n] = true
+		f.hot[o.n] = o.off / f.slot
+		if o.isResize {
+			f.hot[o.n] = o.size / f.slot
+		}
+	}
+	return true
 }
 
 // do is one whole step.
@@ -852,8 +1188,19 @@ func (f *filesystem) readView(v change.FileView, n inode.Number, off, end uint64
 		return nil, 0, fmt.Errorf("the record of %d in the Root of its view: %w (ADR 0068 §1)", n, err)
 	}
 	state, record, err := f.codec.Judge(n, &raw)
-	if err != nil || state != inode.StateUsed {
-		return nil, 0, fmt.Errorf("the record of %d in the Root of its view is %v, %v (ADR 0068 §1)", n, state, err)
+	want := inode.StateUsed
+	if v.IsNew {
+		// Its tree begins with the zero root, which is that of the zero record.
+		want = inode.StateFree
+		record = inode.Record{}
+	}
+	if err != nil || state != want {
+		return nil, 0, fmt.Errorf("the record of %d in the Root of its view is %v, %v, and the view has IsNew %v (ADR 0068 §1)", n, state, err,
+			v.IsNew)
+	}
+	if v.IsGone || v.IsNew && !v.HasSize {
+		return nil, 0, fmt.Errorf("the view of %d has IsGone %v, IsNew %v and HasSize %v, want an object with data (ADR 0068 §13)", n, v.IsGone,
+			v.IsNew, v.HasSize)
 	}
 	size := record.Tree.Size
 	if v.HasSize {
@@ -952,11 +1299,86 @@ func (f *filesystem) reads(sets *change.Sets, models map[inode.Number]*model, fu
 	return nil
 }
 
-// verify checks that every file reads as its model, and Newest and Counts. If full is false,
-// it reads only some windows of a file that is not small.
+// checkObject compares an object with what sets show of it: IsNew, IsGone and its record, which is
+// that of the view or else the stored one. Raw.
+func (f *filesystem) checkObject(sets *change.Sets, n inode.Number, want object) error {
+	v := sets.ViewObject(n)
+	raw, err := f.file.Read(context.Background(), v.Root, n)
+	if err != nil {
+		return fmt.Errorf("the record of %d in the Root of its view: %w (ADR 0068 §1)", n, err)
+	}
+	state, stored, err := f.codec.Judge(n, &raw)
+	if err != nil {
+		return fmt.Errorf("the record of %d in the Root of its view: %w (ADR 0068 §1)", n, err)
+	}
+	inRoot := state == inode.StateUsed
+	what := ""
+	switch {
+	case !v.IsGone && !inRoot && !v.IsNew:
+		// Neither the sets nor the root have it.
+		if !want.isGone || v.HasRecord || v.HasSize {
+			what = "is unknown"
+		}
+	case v.IsNew == inRoot:
+		what = "is new and stored, or neither"
+	case v.IsGone != want.isGone:
+		what = "is gone, or is not"
+	case v.IsGone && (v.HasRecord || v.HasSize || v.Size != 0 || v.Added != 0 || v.Bytes != 0 || v.Count != 0):
+		what = "is gone and still has something"
+	case v.IsNew && !v.IsGone && !v.HasRecord:
+		what = "is new and has no record"
+	}
+	if what != "" {
+		return fmt.Errorf("the object %d %s: the view has IsNew %v, IsGone %v, HasRecord %v, HasSize %v, Size %d, and it is in the Root: %v. "+
+			"The test has it as gone: %v (ADR 0068 §13)", n, what, v.IsNew, v.IsGone, v.HasRecord, v.HasSize, v.Size, inRoot, want.isGone)
+	}
+	if want.isGone {
+		return nil
+	}
+	got := plain(stored)
+	if v.HasRecord {
+		got = plain(v.Record)
+	}
+	if got != want.record {
+		return fmt.Errorf("the record of %d is %+v, want %+v (ADR 0068 §1)", n, got, want.record)
+	}
+	return nil
+}
+
+// checkObjects compares objects with what sets show: all if full is true or if they are few, and
+// else those of the last step, those of also, and some that change from call to call. It leaves out
+// a file without a model, which the test has forgotten.
+func (f *filesystem) checkObjects(sets *change.Sets, objects map[inode.Number]object, models map[inode.Number]*model, full bool,
+	also ...inode.Number) error {
+	numbers := slices.Sorted(maps.Keys(objects))
+	if !full && len(numbers) > 16 {
+		some := append(slices.Clone(f.touched), also...)
+		for range 8 {
+			f.turn++
+			some = append(some, numbers[f.turn%uint64(len(numbers))])
+		}
+		numbers = some
+	}
+	for _, n := range numbers {
+		o, ok := objects[n]
+		if !ok || o.hasData() && models[n] == nil {
+			continue
+		}
+		if err := f.checkObject(sets, n, o); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// verify checks that every file reads as its model, the objects, and Newest and Counts. If full is
+// false, it reads only some windows of a file that is not small, and some objects.
 func (f *filesystem) verify(full bool) {
 	f.t.Helper()
 	if err := f.reads(f.sets, f.models, full); err != nil {
+		f.fatal("%v", err)
+	}
+	if err := f.checkObjects(f.sets, f.objects, f.models, full); err != nil {
 		f.fatal("%v", err)
 	}
 	if got, want := f.sets.Newest(), f.newest(); got != want {
@@ -1010,6 +1432,18 @@ type point struct {
 	want  map[inode.Number]*model // the state at the seal
 	built bool
 
+	// objects is the state at the seal too. fresh has the objects that the set made, also those that
+	// it freed again. once is that of the filesystem before the seal.
+	objects map[inode.Number]object
+	fresh   map[inode.Number]bool
+	once    map[inode.Number]bool
+
+	// rewritten is that of the filesystem before the seal.
+	rewritten map[inode.Number]bool
+
+	// numbers are those of Records, as build found them.
+	numbers []inode.Number
+
 	// between, if it is not nil, runs between two steps of build.
 	between func()
 
@@ -1046,6 +1480,24 @@ func (f *filesystem) seal() *point {
 	for n, m := range f.models {
 		p.want[n] = m.clone()
 	}
+	p.objects = maps.Clone(f.objects)
+	p.fresh = make(map[inode.Number]bool)
+	for _, s := range z.Records() {
+		raw, err := f.file.Read(context.Background(), f.root, s.Number)
+		f.must(err)
+		if raw == (inode.Raw{}) {
+			p.fresh[s.Number] = true
+		}
+	}
+	p.once, f.once = f.once, make(map[inode.Number]bool)
+	p.rewritten, f.rewritten = f.rewritten, make(map[inode.Number]bool)
+	var files []inode.Number
+	for _, s := range z.Files() {
+		files = append(files, s.Number)
+	}
+	if want := slices.Sorted(maps.Keys(p.rewritten)); !slices.Equal(files, want) {
+		f.fatal("Files of the sealed set has the objects %v, want %v, those with changed data and the new ones (ADR 0068 §13)", files, want)
+	}
 	f.number++
 	f.dirty = false
 	f.running = p
@@ -1059,18 +1511,53 @@ func (p *point) pause() {
 	}
 }
 
-// record reads a record of the stored root below the sealed set, from the held blocks.
-func (p *point) record(file *inode.File, n inode.Number) (inode.Raw, inode.Record, error) {
+// record reads a record of the stored root below the sealed set, from the held blocks. It is a
+// used one or a free one.
+func (p *point) record(file *inode.File, n inode.Number) (inode.Raw, inode.State, inode.Record, error) {
 	what := fmt.Sprintf("the read of record %d at the point", n)
 	raw, err := file.Read(context.Background(), p.z.Root(), n)
 	if err := p.held.fault(what, err); err != nil {
-		return raw, inode.Record{}, err
+		return raw, 0, inode.Record{}, err
 	}
 	state, r, err := p.f.codec.Judge(n, &raw)
-	if err != nil || state != inode.StateUsed {
-		return raw, r, fmt.Errorf("%s gives %v, %v, want a used record", what, state, err)
+	if err != nil {
+		return raw, state, r, fmt.Errorf("%s gives %v, %w, want a used record or a free one", what, state, err)
 	}
-	return raw, r, nil
+	if state == inode.StateFree {
+		r = inode.Record{}
+	}
+	return raw, state, r, nil
+}
+
+// step makes the new record of an object: the step of ADR 0065 §6 that the stored record asks for.
+// root is the new tree, or nil if Files does not have the object.
+func (p *point) step(s change.SealedRecord, raw inode.Raw, state inode.State, stored inode.Record, root *tree.Root) (inode.Raw, error) {
+	isStored := state == inode.StateUsed
+	switch {
+	case s.IsFree && (s.HasRecord || root != nil):
+		return raw, fmt.Errorf("the freed object %d has HasRecord %v, and is in Files: %v, want neither (ADR 0068 §13)", s.Number, s.HasRecord,
+			root != nil)
+	case s.IsFree && isStored:
+		return p.f.codec.Release(s.Number, &raw)
+	case s.IsFree:
+		return inode.Raw{}, nil
+	case !isStored && !s.HasRecord:
+		return raw, fmt.Errorf("the new object %d has no record in Records (ADR 0068 §13)", s.Number)
+	case !isStored && root == nil && s.Record.Type != vfs.TypeDir:
+		return raw, fmt.Errorf("Files leaves out the new object %d of type %d (ADR 0068 §13)", s.Number, s.Record.Type)
+	}
+	r := stored
+	if s.HasRecord {
+		r = plain(s.Record)
+		r.Tree, r.Dir = stored.Tree, stored.Dir
+	}
+	if root != nil {
+		r.Tree = *root
+	}
+	if isStored {
+		return p.f.codec.Change(s.Number, &raw, r)
+	}
+	return p.f.codec.Allocate(s.Number, &raw, r)
 }
 
 // build makes the new trees of all changed files, their records and the new inode file, each
@@ -1093,13 +1580,16 @@ func (p *point) build() error {
 	next := make(map[inode.Number]tree.Root)
 	last := inode.Number(0)
 	for _, s := range p.z.Files() {
-		if s.IsNew || s.Number <= last {
-			return fmt.Errorf("Files has %d after %d, with IsNew %v, want ascending numbers and false (ADR 0068 §13)", s.Number, last, s.IsNew)
+		if s.Number <= last {
+			return fmt.Errorf("Files has %d after %d, want ascending numbers (ADR 0068 §13)", s.Number, last)
 		}
 		last = s.Number
-		_, r, err := p.record(file, s.Number)
+		_, state, r, err := p.record(file, s.Number)
 		if err != nil {
 			return err
+		}
+		if s.IsNew != (state == inode.StateFree) {
+			return fmt.Errorf("Files has %d with IsNew %v, and its record in Sealed.Root is %v (ADR 0068 §13)", s.Number, s.IsNew, state)
 		}
 		if s.Edit.Keep > min(r.Tree.Size, s.Edit.Size) {
 			return fmt.Errorf("the Edit of %d has Keep %d and Size %d, and the file has %d bytes in Sealed.Root, want a Keep above neither "+
@@ -1123,20 +1613,21 @@ func (p *point) build() error {
 	var changed []inode.Changed
 	last = 0
 	for _, s := range p.z.Records() {
-		if s.IsFree || s.HasRecord || s.Number <= last {
-			return fmt.Errorf("Records has %d after %d, with IsFree %v and HasRecord %v, want ascending numbers and false (ADR 0068 §13)", s.Number,
-				last, s.IsFree, s.HasRecord)
+		if s.Number <= last {
+			return fmt.Errorf("Records has %d after %d, want ascending numbers (ADR 0068 §13)", s.Number, last)
 		}
 		last = s.Number
-		raw, r, err := p.record(file, s.Number)
+		p.numbers = append(p.numbers, s.Number)
+		raw, state, r, err := p.record(file, s.Number)
 		if err != nil {
 			return err
 		}
+		var newTree *tree.Root
 		if root, ok := next[s.Number]; ok {
-			r.Tree = root
+			newTree = &root
 			delete(next, s.Number)
 		}
-		if raw, err = p.f.codec.Change(s.Number, &raw, r); err != nil {
+		if raw, err = p.step(s, raw, state, r, newTree); err != nil {
 			return fmt.Errorf("the new record of %d: %w (ADR 0065 §6)", s.Number, err)
 		}
 		changed = append(changed, inode.Changed{Number: s.Number, Raw: raw})
@@ -1196,7 +1687,12 @@ func (p *point) end() {
 	f.note("the point is stored")
 	f.must(p.commit())
 	f.root, f.running, f.letting = p.root, nil, true
-	if err := f.reads(f.newSets(p.root, p.z.Counter(), nil), p.want, false); err != nil {
+	sets := f.newSets(p.root, p.z.Counter(), nil)
+	err := f.reads(sets, p.want, false)
+	if err == nil {
+		err = f.checkObjects(sets, p.objects, p.want, false, p.numbers...)
+	}
+	if err != nil {
 		f.fatal("new Sets on the stored root, which must have the state at the seal: %v", err)
 	}
 	if f.forget {
@@ -1233,6 +1729,18 @@ func (p *point) giveBack() {
 	f.t.Helper()
 	f.note("the point fails, and its set is given back")
 	f.sets.GiveBack(p.z)
+	for n := range p.fresh {
+		// One that the set freed again was never in the point as a new object.
+		if !p.objects[n].isGone {
+			f.once[n] = true
+		}
+	}
+	maps.Copy(f.once, p.once)
+	for n := range p.rewritten {
+		if !f.objects[n].isGone {
+			f.rewritten[n] = true
+		}
+	}
 	f.running, f.dirty = nil, true
 	if !f.quiet {
 		f.verify(false)

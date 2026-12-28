@@ -1,21 +1,24 @@
 // Package change holds the changes that no consistency point has stored yet, in
 // two sets: the live one, which each step changes, and the sealed one, which a
-// point is storing. It also holds the old blocks that the points will need, and
-// the stored root. So far a step can change only the data of files and symlinks.
-// Nothing uses the package yet.
+// point is storing. It also holds the old blocks that the points will need, the
+// stored root, and what gives out inode numbers. So far a step can change the
+// records of objects and the data of files and symlinks, but no names in a
+// directory. Nothing uses the package yet.
 //
 // A step is a function that runs several times. Look runs it to find out what it
 // needs. The caller fetches that, and Apply runs it one last time and makes the
-// change. Each run works on notes of its own, so a run that fails changes nothing.
+// change. Each run works on notes of its own, so a run that fails changes no set. Only
+// what it learned about inode numbers stays.
 //
 // The package does no input or output, starts no goroutine and logs nothing. Which
 // set has a change or holds a block is the place of the change and no field, so
 // there is no internal/fsm table here: exemption E22 (docs/adr/exemptions.md) covers
-// the sets.
+// the sets. E26 covers which numbers a creation may not get.
 //
 // The locks, in the order in which they are taken: a place among the 8 first looks,
-// the gate, and the lock of the held blocks of one set. Config.Charged and Room.Spend
-// run under the gate, so they may take only a leaf lock.
+// the gate, and then either the lock of the held blocks of one set or that of the
+// numbers. Under that of the numbers nothing takes the gate. Config.Charged and
+// Room.Spend run under the gate, so they may take only a leaf lock.
 //
 // Spec: docs/adr/0068-a-call-that-must-be-durable-waits-for-a-consistency-point-that-it-shares.md §1, §2, §3, §5, §8, §13
 package change
@@ -44,6 +47,9 @@ const (
 
 	// firstLooks is how many first looks compute at once (§8).
 	firstLooks = 8
+
+	// mostAvoided is how many numbers Avoid can list (§13).
+	mostAvoided = 65536
 )
 
 // Config is what New needs.
@@ -82,6 +88,12 @@ func New(c Config, root inode.FileRecord, counter uint64) (*Sets, error) {
 	if err != nil {
 		return nil, ErrInvalid
 	}
+	// The zero root has no block, but no placer can end before block 0.
+	end := max(inode.Number(root.Tree.Size/inode.Size), inode.PerBlock)
+	numbers, err := newNumbers(end, mostAvoided)
+	if err != nil {
+		return nil, ErrInvalid
+	}
 	return &Sets{
 		slot:       uint64(c.MaxChunk),
 		layout:     layout,
@@ -90,6 +102,7 @@ func New(c Config, root inode.FileRecord, counter uint64) (*Sets, error) {
 		inodeTrees: inodeTrees,
 		charged:    c.Charged,
 		places:     make(chan struct{}, firstLooks),
+		numbers:    numbers,
 		live:       newSet(1),
 		root:       root,
 		counter:    counter,

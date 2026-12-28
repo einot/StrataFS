@@ -139,8 +139,8 @@ type letting struct {
 	// suspects are the blocks without a mark. To mark a block is to take it out.
 	suspects map[block.Ref]struct{}
 
-	// numbers are the files that are not judged yet, ascending, and next is the slot
-	// where the first of them goes on. A file that a step changes for the first time
+	// numbers are the objects that are not judged yet, ascending, and next is the slot
+	// where the first of them goes on. An object that a step changes for the first time
 	// after End is not in it: that step has marked what it needs.
 	numbers []inode.Number
 	next    uint64
@@ -152,7 +152,7 @@ func newLetting(t *set, suspects map[block.Ref]struct{}) *letting {
 	if len(suspects) == 0 {
 		return nil
 	}
-	return &letting{suspects: suspects, numbers: slices.Sorted(maps.Keys(t.files))}
+	return &letting{suspects: suspects, numbers: slices.Sorted(maps.Keys(t.objects))}
 }
 
 // mark says that a block is needed. l can be nil.
@@ -218,17 +218,24 @@ func (s *Sets) judgePart(t *set) bool {
 		return false
 	}
 
-	// Each file takes a place for its block of the inode file and one for its end. With
+	// Each object takes a place for its block of the inode file and one for its end. With
 	// 3 left there is also one for a chunk, so each turn gets on.
 	var blocks []uint64
 	for left := letGoPlaces; left >= 3 && len(l.numbers) > 0; {
 		n := l.numbers[0]
-		f := t.files[n]
+		o := t.objects[n]
 		if index := blockOf(n); len(blocks) == 0 || blocks[len(blocks)-1] != index {
 			blocks = append(blocks, index)
 			left--
 		}
 		left--
+		f := o.data
+		if f == nil || o.isNew {
+			// No old block of its own is needed: a new object has none, and a freed one or
+			// one with other attributes needs only its record.
+			l.numbers, l.next = l.numbers[1:], 0
+			continue
+		}
 		r, isUsed, err := s.readRecord(records, n)
 		if err != nil || !isUsed {
 			return false
@@ -263,18 +270,20 @@ func (s *Sets) judgePart(t *set) bool {
 	if len(blocks) == 0 {
 		return true
 	}
-	lacked, err := s.missingRecords(blocks, held)
+	zeros := func(first, end uint64) uint64 { return s.zerosOf(t, first, end) }
+	lacked, err := s.missingRecords(blocks, s.slotsOf(t), zeros, held)
 	return err == nil && len(lacked) == 0
 }
 
 // missingRecords is Missing for changed records in these blocks of the inode file,
-// which ascend.
-func (s *Sets) missingRecords(blocks []uint64, held tree.Held) ([]block.Ref, error) {
-	size := s.root.Tree.Size
+// which ascend. slots is the number of blocks of the file with the changes, and zeros
+// is the Zeros of tree.Pending.
+func (s *Sets) missingRecords(blocks []uint64, slots uint64, zeros func(first, end uint64) uint64, held tree.Held) ([]block.Ref, error) {
 	return s.inodeTrees.Missing(s.root.Tree, tree.Pending{
-		Keep:   size,
-		Size:   size,
+		Keep:   s.root.Tree.Size,
+		Size:   slots * inodeBlock,
 		Runs:   runsOf(blocks),
+		Zeros:  zeros,
 		Leaves: true,
 	}, held)
 }

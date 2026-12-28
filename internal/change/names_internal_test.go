@@ -544,6 +544,53 @@ func TestNamesSplitsOfANameThatGoes(t *testing.T) {
 	namesCheckSums(t, n, b, [namesWays]dir.Sums{})
 }
 
+// TestNamesSplitsOfAChangeThatIsNone: the first change in a range can be equal in itself, as for a
+// Link and an Unlink of one name in one step. The set keeps no such name, and the splits that it
+// carries count (ADR 0068 §13).
+func TestNamesSplitsOfAChangeThatIsNone(t *testing.T) {
+	const a, b = 0x10 << 7, 0x11 << 7
+	for _, tc := range []struct {
+		what string
+		same dir.Entry
+	}{
+		{"no entry", dir.Entry{}},
+		{"one stored entry", namesMade(a)},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			// The range of both hashes is split at level 0, and only the first change has that.
+			n := &names{}
+			n.apply([]dir.Change{{Cookie: a, Old: tc.same, New: tc.same}, {Cookie: b, New: namesMade(b)}},
+				[]dir.Splits{{Made: [dir.MaxDepth]uint64{1 << 1}}, {}})
+			if ch, ok := n.get(a); ok || n.len() != 1 {
+				t.Errorf("get(a) = %+v, %v, and len() = %d, want false and 1: a is no change (ADR 0068 §13)", ch, ok, n.len())
+			}
+			want := dir.Change{Cookie: b, New: namesMade(b)}
+			if ch, ok := n.get(b); !ok || ch != want {
+				t.Errorf("get(b) = %+v, %v, want %+v and true (ADR 0068 §13)", ch, ok, want)
+			}
+			name := dir.Sums{Bytes: 23, Count: 1}
+			split := name
+			split.Splits[0] = 1
+			for _, s := range []struct {
+				r    dir.Range
+				want dir.Sums
+			}{
+				{namesAround(a, 0), dir.Sums{}},
+				{namesAround(b, 0), name},
+				{namesAround(a, 1), split},
+				{dir.Whole(), split},
+			} {
+				if got := n.sums(s.r); got != s.want {
+					t.Errorf("sums(%+v) = %+v, want %+v (ADR 0068 §13)", s.r, got, s.want)
+				}
+			}
+			if got := n.charge(); got != 1052+3072 {
+				t.Errorf("charge() = %d, want %d: one name and one split (ADR 0068 §8)", got, 1052+3072)
+			}
+		})
+	}
+}
+
 // TestNamesCharge has the charge of one name and of the splits that it adds (ADR 0068 §8).
 func TestNamesCharge(t *testing.T) {
 	const c = 0x1234 << 7

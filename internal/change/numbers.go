@@ -43,7 +43,7 @@ type numbers struct {
 	cannotGrow bool
 
 	// blocks has every block that the placer knows, and some that it has forgotten. A
-	// lost node can cover 1,677,312 blocks, so forget goes through this list.
+	// lost node can cover 1,677,312 blocks or more, so forget goes through this list.
 	blocks map[uint64]struct{}
 }
 

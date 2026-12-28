@@ -10,7 +10,8 @@ import (
 	"strata/internal/tree"
 )
 
-// ObjectView is what the sets have of an object at one moment.
+// ObjectView is what the sets have of an object at one moment. A reader looks at IsGone
+// first: then only Root and IsNew say something.
 type ObjectView struct {
 	Root      inode.FileRecord // the stored root of this moment
 	IsNew     bool             // the object is not in Root
@@ -41,9 +42,23 @@ func (s *Sets) ViewObject(n inode.Number) ObjectView {
 
 func (s *Sets) viewObject(n inode.Number) ObjectView {
 	v := ObjectView{Root: s.root}
-	live, sealed := s.filesOf(n)
-	// The live set comes last, since it has the newest size.
-	for _, f := range []*file{sealed, live} {
+	live, sealed := s.entriesOf(n)
+	// The live set comes last, since it has the newest state.
+	for _, o := range []*object{sealed, live} {
+		if o == nil {
+			continue
+		}
+		v.IsNew, v.IsGone = v.IsNew || o.isNew, o.isFree
+		if o.hasRecord {
+			v.HasRecord, v.Record = true, o.record
+		}
+	}
+	if v.IsGone {
+		v.HasRecord, v.Record = false, inode.Record{}
+		return v
+	}
+	liveData, sealedData := s.dataOf(n)
+	for _, f := range []*file{sealedData, liveData} {
 		if f != nil {
 			v.HasSize = true
 			v.Size = f.size
@@ -62,7 +77,7 @@ func (s *Sets) ViewFile(n inode.Number, off, end uint64) FileView {
 	if !v.HasSize {
 		return v
 	}
-	live, sealed := s.filesOf(n)
+	live, sealed := s.dataOf(n)
 	hidden := uint64(math.MaxUint64) // where the live set hides the sealed bytes
 	if live != nil {
 		v.Keep, hidden = live.keep, live.keep
