@@ -71,7 +71,8 @@ owner changed.
 up, so the live memory can be above the charge, by at most a quarter of it. No charge changed, and Assumption 42 says why. The measured
 numbers are in *To measure*, and §8 and Assumptions 5, 30 and 41 follow them. §13 no longer says that `tree.Each` does not fit. Test 13 of §14
 has the limits as built: two for the rounding, one for `Check` of the inode file, and one for points that fail one after the other. *Status*,
-§10 and §16 say which code exists. No signature, no value and no decision of the owner changed.
+§10 and §16 say which code exists. §13 and Assumption 36 now say that the clock of a call is read in each run of `step`, and not before
+`Look` or `Apply`. Assumption 10 says what the code has shown. No signature, no value and no decision of the owner changed.
 **Issue:** #44, #199 and #102. It says what is left of #42, #71, #106, #107, #141, #196 and #201. #266 sets what must stay
 possible
 
@@ -1531,8 +1532,8 @@ What the code of part P5a settled:
   would be too low. An `End` over an unfinished list loses nothing, since the new list has every block that the live set then holds.
 - An error of `Missing` counts as an error of the step. The changes of a step that lacked a block or returned an error of its own are not
   judged.
-- If `ctx` ends while a look waits for its place, `Look` returns its error. With a free place, `Look` does not look at `ctx`. So
-  `Points.Step` looks at its clock before each `Look` and before `Apply`.
+- If `ctx` ends while a look waits for its place, `Look` returns its error. With a free place, `Look` does not look at `ctx`, and `Apply`
+  gets none. So `internal/point` reads its clock in each run of `step`, as its list below says.
 - `Apply` calls `Spend` one time if it changed something, and never else. After an `ErrAgain` of `Apply`, `Refs` can be empty.
 - `ViewFile` of a file whose size no set has gives a `Keep` of `math.MaxUint64`. `Added` counts a chunk that both sets have two times.
 - `Write` and `Resize` give `ErrInvalid` for a free record, for a directory and for a number that no object has. After that they give
@@ -1865,6 +1866,8 @@ point or a pause is not lost. Without the second condition, a store that refuses
 
 - **The clock is read in each run of `step`**, in the hold of the gate and before the caller's function. So no change comes after 30 s, also
   if the call has waited for the gate. The clock has ended when 30 s have passed. So the methods of `Clock` take no lock but one of their own.
+  There is no check just before `Look` or `Apply`. So a call whose clock has ended can still take a place among the first looks, or the gate,
+  for a moment. Then it gets its error, and nothing has changed.
 - **The errors of the clock:** the error of `Step` or `Enter` matches `context.DeadlineExceeded` if the clock has ended, and the error of the
   caller's `ctx` if that has ended. Whether a failed fetch is an end of the clock is decided by the clock and `ctx` themselves, since a timeout
   of the store matches the same error.
@@ -1873,7 +1876,9 @@ point or a pause is not lost. Without the second condition, a store that refuses
 - **`Enter` makes the timers first**, in the goroutine of the caller: `Now`, then `After` for the 30 s, then `After` for the 1 s if there is
   a `Permit`, and only then `Permit`. A call makes no timer later. So a test can move its clock as soon as it sees any of these waits.
 - **The gate of §10 comes in three places with P6c:** in `Enter` between the permit and the room, before each `Look`, and in the run of `step`
-  that `Apply` makes, beside the clock.
+  that `Apply` makes, beside the check of the clock. At the first two places no check stands today, so P6c adds each as one of its own. The one
+  before `Look` cannot move into the run of `step`: there the call has locks, and a call that is held waits without any, the move lock
+  included (§2).
 - **The `Ticket`** has the number that `Apply` gave, the start of the clock, and `Repeatable`. For the number 0 it is the zero `Ticket`.
 - **After a `Step` that gave nil, and after `End`,** `Step` gives `vfs.ErrIO` with `ErrInvalid` of this package, does not run the caller's
   function, and logs the Error line below. `End` drops what the call has, and gives the room back. No goroutine of a call outlives `End`, or
@@ -2379,7 +2384,8 @@ Each is my judgement.
 7. That the macOS client tries again after `vfs.ErrJukebox` is from memory. For Linux, ADR 0033 read the code.
 8. The new packages, the methods and their names, and the name `Halted`.
 9. An operator whose store never takes one block prefers a mount that waits to one that drops data.
-10. All signatures of §13 and §15, and the names in them. No code has shown yet that they work together.
+10. All signatures of §13 and §15, and the names in them. The code and the tests of P6a show that those of a call and of steps 1 to 3 of §4
+    work together, but nothing has shown it yet for what P6b and P6c write, nor for the permits of `internal/sunrpc` with `internal/point`.
 11. `Missing` names no chunk of file data, since the step has the bytes. The numbers 2, 6 and 14 for a zero chunk and the three lower
     bounds of §13 are derived, and the tests of P4a must confirm them.
 12. The sums of a directory are kept by range, with the split ranges. The first text of §3 kept them for each old block.
@@ -2463,7 +2469,9 @@ Each is my judgement.
     - **"Whole" is a guess** from the kinds of the blocks in `Refs`. `internal/change` knows it for certain. But a method for it would only
       save a request now and then, and the bound does not need it.
 35. At most 8 fetches of one call at once, as in `internal/tree`. The scheduler of `internal/block` bounds all of them together.
-36. The clock is read in the hold of the gate too, and not only before `Look` and `Apply` (§13).
+36. The clock is read in each run of `step`, in the hold of the gate, and not before `Look` or `Apply` (§13). The first text of §13 asked for
+    a check there too. It would not replace the one in the hold, since a call can wait for the gate after it. It would only save a call whose
+    clock has ended a place or the gate for a moment.
 37. A `Ref` stays in the list of a point one time (§13). The block layer would also skip the second one. But `Report.Sent` and a later `Store`
     are simpler without it.
 38. Exemption E28 (§10). The other way was a machine with the states of a `Pass`. It would refuse one more call than the two flags do, a second
