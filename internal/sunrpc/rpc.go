@@ -116,6 +116,11 @@ type Server struct {
 	// maxInFlight bounds concurrent request goroutines per connection so a
 	// client cannot make the server spawn without limit.
 	maxInFlight int
+	// maxPermits bounds the calls of one connection that may wait long. It is
+	// below maxInFlight, so that some places always turn over (ADR 0068 §8).
+	maxPermits int
+	// maxBulkPermits bounds those of them that are bulk calls.
+	maxBulkPermits int
 
 	// maxConns bounds the connections registered at once (ADR 0056 §2).
 	maxConns int
@@ -147,9 +152,9 @@ type Server struct {
 	// Shutdown's drain, and nil otherwise.
 	drained chan struct{}
 
-	// callCtx is the context every handler's Call runs under. Only Shutdown,
-	// at serverHalt, cancels it, so that no call a cancelled context fails is
-	// answered with that failure (ADR 0033 §2, §4).
+	// callCtx is the context that the context of every handler's Call is made
+	// from. Only Shutdown, at serverHalt, cancels it, so that no call a
+	// cancelled context fails is answered with that failure (ADR 0033 §2, §4).
 	callCtx     context.Context
 	cancelCalls context.CancelFunc
 }
@@ -157,19 +162,21 @@ type Server struct {
 func NewServer(log *slog.Logger) *Server {
 	callCtx, cancelCalls := context.WithCancel(context.Background())
 	return &Server{
-		programs:     make(map[progKey]Handler),
-		versions:     make(map[uint32][]uint32),
-		log:          log,
-		maxInFlight:  64,
-		maxConns:     64,
-		idleTimeout:  6 * time.Minute,
-		writeTimeout: 30 * time.Second,
-		clockBase:    time.Now(),
-		cache:        newReplyCache(replyCacheMaxEntries, replyCacheMaxAge),
-		serverState:  fsm.NewMachine(serverPhases, serverServing),
-		conns:        make(map[*rpcConn]struct{}),
-		callCtx:      callCtx,
-		cancelCalls:  cancelCalls,
+		programs:       make(map[progKey]Handler),
+		versions:       make(map[uint32][]uint32),
+		log:            log,
+		maxInFlight:    64,
+		maxPermits:     48,
+		maxBulkPermits: 32,
+		maxConns:       64,
+		idleTimeout:    6 * time.Minute,
+		writeTimeout:   30 * time.Second,
+		clockBase:      time.Now(),
+		cache:          newReplyCache(replyCacheMaxEntries, replyCacheMaxAge),
+		serverState:    fsm.NewMachine(serverPhases, serverServing),
+		conns:          make(map[*rpcConn]struct{}),
+		callCtx:        callCtx,
+		cancelCalls:    cancelCalls,
 	}
 }
 
@@ -550,6 +557,7 @@ func (s *Server) serveConn(conn net.Conn) {
 	}
 
 	sem := make(chan struct{}, s.maxInFlight)
+	permits := newConnPermits(s.maxPermits, s.maxBulkPermits)
 read:
 	for {
 		if !s.armReadDeadline(c) {
@@ -601,19 +609,23 @@ read:
 		// over one connection and match replies by xid, so ordering is not
 		// required and a slow call must not stall the rest.
 		go func(rec []byte) {
-			// Deferred calls run last first: the slot is freed, then the
-			// pending count falls, after the reply's write and its activity
-			// stamp, and only then is the call done for the drain.
+			// Deferred calls run last first: after the reply's write and its
+			// activity stamp the call's permit is given back, then the slot is
+			// freed, then the pending count falls, and only then is the call
+			// done for the drain.
 			defer c.calls.Done()
 			defer c.pending.Add(-1)
 			defer func() { <-sem }()
+			call := permits.newCall()
+			defer call.end()
 			// A call admitted before StopDispatch whose goroutine first runs
 			// after the drain's end calls no handler: after Shutdown returns,
 			// none is called (ADR 0033 §4).
 			if s.callCtx.Err() != nil {
 				return
 			}
-			reply := s.dispatch(s.callCtx, connID, rec)
+			ctx := context.WithValue(s.callCtx, permitKey{}, call)
+			reply := s.dispatch(ctx, connID, rec)
 			if reply == nil {
 				return
 			}
