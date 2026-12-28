@@ -30,7 +30,7 @@ const (
 	chunkCharge = 4*kib + kib
 
 	// objectCharge is that of an object with a change.
-	objectCharge = kib
+	objectCharge = kib + 512
 
 	// inodeCharge is that of a whole block of the inode file: an old one that is held, or one
 	// with a changed record.

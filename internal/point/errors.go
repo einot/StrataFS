@@ -64,12 +64,17 @@ func statusOf(err error) vfs.Status {
 		return vfs.ErrMLink
 	case errors.Is(err, tree.ErrTooLarge):
 		return vfs.ErrFBig
-	case isAny(err, block.ErrMissing, block.ErrDamaged, seal.ErrNewer, tree.ErrMalformed, dir.ErrMalformed):
-		return vfs.ErrIO // the block is lost, so it is no use to try again
+	case isLost(err):
+		return vfs.ErrIO // it is no use to try again
 	case errors.As(err, &failed):
 		return vfs.ErrJukebox
 	}
 	return vfs.ErrIO
+}
+
+// isLost says whether err is about what a block holds, and not about the store.
+func isLost(err error) bool {
+	return isAny(err, block.ErrMissing, block.ErrDamaged, seal.ErrNewer, tree.ErrMalformed, dir.ErrMalformed)
 }
 
 func isAny(err error, targets ...error) bool {

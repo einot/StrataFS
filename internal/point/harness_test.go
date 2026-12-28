@@ -8,12 +8,15 @@ package point
 //   - testLog, which keeps what is logged;
 //   - testFS, a stored filesystem in memory with its Points, and what a test does with them;
 //   - testNotes, the runs of a step and the room that its call had in each;
-//   - testStop, a step that stops in its first run.
+//   - testStop, a step that stops in its first run;
+//   - testBuilt, what one run of build gave, and the end of a point after it;
+//   - testRunner, the one goroutine that runs points while calls wait for room.
 //
 // Each package-level name here begins with test, so that no name of the code can be the same.
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -21,6 +24,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"runtime"
 	"slices"
@@ -32,6 +36,7 @@ import (
 	"strata/internal/block"
 	"strata/internal/budget"
 	"strata/internal/change"
+	"strata/internal/dir"
 	"strata/internal/inode"
 	"strata/internal/seal"
 	"strata/internal/tree"
@@ -58,9 +63,13 @@ const (
 	// testCounter is the counter of change of the stored root.
 	testCounter uint64 = 7
 
-	// The two messages that are logged (ADR 0068 §13).
+	// testLinked and those after it are numbers of entries whose objects no test makes.
+	testLinked inode.Number = 1 << 30
+
+	// The three messages that are logged (ADR 0068 §13).
 	testLostLine  = "a creation goes on without a block of the inode file that could not be read"
 	testFaultLine = "a call broke a contract inside strata and changed nothing"
+	testHeldLine  = "a consistency point fetches a block that it should hold"
 )
 
 var (
@@ -201,10 +210,20 @@ type testBlocks struct {
 	holds         map[block.Ref]*testHold // each for one fetch
 	fetched       []block.Ref             // each fetch that began
 	running, most int                     // the fetches that run now, and the most that ran at once
+	refused       error                   // of each fetch, if it is not nil
+	lies          int                     // so many of the next names of lieKind are wrong
+	lieKind       seal.Kind
 }
 
 func (b *testBlocks) Name(k seal.Kind, plaintext []byte) (block.Ref, error) {
-	return testRefOf(k, plaintext), nil
+	r := testRefOf(k, plaintext)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.lies > 0 && k == b.lieKind {
+		b.lies--
+		r.Name[0] ^= 1
+	}
+	return r, nil
 }
 
 func (b *testBlocks) Fetch(ctx context.Context, r block.Ref) ([]byte, error) {
@@ -239,6 +258,9 @@ func (b *testBlocks) Fetch(ctx context.Context, r block.Ref) ([]byte, error) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.refused != nil {
+		return nil, b.refused
+	}
 	if err := b.faults[r]; err != nil {
 		return nil, err
 	}
@@ -263,6 +285,38 @@ func (b *testBlocks) fail(r block.Ref, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.faults[r] = err
+}
+
+// refuse makes each fetch of any block return err. A nil err ends that.
+func (b *testBlocks) refuse(err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refused = err
+}
+
+// lie makes the next name of a block of kind k wrong.
+func (b *testBlocks) lie(k seal.Kind) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.lies, b.lieKind = 1, k
+}
+
+// lose removes blocks, and gives what puts them back.
+func (b *testBlocks) lose(refs ...block.Ref) (repair func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	lost := make(map[block.Ref][]byte)
+	for _, r := range refs {
+		if p, ok := b.blocks[r]; ok {
+			lost[r] = p
+			delete(b.blocks, r)
+		}
+	}
+	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		maps.Copy(b.blocks, lost)
+	}
 }
 
 // shorten takes the last byte of a block away, and gives what puts it back.
@@ -303,12 +357,13 @@ func (b *testBlocks) forget() {
 type testStore struct {
 	t        testing.TB
 	root     inode.FileRecord
+	counter  uint64
 	durables atomic.Int64
 }
 
 func (s *testStore) Durable() (inode.FileRecord, uint64) {
 	s.durables.Add(1)
-	return s.root, testCounter
+	return s.root, s.counter
 }
 
 func (s *testStore) wrong(method string) error {
@@ -381,11 +436,24 @@ func (h testHandler) Handle(_ context.Context, r slog.Record) error {
 	return nil
 }
 
-// testFile is a stored object: a file with so many whole chunks, or an empty directory.
+// testFile is a stored object: a file with so many whole chunks, or a directory with these names, each
+// for an object that no test makes.
 type testFile struct {
 	n      inode.Number
 	chunks int
 	isDir  bool
+	names  []string
+}
+
+// testChanges makes a new name of each entry, for a directory that has none of them.
+func testChanges(h dir.Hasher, entries ...dir.Entry) []dir.Change {
+	var changes []dir.Change
+	for _, e := range entries {
+		e.Cookie = h.DirHash(e.Name) << 7
+		changes = append(changes, dir.Change{Cookie: e.Cookie, New: e})
+	}
+	slices.SortFunc(changes, func(a, b dir.Change) int { return cmp.Compare(a.Cookie, b.Cookie) })
+	return changes
 }
 
 // testAt is number i in block index of the inode file (ADR 0065).
@@ -433,6 +501,16 @@ type testFS struct {
 	inodes map[uint64]block.Ref         // the blocks of the inode file, by index
 	data   map[inode.Number][]block.Ref // the chunks of each file
 
+	// What reads the stored state.
+	codec inode.Codec
+	file  *inode.File
+	trees *tree.Trees
+	dirs  *dir.Dirs
+
+	// Those of the Config. A test can set others before open.
+	hasher   dir.Hasher
+	maxDirty int64
+
 	p      *Points
 	onWake func() // set before open
 	wakes  atomic.Int64
@@ -453,7 +531,8 @@ func testNew(t testing.TB, chunk uint32, files ...testFile) *testFS {
 func testStocked(t testing.TB, chunk uint32, files ...testFile) *testFS {
 	t.Helper()
 	before := runtime.NumGoroutine()
-	fs := &testFS{t: t, chunk: chunk, clock: &testClock{now: testStart}, log: &testLog{}, store: &testStore{t: t}}
+	fs := &testFS{t: t, chunk: chunk, clock: &testClock{now: testStart}, log: &testLog{}, store: &testStore{t: t, counter: testCounter}}
+	fs.hasher, fs.maxDirty = testHasher{}, 256*testMiB
 	fs.blocks = &testBlocks{blocks: make(map[block.Ref][]byte), faults: make(map[block.Ref]error), holds: make(map[block.Ref]*testHold)}
 	fs.inodes = make(map[uint64]block.Ref)
 	fs.data = make(map[inode.Number][]block.Ref)
@@ -462,7 +541,9 @@ func testStocked(t testing.TB, chunk uint32, files ...testFile) *testFS {
 	ctx := context.Background()
 	layout, err := tree.DataLayout(chunk)
 	fs.must(err)
-	trees, err := tree.New(fs.blocks, layout)
+	fs.trees, err = tree.New(fs.blocks, layout)
+	fs.must(err)
+	fs.dirs, err = dir.New(fs.blocks, fs.hasher)
 	fs.must(err)
 	records := map[inode.Number]inode.Record{inode.Root: testRootRecord()}
 	for _, file := range files {
@@ -471,6 +552,16 @@ func testStocked(t testing.TB, chunk uint32, files ...testFile) *testFS {
 		if file.isDir {
 			r := testDirRecord(inode.Root)
 			r.Generation += uint64(file.n)
+			if len(file.names) > 0 {
+				var entries []dir.Entry
+				for i, name := range file.names {
+					entries = append(entries, dir.Entry{Number: uint64(testLinked) + uint64(file.n)<<10 + uint64(i), Type: vfs.TypeReg, Name: name})
+				}
+				root, blocks, err := fs.dirs.Splice(ctx, dir.Root{}, testChanges(fs.hasher, entries...))
+				fs.must(err)
+				fs.blocks.put(blocks)
+				r.Dir = root
+			}
 			records[file.n] = r
 			continue
 		}
@@ -485,7 +576,7 @@ func testStocked(t testing.TB, chunk uint32, files ...testFile) *testFS {
 				e.Chunks = append(e.Chunks, tree.Chunk{Index: i, Data: p})
 				fs.data[file.n] = append(fs.data[file.n], testRefOf(seal.KindData, p))
 			}
-			root, blocks, err := trees.Splice(ctx, tree.Root{}, e)
+			root, blocks, err := fs.trees.Splice(ctx, tree.Root{}, e)
 			fs.must(err)
 			fs.blocks.put(blocks)
 			r.Tree = root
@@ -493,17 +584,17 @@ func testStocked(t testing.TB, chunk uint32, files ...testFile) *testFS {
 		records[file.n] = r
 	}
 
-	codec, err := inode.NewCodec(layout)
+	fs.codec, err = inode.NewCodec(layout)
 	fs.must(err)
-	inodeFile, err := inode.NewFile(fs.blocks, codec)
+	fs.file, err = inode.NewFile(fs.blocks, fs.codec)
 	fs.must(err)
 	var changed []inode.Changed
 	for _, n := range slices.Sorted(maps.Keys(records)) {
-		raw, err := codec.Allocate(n, new(inode.Raw), records[n])
+		raw, err := fs.codec.Allocate(n, new(inode.Raw), records[n])
 		fs.must(err)
 		changed = append(changed, inode.Changed{Number: n, Raw: raw})
 	}
-	e, inodes, total, err := inodeFile.Edit(ctx, inode.FileRecord{}, changed)
+	e, inodes, total, err := fs.file.Edit(ctx, inode.FileRecord{}, changed)
 	fs.must(err)
 	inodeTrees, err := tree.New(fs.blocks, tree.InodeFileLayout())
 	fs.must(err)
@@ -517,7 +608,7 @@ func testStocked(t testing.TB, chunk uint32, files ...testFile) *testFS {
 		if _, ok := fs.inodes[index]; ok {
 			continue
 		}
-		b, err := inodeFile.ReadBlock(ctx, fs.store.root, index)
+		b, err := fs.file.ReadBlock(ctx, fs.store.root, index)
 		fs.must(err)
 		var p []byte
 		for i := range b {
@@ -538,7 +629,7 @@ func (fs *testFS) must(err error) {
 
 // config is a Config that newPoints accepts.
 func (fs *testFS) config() Config {
-	return Config{Store: fs.store, Blocks: fs.blocks, Hasher: testHasher{}, MaxChunk: fs.chunk, MaxDirty: 256 * testMiB,
+	return Config{Store: fs.store, Blocks: fs.blocks, Hasher: fs.hasher, MaxChunk: fs.chunk, MaxDirty: fs.maxDirty,
 		Interval: 5 * time.Second, Clock: fs.clock, Log: slog.New(testHandler{log: fs.log})}
 }
 
@@ -997,3 +1088,252 @@ func testInto(d inode.Number) func(inode.Number) inode.Number {
 }
 
 func testYes() bool { return true }
+
+// testBuilt is what one run of build gave, or the panic that came out of it.
+type testBuilt struct {
+	built    built
+	err      error
+	panicked any
+}
+
+// beginBuild starts build on its own goroutine, and begins the list of fetches again. If held is not nil,
+// it is buildFrom with that.
+func (fs *testFS) beginBuild(ctx context.Context, z *change.Sealed, held func(block.Ref) ([]byte, bool)) <-chan testBuilt {
+	fs.blocks.forget()
+	done := make(chan testBuilt, 1)
+	go func() {
+		var r testBuilt
+		defer func() {
+			r.panicked = recover()
+			done <- r
+		}()
+		if held == nil {
+			r.built, r.err = fs.p.build(ctx, z)
+		} else {
+			r.built, r.err = fs.p.buildFrom(ctx, z, held)
+		}
+	}()
+	return done
+}
+
+// builds is a whole run of build, which can fail and must not panic.
+func (fs *testFS) builds(ctx context.Context, z *change.Sealed, held func(block.Ref) ([]byte, bool)) testBuilt {
+	fs.t.Helper()
+	return fs.endsBuild(fs.beginBuild(ctx, z, held))
+}
+
+// endsBuild waits for a build that must not panic.
+func (fs *testFS) endsBuild(done <-chan testBuilt) testBuilt {
+	fs.t.Helper()
+	r := testGet(fs.t, "build returns", done)
+	if r.panicked != nil {
+		fs.t.Fatalf("build panics with %v (ADR 0068 §13)", r.panicked)
+	}
+	return r
+}
+
+// testHide is Held of a set without these blocks.
+func testHide(z *change.Sealed, hidden ...block.Ref) func(block.Ref) ([]byte, bool) {
+	return func(r block.Ref) ([]byte, bool) {
+		if slices.Contains(hidden, r) {
+			return nil, false
+		}
+		return z.Held(r)
+	}
+}
+
+// wantWarned takes the log. It must have one line for each block that the last build fetched, and no more.
+func (fs *testFS) wantWarned(when string, z *change.Sealed) {
+	fs.t.Helper()
+	kinds := make(map[string]string)
+	for _, r := range fs.blocks.fetches() {
+		kinds[fmt.Sprint(r.Key())] = fmt.Sprint(r.Kind)
+	}
+	for _, line := range fs.log.take() {
+		key := line.attrs["block"]
+		want := map[string]string{"block": key, "kind": kinds[key], "set": fmt.Sprint(z.Number())}
+		if _, ok := kinds[key]; !ok || line.level != slog.LevelWarn || line.message != testHeldLine || !maps.Equal(line.attrs, want) {
+			fs.t.Fatalf("the log has %+v %s, want one Warn %q for each block that was fetched, with %v (ADR 0068 §13)", line, when, testHeldLine, want)
+		}
+		delete(kinds, key)
+	}
+	if len(kinds) > 0 {
+		fs.t.Fatalf("the log has no line %s for these blocks that were fetched and not held: %v (ADR 0068 §13)", when, kinds)
+	}
+}
+
+// seal seals the live set, which must have a change.
+func (fs *testFS) seal() *change.Sealed {
+	fs.t.Helper()
+	z := fs.p.sets.Seal()
+	if z == nil {
+		fs.t.Fatal("Seal = nil, and the test needs a sealed set (ADR 0068 §13)")
+	}
+	return z
+}
+
+// letGo calls LetGo until nothing is left. It can run on any goroutine.
+func (fs *testFS) letGo() {
+	for range 100_000 {
+		if !fs.p.sets.LetGo() {
+			return
+		}
+	}
+	fs.t.Error("LetGo still says that there is more after 100,000 parts (ADR 0068 §3)")
+}
+
+// stored ends a point as a stored one, in the order of ADR 0068 §4 and §8. It can run on any goroutine.
+func (fs *testFS) stored(z *change.Sealed, b built) {
+	fs.blocks.put(b.blocks)
+	fs.store.root, fs.store.counter = b.root, b.change
+	sent := int64(0)
+	for _, made := range b.blocks {
+		sent += int64(len(made.Plaintext))
+	}
+	fs.p.budget.SetSpace(0)
+	fs.p.sets.End(z, b.root, b.blocks)
+	fs.p.budget.Stored(sent, time.Second)
+	fs.letGo()
+	fs.p.budget.SetSpace(math.MaxInt64)
+}
+
+// givenBack ends a point as a failed one. It can run on any goroutine.
+func (fs *testFS) givenBack(z *change.Sealed) {
+	fs.p.budget.SetSpace(0)
+	fs.p.sets.GiveBack(z)
+	fs.letGo()
+	fs.p.budget.SetSpace(math.MaxInt64)
+}
+
+// fresh makes new Points on the stored root, as a new mount does.
+func (fs *testFS) fresh() *Points {
+	fs.t.Helper()
+	p, err := newPoints(fs.config(), nil)
+	if err != nil || p == nil {
+		fs.t.Fatalf("newPoints on the root of a point = %p, %v, want Points and nil (ADR 0068 §13)", p, err)
+	}
+	return p
+}
+
+// record is the record of n in the stored root. It is false for a free one.
+func (fs *testFS) record(n inode.Number) (inode.Record, bool) {
+	fs.t.Helper()
+	raw, err := fs.file.Read(context.Background(), fs.store.root, n)
+	fs.must(err)
+	state, r, err := fs.codec.Judge(n, &raw)
+	fs.must(err)
+	return r, state == inode.StateUsed
+}
+
+// topOf is the top block of the stored contents of n, which must have a block of a tree: a node of a file,
+// or a leaf or a node of a directory.
+func (fs *testFS) topOf(n inode.Number) block.Ref {
+	fs.t.Helper()
+	r, _ := fs.record(n)
+	ref := block.Ref{Kind: seal.KindIndirect, Name: r.Tree.Name}
+	if r.Type == vfs.TypeDir {
+		if ref.Name = r.Dir.Name; r.Dir.Depth == 0 {
+			ref.Kind = seal.KindDirent
+		}
+	} else if r.Tree.Depth == 0 {
+		fs.t.Fatalf("the file %d has no node, and the test needs one (ADR 0064 §1)", n)
+	}
+	if ref.Name == (seal.Name{}) {
+		fs.t.Fatalf("the contents of %d have no block, and the test needs one", n)
+	}
+	return ref
+}
+
+// inodeTop is the top node of the stored inode file, which must have two blocks at least.
+func (fs *testFS) inodeTop() block.Ref {
+	fs.t.Helper()
+	root := fs.store.root.Tree
+	if root.Depth == 0 {
+		fs.t.Fatal("the inode file has no node, and the test needs one (ADR 0064 §1)")
+	}
+	return block.Ref{Kind: seal.KindIndirect, Name: root.Name}
+}
+
+// testRunner runs points while calls wait for room. It is the only goroutine that does, so no two points
+// overlap.
+type testRunner struct {
+	fs     *testFS
+	tokens chan struct{}
+	quit   chan struct{}
+	gone   chan struct{}
+	once   sync.Once
+	points atomic.Int64 // those that were stored
+}
+
+// runner makes a runner that wake wakes. It comes before open, and start after it.
+func (fs *testFS) runner() *testRunner {
+	r := &testRunner{fs: fs, tokens: make(chan struct{}, 1), quit: make(chan struct{}), gone: make(chan struct{})}
+	fs.onWake = r.wake
+	return r
+}
+
+// wake puts a token there. If there is one already, it does nothing.
+func (r *testRunner) wake() {
+	select {
+	case r.tokens <- struct{}{}:
+	default:
+	}
+}
+
+func (r *testRunner) start() {
+	r.fs.t.Cleanup(r.stop)
+	go r.run()
+}
+
+// stop waits for the end of the goroutine. A second call does nothing.
+func (r *testRunner) stop() {
+	r.once.Do(func() {
+		close(r.quit)
+		testGet(r.fs.t, "the goroutine that runs points ends", r.gone)
+	})
+}
+
+// run does points after each token: while there is something to seal, and while calls still wait.
+func (r *testRunner) run() {
+	defer close(r.gone)
+	for {
+		select {
+		case <-r.quit:
+			return
+		case <-r.tokens:
+		}
+		for {
+			z := r.fs.p.sets.Seal()
+			if z == nil {
+				break
+			}
+			b, err := r.fs.p.build(context.Background(), z)
+			if err != nil {
+				r.fs.t.Errorf("build of set %d = %v, want nil, since the set holds all that it needs (ADR 0068 §14, test 2)", z.Number(), err)
+				r.fs.givenBack(z)
+				return
+			}
+			r.fs.stored(z, b)
+			r.points.Add(1)
+			if r.fs.p.budget.Waiting() == 0 {
+				break
+			}
+		}
+	}
+}
+
+// testAwait is testGet for a call that can wait for a point. Its message has what the budget says.
+func testAwait[T any](fs *testFS, what string, c <-chan T) T {
+	fs.t.Helper()
+	timer := time.NewTimer(testLimit)
+	defer timer.Stop()
+	select {
+	case v := <-c:
+		return v
+	case <-timer.C:
+		live, sealed, rooms := fs.p.budget.Amounts()
+		fs.t.Fatalf("this did not happen in %v: %s. The sets are charged %d and %d, the rooms are %d, B is %d, and %d calls wait (ADR 0068 §8)",
+			testLimit, what, live, sealed, rooms, fs.p.budget.Limit(), fs.p.budget.Waiting())
+		panic("not reached")
+	}
+}

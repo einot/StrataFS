@@ -52,7 +52,7 @@ type object struct {
 
 // charge is what the object is charged, but for its held blocks and its record (§8).
 func (o *object) charge(slot uint64) int64 {
-	sum := int64(kib)
+	sum := int64(recordCharge)
 	if o.data != nil {
 		sum += o.data.charge(slot)
 	}

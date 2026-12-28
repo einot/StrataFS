@@ -9,6 +9,7 @@ package point
 // that the test did not expect, and no goroutine.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -277,6 +278,35 @@ func TestGuess(t *testing.T) {
 	}
 }
 
+// TestLeastWithLargeChunks covers ADR 0068 §8 and §13: the least B follows MaxChunk, for the guess of Enter
+// and for the steps of the requests. With chunks of up to 32 MiB it is 67 MiB.
+func TestLeastWithLargeChunks(t *testing.T) {
+	const (
+		chunk = 32 * testMiB
+		least = 67 * testMiB
+	)
+	if got := budget.LeastLimit(chunk); got != least {
+		t.Fatalf("LeastLimit = %d, want %d (ADR 0068 §8)", got, least)
+	}
+	var files []testFile
+	for i := range uint64(66) {
+		files = append(files, testFile{n: testAt(1+i, 0)})
+	}
+	fs := testStocked(t, chunk, files...)
+	fs.maxDirty = budget.LeastMaxDirty(chunk)
+	fs.open(nil)
+	for _, guess := range []int64{least, least + 1} {
+		pass := fs.enter(Call{Room: guess})
+		fs.wantRooms(fmt.Sprintf("after Enter with a guess of %d", guess), least)
+		pass.End()
+	}
+
+	// With chunks of up to 1 MiB, the third request is for 5 MiB (TestStepsOfTheRequests).
+	step, notes := fs.noting(testScan(files, 65))
+	fs.do(Call{}, step)
+	testWantRequests(t, notes, testFirst, 4*testMiB, 8*testMiB)
+}
+
 // TestBulkEntersLast covers ADR 0068 §8: a bulk call gets room after the others, also if it came first.
 func TestBulkEntersLast(t *testing.T) {
 	fs := testNew(t, testMiB)
@@ -292,6 +322,39 @@ func TestBulkEntersLast(t *testing.T) {
 	}
 	pass.End()
 	fs.entered(bulk)
+}
+
+// TestBulkStepsLast covers ADR 0068 §8: what a bulk call asks for in Step comes after the others too. There is
+// room for one of two calls, and that which is not bulk gets it, although it came second.
+func TestBulkStepsLast(t *testing.T) {
+	fs := testNew(t, testMiB, testFiles(0, 2, 3)...)
+	fs.do(Call{}, testChmod(testAt(0, 2)))
+	steps := []func(*change.Step) error{testChmod(testAt(0, 3)), testChmod(testAt(0, 4))}
+	charge := fs.chargeOf(steps[0])
+	if other := fs.chargeOf(steps[1]); other != charge {
+		t.Fatalf("the two changes are charged %d and %d, and the test needs the same", charge, other)
+	}
+	live, _, rooms := fs.p.budget.Amounts()
+	rest := fs.take(fs.p.budget.Limit() - live - rooms - charge)
+	last := fs.take(charge)
+
+	bulk := testBegin(fs.enter(Call{Bulk: true}), steps[0])
+	fs.waiting(1)
+	other := testBegin(fs.enter(Call{}), steps[1])
+	fs.waiting(2)
+	last.back()
+	testUntil(t, "one of the two calls returns", func() bool { return len(bulk)+len(other) > 0 })
+	if len(bulk) > 0 {
+		t.Fatal("the bulk call got its room in Step before the other one (ADR 0068 §8)")
+	}
+	fs.ends("the call that is not bulk", other)
+
+	// The live set now pays what the room was, so there is still none for the bulk call.
+	if n := fs.p.budget.Waiting(); n != 1 {
+		t.Fatalf("%d calls wait after the first one has ended, want the bulk one (ADR 0068 §8)", n)
+	}
+	rest.back()
+	fs.ends("the bulk call", bulk)
 }
 
 // TestExactRequests covers ADR 0068 §13: a call whose need seems whole asks for exactly Charge.
@@ -405,6 +468,110 @@ func TestThirdExactRequest(t *testing.T) {
 	})
 	fs.do(Call{}, step)
 	testWantRequests(t, notes, one, two, testFirst)
+}
+
+// TestApplyAsksForMore covers ADR 0068 §13, The order in Step: ErrRoom and ErrAgain of Apply lead to a new
+// look, as those of Look do. The function changes a second file from its second run on, which is in Apply.
+func TestApplyAsksForMore(t *testing.T) {
+	first, warm, cold := testAt(0, 2), testAt(0, 3), testAt(1, 0)
+	for _, tc := range []struct {
+		name  string
+		other inode.Number
+	}{
+		{"more room", warm},
+		{"one more block", cold},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := testNew(t, testMiB, append(testFiles(0, 2, 3), testFile{n: cold})...)
+			fs.do(Call{}, testChmod(testAt(0, 4)))
+			fs.blocks.forget()
+			both := []testFile{{n: first}, {n: tc.other}}
+			want, fetches := []int64{testFirst}, []block.Ref{fs.inodes[1]}
+			if tc.other == warm {
+				want, fetches = []int64{fs.chargeOf(testChmod(first)), fs.chargeOf(testScan(both, 0))}, nil
+			}
+			var notes *testNotes
+			step, notes := fs.noting(func(s *change.Step) error {
+				return testScan(both[:min(notes.count(), 2)], 0)(s)
+			})
+			fs.do(Call{Room: want[0]}, step)
+			testWantRequests(t, notes, want...)
+			if got := notes.count(); got != 4 {
+				t.Errorf("the function ran %d times, want 4: two looks, and an Apply after each (ADR 0068 §13)", got)
+			}
+			if got := fs.blocks.fetches(); !slices.Equal(got, fetches) {
+				t.Errorf("the call fetches %v, want %v (ADR 0068 §13)", got, fetches)
+			}
+			for _, file := range both {
+				if !fs.p.Sets().ViewObject(file.n).HasRecord {
+					t.Errorf("Step = nil, and file %d has not changed (ADR 0068 §13)", file.n)
+				}
+			}
+		})
+	}
+}
+
+// TestSealBetweenLookAndApply covers ADR 0068 §3 and §13: a WRITE finds its chunk in the live set, and a seal
+// comes before its Apply. So Apply gives ErrAgain, and Refs is empty. The call looks again without a fetch.
+func TestSealBetweenLookAndApply(t *testing.T) {
+	const tries = 20
+	for range tries {
+		if testSealBetween(t) {
+			return
+		}
+	}
+	t.Fatalf("in %d tries no seal came between Look and Apply, so the test shows nothing", tries)
+}
+
+// testSealBetween is one try. It is false if the seal came after the change.
+func testSealBetween(t *testing.T) bool {
+	t.Helper()
+	const chunk = 4 * testKiB
+	n := testAt(0, 2)
+	fs := testNew(t, chunk, testFile{n: n, chunks: 1})
+	fs.do(Call{}, testWrite(n, 0, 100))
+	fs.blocks.forget()
+
+	// The seal waits for the gate while the look has it, so it is there before Apply. No test can see that it
+	// waits. So this is a pause, and the live set shows afterwards which of the two came first.
+	stop := testNewStop(t)
+	step, notes := fs.noting(testWrite(n, 1000, 100))
+	done := testBegin(fs.enter(Call{Room: testMiB}), stop.stopping(step))
+	testGet(t, "the WRITE looks", stop.in)
+	sealed := make(chan *change.Sealed, 1)
+	go func() { sealed <- fs.p.sets.Seal() }()
+	time.Sleep(testPause)
+	stop.let()
+	fs.ends("the WRITE", done)
+	z := testGet(t, "Seal returns", sealed)
+	if z == nil {
+		t.Fatal("Seal = nil after a WRITE, want the sealed set (ADR 0068 §13)")
+	}
+	if fs.counts()[0] == 0 {
+		return false
+	}
+
+	if got := notes.count(); got < 3 {
+		t.Fatalf("the function ran %d times, so Apply found nothing missing, and the case shows nothing", got)
+	}
+	if got := fs.blocks.fetches(); len(got) != 0 {
+		t.Errorf("the WRITE fetches %v, want nothing, since the sets have all (ADR 0068 §13)", got)
+	}
+	some := testNoise()[testMiB:][:100]
+	want := bytes.Clone(testNoise()[:chunk])
+	copy(want, some)
+	if files := z.Files(); len(files) != 1 || len(files[0].Edit.Chunks) != 1 || !bytes.Equal(files[0].Edit.Chunks[0].Data, want) {
+		t.Error("the sealed set does not have the chunk as it was at the seal (ADR 0068 §1)")
+	}
+	copy(want[1000:], some)
+	got := make([]byte, chunk)
+	for _, part := range fs.p.Sets().ViewFile(n, 0, chunk).Parts {
+		copy(got[part.Off:], part.P)
+	}
+	if !bytes.Equal(got, want) {
+		t.Error("the live set does not have the chunk with the bytes of both WRITEs (ADR 0068 §1)")
+	}
+	return true
 }
 
 // TestRoomGoesBackBeforeTheNext covers ADR 0068 §3: a call gives its room back before it asks for a
@@ -825,6 +992,98 @@ func TestMovesGoOneAtATime(t *testing.T) {
 	third.LockMoves()
 	fs.ends("a third move", testBegin(third, testMove(y, "y", testInto(a), testYes)))
 	fs.wantParent(y, a)
+}
+
+// TestMoveLockIsKept covers ADR 0068 §2 and §13, The order in Step: a move has the move lock from each look to
+// the change after it, and takes it again after a fetch and after a wait for room.
+func TestMoveLockIsKept(t *testing.T) {
+	cold := testAt(1, 0)
+	setup := func(t *testing.T, room int64) (fs *testFS, first, second *Pass) {
+		fs = testNew(t, testMiB, append(testFiles(0, 2, 3), testFile{n: cold})...)
+		fs.do(Call{}, testChmod(testAt(0, 2)))
+		first, second = fs.enter(Call{Room: room}), fs.enter(Call{Room: 64 * testKiB})
+		first.LockMoves()
+		second.LockMoves()
+		return fs, first, second
+	}
+
+	t.Run("from a good look to the change", func(t *testing.T) {
+		// The second move waits for the lock while the first one looks. If that gives the lock back before its
+		// change, the second one gets it and runs too early.
+		//
+		// A test cannot stop the first move in Apply for this: while Apply waits for the gate, no other look
+		// gets it either, whoever has the move lock.
+		fs, first, second := setup(t, 64*testKiB)
+		var mu sync.Mutex
+		var order []string
+		noting := func(name string, step func(*change.Step) error) func(*change.Step) error {
+			return func(s *change.Step) error {
+				mu.Lock()
+				order = append(order, name)
+				mu.Unlock()
+				return step(s)
+			}
+		}
+		stop := testNewStop(t)
+		held := testBegin(first, noting("first", stop.stopping(testChmod(testAt(0, 3)))))
+		testGet(t, "the first move looks", stop.in)
+		done := testBegin(second, noting("second", testChmod(testAt(0, 4))))
+		time.Sleep(testPause)
+		stop.let()
+		fs.ends("the first move", held)
+		fs.ends("the second move", done)
+		if want := []string{"first", "first", "second", "second"}; !slices.Equal(order, want) {
+			t.Errorf("the moves run in the order %v, want %v (ADR 0068 §2)", order, want)
+		}
+	})
+
+	// stopLater stops step in its first run after the call of arm.
+	stopLater := func(stop *testStop, step func(*change.Step) error) (later func(*change.Step) error, arm func()) {
+		var isArmed atomic.Bool
+		stopping := stop.stopping(step)
+		later = func(s *change.Step) error {
+			if isArmed.Load() {
+				return stopping(s)
+			}
+			return step(s)
+		}
+		return later, func() { isArmed.Store(true) }
+	}
+
+	// check waits until the first move looks again. The second one must not run during that.
+	check := func(t *testing.T, fs *testFS, stop *testStop, held <-chan testResult, second *Pass) {
+		t.Helper()
+		testGet(t, "the first move looks again", stop.in)
+		step, notes := fs.noting(testChmod(testAt(0, 4)))
+		done := testBegin(second, step)
+		time.Sleep(testPause)
+		if n := notes.count(); n != 0 {
+			t.Fatalf("the second move ran %d times while the first one looks after its wait, want 0 (ADR 0068 §2)", n)
+		}
+		stop.let()
+		fs.ends("the first move", held)
+		fs.ends("the second move", done)
+	}
+	t.Run("after a fetch", func(t *testing.T) {
+		fs, first, second := setup(t, testFirst)
+		h, stop := fs.hold(fs.inodes[1], false), testNewStop(t)
+		step, arm := stopLater(stop, testChmod(cold))
+		held := testBegin(first, step)
+		testGet(t, "the first move fetches", h.begun)
+		arm()
+		h.let()
+		check(t, fs, stop, held, second)
+	})
+	t.Run("after a wait for room", func(t *testing.T) {
+		fs, first, second := setup(t, 0)
+		rest, stop := fs.takeRest(), testNewStop(t)
+		step, arm := stopLater(stop, testChmod(testAt(0, 3)))
+		held := testBegin(first, step)
+		fs.waiting(1)
+		arm()
+		rest.back()
+		check(t, fs, stop, held, second)
+	})
 }
 
 // testPanic runs a Step whose function panics, and gives what came out of it.

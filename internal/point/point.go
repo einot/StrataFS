@@ -1,16 +1,18 @@
 // Package point is what stands between a call that changes something and the
 // consistency points of a mount. It has the loop of such a call: the wait for a permit
-// and for room, the looks and the fetches between them, and the change. The points
-// themselves are not there yet, and nothing uses the package yet.
+// and for room, the looks and the fetches between them, and the change. Of a point it has
+// what makes the new blocks and the new root from the sealed set. The rest of a point is
+// not there yet, and nothing uses the package yet.
 //
 // A call takes its permit first, then its room, then the move lock, and then the gate of
 // internal/change. It holds no lock while it waits for room or for a block. All its waits
 // end with its clock.
 //
-// The package logs a creation that goes on without a block, and a call that broke a
-// contract inside strata. Neither line has the name of a file or the text of a store.
+// The package logs a creation that goes on without a block, a call that broke a contract
+// inside strata, and a block that a point fetches although its set should hold it. No
+// line has the name of a file or the text of a store.
 //
-// Spec: docs/adr/0068-a-call-that-must-be-durable-waits-for-a-consistency-point-that-it-shares.md §2, §3, §8, §9, §13, §15
+// Spec: docs/adr/0068-a-call-that-must-be-durable-waits-for-a-consistency-point-that-it-shares.md §2, §3, §4, §5, §8, §9, §13, §15
 package point
 
 import (
@@ -50,6 +52,8 @@ type Points struct {
 	sets   *change.Sets
 	budget *budget.Budget
 	blocks tree.Blocks
+	hasher dir.Hasher
+	layout tree.Layout                                // of the data of files
 	permit func(ctx context.Context, bulk bool) error // nil for none
 	clock  Clock
 	log    *slog.Logger
@@ -72,7 +76,8 @@ func newPoints(c Config, wake func()) (*Points, error) {
 	if c.Store == nil || c.Blocks == nil || c.Hasher == nil || c.Log == nil {
 		return nil, ErrInvalid
 	}
-	if _, err := tree.DataLayout(c.MaxChunk); err != nil {
+	layout, err := tree.DataLayout(c.MaxChunk)
+	if err != nil {
 		return nil, ErrInvalid
 	}
 	room, err := budget.New(budget.Config{MaxDirty: c.MaxDirty, MaxChunk: c.MaxChunk, Waits: wake})
@@ -92,6 +97,8 @@ func newPoints(c Config, wake func()) (*Points, error) {
 		sets:   sets,
 		budget: room,
 		blocks: c.Blocks,
+		hasher: c.Hasher,
+		layout: layout,
 		permit: c.Permit,
 		clock:  clock,
 		log:    c.Log,

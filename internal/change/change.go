@@ -45,6 +45,9 @@ const (
 	// a buffer.
 	kib = 1024
 
+	// recordCharge is what one object with a change is charged: its attributes in the set, and what the point makes of them (§8). Its names, chunks and blocks come on top.
+	recordCharge = kib + 512
+
 	// inodeBlock is the length of a block of the inode file.
 	inodeBlock = inode.Size * inode.PerBlock
 
