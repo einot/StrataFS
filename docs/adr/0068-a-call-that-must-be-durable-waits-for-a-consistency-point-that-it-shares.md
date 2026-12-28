@@ -2,8 +2,9 @@
 
 **Status:** Accepted on 2026-12-25, on the owner's answers of that day (*The owner's decisions*). The swap and parallel uploads are
 measured before part P6b, and not before the acceptance (*To measure*). `docs/DESIGN.md`, `docs/vocabulary.md` and the other ADRs
-follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. Of their code, parts P4a, P4c and P4d are written:
-`Missing` in `internal/tree`, `internal/budget`, and the permits in `internal/sunrpc`. No other package uses them yet.
+follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. Of their code, parts P4a to P4d are written:
+`Missing` in `internal/tree` and in `internal/dir`, `internal/budget`, and the permits in `internal/sunrpc`. No other package uses them
+yet.
 **Date:** 2026-12-25
 **Revised:** 2026-12-27 — with the first half of part P1. *Status* no longer says that the documents follow later. §1 cites the old text
 of `docs/DESIGN.md` §5 as past. §16 says what is done: P0 is on `main` as #310. *To measure* names the probe for the swap. *What the
@@ -31,6 +32,11 @@ changed.
 block after a seal: those of the sealed set alone. §11 names the nine rules that are members of `Fixes`, and counts the configurations.
 §14 has two new cases: the letting go after a seal, and a number that a late attempt names (ADR 0065 §16). Assumptions 25 to 27 are new.
 §11 also says what the runs of that day showed: no hole in the design. No signature and no decision changed.
+**Revised:** 2026-12-28 — with the code of part P4b. In a directory, `Missing` has one more rule, for a range whose bytes and numbers of
+blocks contradict each other (§13). A review found that a false node could else put a wrong count into the `Splits`. So `Missing` can now
+refuse a step that only adds a name, and `ErrInvalid` has one more cause, also for an empty or inline directory. §13 also says when a false
+node gives no error, and how many of them a call can fetch. §3, *Consequences* and Assumption 24 follow. *Status*, §8 and §16 say that
+the code exists. No signature changed.
 **Revised:** 2026-12-28 — with part P3, `docs/tla/TreeData.tla`. §11 names its actions, its eight rules in `Fixes` and its configurations,
 and says what the runs of that day showed: no hole in the design. §1 now says two things that it left open: the size at the beginning of a
 set counts for `Keep`, and a call keeps a reference to the buffer that it copied. §8 bounds these buffers. For that, a call reserves at
@@ -147,7 +153,9 @@ the next number. It copies no data. So a point has each step whole or not at all
 
 **The rule.** Before a call changes anything, the live set holds every old block that the point needs for that change. If one
 cannot be had, the call fails and has changed nothing. It gets `vfs.ErrIO` for a lost block, and `vfs.ErrJukebox` after a store
-failure. So a damaged place refuses the changes that need it, and nothing else. A point never has to leave a change out.
+failure. So a damaged place refuses the changes that need it, and nothing else, with one exception. In a directory whose nodes contradict
+each other, `Missing` can also refuse a change beside the false node that `Splice` alone could make (§13, Assumption 24). A point never
+has to leave a change out.
 
 **What a change needs**, in a directory, in the tree of a file, and in the inode file:
 
@@ -168,9 +176,10 @@ failure. So a damaged place refuses the changes that need it, and nothing else. 
   a new name can come into the emptied half during the point. On the new root its place is then in that block. In a file, a range
   only gets longer by a join, or at the end of the file, whose way every change of the size holds.
 - **The step judges the blocks that it holds.** `Missing` works out the shape around the place as `Splice` does, and compares each held
-  block with what its parent says of it. So the call that would make `Splice` fail gets the error, and not the point. It is
-  `vfs.ErrIO` for a block that does not match, is malformed or breaks the layout, and `vfs.ErrNoSpc` for a tree that would be too
-  deep. That needs no rule with a number of names.
+  block with what its parent says of it. So the call that would make `Splice` fail gets the error, and not the point. By the exception
+  above, a call can also get it whose change would only make the kept sums wrong. The error is `vfs.ErrIO` for a block that does not
+  match, is malformed or breaks the layout, and `vfs.ErrNoSpc` for a tree that would be too deep. That needs no rule with a number of
+  names.
 - **A creation is not refused for a lost block of the inode file.** The placer forgets that block, and the creation takes another
   number. If the way to the end of the file is lost, it calls `NoGrowth`. It gets `vfs.ErrIO` only when the known blocks are full.
 - **An entry whose record is free** is damage that a call can meet. Its number is kept from the placer while the mount runs (ADR
@@ -417,9 +426,10 @@ at most one leaf and nodes of the levels 1 to 3 on one way:
   another way. So while a walk has not ended, the charge has at least 195 KiB for new blocks. The least *B* stays: the largest `RENAME`
   has 1,235 KiB of new blocks, 845 in the inode file and 390 in the directories. A move with less than 195 KiB of them needs at most
   about 5,040 − 1,235 + 195 = 4,000 KiB.
-- **In a directory** the neighbours are also at most one full block at a level. There can be 56 of them only if names were chosen for it.
-  Such a call can need more than *B*, as above. It waits until both sets are empty, which takes at most two points if the store answers.
-  Nobody passes it in the line (§13). Its wait ends after 30 s at most, with `vfs.ErrJukebox` (§9).
+- **In a directory** the neighbours are also at most one full block at a level. There can be many of them, up to 56, only if names were
+  chosen for it or if nodes are false (§13). Such a call can need more than *B*, as above. It waits until both sets are empty, which
+  takes at most two points if the store answers. Nobody passes it in the line (§13). Its wait ends after 30 s at most, with
+  `vfs.ErrJukebox` (§9).
 
 **A call gets room** if the live set stays within *B*, and both sets together within 2 × *B*. A call that needs more than *B* gets it
 when both sets are empty and no other call has room. So the set that comes back after a failed point has at most 2 × *B*, however many
@@ -463,9 +473,10 @@ of 32 MiB (derived). The cache and the fetches have their own bounds (ADR 0063).
 buffers of its view. Those grow with the running calls and not with the changes. **All this is live memory.** Go collects only when the
 heap is about twice as large, by default. So the process can take about twice the sum.
 
-The figures come from reading `internal/tree`, `internal/dir` and `internal/inode`, and from the types of §13. The code of the sets
-and of `Missing` in `internal/dir` does not exist yet, so its part stays an estimate. Test 13 measures all of it. Until then, the
-charges above are the safe side of each derived figure. **The three flat ones, counted from the types** on a machine of 64 bits:
+The figures come from reading `internal/tree`, `internal/dir` and `internal/inode`, and from the types of §13. The code of the sets does
+not exist yet, and `Missing` in `internal/dir` was not measured. So both parts stay an estimate. Test 13 measures all of it. Until
+then, the charges above are the safe side of each derived figure. **The three flat ones, counted from the types** on a machine of 64
+bits:
 
 - **A name:** a `dir.Change` is 88 bytes. A structure that is ordered by cookie has at most two nodes for each change. Each is 128 bytes:
   a range, two children, the sums, and the split ranges (§13). So the set needs 344. `Splice` and `Check` keep the change in their
@@ -830,7 +841,7 @@ The second paragraph stays, word for word. A third one follows it:
 
 | Package | What it is |
 |---|---|
-| `internal/tree`, `internal/dir` | One new method each, `Missing`. From a stored root, the changes of the sets, one more change and the held blocks, it gives the old blocks of §3 that are not held. Those are all that `Splice` could ask for, on this root and on the one that the sealed set makes. It gives the error of `Splice` for a held block that is wrong, and for a tree that would be too deep. It fetches nothing, and may name too many but never too few |
+| `internal/tree`, `internal/dir` | One new method each, `Missing`. From a stored root, the changes of the sets, one more change and the held blocks, it gives the old blocks of §3 that are not held. Those are all that `Splice` could ask for, on this root and on the one that the sealed set makes. It gives the error of `Splice` for a held block that is wrong, and for a tree that would be too deep. For a directory it also looks for nodes that contradict each other, which `Splice` alone would not read. It fetches nothing, and may name too many but never too few |
 | `internal/budget` | The room for changes, and the limit *B* |
 | `internal/change` | The two sets, the held blocks, the look-ups and the giving back. It does no input or output |
 | `internal/point` | The point, the triggers, the waits, the mode, the refresh and the stop |
@@ -951,10 +962,31 @@ func (d *Dirs) Missing(old Root, sets func(Range) Sums, step []Change, held tree
   its bytes fit in one leaf.
 - **An old node that claims two children or more, and at most one leaf of bytes, is false for certain.** A true one would be a leaf. If
   such a node meets a range that is needed at its level, `Missing` names the one with the lowest range, and beside it only the blocks on
-  the ways. That node, or one below it, then gives the error. So false claims cannot make a call fetch many blocks.
+  the ways.
+- **When such a node gives an error.** One of level 1 does so as soon as it is held. One of level 2 can keep all rules. It then has a
+  false one of level 1 below it, and the error comes only if a rule needs that one too. That is so if the range that needs the upper one
+  takes at most one leaf of bytes. If that range fits only by its number of blocks, `Missing` can end without an error. That does no
+  harm: `Splice` can make the change, and the `Splits` are right.
+- **So false claims cannot make a call fetch many blocks.** Around a place, take the longest range that fits at level 2. Each of its
+  ranges beside the place fits too, so it has at most one node, or an earlier step holds its nodes. A range around the place can double
+  56 times. So for one place at most 56 nodes that give no error come beside the way. Together they have at most 1,260 children, as
+  many as one node. `Missing` names them one after the other, so the call can need as many fetches in series.
 - **Why these rules are needed.** `Splice` reads such a node when the whole new directory would fit in one leaf (`findFalseSums`). The
   numbers of children alone do not show it: a node that claims 3 children in 100 bytes can stand beside others whose numbers add up to
   more than one node. In a true directory the rules name nothing more.
+- **A range can contradict itself.** Take the state before the step, with the changes of the sets. A range that fits in one block of a
+  level then has no split range of that level in it. If the known number of its split ranges there is above 0, a node in it is false, or
+  the sums of the sets are. `Missing` takes the longest such range around a place. Each old node of level 1 or higher whose range meets
+  that one is needed, whatever the step does, so also if it only adds a name. The leaves are not, since they say nothing of the numbers
+  of blocks. Here too, of the nodes that are false for certain, `Missing` names only the one with the lowest range.
+- **What comes of it.** The false node, or one below it, gives its `*MalformedError`. Here that is certain, since all nodes in the range
+  are needed. If all those nodes are held and break no rule, only the sums of the sets can be wrong. The result is then `ErrInvalid`. The
+  same holds if there are no such nodes, as in a directory that is empty, inline or one leaf.
+- **Why that rule is needed.** Take a node that claims several children and few bytes, and a neighbour. By the bytes, the range of both
+  fits in one leaf. By the numbers of blocks, it is split. A step adds a name beside the node and makes the range too long for a leaf. No
+  join is possible there, so the rules above name nothing. The split would then be in `Made`, although the stored number has it already. A
+  later step would find too many blocks in a longer range and leave out a join, and the point would need a block that is not held. In a
+  true directory with true sums there is no such range.
 - **`sets`** gives the sums of both sets without the step. `Missing` can ask for each sound `Range`. nil stands for no changes.
 - **`step`** has all changes of the step in this directory, ascending by cookie, and at least one. `Missing` judges the state after all of
   them, and none between two of them. A range that holds several of them is only in the `Splits` of the first.
@@ -985,9 +1017,10 @@ func (d *Dirs) Missing(old Root, sets func(Range) Sums, step []Change, held tree
 | `tree.ErrTooLarge` | `tree` | `Size` is above the largest file | `vfs.ErrFBig` |
 | `dir.ErrTooDeep` | `dir` | The tree would need a level above `MaxDepth` | `vfs.ErrNoSpc` |
 | `dir.ErrFull` | `dir` | The directory would have more than `MaxEntries` | `vfs.ErrNoSpc` |
-| `ErrInvalid` of the package | both | An argument breaks its contract, a sum below 0 included | `vfs.ErrIO`, since it is a fault of strata |
+| `ErrInvalid` of the package | both | An argument breaks its contract, a sum below 0 included. For a directory also: by the sums of the sets, a range fits and is split, and no old node that meets it is missing or breaks a rule. An empty or inline directory has no nodes, and gets it too | `vfs.ErrIO`, since it is a fault of strata |
 
-The errors come in the order of `Splice`. `ErrFull` and `ErrTooDeep` come only when no block is missing.
+The errors come in the order of `Splice`. `ErrFull` and `ErrTooDeep` come only when no block is missing. So does `ErrInvalid` for a range
+that fits and is split, and it comes before those two.
 
 #### `internal/budget`
 
@@ -1612,7 +1645,7 @@ The table holds while the mount is `Writable`. Once it has ended, whatever a run
 | P1 | `docs/DESIGN.md`, `docs/vocabulary.md`, the cross-references, the signatures of §13, the interface of §15, and the symbols of E22 to E25. Done on 2026-12-27 | `architect` | nothing | |
 | P2, P3 | `docs/tla/ConsistencyPoint.tla`, then `docs/tla/TreeData.tla`. Both are done on 2026-12-28 (§11) | `architect` | P1 | 1 |
 | P4a | `Missing` in `internal/tree`, with `Held`, `Run` and `Pending` | `coder` | P1 | 2, for one file |
-| P4b | `Missing` in `internal/dir` | `coder` | P1, and P4a for the type `tree.Held` | 2, for one directory |
+| P4b | `Missing` in `internal/dir`. Done on 2026-12-28 | `coder` | P1, and P4a for the type `tree.Held` | 2, for one directory |
 | P4c | `internal/budget` | `coder` | P1 | the rules of §8, without a point |
 | P4d | The permits in `internal/sunrpc` | `coder` | P1 | 11, with a handler that waits |
 | P5a | `internal/change`: file data, views, held blocks | `coder` | P3, P4a | 2, 12, without a store |
@@ -1734,8 +1767,17 @@ Each is my judgement.
     depth, which a client chooses, and to check it the last look would need their records, and so their blocks. With the number, the move
     lock no longer prevents loops. It stays, so that a move that has all its blocks is not overtaken. The floor of 195 KiB in the charge
     of a walk is derived from the largest depth, also where the inode file has fewer levels (§8).
-24. `Missing` names a node of a directory whose claims are false for certain, only where a join could need it (§13). It does not refuse
-    every call that meets one. `Splice` can still make such a call's change, so the damage would refuse more than it must.
+24. `Missing` names a node of a directory whose claims are false for certain in two cases beside the way to a place (§13):
+    - **A range that fits after the step needs it**, as for a join. The call is refused if the node, or a needed one below it, breaks a
+      rule when it is held. A node of level 2 can keep all rules, and the false one below it can be one that no rule needs. The call then
+      succeeds.
+    - **A range around the place contradicts itself:** it fits in one block, and its numbers of blocks say that it is split. This always
+      refuses the call, also one that only adds a name, although `Splice` alone could make that change. To refuse is right, since the
+      `Splits` of the step could be wrong. A later step could then leave out a join, and the point would fail and not one call.
+
+    In all other cases, `Missing` does not refuse a call for such a node beside its way. `Splice` can make the change, and the `Splits` are
+    right. To refuse it too would make the damage larger than it must be. An `ErrInvalid` for wrong sums of the sets is the same for a
+    directory without nodes. Such a fault of strata is better found at the first step than at the point.
 25. `NumberFree` counts the attempts of the running process only (§11). An attempt of an earlier process can still take effect too, and can
     name an object at a number that the new process gives out. The new process cannot know that. Both name the same base, so only one of
     the two can ever become durable. If the old one does, the mount diverges and stores nothing more. If the new one does, the store
@@ -1762,8 +1804,9 @@ Each is my judgement.
 
 ## Consequences
 
-**Better:** what a client was told is done survives a crash. A damaged place refuses its own changes and touches nothing else. Many
-clients share a point. A store that is briefly away causes a pause and not an error. A slow uplink needs no setting.
+**Better:** what a client was told is done survives a crash. A damaged place refuses its own changes and touches nothing else, but for
+the exception of §3. Many clients share a point. A store that is briefly away causes a pause and not an error. A slow uplink needs no
+setting.
 
 **Worse:** a program that makes files one at a time gets about 11 to 14 calls per second. Old metadata stays in the bucket until
 v0.4. After an error, a change can still become durable. Some calls fetch before they are answered. `Missing` must never name too few
