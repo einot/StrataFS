@@ -194,6 +194,32 @@ This file says what the directory holds, how to read it and how to run it.
   | `ConsistencyPoint_SealCrash` | those of `ConsistencyPoint_Seal`, and a second removal | a crash, failed swaps, swaps in doubt, late writes | 576,159 |
   | `ConsistencyPoint_ReuseFailed` | those of `ConsistencyPoint_Reuse`, and a move to the same name | failed uploads and swaps, swaps in doubt, late writes | 180,847 |
 
+- **`TreeData.tla`**: the data of one file of three slots and its mode, in the
+  live set, the sealed set and the stored root (ADR 0068 §1, §11). It comes
+  before its code, so it has no row in `trace.tsv`. Only `Splice` and `ReadAt`
+  of `internal/tree` exist, and the module takes their contracts as given. Its
+  eight `Fixes` members are rules of ADR 0068 §1. `docs/vocabulary.md`, V19,
+  lists them. The header of the module lists the rules that no configuration
+  shows to be needed.
+- **Its 16 configurations**, `TreeData.cfg` and `TreeData_*.cfg`: five MustHold
+  and eleven MustFail. Each MustHold one lists every property of the module.
+  Each `Fixes` member has at least one MustFail configuration that removes it,
+  and each property has at least one that is there to violate it. Their rows
+  were calibrated from the session's runs of 2026-12-28. Two are at tier full
+  for their size. With one worker, `TreeData` took 29 seconds and
+  `TreeData_Doubt` 27. The others are at tier smoke, since each took 12 seconds
+  at most. Four larger ones, which are not here, found no violation. They
+  finished, with about 8.7 million distinct states together, and the largest
+  had 5,057,458. The MustHold ones:
+
+  | MustHold configuration | The steps | What is open or can go wrong | Distinct states |
+  |---|---|---|---|
+  | `TreeData` | writes, truncates and a chmod | a view; points that fail | 314,773 |
+  | `TreeData_Copy` | writes to one chunk, a truncate and a chmod | a write that has its copy; points that fail | 127,521 |
+  | `TreeData_Cut` | truncates, and writes at and behind the end | a view, and a write that has its copy; points that fail | 78,672 |
+  | `TreeData_Doubt` | writes, a truncate and a chmod | swaps in doubt, late writes, a crash | 339,931 |
+  | `TreeData_Create` | the creation of the file, writes, a truncate and a chmod | points that fail, swaps in doubt, late writes, a crash | 108,306 |
+
 - **The three tables** (*Tables*): `trace.tsv`, `manifest.tsv` and
   `tools.tsv`. A row of `manifest.tsv` whose `exit` and `log` are `-` is not
   calibrated yet (*Running*).
@@ -217,9 +243,8 @@ This file says what the directory holds, how to read it and how to run it.
     specified for availability: its wait (§4), and its accounting (§2), with
     a file removed under it.
 
-  Two modules of the redesign follow, each before its code: `TreeData.tla`,
-  one file's data in the sets and in a stored root (ADR 0068 §11), and the
-  sweeper (`docs/DESIGN.md` §8). Every module is plain TLA+ in ASCII, with no
+  One module of the redesign follows, before its code: the sweeper
+  (`docs/DESIGN.md` §8). Every module is plain TLA+ in ASCII, with no
   PlusCal, and extends only `Naturals`, `FiniteSets`, `Sequences` and `TLC`
   (ADR 0013 §3).
 - **Their configurations, and their rows** in the three tables.
@@ -262,7 +287,7 @@ All but the first two changed comments only.
 `FsinfoSwap.tla` has four: one for the reservation of ADR 0074, and three for
 trace passes, which changed comments only: the first one, the one at part C1 of
 ADR 0073, and the one at part F2 of ADR 0067.
-`ConsistencyPoint.tla` has none.
+`ConsistencyPoint.tla` and `TreeData.tla` have none.
 In the first two modules, each action's comment names the Go symbols that
 `trace.tsv` gives it. In `FsinfoSwap.tla` only `trace.tsv` names them.
 

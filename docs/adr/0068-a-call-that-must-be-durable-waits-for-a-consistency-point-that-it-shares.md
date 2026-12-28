@@ -37,6 +37,12 @@ blocks contradict each other (§13). A review found that a false node could else
 refuse a step that only adds a name, and `ErrInvalid` has one more cause, also for an empty or inline directory. §13 also says when a false
 node gives no error, and how many of them a call can fetch. §3, *Consequences* and Assumption 24 follow. *Status*, §8 and §16 say that
 the code exists. No signature changed.
+**Revised:** 2026-12-28 — with part P3, `docs/tla/TreeData.tla`. §11 names its actions, its eight rules in `Fixes` and its configurations,
+and says what the runs of that day showed: no hole in the design. §1 now says two things that it left open: the size at the beginning of a
+set counts for `Keep`, and a call keeps a reference to the buffer that it copied. §8 bounds these buffers. For that, a call reserves at
+least their capacity, and a look takes nothing before that room is there (§3). So one signature changed: `Look` of `internal/change` gets
+the room (§13). §8 now says that a call that could change something can wait for room, also if it changes nothing in the end. Test 13 of
+§14 has new cases, and Assumption 28 is new. No sum, no least value and no decision of the owner changed.
 **Issue:** #44, #199 and #102. It says what is left of #42, #71, #106, #107, #141, #196 and #201. #266 sets what must stay
 possible
 
@@ -80,8 +86,10 @@ failure* is any other failed request. *Derived* means computed. *Simulated* mean
 
 A step changes only the live set. The set has the newest **attributes** of each inode number, the **directory changes** by directory
 and cookie with the old and the new entry, the **file data**, and the **old blocks** that its point will need (§3). File data is
-the changed chunks by slot, the size, and `Keep`, the lowest size since the set began. A changed chunk always has the length of its
-slot in the file, min(slot, size − offset), with its zeros in the buffer. `Splice` takes no other, and the last step made it so (§3).
+the changed chunks by slot, the size, and `Keep`, the lowest size since the set began. The size at the beginning of the set counts too,
+so `Keep` is never above the size in the root that the point starts from. `Splice` refuses a higher one (§13). A changed chunk always has
+the length of its slot in the file, min(slot, size − offset), with its zeros in the buffer. `Splice` takes no other, and the last step
+made it so (§3).
 
 **A set never holds the root of a tree.** Attributes are the mode, the owner, the times, the link count, the parent and the
 verifier. Each point makes the rest of a record anew: the root, inline bytes and entries, the size and `used`.
@@ -111,7 +119,8 @@ live set and changes the copy. This replaced the "deferred" that `docs/DESIGN.md
 
 **A buffer that was ever sealed is never written again**, also after a failed point has given it back. A write to its chunk makes a
 copy, and so does growth of the chunk. A cut only gives the chunk a shorter length. So a view that refers to it stays right. A write
-can see at its last look whether the look-up still gives the buffer and the length that it copied (§3).
+can see at its last look whether the look-up still gives the buffer and the length that it copied (§3). The call keeps a reference to
+that buffer until its last look, since else the same memory could be another chunk by then.
 
 ### 2. The locks
 
@@ -182,13 +191,16 @@ has to leave a change out.
    not held. It leaves the gate, fetches them, and looks again until none is missing, up to the end of §9. At most 8 first looks work at
    once (§8). A place among the 8 is held only while `Missing` computes, and never during a fetch or a wait for room, a permit or the
    store. It is taken before the gate and never under it, since two calls could else wait for each other.
+
+   **A look takes nothing without room.** It computes first what the step needs, and compares that with the room of the call in the same
+   hold. Only if the room is enough does the call keep a sealed buffer, make a new one, or fetch.
 2. **The last look.** In one exclusive hold, it does the same again. It goes back to 1 if a block is missing now, if a chunk must be
    copied now that it did not copy, or if the look-up no longer gives the chunk that it copied, with the same length.
 
-   **If a repeated first look or the last look needs more room** than the call has, the call leaves the gate. It lets go of every old
-   block that it fetched and of every chunk that it copied or completed. A move gives the move lock back (§2). Then the call gives its
-   room back, asks for the larger amount, and starts again at 1 when it has that (§8). This ends, since each time it asks for more, and
-   the need of one call is bounded (§8).
+   **If a first look or the last look needs more room** than the call has, the call leaves the gate. It lets go of every old block that
+   an earlier look fetched, and of every chunk that one copied or completed. A move gives the move lock back (§2), and keeps its place in
+   the walk upward. Then the call gives its room back, asks for the larger amount, and starts again at 1 when it has that (§8). This ends,
+   since each time it asks for more, and the need of one call is bounded (§8).
 3. **The change**, in the same hold. The live set then holds all blocks that the change needs, also those that the sealed set holds
    already.
 
@@ -431,7 +443,7 @@ tries fail. The price is on slow links: memory takes a smaller burst there. The 
 | 1 Mbit/s | 5 MiB, the least | 42 s |
 
 **`--max-dirty`**, 256 MiB by default, stays the limit for the charge of both sets together. **The rule: changes keep in memory at most
-the charge, what the first two rows of the second table say of running steps, and a constant.** Nothing that grows with the number of
+the charge, what the first three rows of the second table say of running steps, and a constant.** Nothing that grows with the number of
 changes is left out. This is all that a change, a set and a point keep, from the step to the end of the point:
 
 | What | When it is there | Its charge |
@@ -447,7 +459,8 @@ changes is left out. This is all that a change, a set and a point keep, from the
 
 | What is outside the charge | Its bound |
 |---|---|
-| The old chunk that a step completes | A step lets go of it as soon as its bytes are copied. The call reserves at least its size until the step ends. So such chunks take at most what running steps have reserved, which is at most *B* |
+| The old chunk that a step completes | A step lets go of it as soon as its bytes are copied. The call reserves at least its size before it fetches it, and until the step ends. So such chunks take at most what running steps have reserved, which is at most *B* |
+| The buffer that a step copied, if it was sealed (§1) | The call refers to it until its last look. The point can end before that, and then no set is charged for it. For one slot a call has either such a buffer or an old chunk, and it lets go of the first before it copies again. The call reserves at least the capacity of the buffer until the step ends, and a look keeps the buffer only if that room is there already (§3). Until then a set has the buffer, since the look compares in its hold of the gate. So these buffers and the old chunks of the row above together take at most what running steps have reserved |
 | The way to one ancestor below the top node, while a move walks upward (§3) | 195 KiB for each running move, until its walk ends. The call has reserved at least that for its new blocks, which do not exist yet. So this too is within what running steps have reserved |
 | The lists of 8 `Splice` and `Check` calls that do not grow with the changes | 26 MiB. One file: 21 lists wait, each of 1,638 entries of 72 bytes, which are 2.4 MiB. About 7 more lists are in work, 0.8 MiB. One directory needs less, about 1.2 MiB |
 | What `Missing` decodes | 8 MiB. At most 8 first looks work at once, and a last look is alone. Each decodes about 1 MiB: a leaf and two full nodes. `Missing` keeps nothing after it returns |
@@ -478,6 +491,10 @@ bits:
 - **The chunk of a file of 1 KiB is charged 2 KiB**, and not 1 MiB as today. But 4 KiB in a slot that is not the last one are charged a
   whole chunk, also in a hole. Growth charges the old last chunk its new length. So a `SETATTR` that makes a file longer is charged at
   most one chunk for its data.
+- **A buffer that a step copied can be larger than the new one.** After a cut, a sealed chunk has a shorter length but the same buffer (§1).
+  So for each slot that it copies, a call reserves the larger of two capacities: that of the new buffer, and that of the one it copied. The
+  step then charges only the new one. No call copies more than two slots, and a buffer has at most one chunk. The table of the largest
+  calls has two whole chunks for a `WRITE` beside its 1 MiB, so no sum there and no least *B* changes (derived).
 - **Nodes can be more than data.** 65,536 chunks of 4 KiB, each under a full node of its own, are 256 MiB of data but need 8 GiB of
   nodes, old and new. The parts of a split share their entries (ADR 0064 §2), so a split is charged them one time.
 - **An empty file in a new directory** is charged at least 2.3 KiB: its name, its record, and its part of a leaf and of a block of the
@@ -492,11 +509,19 @@ needs small chunks, which are chosen when it is created.
 
 | Rule | |
 |---|---|
-| Room comes first | A call reserves what its step needs by its first look. If a later look needs more, for a join or since a seal came between, the call first lets go of every old block that it fetched and of every chunk that it copied or completed. Then it gives its room back and asks again for the larger amount. When it has that, it starts again at the first look. So two calls never wait for the room of each other, and a call that waits for room keeps no buffer that nothing counts |
+| Room comes first | A call reserves what its step needs by its first look, and that look takes nothing before the room is there (§3). If a later look needs more, for a join or since a seal came between, the call first lets go of every old block that it fetched and of every chunk that it copied or completed. Then it gives its room back and asks again for the larger amount. When it has that, it starts again at the first look. So two calls never wait for the room of each other, and a call that waits for room keeps no buffer that nothing counts |
 | Order | Calls get room in the order in which they came, but bulk calls (below) come last. A removal and a truncate to 0 wait too |
 | `--max-dirty` of 0 or less | Refused, with a hint. Today it means no limit, and an outage would fill the memory. This is `BREAKING` (O6). The least value is twice the least *B* |
 
-Calls that change nothing never wait for a point or for room, but for `COMMIT`, which waits for a point. They can wait for a fetch.
+**Calls that can change nothing**, such as `READ` and `LOOKUP`, never wait for a point or for room, but for `COMMIT`, which waits for a
+point. They can wait for a fetch.
+
+**A call that could change something can wait for room, also if it changes nothing in the end.** Examples are a `REMOVE` of a name that is
+not there, and a `GUARDED` `CREATE` of one that is. Only the look-up tells that, and it needs room for the blocks that it fetches. If the
+sets have all of them, and the `Call.Room` of the call is 0 (§13), the call gets its answer without room. Else it waits as a call that
+succeeds does: before the bulk calls, and until a point has made room. After 30 s it gets `vfs.ErrJukebox` (§9), which is right, since it
+changed nothing. To let such a call fetch without room would keep blocks that nothing counts, and their number would grow with the
+calls. A caller can also look for the name in a view first, which needs no room. ADR 0069 decides that.
 
 **Waiting calls leave room on their connection.** `internal/sunrpc` runs at most 64 calls of one connection at once, and reads no
 further call until one ends. So a connection has 48 *permits*, and one rule holds for every wait, for room, a fetch, the store, the
@@ -509,7 +534,7 @@ move lock or a point:
 
 So at least 16 places turn over each second, also while a store hangs under many reads. A `GETATTR` behind 300 queued calls then waits
 about 19 s in the worst case (derived), and not minutes. That needs the rule in every call that fetches. ADR 0069 must apply it to
-those that change nothing. `internal/sunrpc` puts the permits of a connection into the `ctx` of its calls (§13).
+those that can change nothing. `internal/sunrpc` puts the permits of a connection into the `ctx` of its calls (§13).
 
 **What a client can use against the server:** waiting calls keep their records, which ADRs 0056 and 0057 bound and `--max-dirty`
 does not count. Names with chosen hashes can close one directory for new names, if the user knows the hash key (ADR 0066). Many
@@ -691,7 +716,7 @@ E20 stays. No new policy is needed. Every permission check is asked again in the
 
 ### 11. The specifications
 
-Both come before the code (ADR 0013). `ConsistencyPoint.tla` is written since 2026-12-28. `TreeData.tla` follows (§16).
+Both come before the code (ADR 0013), and both are written since 2026-12-28.
 
 **`ConsistencyPoint.tla`**: a few steps over two directories, one of them with three leaves that can join and whose ranges can grow.
 At first it has four names, for four of six inode numbers. Actions: `Look`, `Fetch`, `Lose`, `Apply`, `Refuse`, `Seal`, `StoreBlock`,
@@ -736,12 +761,39 @@ module has its reductions and its other assumptions.
 The 14 that must fail do, each by its own property. So the model shows no hole in §3 to §5 within its bounds, and each of the nine
 rules is needed. `docs/tla/README.md` has the counts.
 
-**`TreeData.tla`**: one file of three slots and its mode, with write, truncate, `chmod`, seal, a failed point, a doubt and a crash. A
-read has two actions, one that takes its view and one that uses it. A write to a sealed chunk has two, the copy and the change.
-`NewestBytes`: a read gives the newest bytes of the moment of its view. `CutStaysCut`: a byte that was cut never comes back.
-`StoredIsOneState`: a stored root is the file at one seal. `TreeIsNewest`: the record in a stored root has the tree of all data up to
-its seal, also if the last set changed only the mode. Two rules of §1 are members of `Fixes`: no set holds a root, and a buffer that
-was sealed is never written.
+**`TreeData.tla`**: one file of three slots and its mode. Actions: `Create`, `Write`, `CopyChunk`, `ChangeCopy`, `Resize`, `Chmod`,
+`TakeView`, `TakeOld`, `UseView`, `Seal`, `End`, `GiveBack`, `SwapDoubt`, `Land`, `Crash`. A read has two actions, `TakeView` and
+`UseView`. `TakeOld` comes between them only without the rule `ViewInOneHold`. A write that must copy a chunk can have two, `CopyChunk` and
+`ChangeCopy`, so other steps can come between them. The buffers of the chunks have an identity, so a write into one reaches every set and
+view that refers to it.
+
+| Property | Says |
+|---|---|
+| `NewestBytes` | A read gives the newest bytes of the moment of its view |
+| `CutStaysCut` | A byte that was cut never comes back |
+| `StoredIsOneState` | A stored root is the file at one seal |
+| `TreeIsNewest` | The record in a stored root has the tree of all data up to its seal, also if the last set changed only the mode |
+
+Eight rules are members of `Fixes`, each with a configuration that must fail without it:
+
+| Member | The rule | Where |
+|---|---|---|
+| `NoRootInSet` | No set holds the root of a tree | §1 |
+| `SealedNeverWritten` | A buffer that was ever sealed is never written again | §1 |
+| `KeepIsLowest` | `Keep` is the lowest size since the set began, with the size at its beginning included | §1 |
+| `KeepOfBothSets` | Only a byte below the `Keep` of both sets comes from the stored root, also after the giving back | §1, §5 |
+| `CutHidesSealed` | A cut in the live set hides the sealed bytes past it, also in the giving back | §1, §5 |
+| `CopyIsCompared` | A write uses its copy only if the look-up still gives the buffer and the length that it copied | §1, §3 |
+| `ViewCopiesUnsealed` | A view copies the bytes of a buffer that was never sealed | §1 |
+| `ViewInOneHold` | A view takes all that it needs in one hold | §1 |
+
+There are 5 configurations that must hold and 11 that must fail. Each property has at least one that must violate it. The header of the
+module has its reductions, its assumptions, and the rules that no configuration shows to be needed.
+
+**What the runs showed.** The session ran all 16 on 2026-12-28. The 5 that must hold do, and the largest has 339,931 distinct states. The
+11 that must fail do, each by its own property. Four larger ones outside the gate found no violation either, and the largest of them has
+5,057,458 distinct states. So the model shows no hole in what §1, §3 and §5 say of file data within its bounds, and each of the eight
+rules is needed. `docs/tla/README.md` has the counts.
 
 `NfsDurability_AnsweredBeforeCommit` flips to `MustHold` when the new backend answers calls, which is at the cutover.
 
@@ -1061,8 +1113,11 @@ type Room interface {
 }
 
 // Look is a first look of §3. At most 8 calls compute at once. A call waits for its place before the
-// gate, and not longer than ctx. If something is missing it returns ErrAgain, whatever step returned.
-func (s *Sets) Look(ctx context.Context, n *Need, step func(*Step) error) error
+// gate, and not longer than ctx. room is the size of the room that the call has, and 0 if it has none.
+// If nothing is missing and step returned an error, Look returns that. Else, if the step needs more
+// than room, it returns ErrRoom. In both cases n has kept and made no buffer in this look. Else, if
+// something is missing, it returns ErrAgain, whatever step returned.
+func (s *Sets) Look(ctx context.Context, n *Need, room int64, step func(*Step) error) error
 
 // Apply is the last look and the change. It returns ErrAgain, ErrRoom or the error of step, and has
 // then changed nothing. Else it returns the number of the set to wait for: the live one if step
@@ -1092,11 +1147,15 @@ func (n *Need) Got(r block.Ref, plaintext []byte)
 func (n *Need) Lost(r block.Ref, err error) error
 
 // Charge is the room that the step needs, by the last look. While a walk of IsBelow has not ended, it has
-// at least 195 KiB for new blocks, beside the old blocks that the change needs (§8).
+// at least 195 KiB for new blocks, beside the old blocks that the change needs (§8). For each slot whose
+// old bytes the step copies, it has the larger of two: the capacity of the new buffer, and that of the
+// sealed buffer or the length of the old chunk that it copies (§8). A block of Refs is in it too, unless
+// only the walk needs it: the 195 KiB cover the way to one ancestor.
 func (n *Need) Charge() int64
 
-// Drop lets go of all blocks and buffers, and gives an unused inode number back. The Need can then
-// be used again. After an Apply that succeeded it does nothing.
+// Drop lets go of all blocks and buffers, empties Refs, and gives an unused inode number back, so that a
+// later look can give another one. It keeps Charge as it was, until the next look, and what IsBelow has
+// noted of its walk. The Need can then be used again. After an Apply that succeeded it does nothing.
 func (n *Need) Drop()
 ```
 
@@ -1120,7 +1179,8 @@ func (s *Step) Counter() uint64
 // SetRecord changes the attributes. It ignores Tree and Dir.
 func (s *Step) SetRecord(n inode.Number, r inode.Record) error
 
-// Create gives a new object near directory d its number. All runs of one step get the same one.
+// Create gives a new object near directory d its number. All runs of one step get the same one, until
+// Lost or Drop gives it up. So a step uses only the number that its own run got.
 func (s *Step) Create(d inode.Number, r inode.Record) (inode.Number, error)
 
 // Free makes a record free, and drops the data of the object. d is the directory that it was in.
@@ -1233,6 +1293,11 @@ type SealedRecord struct {
 
 - **The limit of 8 first looks is here**, inside `Sets`. The place is taken before the gate and given back after it (§3). `Apply` and the
   views need none.
+- **Nothing is taken without room** (§3). `Look` compares `Charge` with `room` before it leaves the gate. Only if the room is enough does
+  the `Need` keep a sealed buffer or get a new one. So `ErrAgain` also says that there is room for the blocks of `Refs`, an old chunk
+  included, and the caller fetches only after it. `Apply` compares in the same way with `r.Size` before it makes a buffer. After `ErrRoom`
+  the caller calls `Drop`, then gives its room back, and then asks for `Charge`, which `Drop` keeps. A copy of a sealed buffer or of an old
+  chunk can also be made after the hold, since nobody changes either.
 - **`Used` of a file with changed data is an estimate** until the point: the stored value and the bytes of the changed chunks, and at most
   the size. For a directory, `Size` and `Used` are both the exact bytes of its entries (ADR 0066 §8).
 - **The held blocks have a lock of their own**, below the gate. The point reads them with `Held` from up to 8 goroutines and without the
@@ -1247,8 +1312,9 @@ type SealedRecord struct {
 - **The number of moves belongs to `Sets`** and is under the gate. `Apply` adds one to it if the step gave a directory another `Parent`
   with `SetRecord`. The seal, the end of a point and the giving back do not change it, since they change no parent.
 - **What `IsBelow` keeps in the `Need`:** the pair that it was asked for, the number of moves, the ancestor that it has reached, what
-  finds a loop (ADR 0065 §9), and the answer when the walk has ended. For another pair, or another number of moves, it begins again. A
-  removed ancestor needs no look of its own, as §3 says. So an ancestor whose parent is no used directory is damage, and gives `vfs.ErrIO`.
+  finds a loop (ADR 0065 §9), and the answer when the walk has ended. All of it has a fixed size and stays after `Drop`, so a call that
+  asks for more room does not walk again from the target. For another pair, or another number of moves, it begins again. A removed
+  ancestor needs no look of its own, as §3 says. So an ancestor whose parent is no used directory is damage, and gives `vfs.ErrIO`.
 - **The placer belongs to `Sets`.** It is not safe for concurrent use, so a lock of its own guards it, below the gate.
 - **An error that is not of this package** comes unchanged from `Missing`, from `Codec.Judge` or from a look-up.
 
@@ -1438,17 +1504,28 @@ func ReturnPermit(ctx context.Context)
     `vfs.ErrJukebox` after 30 s and has changed nothing. When the store is back, all answered names are stored. And under the same flag,
     names scattered over a directory of 10^6 entries, created and removed. One more case has full sets, and a seal between the two looks
     of many `WRITE`s that each complete a chunk: while they wait for the larger room, they keep no old block and no buffer of a chunk.
+    One case is about a buffer that is larger than its chunk, with the largest chunks. A full chunk is sealed, cut to 1 KiB and sealed
+    again. Then a `WRITE` of 1 byte looks at it, and the point of the second seal ends before its next look. With a `room` of 0, `Look`
+    gives `ErrRoom`, `Charge` is at least the capacity of the old buffer, and after the point the live memory does not have that buffer,
+    also before `Drop`. With a `room` of `Charge`, the `Need` keeps the buffer, and the next looks lead to the right bytes. Many such
+    `WRITE`s at once, to a chunk each and with a `Call.Room` of 0, stay within the rule of §8, and each gets nil.
+    Two calls change nothing while the sets are full of bulk `WRITE`s: a `REMOVE` of a name that is not there, and a `GUARDED` `CREATE` of
+    one that is. If the sets do not hold the leaf, each gets room before the waiting `WRITE`s, and then `vfs.ErrNoEnt` or `vfs.ErrExist`.
+    If no room comes, it gets `vfs.ErrJukebox` after 30 s. If the sets hold every block of the look-up, `Look` with a `room` of 0 gives the
+    error of the step at once.
     The largest `RENAME`, `CREATE` and `REMOVE` of §8 fit in the least *B*, also if the freed record leaves a block of zeros with
     neighbours. Two moves of directories to other parents run at the same time with the least *B* of 5 MiB. The one that has the move lock
     comes to need 4.8 MiB, and the other one has that room and waits for the lock. Both get nil, and neither gets `vfs.ErrJukebox`. The
     largest `RENAME` moves a directory below 100 ancestors, whose blocks are not in the cache. Each block is under another node of level 0
     of the inode file, and some are under other nodes of level 1 where small limits make that cheap. Most entries of those nodes can name
     blocks that do not exist. The call succeeds at the least *B*. Beside the blocks for its change, it never holds more than the way to
-    one ancestor. While such a walk waits for a fetch, another call moves an ancestor. If the directory that moves is then above the
-    target, the call gets `vfs.ErrInval`, and the tree has no loop. If it is not, the walk begins again, and the call gets nil. The same
-    if the walk has ended, and the call waits for the fetch of another block. Each changed chunk has the length that `Splice` asks for,
-    also after a cut, growth and a giving back. The race detector runs over writers, readers, points and a stop together, and over
-    `LetGo` after a seal beside 8 `Splice` calls that read the same set.
+    one ancestor. While only blocks of that way are in `Refs`, `Charge` is the same as with them held, and not above the least *B*. For a
+    move with less than 195 KiB of new blocks, it has 195 KiB for them until the walk ends. After `ErrRoom` and `Drop`, `Charge` is
+    unchanged, and the next look goes on at the ancestor that the walk had reached. While such a walk waits for a fetch, another call
+    moves an ancestor. If the directory that moves is then above the target, the call gets `vfs.ErrInval`, and the tree has no loop. If it
+    is not, the walk begins again, and the call gets nil. The same if the walk has ended, and the call waits for the fetch of another
+    block. Each changed chunk has the length that `Splice` asks for, also after a cut, growth and a giving back. The race detector runs
+    over writers, readers, points and a stop together, and over `LetGo` after a seal beside 8 `Splice` calls that read the same set.
 14. By hand before the release: a Linux and a macOS client, a store that hangs for 5 minutes, and a `MKDIR`, a `REMOVE` and a
     `RENAME` that wait. No call is done twice. The same with a wait of 10 minutes in a test build shows if a longer wait is safe (O2).
 15. **The tree in a live record.** Data is sealed, a `chmod` comes during the point, two points are stored, and a new mount reads all
@@ -1566,7 +1643,7 @@ The table holds while the mount is `Writable`. Once it has ended, whatever a run
 |---|---|---|---|---|
 | P0 | A probe for the conditional `PUT` in `cmd/strata-measure`. Done: on `main` as #310 | `junior-coder` | its text in `docs/strata-measure.md` | its own |
 | P1 | `docs/DESIGN.md`, `docs/vocabulary.md`, the cross-references, the signatures of §13, the interface of §15, and the symbols of E22 to E25. Done on 2026-12-27 | `architect` | nothing | |
-| P2, P3 | `docs/tla/ConsistencyPoint.tla`, then `docs/tla/TreeData.tla`. P2 is done on 2026-12-28 (§11) | `architect` | P1 | 1 |
+| P2, P3 | `docs/tla/ConsistencyPoint.tla`, then `docs/tla/TreeData.tla`. Both are done on 2026-12-28 (§11) | `architect` | P1 | 1 |
 | P4a | `Missing` in `internal/tree`, with `Held`, `Run` and `Pending` | `coder` | P1 | 2, for one file |
 | P4b | `Missing` in `internal/dir`. Done on 2026-12-28 | `coder` | P1, and P4a for the type `tree.Held` | 2, for one directory |
 | P4c | `internal/budget` | `coder` | P1 | the rules of §8, without a point |
@@ -1710,6 +1787,10 @@ Each is my judgement.
     from the history that §3 gives, and the run of `ConsistencyPoint_NoJudgeSealedAlone` confirmed that history.
 27. The sizes in `ConsistencyPoint.tla` stand for the real ones: two names in a leaf, two records in a block, and no nodes above the
     leaves. So the model shows no join at a higher level and no lost node. Test 2 of §14 must.
+28. For a slot that it copies, a call reserves the larger of two: the capacity of the new buffer, and the size of what it copies (§8). A
+    look takes nothing before that room is there, and so `Look` gets the room (§3, §13). The other way was to accept a short time in which
+    nothing counts such buffers. Then the rule of §8 would need a bound by the number of calls and the largest chunk. The price is that a
+    call that could change something can wait for room also if it changes nothing in the end (§8).
 
 ## Alternatives considered
 
