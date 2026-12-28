@@ -46,7 +46,7 @@ func (c chunk) bytes() []byte {
 	return c.buf.data[:c.length:c.length]
 }
 
-// file is what one set has of a file.
+// file is the data that one set has of a file or a symlink.
 type file struct {
 	keep   uint64 // the lowest size since the set began, that at its beginning included
 	size   uint64
@@ -57,9 +57,9 @@ type file struct {
 	added   uint64 // the length of all chunks
 }
 
-// charge is what the file is charged, but for its held blocks and its record.
+// charge is what the data is charged, but for its held blocks.
 func (f *file) charge(slot uint64) int64 {
-	return kib + f.buffers + f.nodes.charge(slotCount(f.size, slot))
+	return f.buffers + f.nodes.charge(slotCount(f.size, slot))
 }
 
 func (f *file) put(slot uint64, c chunk) {
@@ -305,46 +305,9 @@ func (sl *stepSlot) charge(slot uint64) int64 {
 	return 0
 }
 
-// stepFile is an object that a run has looked up, with the changes of the run.
-type stepFile struct {
-	number       inode.Number
-	record       inode.Record // that of the stored root
-	live, sealed *file        // what the sets have of it, or nil
-	slot         uint64       // the length of a slot
-
-	base  uint64 // the size before the step
-	size  uint64 // the size now
-	low   uint64 // the lowest size in the step, base included
-	slots map[uint64]*stepSlot
-
-	// isChanged says that a call of the step changed the file. Each call is judged for
-	// itself, so it stays true if a later call takes the change back (§13).
-	isChanged bool
-
-	// What planFile finds out.
-	order  []*stepSlot // slots, ascending
-	places []uint64    // the slots that can make new nodes (§8), ascending
-}
-
-// newStepFile is an object with the changes of both sets, and none of the step.
-func (s *Sets) newStepFile(n inode.Number, r inode.Record) *stepFile {
-	f := &stepFile{number: n, record: r, slot: s.slot, slots: make(map[uint64]*stepSlot)}
-	f.live, f.sealed = s.filesOf(n)
-	switch {
-	case f.live != nil:
-		f.base = f.live.size
-	case f.sealed != nil:
-		f.base = f.sealed.size
-	default:
-		f.base = r.Tree.Size
-	}
-	f.size, f.low = f.base, f.base
-	return f
-}
-
 // setsKeep is where the stored bytes end that both sets have left.
-func (f *stepFile) setsKeep() uint64 {
-	keep := f.record.Tree.Size
+func (f *stepObject) setsKeep() uint64 {
+	keep := f.root.Size
 	for _, t := range []*file{f.live, f.sealed} {
 		if t != nil {
 			keep = min(keep, t.keep)
@@ -355,13 +318,13 @@ func (f *stepFile) setsKeep() uint64 {
 
 // isMoved reports whether the step moved the end of the file, also if it came back
 // after a cut.
-func (f *stepFile) isMoved() bool {
+func (f *stepObject) isMoved() bool {
 	return f.size != f.base || f.low < f.base
 }
 
 // touch returns the notes on a slot. For a new one it looks up where the old bytes
 // are: in the live set, then in the sealed one, then in the stored root (§1).
-func (f *stepFile) touch(slot uint64) *stepSlot {
+func (f *stepObject) touch(slot uint64) *stepSlot {
 	if sl := f.slots[slot]; sl != nil {
 		return sl
 	}
@@ -395,7 +358,7 @@ func (f *stepFile) touch(slot uint64) *stepSlot {
 }
 
 // grow makes the file longer. The last chunk becomes longer too.
-func (f *stepFile) grow(size uint64) {
+func (f *stepObject) grow(size uint64) {
 	if f.size%f.slot != 0 {
 		f.touch(f.size / f.slot)
 	}
@@ -403,7 +366,7 @@ func (f *stepFile) grow(size uint64) {
 }
 
 // cut makes the file shorter.
-func (f *stepFile) cut(size uint64) {
+func (f *stepObject) cut(size uint64) {
 	for slot := range f.slots {
 		if slot*f.slot >= size {
 			delete(f.slots, slot)
@@ -417,8 +380,8 @@ func (f *stepFile) cut(size uint64) {
 }
 
 // used is the estimate of the bytes that are not in holes (§13).
-func (f *stepFile) used() uint64 {
-	used := f.record.Tree.Used
+func (f *stepObject) used() uint64 {
+	used := f.root.Used
 	for _, t := range []*file{f.live, f.sealed} {
 		if t != nil {
 			used += t.added
@@ -434,12 +397,12 @@ func (f *stepFile) used() uint64 {
 }
 
 // changeable returns the notes on a file whose data the step wants to change.
-func (s *Step) changeable(n inode.Number) (*stepFile, error) {
-	f, ok, err := s.object(n)
+func (s *Step) changeable(n inode.Number) (*stepObject, error) {
+	f, err := s.used(n)
 	if err != nil {
 		return nil, err
 	}
-	if !ok || f.record.Type == vfs.TypeDir {
+	if f.record.Type == vfs.TypeDir {
 		return nil, ErrInvalid
 	}
 	return f, nil
@@ -463,7 +426,7 @@ func (s *Step) Write(n inode.Number, off uint64, p []byte) error {
 	if end < off || end > s.run.sets.layout.MaxSize() {
 		return tree.ErrTooLarge
 	}
-	f.isChanged = true
+	f.isChanged, f.changesData = true, true
 	if end > f.size {
 		f.grow(end)
 	}
@@ -491,18 +454,18 @@ func (s *Step) Resize(n inode.Number, size uint64) error {
 	case size > s.run.sets.layout.MaxSize():
 		return tree.ErrTooLarge
 	case size > f.size:
-		f.isChanged = true
+		f.isChanged, f.changesData = true, true
 		f.grow(size)
 	case size < f.size:
-		f.isChanged = true
+		f.isChanged, f.changesData = true, true
 		f.cut(size)
 	}
 	return nil
 }
 
 // planFile works out what happens to each slot, and which old blocks that needs (§3).
-func (r *run) planFile(f *stepFile) error {
-	if !f.isChanged {
+func (r *run) planFile(f *stepObject) error {
+	if !f.changesData || !f.isThere {
 		return nil
 	}
 	for _, sl := range f.slots {
@@ -529,7 +492,7 @@ func (r *run) planFile(f *stepFile) error {
 	}
 	f.findPlaces(changed)
 
-	refs, err := r.sets.dataTrees.Missing(f.record.Tree, tree.Pending{
+	refs, err := r.sets.dataTrees.Missing(f.root, tree.Pending{
 		Keep: min(f.setsKeep(), f.low),
 		Size: f.size,
 		Runs: runsOf(changed),
@@ -560,7 +523,7 @@ func (r *run) planFile(f *stepFile) error {
 
 // findPlaces fills places. The end counts by the Keep of the live set alone, since
 // its point starts from the root that the sealed set makes (§8).
-func (f *stepFile) findPlaces(changed []uint64) {
+func (f *stepObject) findPlaces(changed []uint64) {
 	f.places = slices.Clone(changed)
 	keep := f.low
 	if f.live != nil {
@@ -576,7 +539,7 @@ func (f *stepFile) findPlaces(changed []uint64) {
 }
 
 // plan works out what happens to one slot.
-func (r *run) plan(f *stepFile, sl *stepSlot) error {
+func (r *run) plan(f *stepObject, sl *stepSlot) error {
 	off := sl.slot * f.slot
 	sl.length = min(f.slot, f.size-off)
 	before := uint64(0) // the length before the step
@@ -618,8 +581,8 @@ func (r *run) plan(f *stepFile, sl *stepSlot) error {
 // locate finds the old bytes of a slot that only the stored root has. It reads one
 // byte, which finds the old chunk and checks its length. So the copy can be made
 // after the hold.
-func (r *run) locate(f *stepFile, sl *stepSlot) error {
-	root := &f.record.Tree
+func (r *run) locate(f *stepObject, sl *stepSlot) error {
+	root := &f.root
 	if root.Name == (seal.Name{}) {
 		if root.Size <= tree.InlineSize {
 			sl.action = actNew
@@ -707,7 +670,7 @@ func (c *copied) make() {
 // old bytes are here. The bytes are copied later, after the hold.
 func (r *run) newCopies() []*copied {
 	var copies []*copied
-	for n, f := range r.files {
+	for n, f := range r.objects {
 		for _, sl := range f.order {
 			if sl.action != actCopy || sl.copy != nil || sl.old == nil {
 				continue
@@ -729,22 +692,19 @@ func (r *run) newCopies() []*copied {
 	return copies
 }
 
-// changeFile makes the change of one file in the live set.
-func (r *run) changeFile(f *stepFile) {
-	t := r.sets.live
+// changeFile makes the change of the data of one file, and returns what the live set
+// then has of it.
+func (r *run) changeFile(f *stepObject) *file {
 	to := f.live
 	if to == nil {
 		to = &file{keep: f.base, size: f.base}
-		t.files[f.number] = to
-	} else {
-		t.uncount(to, f.slot)
 	}
 	if f.low < f.base {
 		to.removeFrom(slotCount(f.low, f.slot))
 	}
 	for _, sl := range f.order {
 		if sl.action != actNone {
-			to.put(sl.slot, sl.build(t.number, f.slot))
+			to.put(sl.slot, sl.build(r.sets.live.number, f.slot))
 		}
 	}
 	for _, slot := range f.places {
@@ -752,7 +712,7 @@ func (r *run) changeFile(f *stepFile) {
 	}
 	to.keep = min(to.keep, f.low)
 	to.size = f.size
-	t.count(to, f.slot)
+	return to
 }
 
 // build makes the new chunk. number is that of the live set.

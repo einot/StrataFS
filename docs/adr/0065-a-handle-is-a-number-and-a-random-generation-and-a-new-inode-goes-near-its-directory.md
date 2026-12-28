@@ -50,6 +50,9 @@ code of the package and no decision of the owner changes.
 that a point has sealed now also stands in §16, at the mask for `Learn` and at `Give`. A reader of §16 alone could miss
 it. Test 22 says what it means for that test, and §16 asks for one more test. No rule and no code of the package changes.
 **Revised:** 2026-12-28, second — the test for #42 is in part P5b of ADR 0068, and not in P5a (§16). Nothing else changes.
+**Revised:** 2026-12-28, third — for the contract of part P5b of ADR 0068. The last block of the file is taught at the first
+creation and not at the mount (§7), and block 0 only when a creation or a removal reads it. The table of §16 says so. No rule
+of the format and no code of the package changes.
 **Issue:** #15 (phase 3) and #107
 
 ## Context
@@ -397,7 +400,7 @@ The rest of the rule:
   the shared block, there is no shared block until step 4 needs one.
 - **A block is known** if the caller taught it to the placer, or if the placer began it. The
   caller teaches each block that a creation or a removal read, and the last block of the file
-  when it mounts.
+  at the first creation (ADR 0068 §13).
 - **The placer knows no block at the start.** It never offers a number in a block that nobody
   has read.
 - **The limits of memory.** The placer knows at most 8,192 blocks and follows at most 4,096
@@ -1537,6 +1540,7 @@ wait by §6, which each list names since 2026-12-28:
 | Hold no lock that other calls need during a fetch | §2 there, without an exception. A move gives the move lock back before each fetch |
 | Seal contents and not blocks | §1 there |
 | `Give`, `Forget`, `NoGrowth`, and the list of numbers | §3 and §4 there. A creation calls `NoGrowth` when it finds that the way to the end is lost, and not after a failed `Splice`. The placer forgets a lost block. After a failure of the store the call gets `vfs.ErrJukebox` instead |
+| Learn block 0 and the last block before the first `Take` | Replaced by §13 there, *What the contract of part P5b settles*. The last block is learned at the first creation. If it cannot be read, the creation goes on without it. Block 0 is learned only when a creation in one of its directories or a removal in it reads it. So at most 254 numbers stay unused for a time |
 | Get past a block that cannot be read at the point | The block is held, so every step is stored (§3 there). Nothing is left out, and the rule for later moves has no case |
 | Moves of directories one at a time | No move comes between the check of another one and its change: the number of moves (§3 there). The move lock orders them besides (§2 there) |
 | Count the memory of `Edit` | §8 there: 64 KiB for each block with a changed record, and 1 KiB for each record |
