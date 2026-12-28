@@ -1287,8 +1287,9 @@ keyword or predeclared identifier, or a TLA+ reserved word.
 ## V18. Consistency point
 
 `docs/tla/ConsistencyPoint.tla`, for ADR 0068 §3 to §5 and §11, and for the rule on numbers of ADR 0065 §6 and §16. Part P2
-of ADR 0068 §16 wrote it, before the code. No code performs its actions yet, so `docs/tla/trace.tsv` has no row for it.
-Every name here is reserved, ADR 0068.
+of ADR 0068 §16 wrote it, before the code. `internal/change` has the code of `Look`, `Apply`, `Seal`, `End`, `LetGo` and `GiveBack`
+since 2026-12-28. The rest comes with parts P6a to P6c. `docs/tla/trace.tsv` gets the rows of all actions in one pass, with part P6c
+(ADR 0068 §11). Until then every name here is reserved, ADR 0068.
 
 **The machine.** `phase` holds the state of V16, as the string of its bare name.
 
@@ -1401,9 +1402,10 @@ state `Free` of a record. Here it is the value of such a record.
 ## V19. Tree and data
 
 `docs/tla/TreeData.tla`, for ADR 0068 §1 and §11: one file of three slots and its mode. Part P3 of ADR 0068 §16 wrote it,
-before the code. Only `Splice` and `ReadAt` exist, in `internal/tree`, and the module takes their contracts as given:
-`IsEdit`, `NeedsOldChunk` and `Spliced` stand for the first, and `OldByte` for the second. No code performs the actions
-yet, so `docs/tla/trace.tsv` has no row for them. Every name here is reserved, ADR 0068.
+before the code. The module takes the contracts of `Splice` and `ReadAt` of `internal/tree` as given:
+`IsEdit`, `NeedsOldChunk` and `Spliced` stand for the first, and `OldByte` for the second. `internal/change` has the code of the
+steps, the views, the seal, the end and the giving back since 2026-12-28. The rows of `docs/tla/trace.tsv` come as those of V18.
+Until then every name here is reserved, ADR 0068.
 
 **The machine.** `phase` holds a state of V16, as the string of its bare name. Only `"Idle"`, `"Building"` and `"Doubt"`
 occur here.

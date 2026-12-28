@@ -1543,7 +1543,7 @@ wait by §6, which each list names since 2026-12-28:
 | Learn block 0 and the last block before the first `Take` | Replaced by §13 there, *What the contract of part P5b settles*. The last block is learned at the first creation. If it cannot be read, the creation goes on without it. Block 0 is learned only when a creation in one of its directories or a removal in it reads it. So at most 254 numbers stay unused for a time |
 | Get past a block that cannot be read at the point | The block is held, so every step is stored (§3 there). Nothing is left out, and the rule for later moves has no case |
 | Moves of directories one at a time | No move comes between the check of another one and its change: the number of moves (§3 there). The move lock orders them besides (§2 there) |
-| Count the memory of `Edit` | §8 there: 64 KiB for each block with a changed record, and 1 KiB for each record |
+| Count the memory of `Edit` | §8 there: 64 KiB for each block with a changed record, and 1.5 KiB for each record |
 | The test of an unreadable inode-file block | The calls that need the block are refused, and all others are stored |
 | The two moves of §10, with the block of *m* unreadable at the point | Both are stored |
 | The `REMOVE` and the `CREATE` of §6, with a directory that cannot be saved | The case cannot arise |
