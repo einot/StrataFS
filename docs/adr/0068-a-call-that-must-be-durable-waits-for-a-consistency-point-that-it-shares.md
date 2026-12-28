@@ -2,9 +2,9 @@
 
 **Status:** Accepted on 2026-12-25, on the owner's answers of that day (*The owner's decisions*). The swap and parallel uploads are
 measured before part P6b, and not before the acceptance (*To measure*). `docs/DESIGN.md`, `docs/vocabulary.md` and the other ADRs
-follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. Of their code, parts P4a to P4d are written:
-`Missing` in `internal/tree` and in `internal/dir`, `internal/budget`, and the permits in `internal/sunrpc`. No other package uses them
-yet.
+follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. Of their code, parts P4a to P4d and P5a are written:
+`Missing` in `internal/tree` and in `internal/dir`, `internal/budget`, the permits in `internal/sunrpc`, and in `internal/change` the file
+data, the views and the held blocks. `internal/change` uses `Missing` of `internal/tree`. No other package uses any of them yet.
 **Date:** 2026-12-25
 **Revised:** 2026-12-27 — with the first half of part P1. *Status* no longer says that the documents follow later. §1 cites the old text
 of `docs/DESIGN.md` §5 as past. §16 says what is done: P0 is on `main` as #310. *To measure* names the probe for the swap. *What the
@@ -43,6 +43,11 @@ set counts for `Keep`, and a call keeps a reference to the buffer that it copied
 least their capacity, and a look takes nothing before that room is there (§3). So one signature changed: `Look` of `internal/change` gets
 the room (§13). §8 now says that a call that could change something can wait for room, also if it changes nothing in the end. Test 13 of
 §14 has new cases, and Assumption 28 is new. No sum, no least value and no decision of the owner changed.
+**Revised:** 2026-12-28 — with the code of part P5a. §13 has a list of what that code settled in `internal/change`: numbers, charges, the
+order of the results, and what counts as a change. Test 2 of §14 says where the joins of two levels are tested, and what room the first of
+two moves has. §3 now says that the letting go judges in parts and drops at the end, and §11 how the model differs. §3 and §4 say that the
+live set takes no data chunk from a point. Assumption 5 has the places of one hold. The test for #42 moves to part P5b (*Open issues*).
+*Status*, §8 and §16 say which code exists. No signature, no value and no decision of the owner changed.
 **Issue:** #44, #199 and #102. It says what is left of #42, #71, #106, #107, #141, #196 and #201. #266 sets what must stay
 possible
 
@@ -240,11 +245,12 @@ that step.
 - **After a failed point** the stored root is the same, and the two sets become one, with the blocks of both.
 - **After a stored point** the live set stands on a new root. A block that it needs there was made by the point, or is an old one. An
   old one that would be joined was needed on the old root too. An old one that is only now on the way to a change has a longer range,
-  and the set that made it longer holds it. So the end of a point first keeps the blocks of both sets and the new ones.
-- **Letting go.** After that, strata lets go of what the live set does not need on the new root, in small parts. Each part is judged
-  and dropped in one exclusive hold, so no step comes between. A step that had counted on such a block finds it missing at its last
-  look. If a seal comes first, the rest is judged against the sealed set, which then has it. All parts are done before the next point
-  ends. Without this, the held blocks would grow without a bound.
+  and the set that made it longer holds it. So the end of a point first keeps the blocks of both sets and the new blocks, but for data
+  chunks.
+- **Letting go.** After that, strata lets go of what the live set does not need on the new root, in small parts. Each part is judged in one
+  exclusive hold, and the hold of the last part drops what nothing needs. A step between two parts marks what it needs. A step that had
+  counted on a dropped block finds it missing at its last look. If a seal comes first, the rest is judged against the sealed set, which
+  then has it. All parts are done before the next point ends. Without this, the held blocks would grow without a bound.
 - **After a seal, that judging counts the changes of the sealed set alone**, and not those of the live set. Take a `REMOVE` that empties a
   half and is sealed, and a `CREATE` in that half during the point. With both sets, no range has grown, so the block beside the half seems
   not needed. But the new root has the removal alone. There the range has grown, and the point after it needs that block for the `CREATE`.
@@ -268,8 +274,8 @@ One point runs at a time.
 4. **Upload.** Only now is the list of blocks complete. Call `Store` for each, 32 at once, in any order.
 5. **Swap.** After every `Store` gave nil, call `Volume.Swap`.
 6. **End.** In one exclusive hold of the gate, the new root becomes the stored root, the sealed set goes, the live set takes over
-   the held and the new blocks (§3), and numbers that are free in every view go back to the placer (ADR 0065 §7). Then the calls
-   that waited are answered.
+   the held blocks and the new blocks, but for data chunks (§3), and numbers that are free in every view go back to the placer (ADR 0065
+   §7). Then the calls that waited are answered.
 
 Steps 2 to 5 hold no lock that a call of a client needs, and steps 2 and 3 fetch nothing. Nothing is uploaded before step 4, file
 data included. So the trees in the bucket change at one moment, and an unfinished point leaves only blocks that nothing names.
@@ -473,10 +479,10 @@ of 32 MiB (derived). The cache and the fetches have their own bounds (ADR 0063).
 buffers of its view. Those grow with the running calls and not with the changes. **All this is live memory.** Go collects only when the
 heap is about twice as large, by default. So the process can take about twice the sum.
 
-The figures come from reading `internal/tree`, `internal/dir` and `internal/inode`, and from the types of §13. The code of the sets does
-not exist yet, and `Missing` in `internal/dir` was not measured. So both parts stay an estimate. Test 13 measures all of it. Until
-then, the charges above are the safe side of each derived figure. **The three flat ones, counted from the types** on a machine of 64
-bits:
+The figures come from reading `internal/tree`, `internal/dir` and `internal/inode`, and from the types of §13. The code of the sets exists
+for file data, and not yet for records and names (§16). `Missing` in `internal/dir` was not measured. So both parts stay an estimate.
+Test 13 measures all of it. Until then, the charges above are the safe side of each derived figure. **The three flat ones, counted from
+the types** on a machine of 64 bits:
 
 - **A name:** a `dir.Change` is 88 bytes. A structure that is ordered by cookie has at most two nodes for each change. Each is 128 bytes:
   a range, two children, the sums, and the split ranges (§13). So the set needs 344. `Splice` and `Check` keep the change in their
@@ -723,6 +729,7 @@ At first it has four names, for four of six inode numbers. Actions: `Look`, `Fet
 `Swap`, `Settle`, `IdleDoubt`, `End`, `LetGo`, `GiveBack`, `Reply`, `Crash`. `Look` and `Apply` are two actions, so another step can
 come between them.
 A `Seal` can come between `End` and `LetGo`, and then `LetGo` judges a block against the sealed set, if that has it (§13).
+The model drops part by part, and the code only at the end, which keeps more and never less (§3).
 `Lose` makes a block unreadable or wrong at any moment. `Swap` has the five outcomes that `FsinfoSwap.tla` allows one mount: stored,
 not stored, in doubt, stored late, diverged. The two modules meet there by argument, and TLC does not check it. The durable root and
 the root in the bucket are two variables, which v0.3 moves together (§15).
@@ -1318,6 +1325,42 @@ type SealedRecord struct {
 - **The placer belongs to `Sets`.** It is not safe for concurrent use, so a lock of its own guards it, below the gate.
 - **An error that is not of this package** comes unchanged from `Missing`, from `Codec.Judge` or from a look-up.
 
+What the code of part P5a settled:
+
+- The first live set has the number 1. A seal gives the next number to the new live set. After a giving back, the live set keeps its own
+  number, which is the higher one. So a call that waits for a number is answered when a set with that number or a higher one is stored.
+- `Counts` counts each changed chunk, each changed name and each object with a change.
+- `Need.Charge` is what the step adds to the charge of the live set. What it takes out of the set does not lower it. It can be 0, and then
+  the call needs no room. If the step lacked a block, it has only the old blocks that the step asked for so far, and the 195 KiB of a walk
+  that has not ended. So it can rise and fall from one look to the next.
+- A block of `Refs` is charged the length that the entry of its parent claims. The top node of a tree is charged as a full one, since the
+  root does not say how many entries it has.
+- The new nodes of a tree are charged from its places alone: the slots that the set changed, and, if it moved the end of the file, the last
+  slot before the `Keep` of that set. A node of level 0 covers at least 1,638 slots and one of level 1 at least 1,024 × 1,638, so a set is
+  charged one node for each such range with a place, and one of level 2. Each has the length that a file of that size can fill. A giving
+  back joins the places of both sets.
+- A block that both sets hold is charged to the sealed set. A buffer that both sets have after a cut is charged to both.
+- `End` takes no data chunk of `made` into the live set, since a later step fetches an old chunk when it needs one.
+- `LetGo` judges at most 1,024 places in one hold, and marks what they need. The hold that judges the last places drops the rest. `Apply`
+  marks what its step needs, so a step between two parts loses nothing. If a judgement fails, nothing is dropped. The caller finishes the
+  list before the next `End`, since the held blocks could else grow without a bound. An `End` over an unfinished list loses nothing, since
+  the new list has every block that the live set then holds.
+- An error of `Missing` counts as an error of the step. The changes of a step that lacked a block or returned an error of its own are not
+  judged.
+- If `ctx` ends while a look waits for its place, `Look` returns its error. With a free place, `Look` does not look at `ctx`. So
+  `Points.Step` looks at its clock before each `Look` and before `Apply`.
+- `Apply` calls `Spend` one time if it changed something, and never else. After an `ErrAgain` of `Apply`, `Refs` can be empty.
+- `ViewFile` of a file whose size no set has gives a `Keep` of `math.MaxUint64`. `Added` counts a chunk that both sets have two times.
+- `Write` and `Resize` give `ErrInvalid` for a free record, for a directory and for a number that no object has. After that they give
+  `tree.ErrTooLarge` for an end above the largest file. An empty `Write` is never refused for its offset (ADR 0007, Assumption 8).
+- `Apply` gives its results in the order of `Look`: the error of the step if nothing is missing, then `ErrRoom`, then `ErrAgain`. A copy
+  that is missing or no longer good counts as something missing. If the step could not run to its end, the need is that of what it asked
+  for so far. Then `Apply` gives `ErrAgain` if the room is enough for that, and a later look gives `ErrRoom` if the whole step needs more.
+  The call keeps its room after `ErrAgain`.
+- Each call of a step is judged for itself. A `Write` of at least 1 byte changes the object, and so does a `Resize` to another size than
+  that of the moment, whatever follows in the step. The set keeps only what the whole step leaves. This is simpler than a rule for the net
+  effect. Its price is a record that the point makes again.
+
 #### `internal/point`
 
 ```go
@@ -1458,10 +1501,12 @@ func ReturnPermit(ctx context.Context)
    between the end of a point and the letting go: the `REMOVE` is sealed, the `CREATE` is applied, and only then `LetGo` runs to its end.
    The next point and the one after it find every block held (§3). Steps that come to need a block just when it is let go of. Two moves
    of directories, by `Look` and `Apply` of `internal/change` alone: a `Look` ends the walk of the first move, the second one is applied,
-   and then the `Apply` of the first gives `ErrAgain` and changes nothing. Its next looks walk again. If its directory is
+   and then the `Apply` of the first gives `ErrAgain` and changes nothing. The first move has room well above its `Charge` for that, since a
+   walk that begins again needs at least 195 KiB for new blocks. Its next looks walk again. If its directory is
    now above the target, the call gets `vfs.ErrInval`. If not, the move succeeds. And an empty block: `Got` gets a nil slice for an old
    node of a file, for a block of the inode file, and for a leaf and a node of a directory. The next `Look` gives a
-   `*MalformedError` with the `Ref` of that block, and not `ErrAgain`.
+   `*MalformedError` with the `Ref` of that block, and not `ErrAgain`. `internal/change` has no small limits for the tree of a file, since
+   those of `internal/tree` are not exported. Joins that go up two levels are in the tests of P4a.
 3. **Lost or wrong before the call.** For each row of §3: the call fails with its status, nothing has changed, and an unrelated call
    beside it becomes durable. One case is an object that always gives 500 beside a store that works. In others the block is there and
    does not match its parent, breaks the layout, or would make the directory too deep. No case halts the mount.
@@ -1644,11 +1689,11 @@ The table holds while the mount is `Writable`. Once it has ended, whatever a run
 | P0 | A probe for the conditional `PUT` in `cmd/strata-measure`. Done: on `main` as #310 | `junior-coder` | its text in `docs/strata-measure.md` | its own |
 | P1 | `docs/DESIGN.md`, `docs/vocabulary.md`, the cross-references, the signatures of §13, the interface of §15, and the symbols of E22 to E25. Done on 2026-12-27 | `architect` | nothing | |
 | P2, P3 | `docs/tla/ConsistencyPoint.tla`, then `docs/tla/TreeData.tla`. Both are done on 2026-12-28 (§11) | `architect` | P1 | 1 |
-| P4a | `Missing` in `internal/tree`, with `Held`, `Run` and `Pending` | `coder` | P1 | 2, for one file |
+| P4a | `Missing` in `internal/tree`, with `Held`, `Run` and `Pending`. Done on 2026-12-28 | `coder` | P1 | 2, for one file |
 | P4b | `Missing` in `internal/dir`. Done on 2026-12-28 | `coder` | P1, and P4a for the type `tree.Held` | 2, for one directory |
-| P4c | `internal/budget` | `coder` | P1 | the rules of §8, without a point |
-| P4d | The permits in `internal/sunrpc` | `coder` | P1 | 11, with a handler that waits |
-| P5a | `internal/change`: file data, views, held blocks | `coder` | P3, P4a | 2, 12, without a store |
+| P4c | `internal/budget`. Done on 2026-12-28 | `coder` | P1 | the rules of §8, without a point |
+| P4d | The permits in `internal/sunrpc`. Done on 2026-12-28 | `coder` | P1 | 11, with a handler that waits |
+| P5a | `internal/change`: file data, views, held blocks, with `Step.Object` and `Step.Counter`. Done on 2026-12-28 | `coder` | P3, P4a | 2, 12, without a store |
 | P5b | `internal/change`: records, directories, numbers, the walk upward | `coder` | P2, P4b | 2, 3, 4, without a store |
 | P6a | `internal/point`: steps 1 to 3 of §4 | `coder` | P5a, P5b | 2, 4, 13, 15 |
 | P6b | `internal/point`: the interface of §15 for the bucket, the end, the giving back | `coder` | P6a | 8, 9 |
@@ -1718,7 +1763,7 @@ The proof of concept keeps each defect until the cutover. The issues can close t
 only the titles were known here.
 
 - **Settled here:** #44 (§3, §7), #199 (§3) and #102 (§9). **By others:** #71 (ADR 0064), #106 and #201 (ADR 0063), #107 (ADR 0065),
-  #196 (ADR 0067 §6), and #42 by the keys of ADR 0065 §16, with a test in P5a.
+  #196 (ADR 0067 §6), and #42 by the keys of ADR 0065 §16, with a test in P5b.
 - **#141:** settled within one mount by ADR 0067 §8 and §5 here. A late write of an earlier process makes the next mount diverge. No
   answered change is lost, and a new mount helps. A store without conditional writes, and a late write of a creation, stay open.
 
@@ -1741,7 +1786,8 @@ Each is my judgement.
 3. `COMMIT` ignores its file and its range, as today.
 4. The times of §5 and §9, but for the 2 minutes (O2). The numbers of §8, the least `--max-dirty`, and that bulk calls come last. The flat
    charges and the factors 5 and 8 are generous on purpose, and so is the limit of 8 first looks at once.
-5. The bound of 65,536 numbers in §3. 8 files or directories, and 32 uploads, at once in a point. One exclusive hold for all steps.
+5. The bound of 65,536 numbers in §3. 8 files or directories, and 32 uploads, at once in a point. One exclusive hold for all steps. At
+   most 1,024 places in one hold of `LetGo` (§13), which is not measured.
 6. `vfs.ErrROFS` in a diverged or halted mount. `ErrNoEpoch` and `ErrInvalid` from `Swap` halt the mount.
 7. That the macOS client tries again after `vfs.ErrJukebox` is from memory. For Linux, ADR 0033 read the code.
 8. The new packages, the methods and their names, and the name `Halted`.
