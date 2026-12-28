@@ -87,11 +87,11 @@ the `Machine` of an `fsm.IllegalError`. Field `FS.mode`, an
 | `Diverge` | event | `mountDiverge` | `Diverge(m)` | `Writable` to `Diverged` | exists, with ADR 0014 §7's conversion (the note below) |
 | `Close` | event | `mountClose` | `Close(m)`; in NfsDurability `Close`, which `FinalCommit` conjoins with `CloseAfterFinal` | `Writable`, `ReadOnly` and `Diverged` to `Closed`, fired by `FS.Close` (ADR 0033 §5); NfsDurability models one, `Writable` to `Closed` | exists, as of `eaad27e` |
 | `Mutable` | predicate | `(*FS).mutable` | `Mutable(m)` | nil exactly when `Writable` | exists, `internal/blobfs/fs.go` |
-| `Halted` | state | `mountHalted` | `"Halted"` | strata does not trust the root that it was about to store. It takes no more changes, and reads go on. Only format 3 has it | reserved, ADR 0068 |
-| `Fault` | event | `mountFault` | `Fault` | `Writable` to `Halted`. Only format 3 has it | reserved, ADR 0068 |
+| `Halted` | state | `mountHalted` | `"Halted"` | strata does not trust the root that it was about to store. It takes no more changes, and reads go on. Only format 3 has it | exists since 2026-12-28, `internal/point/mode.go` |
+| `Fault` | event | `mountFault` | `Fault` | `Writable` to `Halted`. Only format 3 has it | exists since 2026-12-28, `internal/point/mode.go` |
 
 **The mount mode of format 3** is a machine of its own, in `internal/point/mode.go` (ADR 0068 §10).
-It is not in the code yet, and part P6c of ADR 0068 §16 brings it. Its Go types, its constants, its
+It is in the code since 2026-12-28, with part P6c of ADR 0068 §16. Its Go types, its constants, its
 table `mountModes` and the name `"mode"` are those above. Its field is `Points.mode`. It has the
 states of the table above, `Halted` included, and these edges:
 
@@ -865,11 +865,11 @@ from its first access to the charge or to `of.bytes` until its last, and a
   adoption or a divergence, and it reads no caller; it is a step the server
   takes on a store's answer, which ADR 0018 §2 keeps outside the policy rule
   (ADR 0022 §6). Exists, as of `71fee34`.
-- `MayChange` = `mayChange(mode, health)`, a plain function that will be in
+- `MayChange` = `mayChange(mode, health)`, a plain function in
   `internal/point/gate.go`: the one place that decides whether a mount of
   format 3 takes a change now, from the mount mode (V1) and the store health
-  (V17) and nothing else (ADR 0068 §10). Exemption E24 covers it. Reserved,
-  ADR 0068.
+  (V17) and nothing else (ADR 0068 §10). Exemption E24 covers it. Exists since
+  2026-12-28.
 
 ## V8. Chunk knowledge
 
@@ -1081,7 +1081,7 @@ every `Fire`. Nothing imports the package yet, so nothing fires an event outside
 
 `Older`, `Theirs` and a read that decides nothing fire no event of their own (ADR 0067 §10). `Volume.diverged` says that a
 read gave `Theirs`. It is no machine (E20). It is what `"Diverged"` in the `mode[p]` of V15 stands for in `internal/volume`.
-The mount mode of format 3 is not in the code yet (V1). When part P6c of ADR 0068 brings it, `Volume.diverged` stays.
+The mount mode of format 3 is a machine of `internal/point` (V1), and `Volume.diverged` stays beside it.
 
 **Checked against rule 1.** The bare names are UpperCamel ASCII letters. V2 has all but `ProbeEarlier`, for another
 machine, and no module holds both.
@@ -1220,10 +1220,10 @@ within the module (rule 5). V3 and V5 have some of these names in modules of the
 
 ## V16. Point phase
 
-Where the consistency point of a mount has got to (ADR 0068 §10). It will be a machine in `internal/point/phase.go`,
-which part P6c of ADR 0068 §16 brings. Nothing of it is in the code yet, and every entry is reserved, ADR 0068. Its Go
-types are `pointPhase` and `phaseEvent`. Its table is `pointPhases`, named `"phase"`. Its field is `Points.phase`, an
-`*fsm.Machine[pointPhase, phaseEvent]` under `Points.mu`. No gate reads it.
+Where the consistency point of a mount has got to (ADR 0068 §10). It is a machine in `internal/point/phase.go`, which part
+P6c of ADR 0068 §16 brought. Every entry exists since 2026-12-28. Its Go types are `pointPhase` and `phaseEvent`. Its table
+is `pointPhases`, named `"phase"`. Its field is `Points.phase`, an `*fsm.Machine[pointPhase, phaseEvent]` under `Points.mu`.
+No gate reads it.
 
 | Name | Kind | Go | Meaning |
 |---|---|---|---|
@@ -1260,10 +1260,10 @@ strings `"Idle"` and `"Swap"`. States may repeat across machines (rule 5).
 
 ## V17. Store health
 
-Whether the store answers a mount (ADR 0068 §9, §10). It will be a machine in `internal/point/health.go`, which part P6c
-of ADR 0068 §16 brings. Nothing of it is in the code yet, and every entry is reserved, ADR 0068. Its Go types are
-`storeHealth` and `healthEvent`. Its table is `storeHealths`, named `"health"`. Its field is `Points.health`, an
-`*fsm.Atomic[storeHealth, healthEvent]`, and every `Fire` on it is made under `Points.mu`.
+Whether the store answers a mount (ADR 0068 §9, §10). It is a machine in `internal/point/health.go`, which part P6c of ADR
+0068 §16 brought. Every entry exists since 2026-12-28. Its Go types are `storeHealth` and `healthEvent`. Its table is
+`storeHealths`, named `"health"`. Its field is `Points.health`, an `*fsm.Atomic[storeHealth, healthEvent]`, and every `Fire`
+on it is made under `Points.mu`.
 
 | Name | Kind | Go | Meaning |
 |---|---|---|---|
@@ -1287,10 +1287,9 @@ keyword or predeclared identifier, or a TLA+ reserved word.
 ## V18. Consistency point
 
 `docs/tla/ConsistencyPoint.tla`, for ADR 0068 §3 to §5 and §11, and for the rule on numbers of ADR 0065 §6 and §16. Part P2
-of ADR 0068 §16 wrote it, before the code. Since 2026-12-28, `internal/change` has the code of `Look`, `Apply`, `Seal`, `End`, `LetGo`
-and `GiveBack`, and `internal/point` that of `Fetch`, `Refuse`, `StoreBlock`, `Swap` and `Settle`. `IdleDoubt` and `Reply` come with
-part P6c. `docs/tla/trace.tsv` gets the rows of all actions in one pass, with part P6c too (ADR 0068 §11). Until then every name here
-is reserved, ADR 0068.
+of ADR 0068 §16 wrote it, before the code. The code is in `internal/change` and `internal/point`, and has every action since
+2026-12-28, with part P6c. `docs/tla/trace.tsv` gives the Go symbols of each. `Lose` and `Crash` have none: the first is damage from
+outside, and at the second the process ends.
 
 **The machine.** `phase` holds the state of V16, as the string of its bare name.
 
@@ -1381,8 +1380,7 @@ its changes alone, and `held`, the old blocks that it holds. An attempt has `roo
 | `NothingForgotten` | until the process ends, a change of a name or a record is in a set or in the durable root |
 | `NumberFree` | a number is given out again only if no view, no set and no possible late attempt of the running process names its old object (ADR 0068, Assumption 25) |
 
-**Fixes.** Each is a rule of the design. `internal/change` and `internal/point` are written to follow them since 2026-12-28. Part
-P6c adds here where the code of each is:
+**Fixes.** Each is a rule of the design. The list after the table says where its code is:
 
 | Member | The rule | Where |
 |---|---|---|
@@ -1396,6 +1394,22 @@ P6c adds here where the code of each is:
 | `StoreBeforeSwap` | the swap comes only after every `Store` gave nil | ADR 0068 §4 |
 | `LateNumberWaits` | a number that a possible late attempt of the running process names is not given out (ADR 0068, Assumption 25) | ADR 0065 §6, §16 |
 
+All nine exist since 2026-12-28. Each was confirmed by reading. The code is in `internal/change`, unless the list says otherwise:
+
+- **`FetchBeforeStep`**: `(*Sets).Apply` gives `ErrAgain` and changes nothing while a block is missing. `(*Pass).Step` in
+  `internal/point` then calls `(*Pass).fetch`, and looks again.
+- **`LastLookInHold`**: `(*Sets).Apply` runs the step once more in the hold of its change.
+- **`HoldJoinBlocks`** and **`HoldGrownBlocks`**: `(*run).planNames` asks for the blocks, by `Missing` of `internal/dir`, which names both
+  kinds. `(*run).change` gives them to the live set.
+- **`EndKeepsBlocks`**: `(*Sets).End`. It leaves out the data chunks of the point, which no later point asks for (ADR 0068 §3).
+- **`LetGoInOneHold`**: `(*Sets).LetGo`. It judges in parts, and drops only in the last hold. A step that comes between two parts takes
+  what it needs out of the list, in `(*Sets).hold`.
+- **`JudgeSealedAlone`**: `(*Sets).LetGo` takes the set that has the list, and `(*Sets).judgePart` judges with the changes of that set
+  alone.
+- **`StoreBeforeSwap`**: `(*Points).advance` in `internal/point`. `(*bucket).Put` there gives nil only if every `Store` did.
+- **`LateNumberWaits`**: `(*Sets).canGive` refuses the number of a new object with the mark `wasSealed`. `(*Sets).GiveBack` sets that
+  mark, also through `(*object).putUnder`.
+
 **Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four modules, a
 Go keyword or predeclared identifier, or a TLA+ reserved word. Go has no keyword `End`, and the reserved words of TLA+ are
 in capitals. V5 has `Apply`, `Refuse` and `Reply`, and V3, V5 and V15 have `Crash`, in modules of their own. V13 has the
@@ -1405,9 +1419,10 @@ state `Free` of a record. Here it is the value of such a record.
 
 `docs/tla/TreeData.tla`, for ADR 0068 §1 and §11: one file of three slots and its mode. Part P3 of ADR 0068 §16 wrote it,
 before the code. The module takes the contracts of `Splice` and `ReadAt` of `internal/tree` as given:
-`IsEdit`, `NeedsOldChunk` and `Spliced` stand for the first, and `OldByte` for the second. `internal/change` has the code of the
-steps, the views, the seal, the end and the giving back since 2026-12-28, and `internal/point` that of `SwapDoubt`. The rows of
-`docs/tla/trace.tsv` come as those of V18. Until then every name here is reserved, ADR 0068.
+`IsEdit`, `NeedsOldChunk` and `Spliced` stand for the first, and `OldByte` for the second. The code is in `internal/change` and
+`internal/point` since 2026-12-28, and `docs/tla/trace.tsv` gives the Go symbols of each action. Four have none. `TakeOld` comes
+only without `ViewInOneHold`. At `Land` the store does something, and at `Crash` the process ends. `UseView` stays reserved, ADR
+0068, until part P7 brings the reads.
 
 **The machine.** `phase` holds a state of V16, as the string of its bare name. Only `"Idle"`, `"Building"` and `"Doubt"`
 occur here.
@@ -1486,8 +1501,7 @@ rest is new in this module:
 | `StoredIsOneState` | a stored root is the file at one seal |
 | `TreeIsNewest` | the record in a stored root has the tree of all data up to its seal, also if the last set changed only the mode |
 
-**Fixes.** Each is a rule of ADR 0068 §1. `internal/change` is written to follow them since 2026-12-28. Part P6c adds here where the
-code of each is:
+**Fixes.** Each is a rule of ADR 0068 §1. The list after the table says where its code is:
 
 | Member | The rule |
 |---|---|
@@ -1499,6 +1513,19 @@ code of each is:
 | `CopyIsCompared` | a write uses its copy only if the look-up still gives the buffer and the length that it copied (also §3) |
 | `ViewCopiesUnsealed` | a view copies the bytes of a buffer that was never sealed |
 | `ViewInOneHold` | a view takes all that it needs in one hold |
+
+All eight exist since 2026-12-28. Each was confirmed by reading. The code is in `internal/change`, unless the list says otherwise:
+
+- **`NoRootInSet`**: `(*Step).SetRecord` and `(*Step).Create` clear `Tree` and `Dir` of a record. `(*objects).newRecord` in
+  `internal/point` takes both from the stored record, and puts the new roots there.
+- **`SealedNeverWritten`**: `(*run).plan` writes only into a buffer whose number `made` is that of the live set. `(*Sets).Seal` gives the
+  next live set a new number.
+- **`KeepIsLowest`**: `(*run).changeFile`, with the lowest size in the step, which `(*stepObject).cut` notes.
+- **`KeepOfBothSets`**: `(*stepObject).setsKeep` for a look-up, `(*Sets).ViewFile` for a view, and `(*file).putUnder` for the giving back.
+- **`CutHidesSealed`**: `(*stepObject).touch` for a look-up, `(*Sets).ViewFile` for a view, and `(*file).putUnder` for the giving back.
+- **`CopyIsCompared`**: `(*run).plan` for a sealed buffer, and `(*run).locate` for an old chunk of the stored root.
+- **`ViewCopiesUnsealed`** and **`ViewInOneHold`**: `(*Sets).ViewFile`. A read must use nothing but the view that it got, which is for
+  part P7 to follow.
 
 **Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four modules, a
 Go keyword or predeclared identifier, or a TLA+ reserved word. V18 has `StoredIsOneState` and some of the actions and

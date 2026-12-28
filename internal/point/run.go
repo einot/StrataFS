@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 
 	"strata/internal/block"
 	"strata/internal/change"
@@ -51,10 +50,20 @@ type pointRun struct {
 	set    *change.Sealed
 	built  built  // zero after every outcome but outcomeStored and outcomeInDoubt
 	report Report // for Budget.Stored, the sum of both reports. It is zero if the point gives no measure for B
+
+	fire func(on phaseEvent) bool // nil for none. false says that the mount has ended
+}
+
+// tells fires an event of the phase, if somebody wants it, and says whether to go on.
+func (r *pointRun) tells(on phaseEvent) bool {
+	return r.fire == nil || r.fire(on)
 }
 
 // advance is steps 2 to 5 of §4 for r.set, which Sets.Seal gave: build, Put and Swap. It changes no set.
 // The error is nil for outcomeStored alone.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla StoreBlock, Swap
+// TLA+: docs/tla/TreeData.tla SwapDoubt, End
 func (p *Points) advance(ctx context.Context, r *pointRun) (outcome, error) {
 	r.built, r.report = built{}, Report{}
 	made, err := p.build(ctx, r.set)
@@ -62,6 +71,9 @@ func (p *Points) advance(ctx context.Context, r *pointRun) (outcome, error) {
 		return r.fail(outcomeOfBuild(err), err)
 	}
 	r.built = made
+	if !r.tells(phaseUpload) {
+		return r.fail(outcomeNotStored, errMountEnded)
+	}
 
 	put, err := p.store.Put(ctx, made.blocks)
 	if err != nil {
@@ -71,6 +83,9 @@ func (p *Points) advance(ctx context.Context, r *pointRun) (outcome, error) {
 	// bring a doubt.
 	if err := ctx.Err(); err != nil {
 		return r.fail(outcomeNotStored, err)
+	}
+	if !r.tells(phaseAttempt) {
+		return r.fail(outcomeNotStored, errMountEnded)
 	}
 	// This is also for a point that has no block, or the old root (§13).
 	swap, err := p.store.Swap(ctx, made.root, made.change)
@@ -83,6 +98,9 @@ func (p *Points) advance(ctx context.Context, r *pointRun) (outcome, error) {
 
 // settle tries once to end the doubt in which advance has left r. It changes no set. The error is nil for
 // outcomeStored alone.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla Settle
+// TLA+: docs/tla/TreeData.tla End, GiveBack
 func (p *Points) settle(ctx context.Context, r *pointRun) (outcome, error) {
 	if err := p.store.Settle(ctx); err != nil {
 		return r.fail(outcomeOfSettle(err), err)
@@ -141,12 +159,15 @@ func outcomeOfSettle(err error) outcome {
 
 // end is the hold of step 6 of §4 after outcomeStored, and the giving back after outcomeNotStored. From
 // then on no call gets room until letGo has returned. After any other outcome it does nothing.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla End, GiveBack
+// TLA+: docs/tla/TreeData.tla End, GiveBack
 func (p *Points) end(r *pointRun, o outcome) {
 	if o != outcomeStored && o != outcomeNotStored {
 		return
 	}
 	// Before letGo has judged the old blocks, the charge can be too low.
-	p.budget.SetSpace(0)
+	p.beginLettingGo()
 	if o == outcomeStored {
 		p.sets.End(r.set, r.built.root, r.built.blocks)
 		p.budget.Stored(r.report.Sent, r.report.Took)
@@ -160,8 +181,10 @@ func (p *Points) end(r *pointRun, o outcome) {
 
 // letGo lets go of what the live set does not need, and then calls get room again. It comes after each
 // end that did something.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla LetGo
 func (p *Points) letGo() {
 	for p.sets.LetGo() {
 	}
-	p.budget.SetSpace(math.MaxInt64)
+	p.endLettingGo()
 }

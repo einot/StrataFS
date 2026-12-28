@@ -77,6 +77,9 @@ type Room interface {
 // It returns ErrInvalid for a nil Hasher, a MaxChunk that no layout has, and a root
 // that is neither zero nor one that an fsinfo can hold. A nil Charged stands for
 // none.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla Init
+// TLA+: docs/tla/TreeData.tla Init
 func New(c Config, root inode.FileRecord, counter uint64) (*Sets, error) {
 	layout, err := tree.DataLayout(c.MaxChunk)
 	if err != nil || c.Hasher == nil || !isRoot(root) {

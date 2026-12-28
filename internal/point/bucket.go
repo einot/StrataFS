@@ -25,7 +25,7 @@ type bucket struct {
 	layer  *block.Layer
 }
 
-// NewBucket is the Store of v0.3.
+// NewBucket is the Store of v0.3. Its Close closes l, so nobody else does.
 func NewBucket(v *volume.Volume, l *block.Layer) Store {
 	return &bucket{volume: v, layer: l}
 }
@@ -43,6 +43,8 @@ const uploadsAtOnce = 32
 //
 // tree.Each does not fit: it runs 8, and its first error cancels the others. Here the
 // running ones go on, since a block that is stored now is skipped at the next try.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla StoreBlock
 func (b *bucket) Put(ctx context.Context, blocks []tree.Block) (Report, error) {
 	begun, before := time.Now(), b.sent()
 	var (
@@ -80,6 +82,8 @@ func (b *bucket) sent() int64 {
 }
 
 // Swap makes root durable with one write of fsinfo.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla Swap
 func (b *bucket) Swap(ctx context.Context, root inode.FileRecord, change uint64) (Report, error) {
 	begun := time.Now()
 	if err := b.volume.Swap(ctx, root, change); err != nil {
@@ -89,6 +93,8 @@ func (b *bucket) Swap(ctx context.Context, root inode.FileRecord, change uint64)
 }
 
 // Settle tries once to end a doubt.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla Settle
 func (b *bucket) Settle(ctx context.Context) error {
 	return b.volume.Settle(ctx)
 }

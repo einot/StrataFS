@@ -93,6 +93,8 @@ func (f *file) removeFrom(first uint64) {
 
 // putUnder puts the changes of a sealed set under those of f, which is in the live
 // set (§5).
+//
+// TLA+: docs/tla/TreeData.tla GiveBack
 func (f *file) putUnder(below *file, slot uint64) {
 	kept := slotCount(f.keep, slot)
 	for i, c := range below.chunks.ascend(0, kept) {
@@ -414,6 +416,8 @@ func (s *Step) changeable(n inode.Number) (*stepObject, error) {
 // With at least 1 byte it is a change of the file, also if the bytes are there already
 // or a later call of the step cuts them off. An empty p changes nothing, and is never
 // refused for its off (ADR 0007, Assumption 8).
+//
+// TLA+: docs/tla/TreeData.tla Write
 func (s *Step) Write(n inode.Number, off uint64, p []byte) error {
 	f, err := s.changeable(n)
 	if err != nil {
@@ -445,6 +449,8 @@ func (s *Step) Write(n inode.Number, off uint64, p []byte) error {
 // A size other than the one that the file has at that moment is a change of the file,
 // also if a later call of the step brings the old size back. The same size changes
 // nothing.
+//
+// TLA+: docs/tla/TreeData.tla Resize
 func (s *Step) Resize(n inode.Number, size uint64) error {
 	f, err := s.changeable(n)
 	if err != nil {
@@ -539,6 +545,8 @@ func (f *stepObject) findPlaces(changed []uint64) {
 }
 
 // plan works out what happens to one slot.
+//
+// TLA+: docs/tla/TreeData.tla ChangeCopy
 func (r *run) plan(f *stepObject, sl *stepSlot) error {
 	off := sl.slot * f.slot
 	sl.length = min(f.slot, f.size-off)
@@ -660,6 +668,8 @@ func (c *copied) hasSize(length, slot uint64) bool {
 }
 
 // make makes the copy. It holds no lock, since nobody writes to the source.
+//
+// TLA+: docs/tla/TreeData.tla CopyChunk
 func (c *copied) make() {
 	c.data = make([]byte, c.size)
 	copy(c.data, c.source)
@@ -668,6 +678,8 @@ func (c *copied) make() {
 
 // newCopies puts a copy in the Need for each slot that needs one and has none, if the
 // old bytes are here. The bytes are copied later, after the hold.
+//
+// TLA+: docs/tla/TreeData.tla CopyChunk
 func (r *run) newCopies() []*copied {
 	var copies []*copied
 	for n, f := range r.objects {
@@ -694,6 +706,8 @@ func (r *run) newCopies() []*copied {
 
 // changeFile makes the change of the data of one file, and returns what the live set
 // then has of it.
+//
+// TLA+: docs/tla/TreeData.tla Write, ChangeCopy, Resize
 func (r *run) changeFile(f *stepObject) *file {
 	to := f.live
 	if to == nil {

@@ -78,6 +78,9 @@ holds old metadata blocks, and no data chunks, until a point is stored. The beha
 states and the defaults did not change.
 **Revised:** 2026-12-28 — `Uploads` stays 32 after the owner's measurement of that day, and is no longer provisional. By the rule of the
 table in §13 it would be 128. ADR 0068, Assumption 43, says why it departs from that rule. No default changed.
+**Revised:** 2026-12-28 — for ADR 0068, part P6c. §12 said that prefetch stops when a clean shutdown begins. It now
+stops after the up to 10 s for the running calls, and still before the final consistency point (ADR 0068, Assumption
+57). The layer itself, its table and its tests did not change.
 **Issue:** #15; with #106, #111, #201, #228 and #278
 
 ## Context
@@ -1374,11 +1377,12 @@ returned. It is an `fsm.Atomic`, and every `Fire` is made under the scheduler's 
 `Fetch` can refuse a cached block after `Close` without that mutex.
 
 **The order at a clean shutdown** is ADR 0068's (its §6). It keeps this rule: prefetch stops
-when the stop begins, and `Close` comes after the final consistency point. `Fetch` and
-`Store` must work between the two:
+before the final consistency point begins, and `Close` comes after it. `Fetch` and `Store`
+must work until `Close`:
 
 - The calls that still run have up to 10 s to end. They can fetch, for a read or for the old
-  blocks that a change needs (its §3).
+  blocks that a change needs (its §3). `StopPrefetch` comes after these 10 s, so a prefetch can
+  still run beside them, as in normal work.
 - The points of that time and the final one store blocks. A point fetches nothing (its §4).
   The one exception is a fault of strata: a point fetches an old block that it needs and
   does not hold (its §5).

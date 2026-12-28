@@ -2,6 +2,7 @@ package point
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -21,10 +22,13 @@ func (systemClock) Now() time.Time { return time.Now() }
 
 func (systemClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
-// until returns a context that ends with ctx, or when timer fires. Then its cause is
-// context.DeadlineExceeded. stop ends it too, and returns when its goroutine has ended.
-// It can be called again.
-func until(ctx context.Context, timer <-chan time.Time) (timed context.Context, stop func()) {
+// errMountEnded says that a wait or a point was cut off by the end of the mount.
+var errMountEnded = errors.New("the mount has ended")
+
+// until returns a context that ends with ctx, when timer fires, or when ended is closed,
+// which is that of the mount or nil. After timer its cause is context.DeadlineExceeded.
+// stop ends it too, and returns when its goroutine has ended. It can be called again.
+func until(ctx context.Context, timer <-chan time.Time, ended <-chan struct{}) (timed context.Context, stop func()) {
 	timed, cancel := context.WithCancelCause(ctx)
 	hasEnded := make(chan struct{})
 	go func() {
@@ -32,6 +36,8 @@ func until(ctx context.Context, timer <-chan time.Time) (timed context.Context, 
 		select {
 		case <-timer:
 			cancel(context.DeadlineExceeded)
+		case <-ended:
+			cancel(errMountEnded)
 		case <-timed.Done():
 		}
 	}()

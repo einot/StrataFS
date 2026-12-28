@@ -70,8 +70,8 @@ func (f *filesystem) wantSame(what string, v *volume.Volume) {
 }
 
 // wantKept calls Refresh, which must refuse what it finds, and returns the error. An
-// empty text is not compared.
-func (f *filesystem) wantKept(ctx context.Context, what string, v *volume.Volume, text string, want check, l record) error {
+// empty text is not compared. It must log these lines.
+func (f *filesystem) wantKept(ctx context.Context, what string, v *volume.Volume, text string, want check, lines ...record) error {
 	f.t.Helper()
 	was := cloneInfo(v.Info())
 	f.store.begin()
@@ -82,10 +82,12 @@ func (f *filesystem) wantKept(ctx context.Context, what string, v *volume.Volume
 	f.wantError(what+": Refresh", err, text, want)
 	f.wantRequests(what, reqFsinfo)
 	f.wantInfo(what+": after Refresh", v.Info(), was)
-	if _, ok := l.fields["err"]; ok && err != nil {
-		l.fields["err"] = err.Error()
+	for _, l := range lines {
+		if _, ok := l.fields["err"]; ok && err != nil {
+			l.fields["err"] = err.Error()
+		}
 	}
-	f.wantLog(what, l)
+	f.wantLog(what, lines...)
 	return err
 }
 
@@ -280,8 +282,36 @@ func TestRefreshWithoutAnObject(t *testing.T) {
 	})
 }
 
-// TestRefreshWithAnEndedContext covers row 4 of ADR 0067 §9 for the error of the context.
+// TestRefreshWithAnEndedContext covers test 54 of ADR 0067 §13 for a read-only mount: the
+// caller ends the context, before the call or in the read. Nothing is logged, and the mount
+// keeps its root.
 func TestRefreshWithAnEndedContext(t *testing.T) {
+	each(t, readingModes, func(t *testing.T, encrypted bool, m mode) {
+		for _, inRead := range []bool{false, true} {
+			what := "a context that ends, in the read: " + strconv.FormatBool(inRead)
+			f := newFilesystem(t, encrypted)
+			f.put(f.info(5))
+			v := f.mustOpen(m)
+			f.wantLog(what + ": Open")
+			payload := f.put(f.info(6))
+			ctx, cancel := context.WithCancel(f.ctx)
+			if inRead {
+				f.store.hooks(func(int, request) { cancel() }, nil)
+			} else {
+				cancel()
+			}
+			f.wantKept(ctx, what, v, unreadable(reqFsinfo, context.Canceled), is(context.Canceled))
+			cancel()
+			f.store.hooks(nil, nil)
+			f.wantMove(what+", and then another context", v, payload)
+		}
+	})
+}
+
+// TestRefreshOfAStoreThatGivesUp covers test 54 of ADR 0067 §13 for a read-only mount: the
+// store ends the read at a deadline of its own, and the context of the caller is alive. So
+// the line of row 4 is there.
+func TestRefreshOfAStoreThatGivesUp(t *testing.T) {
 	each(t, readingModes, func(t *testing.T, encrypted bool, m mode) {
 		f := newFilesystem(t, encrypted)
 		ours := f.info(5)
@@ -289,10 +319,33 @@ func TestRefreshWithAnEndedContext(t *testing.T) {
 		v := f.mustOpen(m)
 		f.wantLog("Open")
 		payload := f.put(f.info(6))
+		f.store.scriptRead(0, readScript{err: errGaveUp})
+		f.wantKept(f.ctx, "a store that gives up", v, unreadable(reqFsinfo, errGaveUp), is(context.DeadlineExceeded), notUsed(ours))
+		f.wantMove("the next read", v, payload)
+	})
+}
+
+// TestRefreshThatDecidedBeforeTheCut covers ADR 0067 §9 for a read-only mount: the context
+// ends after the store has answered with an older fsinfo. The read keeps its verdict, and
+// its line.
+func TestRefreshThatDecidedBeforeTheCut(t *testing.T) {
+	each(t, readingModes, func(t *testing.T, encrypted bool, m mode) {
+		const what = "a context that ends after the read of an older fsinfo"
+		f := newFilesystem(t, encrypted)
+		ours := f.info(5)
+		f.put(ours)
+		v := f.mustOpen(m)
+		f.wantLog("Open")
+		theirs := f.info(4)
+		f.put(theirs)
 		ctx, cancel := context.WithCancel(f.ctx)
-		cancel()
-		f.wantKept(ctx, "an ended context", v, unreadable(reqFsinfo, context.Canceled), is(context.Canceled), notUsed(ours))
-		f.wantMove("another context", v, payload)
+		defer cancel()
+		f.store.hooks(nil, func(int, request) { cancel() })
+		err := f.wantKept(ctx, what, v, "", is(volume.ErrOlder), notNewer(ours, theirs))
+		f.store.hooks(nil, nil)
+		if is(context.Canceled).ok(err) {
+			t.Errorf("%s: Refresh = %v, want no error of the context, since the read has decided (ADR 0067 §9)", what, err)
+		}
 	})
 }
 

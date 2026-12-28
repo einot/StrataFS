@@ -221,6 +221,9 @@ func (s *Sets) Counts() (live, sealed int) {
 }
 
 // Seal returns nil if the live set is empty, or if there is a sealed set.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla Seal
+// TLA+: docs/tla/TreeData.tla Seal
 func (s *Sets) Seal() *Sealed {
 	s.gate.Lock()
 	defer s.gate.Unlock()
@@ -250,6 +253,9 @@ func (s *Sets) Seal() *Sealed {
 // list loses nothing: the new list has every block that the live set then holds.
 //
 // It does nothing for a z that is not the sealed set.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla End
+// TLA+: docs/tla/TreeData.tla End
 func (s *Sets) End(z *Sealed, root inode.FileRecord, made []tree.Block) {
 	s.gate.Lock()
 	defer s.gate.Unlock()
@@ -291,6 +297,9 @@ func (s *Sets) giveNumbers(stored *set) {
 // GiveBack puts the sealed set under the live set (§5).
 //
 // It does nothing for a z that is not the sealed set.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla GiveBack
+// TLA+: docs/tla/TreeData.tla GiveBack
 func (s *Sets) GiveBack(z *Sealed) {
 	s.gate.Lock()
 	defer s.gate.Unlock()

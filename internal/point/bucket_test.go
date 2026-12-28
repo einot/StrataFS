@@ -478,10 +478,20 @@ func testNewBucket(t testing.TB, maxChunk uint32) *testBucket {
 // has no cache. At the end of the test it is closed, and no goroutine may be left.
 func testBucketOn(t testing.TB, o *testObjects) *testBucket {
 	t.Helper()
+	return testBucketWith(t, o, nil)
+}
+
+// testBucketWith is testBucketOn with other Options of the volume. edit is nil for none.
+func testBucketWith(t testing.TB, o *testObjects, edit func(v *volume.Options)) *testBucket {
+	t.Helper()
 	before := runtime.NumGoroutine()
 	b := &testBucket{t: t, objects: o, clock: &testClock{now: testStart}}
+	options := volume.Options{Objects: o, Log: slog.New(slog.DiscardHandler), Now: b.clock.Now}
+	if edit != nil {
+		edit(&options)
+	}
 	var err error
-	b.volume, err = volume.Open(context.Background(), volume.Options{Objects: o, Log: slog.New(slog.DiscardHandler), Now: b.clock.Now})
+	b.volume, err = volume.Open(context.Background(), options)
 	if err != nil {
 		t.Fatalf("the test itself failed: %v", err)
 	}

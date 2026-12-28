@@ -10,11 +10,25 @@
 \*     seal, also if the last set changed only the mode (TreeIsNewest).
 \* docs/vocabulary.md, V16 and V19, gives every name.
 \*
-\* Checked against 91d1531, for internal/tree alone: the contracts of Edit and Splice
-\* (edit.go, splice.go) and of ReadAt (read.go). IsEdit, NeedsOldChunk and Spliced
-\* below stand for the first, and OldByte for the second. No action stands for either.
-\* The module comes before all other code, which parts P5a to P6c of ADR 0068 section
-\* 16 bring. So docs/tla/trace.tsv has no row for it.
+\* Checked against 9fba2b6 and the code of part P6c of ADR 0068 on top of it, which had
+\* no commit yet. The contracts of internal/tree were read at 91d1531: those of Edit and
+\* Splice (edit.go, splice.go) and of ReadAt (read.go). IsEdit, NeedsOldChunk and
+\* Spliced below stand for the first, and OldByte for the second. No action stands for
+\* either.
+\* Revised: 2026-12-28 -- comments only. The first trace pass, made by reading
+\*   internal/change and internal/point. The module came before that code, and until
+\*   now this place said so. docs/tla/trace.tsv has 33 rows for it now. The driver fires
+\*   End or GiveBack of the phase first, and changes the sets in a hold of their gate
+\*   after that. Only the driver starts a point, and it does both before it starts
+\*   anything else. So the two are one action here. No action, variable, property or
+\*   configuration moved.
+\*
+\* Without a Go symbol, and so without a row
+\*   - TakeOld: it comes only without ViewInOneHold, and the code has that rule.
+\*   - UseView: the reads that use a view come with part P7 of ADR 0068 section 16.
+\*     They must take all that they need from that one view.
+\*   - Land: the store applies an attempt that strata no longer waits for.
+\*   - Crash: the process ends, at any point. The new process begins as in Init.
 \*
 \* Scope
 \*   - One file of three slots. A slot has two cells, and a cell stands for a run
@@ -147,8 +161,8 @@ CONSTANTS
   MaxSteps,    \* bound: the steps
   MaxCrashes   \* bound: the crashes
 
-\* What the Fixes members mean. Each is a rule of ADR 0068 section 1, and no code has
-\* it yet. J6 says what is meant without them.
+\* What the Fixes members mean. Each is a rule of ADR 0068 section 1, and the code has
+\* all of them: docs/vocabulary.md, V19, says where. J6 says what is meant without them.
 \*   NoRootInSet: no set holds the root of a tree.
 \*   SealedNeverWritten: a buffer that was ever sealed is never written again.
 \*   KeepIsLowest: Keep is the lowest size since the set began, with the size at its

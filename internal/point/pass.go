@@ -30,7 +30,7 @@ const (
 type Call struct {
 	Room       int64 // a first guess of what the step needs. 0 is right for a call that does not know, or that can end without a change
 	Bulk       bool  // a WRITE with UNSTABLE
-	Waits      bool  // the caller will call Wait
+	Waits      bool  // the caller will call Wait. While the store fails, such a call is held before its change (§9)
 	Repeatable bool  // the client can send it again after its change, as a stable WRITE (§9)
 }
 
@@ -52,7 +52,7 @@ type Pass struct {
 	start  time.Time
 
 	caller context.Context // that of the caller
-	ctx    context.Context // ends with caller, or with the clock of the call
+	ctx    context.Context // ends with caller, with the clock of the call, or with the mount
 	stop   func()          // ends ctx
 
 	room  *budget.Room // nil for none
@@ -64,7 +64,13 @@ type Pass struct {
 }
 
 // Enter waits for the permit, the gate and the room, and starts the clock of the call. It holds no
-// lock when it returns.
+// lock when it returns. The clock ends after 30 s, or with ctx, and then no Step changes anything.
+//
+// A call has one Pass at a time, since a second Enter could wait for the room of the first.
+//
+// After an error there is no Pass, and nothing to give back. Every error matches a vfs.Status. It is
+// vfs.ErrROFS if the mount is read-only or stores nothing more. It is vfs.ErrJukebox if the mount is
+// closed, if no permit comes in 1 s, or if the clock ends first.
 func (p *Points) Enter(ctx context.Context, c Call) (*Pass, error) {
 	// All timers come first, so that whoever moves the clock can do it as soon as the call
 	// waits for anything.
@@ -76,7 +82,7 @@ func (p *Points) Enter(ctx context.Context, c Call) (*Pass, error) {
 	}
 
 	a := &Pass{points: p, call: c, need: p.sets.NewNeed(), start: start, caller: ctx}
-	a.ctx, a.stop = until(ctx, timer)
+	a.ctx, a.stop = until(ctx, timer, p.ended)
 	hasEntered := false
 	defer func() {
 		if !hasEntered {
@@ -88,6 +94,9 @@ func (p *Points) Enter(ctx context.Context, c Call) (*Pass, error) {
 			return nil, err
 		}
 	}
+	if err := a.passGate(); err != nil {
+		return nil, err
+	}
 	if c.Room > 0 {
 		if err := a.takeRoom(min(c.Room, p.least)); err != nil {
 			return nil, p.withStatus(err)
@@ -98,7 +107,7 @@ func (p *Points) Enter(ctx context.Context, c Call) (*Pass, error) {
 }
 
 func (a *Pass) takePermit(timer <-chan time.Time) error {
-	ctx, stop := until(a.ctx, timer)
+	ctx, stop := until(a.ctx, timer, nil) // a.ctx ends with the mount
 	defer stop()
 	err := a.points.permit(ctx, a.call.Bulk)
 	if err == nil {
@@ -114,9 +123,13 @@ func (a *Pass) takePermit(timer <-chan time.Time) error {
 	return withCause(vfs.ErrJukebox, err)
 }
 
-// ended returns the error of a call whose clock or whose caller has ended, and else nil.
+// ended returns the error of a call whose mount, whose clock or whose caller has ended,
+// and else nil. The mount comes first, whatever the call has waited for.
 // Only this decides it: a timeout of the store matches context.DeadlineExceeded too.
 func (a *Pass) ended() error {
+	if _, err := a.points.gate(); err != nil {
+		return err
+	}
 	cause := a.caller.Err()
 	// The timer can be ahead of the goroutine that waits for it, or of Now.
 	if a.points.clock.Now().Sub(a.start) >= callTime || context.Cause(a.ctx) == context.DeadlineExceeded {
@@ -154,6 +167,9 @@ func (a *Pass) returnRoom() int64 {
 
 // LockMoves says that the step moves a directory to another parent. It takes no lock and does not wait.
 // Each later Step of this Pass then has the move lock (§2) while it looks and changes.
+//
+// The caller must call it before a Step that makes such a move, and nothing here checks that. If only
+// the step finds out, it returns an error of its own. The caller then calls LockMoves, and Step again.
 func (a *Pass) LockMoves() {
 	a.locksMoves = true
 }
@@ -161,24 +177,38 @@ func (a *Pass) LockMoves() {
 // Step makes the change by §3. step can run many times, and changes something only in its last run.
 // After LockMoves it takes the move lock before its first look, gives it back before each wait for
 // room or for the store, and has given it back when it returns. After an error, Step can be called again.
-// After nil it cannot: one Pass makes one change.
+// After nil it cannot: one Pass makes one change. That change is in memory, and Wait says when it is
+// durable.
+//
+// step runs in the hold of a lock. So it takes no lock, waits for nothing, and calls no method of Points
+// or of Sets. It asks its policy in each run, and keeps no result of an earlier run.
+//
+// Every error matches a vfs.Status. An error of step that matches one comes back as it is, and errors.Is
+// finds every other one.
 //
 // The caller has one duty that nothing here checks. After each step, each directory but the root has a
 // name in the directory that its Parent names. So a step that creates or moves a directory links it
 // there. Else a later move can make a loop.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla Refuse
 func (a *Pass) Step(step func(*change.Step) error) (Ticket, error) {
 	p := a.points
 	if a.isDone || a.isEnded {
 		return Ticket{}, p.withStatus(ErrInvalid)
 	}
 	for {
+		// Here and not in the run of step, where a call that is held would have locks.
+		if err := a.passGate(); err != nil {
+			a.need.Drop()
+			return Ticket{}, p.withStatus(err)
+		}
 		t, err := a.try(step)
 		switch err {
 		case nil:
 			a.isDone = true
 			a.returnRoom()
-			if t.hasChanged && p.wake != nil && p.budget.Waiting() > 0 {
-				p.wake()
+			if t.hasChanged && p.budget.Waiting() > 0 {
+				p.hint()
 			}
 			if t.set == 0 {
 				return Ticket{}, nil
@@ -188,6 +218,8 @@ func (a *Pass) Step(step func(*change.Step) error) (Ticket, error) {
 			err = a.takeNextRoom(t.isWhole)
 		case change.ErrAgain:
 			err = a.fetch()
+		case errHeld:
+			err = nil // passGate waits. The call keeps its room
 		}
 		if err != nil {
 			a.need.Drop()
@@ -206,6 +238,8 @@ type try struct {
 // try looks and changes in one hold of the move lock, if the call needs that. After
 // change.ErrAgain the Need names blocks to fetch. After any other error, and after a
 // panic of step, it has let go of all.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla Look, Apply
 func (a *Pass) try(step func(*change.Step) error) (t try, err error) {
 	giveBack, err := a.holdMoves()
 	if err != nil {
@@ -220,8 +254,8 @@ func (a *Pass) try(step func(*change.Step) error) (t try, err error) {
 	}()
 
 	hasRun := false
-	// This runs in the hold of the gate. So no change comes after the end of the clock,
-	// also if the call has waited for the gate.
+	// This runs in the hold of the gate. So no change comes after the end of the clock or
+	// of the mount, also if the call has waited for the gate.
 	run := func(s *change.Step) error {
 		if err := a.ended(); err != nil {
 			return err
@@ -229,12 +263,22 @@ func (a *Pass) try(step func(*change.Step) error) (t try, err error) {
 		hasRun = true
 		return step(s)
 	}
+	// Only the last look asks whether the call is held, since a first one changes nothing.
+	last := func(s *change.Step) error {
+		if err := a.ended(); err != nil {
+			return err
+		}
+		if err := a.mayApply(); err != nil {
+			return err
+		}
+		return step(s)
+	}
 	sets, room := a.points.sets, &spending{budget: a.points.budget, room: a.room}
 	for {
 		hasRun = false
 		err = sets.Look(a.ctx, a.need, room.Size(), run)
 		if err == nil {
-			t.set, err = sets.Apply(a.need, room, run)
+			t.set, err = sets.Apply(a.need, room, last)
 		}
 		if err != change.ErrAgain {
 			break
@@ -322,6 +366,8 @@ func (s *spending) Spend(live, sealed int64) {
 }
 
 // fetch gets the blocks that the Need names. The call holds no lock.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla Fetch
 func (a *Pass) fetch() error {
 	refs := a.need.Refs()
 	results, err := a.fetchAll(refs)
@@ -375,7 +421,8 @@ func (a *Pass) fetchAll(refs []block.Ref) ([]fetched, error) {
 	return results, nil
 }
 
-// End gives back the room. A second call does nothing. Every Pass needs it, before Wait.
+// End gives back the room. A second call does nothing. Every Pass needs it, before Wait, and also after
+// an error of Step. No Step can follow it.
 func (a *Pass) End() {
 	if a.isEnded {
 		return

@@ -185,6 +185,11 @@ const logEvery fsinfo.Verdict = 0
 // verdict is 0 if the read decided nothing, or if the machine refused an event. The error
 // is then ErrInDoubt beside the cause, but in Known it is that of the read alone.
 //
+// An idle read that decided nothing is logged only if ctx is still alive. If ctx has
+// ended, strata cut the read off itself, and the store has not failed (ADR 0067 §9). The
+// kind of the error cannot tell: a timeout of the store matches context.DeadlineExceeded
+// too.
+//
 // TLA+: docs/tla/FsinfoSwap.tla SwapUnknown, ProbeOurs, ProbeUnchanged, ProbeEarlier, ProbeOlder, ProbeTheirs
 func (v *Volume) probe(ctx context.Context, quiet fsinfo.Verdict) (fsinfo.Verdict, error) {
 	base, doubt := v.base, v.inDoubt()
@@ -203,7 +208,9 @@ func (v *Volume) probe(ctx context.Context, quiet fsinfo.Verdict) (fsinfo.Verdic
 			"our_epoch", base.Epoch, "err", err)
 		return 0, beside(ErrInDoubt, err)
 	case err != nil:
-		v.log.Warn("fsinfo could not be read again", "our_epoch", base.Epoch, "err", err)
+		if ctx.Err() == nil {
+			v.log.Warn("fsinfo could not be read again", "our_epoch", base.Epoch, "err", err)
+		}
 		return 0, err
 	}
 

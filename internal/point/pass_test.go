@@ -75,7 +75,7 @@ func TestNewPointsRefuses(t *testing.T) {
 }
 
 // TestNewPoints covers ADR 0068 §13: newPoints calls Durable once and starts nothing. It does not look
-// at Interval and ReadOnly, and Charged is Budget.Set.
+// at Interval, and ReadOnly only sets the first mode (TestStartOfTheMachines). Charged is Budget.Set.
 func TestNewPoints(t *testing.T) {
 	fs := testStocked(t, testMiB, testFiles(0, 2, 2)...)
 	c := fs.config()

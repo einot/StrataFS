@@ -48,7 +48,7 @@ refuses a base with a zero `ID` and a `Since` that is not 0. Both are my judgeme
 decide* hand to it. Each place now names the section. Two statements are corrected. In §8, no change that an earlier attempt held can
 be missing from the next point, since the mount holds every block that the change needs. In §9, no point starts in doubt, and
 `Settle` runs instead, so §9 has new numbers for what a doubt costs. One rule of `internal/volume` is new: an idle read that the
-caller cut off logs nothing (§9, test 54). Its code comes with part P6c of ADR 0068. No byte of the format and no verdict changed.
+caller cut off logs nothing (§9, test 54). Its code came with part P6c of ADR 0068. No byte of the format and no verdict changed.
 After a review of the same day: that rule holds for a read-only mount too, whose failed read has a log line of its own (§9, test 54).
 
 ## Context
@@ -1390,8 +1390,8 @@ the read (its §9).
   - If the store fails in the same moment as the cut, one line is lost. The next call reads again, and logs it.
   - A read that decided something keeps its verdict, also if the context has ended since. In doubt nothing changes: a read that
     is cut off there logs the line for doubt.
-  - The code still logs a line for a cut read, in two places: `(*Volume).probe` for a writable mount, and
-    `(*Volume).refreshReadOnly` for a read-only one. Part P6c of ADR 0068 §16 changes both, with test 54 of §13.
+  - The code is in two places: `(*Volume).probe` for a writable mount, and `(*Volume).refreshReadOnly` for a read-only one. Part
+    P6c of ADR 0068 §16 changed both for this rule. Test 54 of §13 is for them.
 - **The time is that of the wall clock**, without Go's monotonic reading, which can stop while a computer sleeps (*Sources of
   §9*, below). If the clock went back, the read is due.
 - **What it returns:**

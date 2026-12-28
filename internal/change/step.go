@@ -193,6 +193,8 @@ func (n *Need) settle(r *run) {
 // If nothing is missing and step returned an error, Look returns that. Else, if the step needs more
 // than room, it returns ErrRoom. In both cases n has kept and made no buffer in this look. Else, if
 // something is missing, it returns ErrAgain, whatever step returned.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla Look
 func (s *Sets) Look(ctx context.Context, n *Need, room int64, step func(*Step) error) error {
 	select {
 	case s.places <- struct{}{}:
@@ -243,6 +245,9 @@ func (s *Sets) firstLook(n *Need, room int64, step func(*Step) error) ([]*copied
 // Apply is the last look and the change. It returns ErrAgain, ErrRoom or the error of step, and has
 // then changed no set. Else it returns the number of the set to wait for: the live one if step
 // changed something, else that of Newest.
+//
+// TLA+: docs/tla/ConsistencyPoint.tla Apply
+// TLA+: docs/tla/TreeData.tla Write, ChangeCopy, Resize, Create, Chmod
 func (s *Sets) Apply(n *Need, r Room, step func(*Step) error) (set uint64, err error) {
 	s.gate.Lock()
 	defer s.gate.Unlock()

@@ -17,8 +17,27 @@
 \*     attempt of the running process names its old object (NumberFree; J7).
 \* docs/vocabulary.md, V16 and V18, gives every name.
 \*
-\* Checked against no commit. The module comes before its code, which parts P5a
-\* to P6c of ADR 0068 section 16 bring. So docs/tla/trace.tsv has no row for it.
+\* Checked against 9fba2b6 and the code of part P6c of ADR 0068 on top of it,
+\* which had no commit yet.
+\* Revised: 2026-12-28 -- comments only. The first trace pass, made by reading
+\*   internal/change and internal/point. The module came before that code, and
+\*   until now this place said so. docs/tla/trace.tsv has 35 rows for it now.
+\*   Three places where the code has more steps than an action:
+\*   - The driver fires End or GiveBack of the phase first, and changes the sets
+\*     in a hold of their gate after that. Only the driver starts a point, and it
+\*     does both before it starts anything else. So the two are one action.
+\*   - The code drops blocks only in the last part of the letting go. A part of
+\*     LetGo here drops at once, so the model keeps less (ADR 0068 section 3).
+\*   - The code gives Reply before the letting go. Reply needs only End here.
+\*   One place where it has fewer: an idle Refresh that finds another writer takes
+\*   the phase from Idle to Stopped at once. That is IdleDoubt and then Settle here.
+\*   No action, variable, property or configuration moved.
+\*
+\* Without a Go symbol, and so without a row
+\*   - Lose: something outside strata damages the bucket.
+\*   - Crash: the process ends, at any point. The new process begins as in Init.
+\* Swap("Late") has no code of its own either: the store applies an attempt that
+\* strata no longer waits for. The rows of Swap are for its other outcomes.
 \*
 \* Scope
 \*   - One mount, in up to MaxCrashes + 1 processes, one after the other.
@@ -149,8 +168,9 @@ CONSTANTS
   MaxLosses,   \* bound: the lost blocks
   MaxCrashes   \* bound: the crashes
 
-\* What the Fixes members mean. Each is a rule of the design, and no code has it
-\* yet. J13 says what is meant without some of them.
+\* What the Fixes members mean. Each is a rule of the design, and the code has all
+\* of them: docs/vocabulary.md, V18, says where. J13 says what is meant without
+\* some of them.
 \*   FetchBeforeStep: a call has every old block that its change needs before it
 \*     changes anything (ADR 0068 section 3).
 \*   LastLookInHold: the last look is made in the hold that makes the change

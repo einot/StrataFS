@@ -41,7 +41,11 @@ func (v *Volume) readIsDue() bool {
 }
 
 // refreshReadOnly is Refresh for a read-only Volume. An error changes nothing, and is
-// already in the log. The next call reads again. The caller holds turn.
+// already in the log, but for that of a read that was cut off. The next call reads again.
+// The caller holds turn.
+//
+// A read that failed was cut off if ctx has ended. Then strata did that itself, whatever
+// the kind of the error (ADR 0067 §9).
 //
 // TLA+: docs/tla/FsinfoSwap.tla Refresh
 func (v *Volume) refreshReadOnly(ctx context.Context) (bool, error) {
@@ -49,8 +53,10 @@ func (v *Volume) refreshReadOnly(ctx context.Context) (bool, error) {
 	at := v.clock()
 	got, etag, err := v.bucket.readFsinfo(ctx, v.sealer, v.readOnly)
 	if err != nil {
-		v.log.Error("fsinfo could not be used; the mount keeps its root",
-			"our_epoch", base.Epoch, "err", err)
+		if ctx.Err() == nil {
+			v.log.Error("fsinfo could not be used; the mount keeps its root",
+				"our_epoch", base.Epoch, "err", err)
+		}
 		return false, err
 	}
 	switch {
