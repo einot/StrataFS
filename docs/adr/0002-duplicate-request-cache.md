@@ -178,6 +178,13 @@
   says takes at least 65 connections that `Serve` does not cap. That bullet
   gains a sentence saying so. This is from reading the code, not a test. §7's
   degraded path stays as written, and the decision is unchanged.
+- **Revised:** 2026-12-27 — cross-reference only, for ADR 0068, which holds for
+  the backend that replaces `internal/blobfs`. There a call can wait up to 2
+  minutes for a consistency point. ADR 0068 §9, *Why 2 minutes*, rests on
+  Assumption 1 here, that a duplicate on a new connection is missed, and does
+  not reopen it. Its §8 lets at most 48 of the 64 calls of a connection wait
+  for longer than 1 s, so a duplicate or a short call still finds a place. The
+  decision is unchanged.
 - **Issue:** #2 — *Retransmitted requests are re-executed: no duplicate request cache*
 - **Affects:** `internal/sunrpc`, `internal/nfs`
 

@@ -70,6 +70,13 @@ seal's hold of `FS.mu` now copies the namespace, and a new step,
 That replaces the part of §1 and of §2 step 5 that has the seal encode the
 namespace in its hold. Each gains a sentence pointing to ADR 0060. The guard,
 the lock order, the flight, the model and the configurations are unchanged.
+**Revised:** 2026-12-27 — cross-reference only, for ADR 0068, which decides
+the consistency point of the backend that replaces `internal/blobfs`. Its §2
+has the locks and the seal, which copies nothing, its §4 the steps, and its §5
+what a failed or a doubtful point leaves. The rule of this ADR holds there
+too: the store is called with no lock that a client's call needs, and a later
+point has everything that an earlier one missed. The rest holds for
+`internal/blobfs` until the cutover. The decision is unchanged.
 
 ## Context
 

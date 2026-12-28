@@ -24,6 +24,14 @@ strata (README, *Verified against*), which Assumption 14 says none had. In that
 run a file written and `fsync`ed was whole after strata was killed and started
 again, as §3 expects. No trace was taken, so what the client sends is still from
 its source. The assumption stays as the owner confirmed it.
+**Revised:** 2026-12-27 — cross-references only, for ADRs 0068 and 0074. ADR
+0068 decides what §4 left to the redesign. `SETATTR` waits as the six
+procedures do, and the flag, `--async-namespace`, covers it (the owner's
+decision O1 of 2026-12-25). A change that no consistency point could store
+within 2 minutes gets an error and stays in memory (O2). ADR 0074 takes up the
+local disk. §4, Assumption 10, one alternative and two bullets of *What this
+does not decide* each say so now. This ADR holds for
+`internal/blobfs` until the cutover, and its decision is unchanged.
 **Issue:** #83
 
 ## Context
@@ -187,7 +195,11 @@ authority:
   `docs/DESIGN.md` §9 and `vfs.Commit`'s contract (§6) require. The decision of
   2026-11-05 does not state this scope; the owner confirmed it on 2026-12-12
   (Assumption 15). The flag's name and default are the redesign's to decide.
-- An **intent log** is revisited only on measured latency.
+  *Decided since:* it is `--async-namespace` (ADR 0061, D13), the calls wait
+  unless it is given, and it covers `SETATTR` too (ADR 0068 §6).
+- An **intent log** is revisited only on measured latency. *Decided since:*
+  ADR 0068 §15 leaves it a possible later choice, and ADR 0074 decides on a
+  write cache on a local disk.
 
 `docs/DESIGN.md` §5 and §9 now say so. Section 9's argument that the client's
 memory replaces NVRAM covers the data of `UNSTABLE` writes only.
@@ -300,7 +312,7 @@ longer awaiting confirmation.
    whole-filesystem commit, which its consistency point is.
 10. **The text in `docs/DESIGN.md`** §5 and §9, including that the redesign
     decides the opt-out flag's name and default. Whether `SETATTR` waits too
-    is left to the redesign.
+    is left to the redesign. ADR 0068 decides that it does (its O1).
 11. **The README names `SIGHUP` and local-directory buckets** (§3). Neither is
     in #83. Both decide what its reader may rely on.
 12. **The pinning tests** (§7), and their file name.
@@ -331,7 +343,8 @@ longer awaiting confirmation.
   the loss of the host (`docs/DESIGN.md` §9), and it needs a format, a replay
   at mount, and a rule for a journal that belongs to another mount's history.
   Its replay would be a second way for the namespace to change, in code the
-  redesign replaces.
+  redesign replaces. ADR 0074 decides on a write cache for the redesign. It
+  stores whole consistency points on the disk and not a log of calls.
 - **An intent log in the bucket.** One `PUT` per call or per group, a new kind
   of object, and a replay that has to agree with the root pointer's
   compare-and-swap. The owner revisits it only on measured latency.
@@ -355,9 +368,12 @@ longer awaiting confirmation.
 
 - **#44**: the write verifier, `UNSTABLE` against `COMMIT`, and a commit of one
   file alone for a stable write. Such a commit would have to keep
-  `vfs.Commit`'s promise about earlier changes, or change it.
+  `vfs.Commit`'s promise about earlier changes, or change it. For the redesign,
+  ADR 0068 §3 and §6 settle it: the promise stays whole, and a file with a lost
+  block refuses its own changes.
 - **The redesign's group commit**: its batching, its flag, and how a call is
-  answered when its commit fails with the change still in memory.
+  answered when its commit fails with the change still in memory. ADR 0068 §7,
+  §6 and §9 decide these three.
 - **`SIGHUP` as a clean shutdown.** An issue is recommended (`enhancement`,
   `correctness`, `ops`).
 - **Flushing a local bucket's objects to the disk.** An issue is recommended

@@ -71,6 +71,11 @@ an exemption that ADR 0073 grants. A body in a form that this release does not k
 both as they were. §13, §15, §20, the Assumptions and the Consequences follow. No table
 of states, no default and none of O1 to O5 moved. After a review of the same day: the least length
 is judged after the form (§4), and one overflow of `Suspect` has no record (§7, §10).
+**Revised:** 2026-12-27 — for ADR 0068. §17, O4, says where the `PUT` times of 2026-12-23 are: in ADR
+0068, *Context*. A consistency point fetches nothing there, but the calls beside it do. So §9, §12 and the
+reasons of tests 33 and 45 now say who fetches while uploads run and during a stop. §6 says that ADR 0068
+holds old metadata blocks, and no data chunks, until a point is stored. The behaviour of the layer, the tests themselves, the tables of
+states and the defaults did not change.
 **Issue:** #15; with #106, #111, #201, #228 and #278
 
 ## Context
@@ -587,7 +592,9 @@ All of this is derived.
 
 - **A block that was evicted while a caller still holds it.** So a caller copies what it
   needs out of a block and lets go of it before it waits on anything else that is slow. ADR
-  0064 keeps this for reads, and ADR 0068 counts the blocks that a consistency point holds.
+  0064 keeps this for reads. ADR 0068 departs from it for changes: strata holds each old
+  metadata block that a change needs until a point has stored the change (its §3). It lets
+  go of an old data chunk as soon as the bytes are copied. Its §8 counts both.
 - **The map's memory after many small blocks.** An eviction gives back the 256 bytes of the
   entry, but a Go map does not shrink when entries are deleted. So the memory can stay
   above the budget once large blocks replace small ones. In what was measured, the excess
@@ -1006,8 +1013,9 @@ and adds a budget. The budget is right here for three reasons:
 - **A caller that holds blocks holds nothing of the scheduler's.** The reservation ends
   with the flight, and not when the caller drops the block. So a walk can hold an
   `indirect` block and fetch its child, at any depth, with any number of walks at once.
-- `Store` has slots and memory of its own. A consistency point that fetches metadata while
-  uploads fill their slots still moves on.
+- `Store` has slots and memory of its own. So a call that fetches still moves on while the
+  uploads of a consistency point fill their slots. The point itself fetches nothing (ADR
+  0068 §4).
 - A `Store` that joined another holds no slot. The leader that it waits for waits only for a
   slot, the store or the tier, and never for another `Store` of the same key.
 
@@ -1363,9 +1371,15 @@ hold. If the phase were checked in another hold, a `GET` could start after `Clos
 returned. It is an `fsm.Atomic`, and every `Fire` is made under the scheduler's mutex. So
 `Fetch` can refuse a cached block after `Close` without that mutex.
 
-**The order at a clean shutdown** is ADR 0068's. It keeps this rule: prefetch stops when
-the drain begins, and `Close` comes after the final consistency point. That point still
-fetches metadata and stores blocks.
+**The order at a clean shutdown** is ADR 0068's (its §6). It keeps this rule: prefetch stops
+when the stop begins, and `Close` comes after the final consistency point. `Fetch` and
+`Store` must work between the two:
+
+- The calls that still run have up to 10 s to end. They can fetch, for a read or for the old
+  blocks that a change needs (its §3).
+- The points of that time and the final one store blocks. A point fetches nothing (its §4).
+  The one exception is a fault of strata: a point fetches an old block that it needs and
+  does not hold (its §5).
 
 **What a cut upload leaves.** A `PUT` that `Close` cancels, or that a crash cuts, can still
 take effect. Then the bucket holds a block that nothing references. v0.3 keeps it, and it
@@ -1557,7 +1571,7 @@ a filesystem that compresses. Its rows 21 to 25 belong to this layer.
 | 30 | A `GET` that fails gives every waiter the same error, and the waiters make no more `GET`s | a burst that becomes 32 failing requests |
 | 31 | With one slot, and with `FetchBytes` at one block, many walks that each hold a parent and fetch a child all end | hold and wait |
 | 32 | A block larger than `FetchBytes` is fetched, alone | a filesystem that cannot be read |
-| 33 | A `Fetch` succeeds while every upload slot is taken by a `PUT` that does not return | a consistency point that blocks its own fetches |
+| 33 | A `Fetch` succeeds while every upload slot is taken by a `PUT` that does not return | a consistency point whose uploads block the fetches of calls |
 | 34 | A sealer that panics, or calls `runtime.Goexit`, gives every waiter an error, and the slot is free again. The log does not hold the panic's value | a panic that hangs a mount, or shows plaintext |
 | **Uploads** | | |
 | 35 | Each cell of §8's table, by the requests that are made, for data and for metadata, each with the other's option set the other way. Each cell of §21's table, by the function | a decision that is made somewhere else |
@@ -1571,7 +1585,7 @@ a filesystem that compresses. Its rows 21 to 25 belong to this layer.
 | 42 | A damaged, cut or too long body from the tier is dropped and fetched from the store, and fires no event | a bad disk that damages a read or marks a good block `Suspect` |
 | 43 | In an encrypted filesystem, the tier is offered ciphertext only | plaintext on a local disk |
 | 44 | Over a scripted run, `Stats` equals a value that the test writes out. `Gets`, `Heads`, `Puts` and the bytes also equal what the fake recorded. Every field of `PrefixStats` is above 0 in both prefixes, and differs between them. A test can use more than one `Layer` for this | a measurement that misleads |
-| 45 | `StopPrefetch` abandons each flight that no demand waiter wants, and no other. `Store` and `Fetch` still work, also a `Store` that joined another | a final commit that cannot read |
+| 45 | `StopPrefetch` abandons each flight that no demand waiter wants, and no other. `Store` and `Fetch` still work, also a `Store` that joined another | a stop during which the calls that still run cannot read |
 | 46 | `Close` gives `ErrClosed` at once to each call that waits for a flight, for an upload slot or for another `Store`, also when a request does not return. A `Store` whose own `HEAD` or `PUT` runs returns when that has returned, and `Close` not before. After `Close`, `Fetch` and `Store` give `ErrClosed`, `Stats` still answers, no goroutine is left, and the fake sees no more calls | a request that outlives the mount |
 | **ADR 0062's interface** | | |
 | 47 | Encrypted: G10 of ADR 0062 §14, stored under `P1`'s name as `data`, gives `ErrDamaged` and `seal.ErrCorrupt`, fires `VerifyFailed`, and is not cached | a fetch that trusts the tag alone |
@@ -1813,6 +1827,9 @@ their own S3-compatible store:
 
 The ratio is 1.29, so the rule holds there. The store is taken to be the owner's Dell ECS,
 because the output that reached the session did not name it, and the program cannot tell.
+
+The same run timed a `PUT` of 4 KiB, 64 KiB and 1 MiB. Those times decide nothing here. ADR
+0068, *Context*, has them.
 
 **What was not measured.** AWS S3, the other of the two stores. The owner has no AWS
 credentials.

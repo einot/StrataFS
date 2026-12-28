@@ -424,7 +424,8 @@ offset size field
 16     8    since      when the reservation was first taken; signed nanoseconds since 1970
 ```
 
-A reservation says that a client keeps changes in a write cache on a local disk
+A reservation says that a client has a write cache on a local disk, which can hold changes
+that are not in the bucket yet
 ([ADR 0074](adr/0074-a-write-cache-on-a-local-disk-is-reserved-in-fsinfo-and-only-its-holder-writes.md)
 §2). Only that client may write then. `label` names it, and `time` is its last upload. v0.3 has no
 write cache and never makes a reservation. It refuses a writable mount of a filesystem that has one.
@@ -873,6 +874,9 @@ offset size field
 | A free record, or another generation | `NFS3ERR_STALE` |
 | A damaged record, a record of an unknown version, a free record 1, or a block that cannot be fetched | `NFS3ERR_IO` |
 
+One case of the last row depends on the call. If the store fails while the block is fetched,
+a call that changes something gets `NFS3ERR_JUKEBOX` instead (section 5).
+
 A failure of the store or damage never gives `NFS3ERR_STALE`, because a client drops an
 object for it. The form leaves room for a handle of a file in a snapshot.
 
@@ -973,24 +977,59 @@ every create.
 
 ## 5. The write path and consistency points
 
-Writes accumulate in memory as dirty blocks. Nothing is uploaded until a
-consistency point, which runs every few seconds, on NFS COMMIT, or when dirty
-state exceeds a threshold. WAFL's §3.4 point applies unchanged: batching means
+Writes accumulate in memory as dirty blocks. Nothing is uploaded before a
+consistency point. WAFL's §3.4 point applies unchanged: batching means
 hot blocks like the inode file and upper indirect levels are written once per
 consistency point rather than once per request.
+[ADR 0068](adr/0068-a-call-that-must-be-durable-waits-for-a-consistency-point-that-it-shares.md)
+gives the reasons and the details of this section.
+
+A consistency point starts:
+
+- at once, if a call waits for a change to be durable or for room in memory, and no
+  point runs. An NFS COMMIT is such a call;
+- at the end of the running point, if such a call waits then;
+- else `--commit-interval` after the last seal, if there are changes. The default is
+  5 seconds.
 
 A namespace procedure (CREATE, MKDIR, SYMLINK, REMOVE, RMDIR or RENAME) is
 answered only after a consistency point that holds its change, as RFC 1813
-§1.6 asks. One consistency point answers every call waiting for it (group
-commit). A flag opts these procedures, and no others, out of the wait: COMMIT
-and a stable WRITE always wait. The PoC answers the namespace procedures from
-memory, a gap it documents
+§1.6 asks. SETATTR waits in the same way. One consistency point answers every call
+waiting for it (group commit). There is no delay to gather more calls. A call that
+arrives during a point shares the next one, so it waits for at most two points while
+they succeed. The flag `--async-namespace` opts these seven procedures, and no others,
+out of the wait: COMMIT and a stable WRITE always wait. The PoC answers these seven
+procedures from memory, a gap it documents
 ([ADR 0042](adr/0042-a-namespace-change-is-answered-before-it-is-committed.md)).
+
+**Before a call changes anything, strata has every old block that the point will need
+for that change.** The table of ADR 0068 §3 is the whole list. In short:
+
+- the blocks on the way to the place of the change. If a file grows, also those on the
+  way to its old end;
+- the old chunk of which a write, a cut or growth keeps only a part, until those bytes
+  are copied;
+- the blocks that a smaller file or directory can have to join;
+- in a directory, the blocks whose range grows because a removal empties the other half
+  of a range.
+
+A truncate to 0 needs none of them, so it always works. The call fetches the blocks that
+are not in memory. strata holds all but the old chunk until a point has stored the change.
+
+If a block is missing, damaged or of an unknown version, the call fails with `NFS3ERR_IO`.
+After a failure of the store it gets `NFS3ERR_JUKEBOX`. In both cases it changed nothing.
+A creation is not refused because the block for its new inode record is lost. It takes a
+number in another block, and fails only if strata knows none with room and the inode file
+cannot grow. So a damaged place refuses the changes that need it, and never stops the
+changes of others.
 
 A consistency point is:
 
-1. **Seal.** Mark every dirty block `IN_CP`. New writes that would modify an
-   `IN_CP` block are deferred; writes to anything else proceed. This is WAFL's
+1. **Seal.** The changes since the last seal become the *sealed set*, and an empty
+   *live set* takes their place. This copies no data. A write during the point does
+   not wait for it. If the write changes a sealed chunk, it copies the chunk into the
+   live set and changes the copy. A buffer that was ever sealed is never written
+   again. This does the work of WAFL's
    `IN_SNAPSHOT` rule from §4.2, and it exists so the server never stops
    answering while a consistency point is in flight. A size change is one
    write for this rule: it changes the inode's size and the file tree that
@@ -1000,29 +1039,23 @@ A consistency point is:
    entries and inode records together, link counts included, so a consistency
    point holds every entry and record the change touches or none of them.
    In the inode file the unit is a record and not its block, and the point keeps
-   the content that it sealed, so a later change to the record is not deferred
+   the content that it sealed, so a later change to the record does not wait
    ([ADR 0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md)
    §7).
-2. **Hash bottom-up.** Make each changed file's new tree from its old one and the
-   change. Compute hashes leaves first, so each parent is hashed only once its
-   children's names are final. This pass uploads nothing, but it can fetch old
-   indirect blocks, and at most one leaf of each file. There are two exceptions. For
-   the inode file, it also fetches each old block in which a record changes. For a
-   directory, it fetches each old `dirent` block in which a name changes, and those
-   that a smaller directory must join with it. So it can wait, and it can
-   fail. If a block that a change needs is lost, the point leaves out that change, with
-   those that must be stored together with it, and stores the others. The changes that
-   were left out wait for a later point
-   ([ADR 0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md)
-   §10,
-   [ADR 0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md)
-   §8). A second piece of code then compares the new tree with the old tree and the
-   change, before the first block of that file is stored
+2. **Hash bottom-up.** Make the new tree of each changed file and directory from its
+   old one and the changes, and the inode file's last. Compute hashes leaves first, so
+   each parent is hashed only once its children's names are final. This pass uploads
+   nothing and fetches nothing, because strata already holds every old block that it
+   needs. It leaves no change out. A second piece of code then compares each new tree
+   with the old tree and the changes, before the first block is stored
    ([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md)
-   §6).
-3. **Upload.** Store every new block. Order is irrelevant — they are immutable and
-   nothing references them yet — so this is one wide parallel fan-out. The block
-   layer alone decides which of them to upload and which to skip, by section 3's
+   §6). The calls have already judged every old block, so a failure here is a fault of
+   strata itself. The mount then becomes `Halted` (below). There is one softer case. If
+   an old block is needed and not held, strata fetches it and logs a warning. The mount
+   becomes `Halted` only if that block is lost.
+3. **Upload.** Store every new block, 32 at once. Order is irrelevant — they are
+   immutable and nothing references them yet — so this is one wide parallel fan-out. The
+   block layer alone decides which of them to upload and which to skip, by section 3's
    first rule. It decides only once step 2 has named every block.
 4. **Swap.** Once *every* block is durable, compare-and-swap `fsinfo` with
    `If-Match` on the ETag of the `fsinfo` this mount's tree descends from:
@@ -1036,6 +1069,10 @@ A consistency point is:
 Step 4 after step 3 is WAFL's one ordering constraint from §3.6: all blocks of
 the consistency point reach storage before the root does. Violating it is the
 only way to produce a root that names something absent.
+
+Steps 3 and 4 are behind one interface. It takes the blocks and the root, and says
+stored, not stored, in doubt or diverged. The write cache of section 9 can later stand
+behind it, and a point is then durable on the local disk first (ADR 0068 §15).
 
 A CAS the store refuses with another mount's `fsinfo` in place means another
 mount advanced the filesystem. The PoC's answer — refuse further writes and
@@ -1058,11 +1095,13 @@ writer's, so the mount writes no more
 A read-only mount reads `fsinfo` again every 60 s, and at least every W/2. It moves only
 to a root with a higher epoch, and only if it can read the root directory there. A
 writable mount that has neither read nor written `fsinfo` for W/4 reads it once, and
-learns of a second writer or a raised level in that way.
+learns of a second writer or a raised level in that way. This read never moves what a
+writable mount serves. Only a point does that. A point that is due cancels such a read
+of an idle mount, so a store that hangs cannot hold the point up (ADR 0068 §9).
 
-Steps 2 to 4 hold no lock on the namespace, which is what step 1 exists
+Steps 2 to 4 hold no lock that a client's call needs, which is what step 1 exists
 for: the content a consistency point will write is fixed when it is sealed, and
-the fetches of step 2, the uploads, the swap, and any read that settles a swap in
+step 2, the uploads, the swap, and any read that settles a swap in
 doubt run while the server keeps answering. What the swap decides depends only on the
 `fsinfo` ETag the point was sealed against, never on changes made since, so
 divergence detection is unchanged by them. A change made while a point is in
@@ -1073,6 +1112,65 @@ everything the earlier sealed and the changes since; and one point of a
 mount runs at a time, a second request waiting for the first and then
 carrying only what it missed
 ([ADR 0023](adr/0023-a-commit-seals-the-namespace-under-the-lock-and-uploads-outside-it.md)).
+
+**A point that the store fails loses nothing.** Its sealed set goes back under the live set,
+and the next point begins again from the stored root. While a call waits, the next try comes after
+1, 2 and 4 seconds, and then every 5 seconds. If no call waits, the pause goes on to double,
+up to 30 seconds. While a swap is in doubt, the sealed set stays sealed, no other point
+starts, and the settling read is tried again at the same times (ADR 0068 §5).
+
+### How much can wait in memory
+
+A set holds about as much as the store takes in 12 seconds. Its limit starts at its least
+value and follows the measured rate of the uploads. It is never above half of
+`--max-dirty`. The least value is two chunks and 3 MiB, and not below 5 MiB.
+
+`--max-dirty`, 256 MiB by default, bounds both sets together. It counts the changed data,
+the changed names and records, the old blocks that strata holds, and the new metadata
+blocks. ADR 0068 §8 gives the charge of each, and the memory that is outside it.
+
+- A call that finds no room waits, before it changes anything.
+- strata refuses a `--max-dirty` of 0 or less. The PoC takes that as no limit, and a store
+  that is away could then fill the memory. The least value is 10 MiB with chunks of up to 1
+  MiB, 70 MiB with 16 MiB, and 134 MiB with 32 MiB.
+- At most 48 of the 64 calls that one connection can run may wait for longer than a second.
+  At most 32 of these are READs and UNSTABLE WRITEs. So other calls still get through.
+
+### When the store does not answer
+
+The store is *failing* when a point has failed, when `fsinfo` is in doubt, or when a point
+has run for 30 seconds. It is *answering* again when a point is stored, or when a doubt ends and
+no change waits. While it is failing, a call that would have to wait for a point is held
+before it changes anything.
+
+Each call has one clock, which starts when the call comes:
+
+| The call | It waits at most | Then it gets |
+|---|---|---|
+| Finds none of the 48 places free, or as a READ or an UNSTABLE WRITE none of the 32 | 1 second | `NFS3ERR_JUKEBOX` |
+| Has not made its change yet | 30 seconds | `NFS3ERR_JUKEBOX`, and it never makes the change |
+| Is a COMMIT, or a stable WRITE that has written | 2 minutes | `NFS3ERR_JUKEBOX` |
+| Is any other call that has made its change | 2 minutes | `NFS3ERR_IO`. The change stays in memory and is tried again |
+
+`NFS3ERR_JUKEBOX` asks the client to send the call again later, which is safe in the first
+three rows. So file data never gets an error because the store is away. The program only
+waits. The last row cannot be sent again, because a second CREATE would find the name. The
+repo owner chose the 2 minutes on 2026-12-25 (ADR 0068, O2). ADR 0068 §9 says which
+interruptions and which slow links this bridges.
+
+### When a mount stops writing
+
+Two modes of a writable mount take no more changes, and no edge leads back from them:
+
+- **`Diverged`**: `fsinfo` shows another writer or a level that the release does not know,
+  or it is gone.
+- **`Halted`**: strata does not trust the root that it was about to store. Nothing in the
+  bucket names that root. A restart begins at the stored root.
+
+In both, no point starts again. Each call that waits for a point gets `NFS3ERR_IO`, and so
+does each COMMIT. A call that has not made its change yet gets `NFS3ERR_ROFS`, also if it
+was waiting. The PoC gives `NFS3ERR_STALE` there. Reads go on, and show the changes that
+were not stored, so a user can still copy them out (ADR 0068 §9, §10).
 
 ---
 
@@ -1210,7 +1308,8 @@ the protocol level, and the PoC already implements the pieces:
 
 - A client's `UNSTABLE` write may be acknowledged from memory. The client is
   required to retain the data until it issues `COMMIT` and gets a success.
-- `COMMIT` forces a consistency point and returns only when `fsinfo` has moved.
+- `COMMIT` succeeds only when a stored consistency point holds every earlier change of
+  the mount. If every change is stored already, it returns at once (ADR 0068 §7).
 - Every reply carries a **write verifier**. If the server restarts, the verifier
   changes, and the client detects this and *re-sends* everything it had not
   committed.
@@ -1223,17 +1322,36 @@ process start**, or a client will assume unacknowledged writes survived when
 they did not.
 
 That argument covers the data of UNSTABLE writes and nothing else. A client
-never re-sends a CREATE, REMOVE or RENAME that was answered, so those calls
+never re-sends a CREATE, REMOVE, RENAME or SETATTR that was answered, so those calls
 wait for a consistency point before the reply, unless the operator opts them
-out (section 5). A log of them, the
-part of WAFL's NVRAM this leaves out, is revisited only if the latency of that
-wait, once measured, calls for it
-([ADR 0042](adr/0042-a-namespace-change-is-answered-before-it-is-committed.md)).
+out (section 5). That wait is about 59 to 92 ms at the median, by a simulation from
+request times that were measured on one ECS store. So a client that sends one such call
+at a time gets about 11 to 14 of them each second
+([ADR 0068](adr/0068-a-call-that-must-be-durable-waits-for-a-consistency-point-that-it-shares.md)
+§7).
 
-For workloads that will not tolerate losing uncommitted writes on a crash, an
-optional local journal on SSD is a well-understood addition, but it buys
-durability against process death only — not host loss — and should not be on by
-default.
+**An optional write cache on a local disk** is the answer for such a client. It comes
+right after v0.3, and it is off unless the operator turns it on
+([ADR 0074](adr/0074-a-write-cache-on-a-local-disk-is-reserved-in-fsinfo-and-only-its-holder-writes.md)).
+A consistency point is then stored on the disk first, the call is answered, and the
+upload follows.
+
+- **What survives.** An answered call survives a crash of strata. It also survives a
+  crash of the machine, if the disk survives and its `fsync` is honest. If the disk is
+  lost, the changes that were not uploaded are lost. The bucket always holds a whole,
+  older point.
+- **Who may write.** The client reserves the filesystem in `fsinfo` (section 3) for the
+  whole mount. While the reservation stands, no other client can mount the filesystem for
+  writing.
+- **When the reservation goes.** The client drops it at a clean stop, or when it gives up a
+  broken cache disk and goes on without the cache. It does so only after every change is in
+  the bucket. An administrator can remove it by a command, which gives up the changes that
+  are only in the cache. After a crash it stays, also if nothing was left to upload
+  (ADR 0074 §1 to §3).
+
+A log of the namespace calls in the bucket is the part of WAFL's NVRAM that this leaves
+out. It would help only a machine without a disk that survives. It stays a possible later
+choice, and it would need a new level of the filesystem (ADR 0068 §15).
 
 ---
 
@@ -1272,7 +1390,7 @@ reader:
 | Garbage collection | Old namespace snapshots are pruned; chunks leak on delete | None: no block is deleted ([ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md) §3) | Mark-and-sweep, exact |
 | Bucket growth | The newest `--snapshot-retention` snapshots, 10 by default, each the whole namespace, and every chunk ever written | Every block ever written: about 0.2 to 0.4 MiB of superseded metadata per consistency point at the envelope (section 15) | Bounded by live set plus sweep lag |
 | Mount time | Download and parse whole namespace | One GET of `fsinfo` | The same |
-| Memory | Entire namespace resident | Working set only | The same |
+| Memory | Entire namespace resident | The working set, and the changes that no point has stored, within `--max-dirty` (section 5) | The same |
 
 v0.3 is not better than the PoC in every row. Its bucket grows without bound
 until phase 6 exists, where the PoC prunes its snapshots (section 14).
@@ -1302,8 +1420,14 @@ Worth stating plainly, because the PoC is better at some things:
   filled beside others, it begins earlier
   ([ADR 0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md)
   §4).
+- **Changes that a client sends one at a time.** The PoC answers a namespace call and a
+  SETATTR from memory. Here each of them waits for a consistency point. So a client that
+  makes files one at a time gets about 11 to 14 calls per second. That number is derived
+  from a simulation, and nobody has measured it (section 9). Many calls at once share a
+  point. The flag `--async-namespace` turns the wait off, and a crash can then undo calls
+  that were answered.
 - **Implementation complexity is several times larger.** Indirect-block walking,
-  splitting and joining indirect blocks, `IN_CP` deferral and
+  splitting and joining indirect blocks, the two sets of changes (section 5) and
   sweeping are all real code with real edge cases. The PoC fits in a day; this
   does not.
 - **Sweeping is a background job that can go wrong.** A bug deletes live data.
@@ -1356,8 +1480,10 @@ Losing the key file loses the data.
 ## 14. Implementation order
 
 Each phase is independently testable, and the existing NFS, RPC and store layers
-carry over unchanged — only `blobfs` is replaced. Until the cutover, one
-conformance suite tests both backends against the `vfs.FS` contract
+carry over unchanged, with one exception — only `blobfs` is replaced. The exception is
+the permits of a connection, which are new in `internal/sunrpc`. They limit how many
+calls of one connection can wait for long (ADR 0068 §8, and part P4d of its §16). Until
+the cutover, one conformance suite tests both backends against the `vfs.FS` contract
 ([ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md)
 §10).
 
@@ -1389,10 +1515,12 @@ conformance suite tests both backends against the `vfs.FS` contract
    §15 has the list for the inode file, and
    [ADR 0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md)
    §12 that for directories.
-4. **Consistency points.** `IN_CP` marking, bottom-up hashing, ordered upload,
-   `fsinfo` CAS.
+4. **Consistency points.** The live and the sealed set, the old blocks that they hold,
+   bottom-up hashing, upload before the swap, `fsinfo` CAS, group commit.
    Test: kill the process at each step; assert the mount is always consistent
    and never references a missing block.
+   [ADR 0068](adr/0068-a-call-that-must-be-durable-waits-for-a-consistency-point-that-it-shares.md)
+   §14 has the whole list, and its §16 the parts.
 5. **Snapshots.** Root-inode table, `.snapshot` synthesis in LOOKUP.
    Test: snapshot, modify, confirm the snapshot is unchanged and shares blocks.
 6. **Sweeper.** Mark from all roots, sweep with the age rule, dry-run mode,
@@ -1407,12 +1535,16 @@ into phase 1, on bucket format 3. v0.4 ships phases 5 and 6
 
 Phases 1 to 4 are not strictly better than the PoC. They are better in commit
 cost, memory, mount time and large directories (section 11). They are worse in
-two ways:
+three ways:
 
 - **Bucket growth.** The PoC prunes its old snapshots. v0.3 deletes no block, so
   every block that a consistency point supersedes, and every block of a deleted
   file, stays in the bucket until phase 6 exists. Section 15 gives the cost.
 - **Cold reads of a small filesystem** (section 12).
+- **Changes that a client sends one at a time** (section 12). A client that makes files one
+  at a time gets about 11 to 14 calls per second, since namespace calls and SETATTR now
+  wait. That number is derived and not measured. Section 9 has its source, and
+  `--async-namespace` turns the wait off.
 
 Phases 5 and 6 are the features the PoC cannot have at all.
 
@@ -1519,8 +1651,9 @@ first. In a filesystem of a hundred files the total is about 70 KiB: one whole
 inode-file block and one small `dirent` block. A client
 that makes one namespace call at a time gets one consistency point for each
 call. So an untar of 100,000 files can leave about 20 to 40 GB of superseded
-metadata at the envelope. Data that is deleted, truncated or written over is
-kept too.
+metadata at the envelope. That counts one call for each file. Each COMMIT and each
+SETATTR that waits makes a point too, unless calls of others share it (section 5). Data
+that is deleted, truncated or written over is kept too.
 
 ### Does a read update atime?
 
@@ -1573,13 +1706,16 @@ it is not this one.
 The rows of ADRs older than 0049, except 0046, write a flag with one dash, as
 those ADRs do. A long flag now takes two, so read `-bucket` there as `--bucket`.
 
+Where a row says that section 14 carries `internal/sunrpc` over unchanged, the permits that
+section 14 names are the exception.
+
 | ADR | Decision | Sections it constrains |
 |---|---|---|
 | [0001](adr/0001-file-trees-carry-chunk-spans.md) | File trees carry chunk spans; ADR 0064 replaces its packed shape and its chunker interface | 3, 4, 7, 14 |
 | [0002](adr/0002-duplicate-request-cache.md) | A duplicate request cache, keyed per connection instance, replays the reply to a retransmitted non-idempotent call | none — it constrains `internal/sunrpc` and `internal/nfs`, which section 14 carries over unchanged |
-| [0003](adr/0003-write-backpressure.md) | Buffered writes are bounded by a byte budget; a writer that has to wait performs the drain itself | 5, 9 |
+| [0003](adr/0003-write-backpressure.md) | Buffered writes are bounded by a byte budget; a writer that has to wait performs the drain itself | 5, 9 — that a byte budget bounds the changes in memory; the drain and the rest bind only `internal/blobfs`, which section 14 replaces, and for the new backend ADR 0068 §8 and §9 say what is charged and how a call waits |
 | [0004](adr/0004-chunk-cache-owns-its-bytes.md) | The chunk cache stores its own exact-length copy of each chunk, charges what it holds, and does not re-verify hits | 3 |
-| [0005](adr/0005-read-takes-one-view-under-the-file-lock.md) | A read takes its view of a file — size, chunk references and the dirty bytes it needs — at one instant under the file's lock, and fetches chunks holding no lock | 7 |
+| [0005](adr/0005-read-takes-one-view-under-the-file-lock.md) | A read takes its view of a file — size, chunk references and the dirty bytes it needs — at one instant under the file's lock, and fetches chunks holding no lock | 7 — that a read takes one view at one instant and fetches after it; the file's lock is that of `internal/blobfs`, which section 14 replaces, and in the new backend the gate of ADR 0068 §2 takes its place |
 | [0006](adr/0006-a-pending-trim-is-part-of-the-file.md) | A truncate that cannot shorten a stored chunk at once queues a trim that every read, write and flush honours and a later truncate can only lower; a flush applies it without buffering or charging it | none — it constrains `internal/blobfs`, which section 14 replaces |
 | [0007](adr/0007-maximum-file-size.md) | A regular file is at most 2^20 chunks long; `vfs.FS.MaxFileSize` declares the limit, FSINFO advertises it, and a size or write past it is refused before anything is touched; in bucket format 3 the limit is 2^31 chunks (ADR 0064) | none — it constrains `internal/blobfs` and `internal/nfs`, and adds `MaxFileSize` to the `vfs.FS` contract, which the backend replacing `blobfs` (section 14) implements too |
 | [0008](adr/0008-no-size-flag-wraps.md) | No size flag wraps: `cmd/strata` refuses a `-chunk-size` that a `uint32` cannot hold, and gives a `-cache` too large to express in bytes the largest bound there is | none — it constrains `cmd/strata` only |
@@ -1616,7 +1752,7 @@ those ADRs do. A long flag now takes two, so read `-bucket` there as `--bucket`.
 | [0039](adr/0039-a-filesystem-is-created-only-in-an-empty-bucket.md) | A filesystem is created only in an empty bucket: a writable `blobfs.New` that finds no root pointer lists the bucket once, `List(ctx, "", "", 1)`, and creates a filesystem only if that shows nothing; a bucket holding any object, a lost filesystem's snapshots included, or one that cannot be listed, is refused with nothing written, the first with an error wrapping `blobfs.ErrBucketNotEmpty` that names the object; there is no create flag; `store.Local` lists through a symbolic link at its root | none — it constrains `internal/blobfs`, which section 14 replaces, and `internal/store`'s `Local`; the redesign's first mount inherits the rule that a filesystem is created only where nothing else is |
 | [0040](adr/0040-a-write-repairs-a-chunk-whose-fetch-failed-verification.md) | A write repairs a chunk whose fetch failed verification on the same mount: the known-chunk set becomes chunk knowledge, a keyed machine whose states are `Unknown`, `Known` and `Suspect`; a fetch that fails verification makes a hash `Suspect`, and only that mount's own successful upload clears it; `putChunk` uploads a `Suspect` hash with no `Head`; every upload replaces the cached copy through `chunkCache.replace`; a corrupt chunk the mount has not read is not repaired by a write, which the README documents | 3 |
 | [0041](adr/0041-an-exclusive-create-stores-its-verifier-with-the-file.md) | An EXCLUSIVE create stores its verifier with the file: `vfs.FS` gains `CreateExclusive`, which makes a regular file holding the client's verifier, or answers a create of a name whose regular file holds an equal verifier with that file and changes nothing, and otherwise fails with `vfs.ErrExist`; the first `SetAttr` that sets something, or `Write` of at least one byte, clears the verifier; it is stored in the same change as the file and the create is not committed before its reply; `blobfs` keeps it in format 2's `"cv"`, with no format change | 4 — the inode record keeps the verifier in `inline` while the file is empty; otherwise `internal/blobfs`, which section 14 replaces, and `internal/nfs`, and it adds `CreateExclusive` to the `vfs.FS` contract, which the backend replacing `blobfs` implements too |
-| [0042](adr/0042-a-namespace-change-is-answered-before-it-is-committed.md) | A namespace change is answered before it is committed, until the redesign: `CREATE`, `MKDIR`, `SYMLINK`, `REMOVE`, `RMDIR`, `RENAME` and `SETATTR` are answered once the change is in memory, so a crash can undo what was answered within one commit interval plus one commit, and without limit while commits fail, which the README documents; the redesign answers the namespace procedures only after a consistency point that holds them, by group commit, with a flag that opts those procedures alone out of the wait | 5, 9 — a namespace procedure waits for a consistency point; it also adds to the `vfs.FS` contract that a `Commit` that returns nil has made every earlier change durable, which the backend replacing `blobfs` (section 14) implements too |
+| [0042](adr/0042-a-namespace-change-is-answered-before-it-is-committed.md) | A namespace change is answered before it is committed, until the redesign: `CREATE`, `MKDIR`, `SYMLINK`, `REMOVE`, `RMDIR`, `RENAME` and `SETATTR` are answered once the change is in memory, so a crash can undo what was answered within one commit interval plus one commit, and without limit while commits fail, which the README documents; the redesign answers the namespace procedures only after a consistency point that holds them, by group commit, with a flag that opts those procedures alone out of the wait, to which ADR 0068 adds `SETATTR` | 5, 9 — a namespace procedure waits for a consistency point; it also adds to the `vfs.FS` contract that a `Commit` that returns nil has made every earlier change durable, which the backend replacing `blobfs` (section 14) implements too |
 | [0043](adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md) | A client's claim to be root is squashed unless the operator allows it: `policy.EffectiveCaller` replaces each uid, gid and supplementary gid of 0 in a call's credential with 65534, and `internal/nfs` asks it in the one place that makes a `vfs.Caller`, unless strata runs with `-allow-root`; peer credentials are not checked, so any local user can still claim any other uid, which the README says first | none — it constrains `internal/nfs` and `cmd/strata`, which section 14 carries over unchanged, and adds to `internal/policy`, which the backend replacing `blobfs` reuses |
 | [0044](adr/0044-a-credential-past-rfc-5531s-bounds-is-refused-and-mount-keeps-no-table.md) | A credential or verifier past RFC 5531's bounds is refused: a body over 400 bytes, a machine name over 255 or more than 16 gids is answered `AUTH_BADCRED`, or `AUTH_BADVERF` for the verifier, before the call is executed; MOUNT keeps no table of clients, so `DUMP` answers an empty list and `UMNTALL` does nothing, and a mount path over 1024 bytes is `GARBAGE_ARGS` | none — it constrains `internal/sunrpc` and `internal/nfs`, which section 14 carries over unchanged |
 | [0045](adr/0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md) | A breaking change is marked, and an unknown bucket format is refused: any release may break the bucket format or a flag, and `CHANGES` marks it `BREAKING:`; any change to the format takes a new version number, or from format 3 on a new level, and a release refuses a format it does not know and writes nothing; it can at most read a filesystem of a level that it does not know; from format 3 on, every later release reads what an earlier one wrote (ADR 0067); nothing else is promised | 14 — what the redesign may do with a bucket in the PoC's format; otherwise `internal/blobfs`, which section 14 replaces, and `CHANGES` |
@@ -1633,4 +1769,6 @@ those ADRs do. A long flag now takes two, so read `-bucket` there as `--bucket`.
 | [0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md) | A handle is 17 bytes, a form, the inode number and a generation of 64 random bits; damage and a failed fetch never give a stale handle; a free record is zero, and its number is used again only where strata already sees it, and only after a stored consistency point holds the removal; every record is judged alone; a new inode goes into its directory's block, else into a block that the directory uses or freed records in, else into a shared or another known block with room, and only then into a new block; the inode file consists of whole blocks; its own record is only in `fsinfo` and holds the totals for FSSTAT; a directory's record holds its parent; every record has its creation time, and reserved space for the hash of a block of attributes, so a file of up to 108 bytes is inline; `internal/inode` holds the codec, the life of a record and the placement | 4, 15 — ADRs 0066 to 0070 build on it |
 | [0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md) | A directory is sorted by 56 bits of a keyed hash of the name, and an entry's cookie is that hash and 7 bits that tell equal hashes apart, so a cookie stays good after every change and the verifier is always zero; a leaf holds the longest range of the hash whose entries fit in 64 KiB, and an index block the longest range that touches at most 1,260 blocks below it, so equal entries give an equal tree; entries of up to 96 bytes together are in the record, which also holds their number; a lost block never looks like a missing name or an empty directory, and stops only the changes that need it; `.snapshot` in the root directory is refused with `vfs.ErrInval`; `internal/dir` reads, changes, checks and walks directories, holds no state and stores nothing | 3, 4, 5, 11, 12, 13, 14, 15 — ADRs 0067 to 0071 build on it |
 | [0067](adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md) | `fsinfo` begins with the level of the filesystem, which one swap raises and nothing lowers, so a later release can add something with no new format and no copy; a release that finds a higher level than it knows can only read, and what it does not know is an error, never wrong data or damage; every later release reads every level; `fsinfo` holds the active root, the 16 roots before it, W, K, the counter of `change` and a reference of 256 bytes to a snapshot table outside it, and is at most 65,536 bytes; the upper 4 bits of byte 60 of an inode record are its version; `strata create` is the only way to make a filesystem, writes `strata-config` first and `fsinfo` last, and finishes an interrupted creation with `--resume`; a mount knows its own late write by a random writer id, and refuses an `fsinfo` with a lower epoch | 3, 4, 5, 6, 8, 15 — ADRs 0068 to 0073 build on it |
+| [0068](adr/0068-a-call-that-must-be-durable-waits-for-a-consistency-point-that-it-shares.md) | A call that must be durable waits for a consistency point, which every waiting call shares: the namespace procedures, `SETATTR`, `COMMIT` and a stable `WRITE`, where `--async-namespace` opts out the first two; changes live in a live and a sealed set, and a write during a point copies a sealed chunk and never waits for the point; a call gets every old block that its point will need before it changes anything, so a lost block refuses the calls that need it, and a point fetches nothing and leaves nothing out; a set is as large as about 12 seconds of upload, within `--max-dirty`, of which 0 or less is refused; while the store does not answer, a call that has changed nothing gets `vfs.ErrJukebox` after 30 seconds, and one that has made a change gets `vfs.ErrIO` after 2 minutes, but a `COMMIT` or a stable `WRITE` gets `vfs.ErrJukebox`; a fault of strata in a point halts the mount, which then only reads | 5, 9, 11, 12, 14, 15 — ADRs 0069 and 0071 build on it, and ADR 0074 stands behind the interface of its §15 |
 | [0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) | A block is named, then compressed with deflate, then encrypted; each stored body begins with a byte that says its form, so that another algorithm can come later; a compressed block's key also depends on a keyed hash of the exact bytes that are encrypted; `compression none` or `deflate` in `strata-config` is fixed at creation, `deflate` by default without encryption and `none` with it, with a warning before `deflate` in an encrypted filesystem; another method comes with a new level, and a form that a release does not know is newer, and not damage; an encrypted filesystem compresses only `data`; a block is compressed only if it saves an eighth, and is expanded and compared before it is stored; sizes that a user sees count bytes before compression | 3, 4, 13 — ADRs 0067, 0069, 0070 and 0072 build on it |
+| [0074](adr/0074-a-write-cache-on-a-local-disk-is-reserved-in-fsinfo-and-only-its-holder-writes.md) | An optional write cache on a local disk comes right after v0.3, and its full design is still to come: a consistency point is stored on the disk first and uploaded behind the answer, so an answered call survives a crash of the machine if the disk survives; the client reserves the filesystem in `fsinfo` with a random id, and no other client writes while the reservation stands; it goes only when everything is in the bucket, or when an administrator removes it by a command and gives up what was not uploaded, after which the first client never writes its cached data; level 1 of format 3 has the reservation from the start, and v0.3 only refuses to write past one | 3, 9 |

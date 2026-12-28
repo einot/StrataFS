@@ -39,6 +39,13 @@ were.
 **Revised:** 2026-12-25 — for ADR 0073, which compresses inode-file blocks in a plain filesystem. *Terms*
 says what the figures of this ADR count. *What this does not decide* loses the question of `used` and the
 total *bytes*, which ADR 0073 §13 decides: both count spans, as here. Nothing else changes.
+**Revised:** 2026-12-27 — for ADR 0068, which meets the duties of §16. All but §9 are cross-references. A point leaves no
+step out. A call gets every old block that its point will need before it changes anything, or it fails. So the rules
+of §10 for steps that wait have no case left. §6, §7, §9, §10, §12, §16 and two later sections say so where they stood. §5
+and §12 also say which status changes: after a failure of the store, a call that changes something gets `vfs.ErrJukebox`
+and not `vfs.ErrIO`. §9 changes how two moves of directories are kept apart: by a number that the call compares
+when it makes its change. The move lock is no longer held during a fetch, and §16 follows. No rule of the format, no
+code of the package and no decision of the owner changes.
 **Issue:** #15 (phase 3) and #107
 
 ## Context
@@ -290,6 +297,8 @@ offset size field
 
 - **A failure is never `vfs.ErrStale`.** A client that gets a stale handle drops the object. A
   short failure of the store must not do that.
+- **ADR 0068 §3 decides one case in another way.** If the block cannot be fetched because the store failed, a call
+  that changes something gets `vfs.ErrJukebox`, and has changed nothing. A call that only reads keeps `vfs.ErrIO`.
 - **A free record is judged before the generation is compared**, so a handle with generation 0
   finds nothing.
 - **A handle of format 2 has 16 bytes**, so it is refused as a bad handle.
@@ -325,7 +334,8 @@ point has sealed, and the last stored root. No running call may hold the number 
 - **Why.** Take a `REMOVE` of `D/a` that frees 700, and a `CREATE` of `E/b` that gets 700. Then
   directory *D* cannot be saved, but *E* and the inode file can. The bucket would hold an entry
   `D/a` that names 700, which is now the file *b*. Nothing would show that. The two calls share
-  one record, so a point could not store one without the other.
+  one record, so a point could not store one without the other. By ADR 0068 §3 a point leaves neither out, so this
+  case cannot arise. The rule stays all the same (its §4).
 - **A number whose creation was undone** can be given out again at once, if no point has sealed
   the creation. If one has, the number waits until a later point is stored.
 - **It costs little.** A `REMOVE` is answered only after a point that holds it (DESIGN.md §5).
@@ -514,6 +524,8 @@ bytes, about 204 KiB.
   directory, since a `WRITE` changes its file's record. So for the inode file, §5 there makes an
   exception, and ADR 0068 must seal the content of records and not the block. A change to a
   record waits for no point only because the record, or another one in its block, is sealed.
+  ADR 0068 §1 goes further, and DESIGN.md §5 follows it since 2026-12-27: no write waits because
+  something is sealed, in a file either.
 - **One damaged block** affects 256 objects. Placement does not change that number. It makes
   them files of one directory, instead of files of many.
 
@@ -572,17 +584,25 @@ need the parent from a handle alone, also after a restart. So the record holds i
 - **A parent that is no used directory is damage only in one case.** The child, looked up again
   in the same hold (§16), must still exist and still name that parent. Then the call fails with
   `vfs.ErrIO`. If the child is gone, the call fails with `vfs.ErrStale`. If the child names
-  another parent now, strata starts again from the child. This holds for `..` and for each step
-  of the walk upward.
+  another parent now, strata starts again from the child. This holds for `..`. For the walk
+  upward, the number of moves takes the place of that second look-up, as the last bullet says.
 - **The walk upward ends** at the directory it looks for, at record 1, or at an error. A hostile
   bucket can make a loop. So the walk remembers one directory and compares each later one with
   it. It replaces that one after 1, 2, 4, 8 and so on steps. If the two are equal, the walk ends
   with `vfs.ErrIO`. So it needs constant memory, and ends after a small multiple of the length
   of the chain. The end of the call's context ends it too.
 - **Two moves at the same time can make a loop**, if each checks before the other changes. So
-  moves of directories between parents run one at a time, from the check to the change. ADR 0068
-  gives the lock. Only a move of a directory to another parent takes it. It is the one lock that
-  is held while a block is fetched (§16), because the walk upward can need blocks.
+  no move of a directory between parents may come between the check of another one and its change.
+  ADR 0068 §3 makes sure of that. It counts such moves, and the call compares the number in the hold
+  that makes its change. If another move came in between, the walk begins again. ADR 0068 §2 also
+  has a move lock, which only a move of a directory to another parent takes. No block is fetched
+  while it is held.
+- **The walk can wait for a fetch at each step**, and then goes on where it was. The call holds the
+  way to one ancestor at most: the nodes of the inode file down to its record, and the block. It
+  lets go of them only when the walk goes on to the next ancestor, or ends. That is at most 195 KiB
+  beside the top node, for any depth of the inode file (ADR 0068 §8). While the number of moves is
+  the same, each directory that the walk has passed is still there and has the same parent (ADR 0068
+  §3). So the walk does not look up the child again.
 
 ### 10. Crash, failed point, rewind, replica and damage
 
@@ -592,7 +612,7 @@ need the parent from a handle alone, also after a restart. So the record holds i
 | A crash undid a removal | The record is back, so the old handle works. No later object can have the number, since it was not given out yet (§6) |
 | A point fails and the mount goes on | Number and generation stay as they are in memory. The next point stores them |
 | A creation is undone in memory | Its generation is gone, and its handle is stale. The number can be given out again at once if no point sealed the creation, and else after the next stored point (§6) |
-| A point stores some changes and not others | Each step is stored whole or not at all. A removal that was not stored keeps its number out of use |
+| A point stores some changes and not others | Each step is stored whole or not at all. A removal that was not stored keeps its number out of use. By ADR 0068 §3 a point leaves no change out, so this has no case |
 | A rewind to a retained root (#247) | Objects that exist in that root have their old handles, also those that were deleted since. Objects made since are stale |
 | A replica is promoted (#266) | As after a crash. An object that had not reached the replica is stale |
 | Two copies of one filesystem were both written | A new object has another generation in each. A handle from one is stale in the other |
@@ -615,6 +635,14 @@ affected.
   removed in v0.3;
 - if it is block 0, the root directory is in it, and the mount fails;
 - a retained root can still name an older version of the block. A rewind is then the way out.
+
+**ADR 0068 leaves no case for the rest of this section on steps that wait.** Before a call changes anything,
+strata holds the block of each record that the call changes, and every indirect block that `Splice` will need. The point
+takes them from memory, so it stores every step. If one cannot be had, the call fails and has changed nothing. It gets
+`vfs.ErrIO` if the block is lost, which means missing, damaged or of an unknown version, and `vfs.ErrJukebox` after a
+failure of the store. A creation is not refused because the block for its new record is lost. It takes a number in another
+block, and gets `vfs.ErrIO` only when the file cannot grow and the known blocks are full (ADR 0068 §3). So the two moves
+below are both stored. The text stays as the record of the duty.
 
 **If a block could be read when the call was made, and cannot be read at the point**, the new
 version of the block cannot be made. Only the steps that changed that block wait, with every
@@ -639,7 +667,7 @@ Two more things can then fail, because `Splice` must read such a block for them 
   begin. The caller tells the placer so with `NoGrowth`. Creations go on only in blocks that
   exist. When those are full, a creation fails with `vfs.ErrIO`.
 - **A block that becomes a hole**, if `Splice` must join its neighbour. Then the removals that
-  emptied the block wait.
+  emptied the block wait. By ADR 0068 §3 the removal that would empty it is refused instead.
 
 ### 11. The state and policy rules
 
@@ -945,7 +973,9 @@ func (p *Placer) NoGrowth(end Number)
   wrong `Edit`. A record that is not in `changed` keeps its bytes, also if it is damaged.
 
 **How `Edit` reads the old blocks.** They are the blocks below the old end that hold a number of
-`changed`. Each has 64 KiB of its own, so no two parts of a read share memory.
+`changed`. Each has 64 KiB of its own, so no two parts of a read share memory. At a point of ADR 0068, strata holds all
+of them, so step 1 succeeds without a request (its §3 and §4). What follows on failures, waits and costs says what `Edit`
+does if a block is not held.
 
 1. **Read all of them with one `ReadAt`**, with one part for each block, in ascending order. If it
    succeeds, the reading is done.
@@ -1003,7 +1033,8 @@ count or sets it back. A failure of a run is not counted, since its blocks are t
   and say nothing about the store. If each second block were cached, `Edit` would never stop.
 - **Why it is not an error of the whole call.** One object can fail for good with a status such as 500.
   It must not stop every later point. So such a block is named like a damaged one, and the caller
-  saves the rest.
+  saves the rest. Under ADR 0068 §3 only the calls that need the object fail, and no point asks for it. So at a
+  point `Edit` finds each old block in memory, and only a fault of strata could still lead to the second pass there.
 - **What it costs if the store does not answer.** One fetch fails after about two minutes (ADR 0050).
   While the nodes that `Edit` has read stay in the cache, it waits for at most seven failures one after
   another, about 14 minutes: one in step 1, one of a run, and five of single blocks. If the top node
@@ -1017,7 +1048,8 @@ count or sets it back. A failure of a run is not counted, since its blocks are t
   reply is fast, and nothing is tried again.
 
 **If 8 fetches at once are too few for a point**, the limit in ADR 0064 §5 must change, or `ReadAt`
-must take it from its caller. ADR 0068 or ADR 0071 decides that from a measurement.
+must take it from its caller. ADR 0068 or ADR 0071 decides that from a measurement. ADR 0068 needs no such change,
+since its points fetch nothing.
 
 **Invalid arguments.** The error for a fault of an argument is always `inode.ErrInvalid`. That
 includes `NewFile` for a nil `Blocks` or the zero `Codec`. The cases that are not said above:
@@ -1052,6 +1084,10 @@ backend maps them as ADR 0064 §12 says. The others:
 | `ErrNoGrowth` | `vfs.ErrIO` | The bucket: a damaged block stops growth (§10) |
 | `ErrTooMany` | `vfs.ErrMLink` | Nothing: a limit is reached |
 | `ErrInvalid`, and `fsm.ErrIllegal` without `ErrDamaged` or a `*VersionError` | `vfs.ErrIO`, logged as a fault of strata | strata |
+
+ADR 0068 §3 decides one case in another way, as ADR 0064 §12 says too. After a failure of the store, a call that changes
+something gets `vfs.ErrJukebox`, and has changed nothing. `*BlocksError` comes only from `Edit`, so only at a point, where
+no call gets it as its answer (ADR 0068 §5).
 
 **Seams for tests**, not exported:
 
@@ -1479,6 +1515,23 @@ It owes these tests:
 - the `btime` of an object equals its first `ctime`. It is the same after a `WRITE`, a `SETATTR`,
   a `RENAME` and a restart. Nothing else reads the field, so only this test finds a wrong value.
 
+**How ADR 0068 meets them**, since 2026-12-25. The two lists above stay as they were written:
+
+| Duty | How it is met |
+|---|---|
+| The order of a look-up, and to look again after a fetch | ADR 0068 §1, and the first and the last look of its §3 |
+| Hold no lock that other calls need during a fetch | §2 there, without an exception. A move gives the move lock back before each fetch |
+| Seal contents and not blocks | §1 there |
+| `Give`, `Forget`, `NoGrowth`, and the list of numbers | §3 and §4 there. A creation calls `NoGrowth` when it finds that the way to the end is lost, and not after a failed `Splice`. The placer forgets a lost block. After a failure of the store the call gets `vfs.ErrJukebox` instead |
+| Get past a block that cannot be read at the point | The block is held, so every step is stored (§3 there). Nothing is left out, and the rule for later moves has no case |
+| Moves of directories one at a time | No move comes between the check of another one and its change: the number of moves (§3 there). The move lock orders them besides (§2 there) |
+| Count the memory of `Edit` | §8 there: 64 KiB for each block with a changed record, and 1 KiB for each record |
+| The test of an unreadable inode-file block | The calls that need the block are refused, and all others are stored |
+| The two moves of §10, with the block of *m* unreadable at the point | Both are stored |
+| The `REMOVE` and the `CREATE` of §6, with a directory that cannot be saved | The case cannot arise |
+| A key of number and generation for open files | Not a rule of ADR 0068. Its *Open issues* gives #42 a test in part P5a |
+| `btime`, the live totals for `FSSTAT`, `Learn` with its mask, and `Undo` | Not named there. They stay as written |
+
 ### 17. The open issues that this format leaves room for
 
 None of these needs a new format. This ADR solves none of them.
@@ -1646,7 +1699,8 @@ Each is my judgement and comes from no source, except where it says otherwise.
 - A small filesystem writes 64 KiB for each point that changes the inode file (§1).
 - A damaged block makes up to 256 files of one directory unreadable at once.
 - Every check of a handle can now fail because of the store.
-- ADR 0068 must be able to leave single steps out of a point.
+- ADR 0068 must be able to leave single steps out of a point. It does not need to: it holds every old block before
+  a call changes anything (its §3).
 
 **Now hard to change.** These are part of format 3 from the first release that writes it: the
 layout of the record, free means zero, whole blocks, the rules of §2 and §3, the place of the
@@ -1658,7 +1712,7 @@ parent, the totals, and the limit of 2^39. Form 1 of the handle is a promise to 
   enforces them.** No security style is chosen. The ADR that uses `attrs` decides these, with the
   kind of the block, what `used` and the totals count of it, and how `verify` and the sweeper
   follow it.
-- **When a call waits for a point, and what a failed point leaves of a call.** ADR 0068.
+- **When a call waits for a point, and what a failed point leaves of a call.** ADR 0068 §7, §5 and §9.
 - **Whether ctime rises strictly** (#179). The record allows either.
 - **What an NFSv4 server does about a `change` that repeats after a crash.** DESIGN.md §4
   accepts the repeat. But a client that saw a value before the crash could later see the same

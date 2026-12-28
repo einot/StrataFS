@@ -40,6 +40,11 @@ call that keeps making progress has no bound, and neither has a flush that
 makes it. The bullet that begins "The S3 client caps each request" gains a
 sentence saying so. Rules C and D, the gate, the mark and the settle pass are
 unchanged.
+**Revised:** 2026-12-27 — cross-reference only, for ADR 0068. In the backend
+that replaces `internal/blobfs`, a truncate is one step, and the seal takes
+each step whole or not at all (its §2). So the rule of this ADR holds there
+without the mark and the settle pass, which stay for `internal/blobfs` until
+the cutover. The decision is unchanged.
 **Issue:** #64
 
 ## Context
