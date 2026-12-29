@@ -1,6 +1,6 @@
 # 0046. Admin commands read the bucket and never write it
 
-**Status:** Accepted
+**Status:** Superseded by 0070
 **Date:** 2026-12-13
 **Issue:** #10
 **Revised:** 2026-12-13, when `verify` was built. §4 is simpler than it was: every
@@ -25,6 +25,9 @@ keeps Go's default, and is corrected. No decision moved.
 **Revised:** 2026-12-29, cross-reference only, for ADR 0076. A command refuses a flag for the
 store with a local directory, and an `--endpoint` that is more than a server. §1 says where
 these two checks come in its order.
+**Superseded:** 2026-12-29, by ADR 0070. The commands move under `strata admin` with its part
+K8, and `snapshots` goes. Until its part K9, §2 to §5 and §7 hold for the code that reads
+format 2. The rules R1 to R5 live on in ADR 0070 §4 to §6. The text stays as the record.
 
 ## Context
 

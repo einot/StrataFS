@@ -86,6 +86,7 @@ other package could tell it from a failure of the store. Part P7b of ADR 0069 br
 **Revised:** 2026-12-29 — cross-references only. Compression now comes in four parts, and the first of the three that are left, C2a,
 brings what the layer does with a form that it does not know (§16; ADR 0073 §18). The S3 client no longer speaks HTTP/2, so §9 names no
 exception for it (ADR 0053 §1). The behaviour of the layer, its tests, the tables of states and the defaults did not change.
+**Revised:** 2026-12-29 — cross-reference only, for ADR 0070. §13 left open whether `--check` gets latency rows. It gets none.
 **Revised:** 2026-12-29 — for the block version of ADR 0073, by the owner's decision of that day. The first byte of a body is its block
 version. The notes above say *form* for what this text now calls the block version. A block version that the filesystem cannot hold is damage
 (§4). The states, the events, the sizes and the defaults did not change.
@@ -1453,8 +1454,8 @@ waived the other (§17, O4).
   cover a move out of `--check` into a new program. So ADR 0061 has a *Revised* line of
   2026-12-21, and its §1 and §9 now name `cmd/strata-measure`.
 - **Why the probes left `--check`.** Gigabytes of traffic do not belong in a command that
-  operators and CI run as a quick test. ADR 0069 decides whether `--check` gets short
-  latency rows at the cutover.
+  operators and CI run as a quick test. `--check` becomes `strata admin test-store`,
+  and gets no latency rows (ADR 0070 §2).
 
 **What P1 settles about the program.** `docs/strata-measure.md` specifies the program in
 full: its command line, its output and its package. These rules from it make two runs

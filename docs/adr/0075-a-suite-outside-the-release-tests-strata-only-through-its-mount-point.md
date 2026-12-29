@@ -1,0 +1,470 @@
+# 0075. A suite outside the release tests strata only through its mount point
+
+**Status:** Accepted
+**Date:** 2026-12-29
+**Issue:** #326, the first four parts of #325
+
+## Context
+
+**One test on a real mount exists**, the job `mount` of ADR 0034 §9. It runs a smoke test of 16 checks. That cannot show that strata is correct in rare
+orders of calls, or after a crash. At the cutover of v0.3 the new backend (ADR 0069) runs behind a real mount for the first time, and a fault there can
+lose data.
+
+**What the owner decided**, as the session relayed it:
+
+- The code lives in this repository in `mounttest/`, as a Go module of its own, whose module path is outside `strata/`. It uses only the standard
+  library. It imports no package of strata, and no release contains it.
+- `test-author` writes the Go tests there and may read the whole directory. `coder` writes the rest.
+- Parts 1 to 4 of #325 come at the cutover: this ADR, a harness, a model, and crashes. The whole suite is a condition for v0.5, and not for v0.3.
+- Crashes are `kill -9`, a clean stop, other signals and a forced unmount. The reset of a virtual machine moved to #325 on 2026-12-29.
+- No outside tool here. Out of these parts too: macOS, several clients, long runs, scale, and the fault proxy.
+- The suite never runs on a person's own machine, because a mount that hangs can block it.
+
+**No false alarms** weighs as much as finding faults. A suite that is sometimes wrong is soon ignored.
+
+## Decision
+
+### 1. The place, and who writes what
+
+| What | Where | Who |
+|---|---|---|
+| The module `stratafs.test/mounttest`, with `go 1.24` as in the main module | `mounttest/go.mod` | `coder` |
+| The harness: it starts, mounts, runs calls, stops, cleans up and reports | `mounttest/harness/` | `coder` |
+| The model, the random histories, the table of kinds, the known differences, and all tests | `mounttest/*_test.go`, `mounttest/harness/*_test.go` | `test-author` |
+| How to run it and read a failure | `mounttest/README.md` | `coder` |
+| The faults of §9, from part K10 on | `mounttest/faults/*.patch` | `coder` |
+| The job, the tripwires and the lines of the merge bar | `.github/workflows/ci.yml`, `CLAUDE.md` | the session |
+
+The top-level domain `.test` is reserved for tests, so no other module can have the path. `go build ./...`, `go vet ./...` and `go test ./...` in the main
+module skip the directory.
+
+**Expected results come from documents**: this ADR and those it names, the manual pages, POSIX and the RFCs. If a result surprises, nobody may read it off
+the code and write it into the model. Either a document settles it, or `architect` does, or the model leaves the case out.
+
+### 2. Where it may run
+
+- **It must be told.** The tests that mount run only if `MOUNTTEST_MACHINE` is `throwaway`. Without the variable they skip, so `go test ./...` is harmless
+  on any machine. With any other value they fail.
+- **It refuses**, with an error, any system but Linux, user id 0, a missing `MOUNTTEST_STRATA` or `MOUNTTEST_KIND`, and a path of `MOUNTTEST_STRATA` or
+  `MOUNTTEST_REPLAY` that is not absolute.
+- **It uses only the resolved path of `MOUNTTEST_DIR`**: absolute, clean, and without symbolic links. `/proc/self/mountinfo` shows mounts that way, so
+  with any other spelling a mount would not be found. A resolved path with other characters than letters, digits, `/`, `.`, `_` and `-` is refused, so
+  that `mountinfo` can be read without its escapes.
+- **Rights.** It uses `sudo -n` for `mount` and `umount` only, each under `timeout`, inside `sudo`. strata and the calls run as the user that started the
+  suite. It drops no kernel cache, because that needs root. §6 says how it reads past the cache.
+
+| Variable | Meaning |
+|---|---|
+| `MOUNTTEST_MACHINE` | `throwaway`: this machine may be lost |
+| `MOUNTTEST_STRATA` | The absolute path of the binary under test |
+| `MOUNTTEST_KIND` | What the binary promises (§5) |
+| `MOUNTTEST_DIR` | Where runs are made. Default: the directory for temporary files |
+| `MOUNTTEST_SEED` | Takes the place of the new seed (§7) |
+| `MOUNTTEST_REPLAY` | The absolute path of a file with a history to run again (§7) |
+
+### 3. A run, and what it leaves
+
+**Everything of a run is in one directory** that it makes itself, `mounttest-` and 16 random hexadecimal digits: `mark`, `bucket/`, the mount point `mnt/`,
+`history.jsonl`, the logs of strata and `report.txt`. The bucket is new and local. So the suite never meets a bucket that it did not make.
+
+- **The mark** is made and locked first, and then the id is written into it: the 16 digits of the directory's name and nothing else, also no end of line.
+  The run holds this exclusive `flock` as long as it lives. The kernel lets go of the lock when the process ends, however it ends. So a directory whose
+  lock is free belongs to a run that is dead.
+- **At its start, the suite cleans up after dead runs** in `MOUNTTEST_DIR`. It takes an entry only if it is a real directory of the same user, its name
+  has the form above, the mark holds the same id, and the lock is free, which it then takes. It unmounts by force what `/proc/self/mountinfo` shows below
+  it. It ends the strata and the worker of that run, which it knows by their arguments. It ends no other process, such as an editor with a report that was
+  kept. Then it deletes the directory. A run can also die before it has written its mark. So a directory with a name of that form that is older than a
+  minute, and is empty or has only an empty mark that nobody has locked, goes too.
+- **Nothing is deleted under a mount.** Directly before it deletes, it reads `mountinfo` again. If something is still mounted at or below the directory, it
+  deletes nothing and fails. This holds for the tests of the harness too. Go removes the directory of `t.TempDir()` without a look at `mountinfo`, so no
+  run that mounts is made there.
+- **The mark goes last.** Everything else is deleted first, under the lock, then the mark, and then the empty directory. So a clean-up that is itself
+  killed leaves something that the next one may take.
+- **After a failure** a run unmounts, stops strata and deletes the bucket. It keeps the mark, the history, the logs and the report. A later run removes
+  these.
+- strata and the process of §4 get a process group of their own. Their environment is `PATH`, `HOME` and what this ADR names. So no `AWS_` variable can
+  reach them.
+
+**The port.** The harness takes a free port of 127.0.0.1 between 20500 and 29999, and strata gets the same one after each restart, because a mount keeps
+it. A port of the range from which the kernel takes the ports of clients will not do. While strata is down, the client's own attempt to connect could take
+it.
+
+**The mount command** is the line that strata prints, taken as ADR 0034 §9 does, with the run's own mount point in place of the printed one. If the line
+does not have the expected form, the run fails and shows it.
+
+### 4. A call with a time limit
+
+**Every call on the mount is made by a child process, the worker**, and never by the suite itself. The suite sends one call at a time over a pipe and
+waits for the answer. A call that hangs blocks only the worker. The worker is the test binary itself, started again. It holds the open files, sets its
+umask to 0, and reports each error by its name, such as `ENOENT`.
+
+| Step | Limit | Why |
+|---|---|---|
+| strata starts and serves | 60 s | ADR 0034, Assumption 18 |
+| `mount`, `umount` | 60 s, and 10 s more until it is killed | the same |
+| A clean stop | 90 s | 10 s to drain and 60 s for the last point (ADR 0068 §6) |
+| A call on the mount | 180 s | The longest answer of strata is about 152 s (ADR 0068 §9) |
+| strata or the worker is gone after `SIGKILL`, and the worker after its last call | 10 s | A process that waits in the kernel can outlive the signal |
+
+**No wait is without a limit.** If a process is still there 10 s after `SIGKILL`, the harness goes on without it and names it in the report. What the
+processes print goes to files, so that no pipe keeps the harness waiting. After a hang, the mount is removed by force at once.
+
+**Files are closed by calls of the history.** Before a new mount and at the end of a run, the suite sends a close for each open file, with the limit and
+the judgement of every other call. A close stores data, so it can hang or fail like a write. The end of the worker then stores nothing.
+
+**Slow or hanging.**
+
+- A call that ends within its limit is at most slow. Its time goes into the history, and it is no failure. Times are part 9 of #325.
+- A call that passes its limit hangs, and that is a failure. The report then says three things: whether the process of strata lives, whether its port
+  accepts a connection, and whether it answers the `NULL` call of NFS within 5 s. If it does, the fault is in one call. If it does not, strata as a whole
+  stands still.
+- After that, strata gets `SIGQUIT`, so that its log shows what each goroutine waits for. If it has not ended after 10 s, it gets `SIGKILL`.
+- **A `mount` that passes its limit hangs too**, because it asks strata several things before it ends. It gets the same three facts and the same `SIGQUIT`.
+- If strata ends without being asked, the call does not wait for its limit. The failure is then that strata ended.
+
+**Times.** The worker reads its clock directly before and after the call, which gives the duration. The harness reads its own clock when it sends the call
+and when it has the answer. Only the second pair orders a call and a crash. **A call counts as answered before a crash only if the harness had the answer
+before it sent the signal.** Every other call was in flight. That can only make the suite milder. Both clocks are monotonic.
+
+### 5. What the binary promises
+
+A table in the tests has one row for each kind of mount. `MOUNTTEST_KIND` picks the row. No test asks the binary what it is.
+
+| | `blobfs` | `format3` | `format3-async` |
+|---|---|---|---|
+| Exists | until part K11 of the cutover | from K9 on | from K10 on |
+| The filesystem is made by | the first mount | `strata admin create` (ADR 0070 §1) | the same |
+| Chunks | 4 KiB, by `--chunk-size 4` | 4 KiB, at creation | the same |
+| Started with | nothing more | nothing more | `--async-namespace` |
+| An answered change of the namespace or of attributes is durable | after a later write that `fsync` or `close` confirmed (ADR 0042) | at once (ADR 0068 §6) | as `blobfs` (ADR 0068 §6) |
+| Written data is durable | after `fsync` or `close` | the same | the same |
+| A clean stop | loses nothing (ADR 0033, ADR 0042) | the same (ADR 0068 §6) | the same |
+| Crashes are tested | a clean stop only | all of §8 | the lost client of §8 |
+
+Small chunks give a small file many of them. A later mount, such as one by FUSE, is one more column.
+
+### 6. The model
+
+The model is a filesystem in memory: directories, regular files with their bytes, symbolic links, and the mode of each. It says for each call the one
+result that is legal, and then compares.
+
+**The rules, and the document that gives each:**
+
+| | Rule | Source |
+|---|---|---|
+| M1 | One process on one mount is the only one that changes the filesystem, so each call gives what a local filesystem gives. The client's caches can hide only what somebody else changed | nfs(5), *Data and metadata coherence*; RFC 1813 §4.11, which sets no rule for caches |
+| M2 | A read gives the bytes of the last write at each place, and the size is what the writes and cuts have made it. A gap, and what a longer size adds, reads as zeros | POSIX, `write()`; lseek(2) |
+| M3 | A failed call changes nothing | The manual pages of the calls. RFC 1813 §3.3.2 permits a `SETATTR` that did half, but the model's `chmod` and `truncate` change one attribute |
+| M4 | A new name is there at once, an old one is gone, and a listing has each name one time | M1; the contract in `internal/vfs/vfs.go` |
+| M5 | `rename` replaces its target in one step | rename(2); RFC 1813 §3.3.14 |
+| M6 | A name has at most 255 bytes, else `ENAMETOOLONG` | `internal/vfs/vfs.go` |
+| M7 | After a clean stop and a new start under the mount, everything goes on, also with files that are open | nfs(5), `hard`; ADR 0034 §9; the row *A clean stop* in §5 |
+| M8 | After an unmount and a new mount, all is as before | M7. All files are closed first (§4), and `close` stores what the client holds (Assumption 6) |
+
+**The calls of the first version:** make a file with `O_EXCL`, open, open with `O_TRUNC`, close, write and read at an offset, append, `fsync`, `truncate`
+by name and by open file, `mkdir`, `rmdir`, `unlink`, `rename`, `symlink`, `readlink`, `chmod`, `lstat`, list a directory, and read a whole file with
+`O_DIRECT`. Two steps are the harness's: a restart of strata under the mount, and a new mount.
+
+**`O_DIRECT` reads past the client's page cache** (open(2)), so its bytes come from strata. NFS asks for no alignment. Before such a read the client sends
+what it still holds (`fs/nfs/io.c`). So this call shows what strata has, and needs no root.
+
+**The errors that the model expects:**
+
+| Call | Case | Error |
+|---|---|---|
+| make a file, `mkdir`, `symlink` | the name exists | `EEXIST` |
+| any | a directory of the path is missing, or the object is | `ENOENT` |
+| any | a part of the path is a regular file | `ENOTDIR` |
+| any that names a new object | a name of 256 bytes | `ENAMETOOLONG` |
+| open without `O_TRUNC`, `truncate`, `unlink` | a directory | `EISDIR` |
+| `rmdir`, list | a regular file | `ENOTDIR` |
+| `rmdir` | the directory is not empty | `ENOTEMPTY` |
+| `readlink` | no symbolic link | `EINVAL` |
+| `rename` | a file onto a directory | `EISDIR` |
+| `rename` | a directory onto a file | `ENOTDIR` |
+| `rename` | a directory onto one that is not empty | `ENOTEMPTY` |
+| `rename` | a directory into itself | `EINVAL` |
+| `rename` | onto the same name | none, and nothing changes |
+
+These are the errors of section 2 of the Linux manual. POSIX also permits `EEXIST` for `ENOTEMPTY`, and `EPERM` for the `unlink` of a directory. Linux
+gives the ones above.
+
+**Left out, because no document gives one legal result, or because it belongs to a later part.** The histories never contain these, and a history that is
+run again leaves them out:
+
+- **To remove a file that is open, or to rename onto it.** The client gives it a hidden name, `.nfs` and digits, and removes it after the last close.
+  How long the name stays in the directory is not said.
+- **A call with two errors that both fit**, since no document sets their order. A `rename` onto a directory that holds the old name is one.
+- **Times, link counts, space used, and the size of a directory.** Part 5.
+- **Permissions.** Files keep the bits 0600 and directories 0700, so the owner may do everything. The other bits of 0777 change freely. Several users are
+  part 5.
+- **The set-user-ID, set-group-ID and sticky bits.** No mode has a bit above 0777. A local disk clears the first two when a file is written, and gives the
+  second to a new directory. strata does neither (#155; ADR 0028 for the second), so no model fits both.
+- **The root of the mount, but for listing it.** It is a mount point, so Linux refuses some calls before it asks strata, and its first mode is strata's.
+- **Open with `O_TRUNC` on a directory.** That call has `O_CREAT`, and some clients then give `EEXIST` (ADR 0077 §5).
+- **To read a whole directory as a file.** The mount is read with `O_DIRECT` and the local disk without it, and the two fail with different errors.
+- **A write of 0 bytes.** It sends nothing, so the `fsync` after it confirms nothing.
+- **A call through a symbolic link.** Links are made, read, renamed and removed.
+- **Names that are not UTF-8, locks, `mmap`, and a full disk.**
+
+**The model is tested on the runner's own disk first.** The same histories run in a directory of the runner's local filesystem, with no strata. A
+difference there is a fault of the model. This is the strongest guard against false alarms. If it fails, no history runs on a mount.
+
+### 7. Histories, seeds and shrinking
+
+- **A seed gives a history**: 400 steps, drawn with PCG from `math/rand/v2`. The draw looks at the model, so most calls succeed, and about one in six
+  gives an expected error. There are at most 64 objects, 4 levels of directories, 8 open files and 1 MiB in a file. Offsets and lengths lie often
+  directly on both sides of 108 bytes, of a multiple of 4 KiB and of 64 KiB.
+- **Written bytes** come from a number in the step and the offset. None is zero. So a wrong byte tells which write it is from, and a lost one shows.
+- **The history is on disk before each call is sent**, one JSON object in a line, and its result after it. So it is there also if the suite is killed.
+- **A history is replayed from the file, not from the seed.** So it stays valid when the draw changes. The model judges it again.
+- **Every part of a history is a history.** A step that is not possible, because its file is not open or §6 leaves it out, is skipped. So steps can be
+  taken away freely.
+- **Shrinking.** After a wrong result, the suite first drops every step after the failing one, and runs the rest again, up to 3 times. If the failure comes
+  back, it takes away halves, quarters and so on down to single steps, and keeps each shorter history that still fails. Each try is a new run. It stops
+  when no single step can go, or after 2 minutes, and reports the shortest one. If the failure does not come back, the report says so and has the whole
+  history. A hang is never shrunk, since each try would take minutes.
+- **The first failure of any class is the last one looked for.** The suite repeats and shrinks only that one, and starts no other seed.
+
+### 8. Crashes
+
+Part K10 builds this section. A run has one crash. The seed picks the step and the kind. The signal is sent directly after an answer, or while a call is
+in flight.
+
+**What ends strata:**
+
+| Kind | It is |
+|---|---|
+| `SIGKILL` | a crash |
+| `SIGHUP`, `SIGQUIT`, `SIGABRT` | a crash too (ADR 0042, *What counts as a crash*) |
+| `SIGTERM`, `SIGINT` | a clean stop. The log must have the record `clean shutdown`, and the status must be 0 |
+
+**The client stays.** strata starts again at the same address, and the mount goes on. This is for a clean stop of each kind of mount, and for a crash of
+`format3`. The client still has what it did not store, and sends it again when the write verifier has changed (RFC 1813 §3.3.7, §3.3.21). So **nothing at
+all may be lost**, and the model goes on as if there had been no crash. Only the call in flight has more legal results. strata may have made it before the
+crash, and the client sends it again, because its first answer never came. The memory of answered calls is gone after a restart (ADR 0002; RFC 1813 §4.5):
+
+| Call in flight | Legal results | What is there afterwards |
+|---|---|---|
+| `mkdir`, `symlink` | success, `EEXIST` | the new object |
+| `unlink`, `rmdir` | success, `ENOENT` | nothing |
+| `rename` | success, `ENOENT` | the object at its new name only |
+| make a file with `O_EXCL` | success. Its verifier is stored with the file (ADR 0041) | the new file |
+| every other | as without a crash | as without a crash |
+
+If the call must fail for another reason, only that error is legal.
+
+**The client is lost** (the forced unmount). strata gets the signal, then the worker is killed, and the mount is removed with `umount -f`. If it is still
+there, `umount -f -l` follows. strata starts again **at another port**, and is mounted there. Linux shares nothing between mounts of two ports
+(*Sources*), and nobody listens at the old one. So nothing that the old client still holds can reach the new strata. Then the suite reads the whole tree
+and compares:
+
+- **The namespace is that of one moment.** Let `n` be the last answered step. Then the names, types, modes, links and cuts must all be those after one
+  step `k`, with `b ≤ k ≤ n`, or after a step of the call in flight, if there was one. For `format3`, `b` is `n`. The suite tries each `k` and accepts the first that fits
+  (ADR 0042 §3, ADR 0068 §6).
+- **To make a file with `O_EXCL` is two steps here.** The client sends the mode in a second call (`fs/nfs/nfs3proc.c`), and a point can come between the
+  two. After the first, the file is there with any mode. After the second, it has its own.
+- **For `format3-async`, `b` is the last write that a later `fsync` or `close` of its file confirmed**, or 0. Some `COMMIT` or stable `WRITE` came after
+  that write, and it stored every change that was answered before (ADR 0068 §6). The step of the `fsync` itself would be too strict. The client can have
+  sent the data and the `COMMIT` before it, and then an `fsync` sends nothing.
+- **Data is confirmed by a successful `fsync` or `close`** of a file, for all that was written to it before.
+- **Of data that was not confirmed**, each byte may be the confirmed one or that of any later write to its place. Beyond the confirmed size it may also be
+  zero. The size may be any from the smallest to the largest that the file has had since then.
+- **A cut is a change of attributes.** After an answered `truncate` to `s`, the size `s` is confirmed as the row of §5 says, and so are zeros from `s` on.
+  Bytes below `s` stay as they were judged. **A cut to the size that the file already has confirms nothing**, because the client sends nothing for it.
+- **An error is never the content of a file.** Each read must succeed.
+
+### 9. Builds with a fault
+
+Part K10 builds this section too. A suite that never fails proves nothing. So it must fail with strata builds that have a fault on purpose.
+
+- **A fault is a patch**, `mounttest/faults/<name>.patch`. The released source has no switch, no build tag and no variable for it.
+- The suite copies the source tree without `.git` into the run's directory, applies the patch there with `git apply`, and builds strata from the copy. It
+  never changes the checkout.
+- **A patch that no longer fits fails the job**, and so does a copy that does not build. Whoever changes the code under a patch also renews the patch, in
+  the same pull request.
+- **The run must end with a wrong result, by the rule that the fault breaks.** `git apply` also applies a patch at another line if the same lines stand
+  there. So a patch could quietly make another fault, and then another rule would be broken. A hang, an end of strata or an error of the harness does not
+  count as found either.
+
+| Fault | What it does | Found by | The rule |
+|---|---|---|---|
+| `lost-truncate` | A cut is answered and not made | the model alone | M2 |
+| `answer-before-stored` | A change of the namespace is answered before its consistency point | `SIGKILL` directly after the answer, and the lost client | the namespace is that of one moment (§8) |
+
+The third of #325, a `rename` that is not atomic, waits for v0.5.
+
+### 10. Known differences
+
+`known_test.go` has a list. An entry names the test, the kind of mount, and the open issue. The test runs as always:
+
+- If it fails with a wrong result, that is noted with the number of the issue, and the run goes on.
+- **If it passes, the run fails**, and says that the entry must go.
+- A hang, an end of strata, or an error of the harness is never a known difference.
+
+Only a test with fixed steps can have an entry. If a random history meets a known defect, the draw leaves that case out, and a fixed test with an entry
+keeps it. The list is empty at first.
+
+### 11. What a report contains
+
+- the class: a wrong result, a hang, an end of strata, or an error of the harness. The last one is no statement about strata;
+- the step, the call, what came, what was legal, and which rule of §6 or §8 says so. For wrong bytes, the first offset, both values and the length;
+- the seed, the kind of mount, the shortest history and the command that runs it again;
+- the output of `strata --version`, the Go version, the release of the kernel, and the mount options from `mountinfo`;
+- the last 200 lines of each log of strata, or 2,000 after a hang.
+
+It goes to the output of the test and to `report.txt`. It is written directly after the failure, before anything is repeated, and once more after
+shrinking. It is about the run that failed first. **It never contains** the environment, the name of the machine, or bytes of files beyond the 16
+around the first difference. The first version knows no S3 store, and gives strata no credentials (§3), so no log can hold a key, a bucket name or an
+endpoint. A later part that uses a store must replace all three in every line before it writes them, and must test that.
+
+### 12. The short job
+
+The job `mounttest (linux/amd64)` runs on each pull request and each push to `main`, on `ubuntu-24.04`. ADR 0034 rules it like the other jobs.
+
+**One budget of time.** `go test` ends a test that passes its `-timeout` without any clean-up or report, so that must never happen. The suite has
+`-timeout 14m`, and **starts no step in the last 7 minutes of them**. So each step that it starts has its full limit. A call that hangs takes 3 minutes,
+and the facts, the forced unmount, the stop and the report take less than 4 more.
+
+- A run that passes thus ends within about 7 minutes, and the job within the 10 that #325 sets. The rest is only for a failure.
+- If the time is over in the middle of a seed, that is an error of the harness, so that nobody takes fewer steps for a pass. A repeat or a try to shrink
+  that is not finished by then does not count.
+- The tests of the harness itself run before, by a command of their own, which has `-timeout 14m` too. Each of them that mounts makes its run only if 8
+  minutes are left, since the limits of the longest one add up to somewhat more than 7. Otherwise it fails.
+- The job's own limit of 50 minutes is above the sum of its steps.
+
+**What runs:**
+
+1. The histories of the seeds 1, 2 and 3 on the runner's own disk (§6).
+2. The histories of the seeds 1, 2 and 3, and of one new seed, on a mount. Each has a clean stop and a new start under the mount after step 200, and at
+   its end a new mount, on which the whole tree is compared.
+3. From K10 on: one crash with a fixed seed for each kind of §8, one with the new seed, and the builds of §9.
+
+- The new seed is random and is printed before it is used. **A failure from it is real**, also if the pull request did not cause it. It gets an issue with
+  the report, and its shortest history becomes a fixed test. After that, the job may be started again.
+- The job fails if a test skipped, as `s3 (minio)` does, so that a run which tested nothing cannot pass.
+- An error of the harness fails the job too. It is an error to be fixed, and nobody may start the job again only to get rid of it.
+
+**`go test ./...` in `mounttest/` on any machine** runs the tests of the model and the harness that need neither a mount nor Linux. The merge bar runs them
+on the Mac, with `go vet` for both systems, since most of the harness is compiled only for Linux.
+
+### 13. State machines and policies
+
+- **The policy rule does not reach the suite.** Nobody asks it for permission to do something. §2 is a refusal to its own operator.
+- **The state rule reaches the harness**, because a run has named states: made, serving, mounted, stopped. This ADR exempts it (E34). The module cannot
+  import `internal/fsm`, by the owner's decision, and a copy of that package would have to be kept equal. A table would also guard the wrong thing. What
+  matters is what the kernel says, and not what the harness remembers. So before each step it asks `mountinfo`, the process and the lock, and a step that
+  does not fit gives an error.
+
+### 14. What is not covered
+
+- What these parts leave out: a reset of the machine, macOS, several clients or processes, `--read-only`, a store that fails, S3, encryption, compression,
+  long runs, scale, times, and the outside tools. All of them are in #325.
+- What §6 leaves out.
+- **Whether a local bucket survives a loss of power.** `kill -9` leaves the page cache of the system alone, so a missing `fsync` of the bucket's own files
+  does not show.
+- **What only a call that Linux never sends can show.** The tests of `internal/nfs` do that.
+- **Test 9 of ADR 0077 §9** through a mount. Only the new backend has that promise, so it comes as fixed tests with K9 or K10.
+
+### 15. The parts
+
+| Part | Holds | Waits for |
+|---|---|---|
+| K7 | §1 to §7, §10 to §13, against `blobfs` | this ADR |
+| K9 | The kind `format3` in place of `blobfs` in the job | K7, and the cutover |
+| K10 | §8, §9, and the kind `format3-async` | K9 |
+
+## Assumptions
+
+Each is mine, unless it says otherwise.
+
+1. **The module path** `stratafs.test/mounttest`. The owner said only that it is outside `strata/`.
+2. **The limits of §4.** They come from the ADRs named there, with some room. 180 s for a call holds for a store that is away, which cannot happen with a
+   local bucket. A shorter one would find a hang sooner, and would call a runner that stands still a fault of strata.
+3. **The numbers of §7 and §12**: 400 steps, 64 objects, 1 MiB, 2 minutes, 3 repeats, 14, 7 and 8 minutes. Nobody has run them. If the seeds do not fit into
+   the 7 minutes, fewer steps come before fewer seeds.
+4. **The ports 20500 to 29999.** Linux takes a client's port from 32768 to 60999 by default. 20490 is left out, because it is strata's own default.
+5. **One process at a time.** The owner's list asks for it. Two processes would need a model of legal orders.
+6. **`close` confirms data as `fsync` does.** The FAQ of the Linux client says that it uses `COMMIT` in both, and the client's source does so. A `close`
+   does not wait on a local filesystem, but there is no crash there.
+7. **The port keeps two mounts apart.** I read that in the client's source of version 6.12. The runner's kernel is newer.
+8. **A call on NFS is ended only by a signal that kills.** The client's source waits so. The worker also switches off Go's own signals for its goroutines,
+   so `EINTR` is not legal in any result.
+9. **The local filesystem of the runner is a good judge of the model** (§6). It is ext4 on Ubuntu, as far as I know.
+10. **A failure of a new seed blocks the pull request** until its issue is there and the job was started again. The other way, a warning only, would be
+    read by nobody.
+11. **`blobfs` gets no crash but a clean stop.** Its promise is weaker, the client keeps names that a crash has undone, and its code goes at K11.
+12. **No artifact is uploaded.** ADR 0034 §4 permits two actions, and the report is short enough for the log.
+13. **After `EEXIST` or `ENOENT` for a call that was in flight, the client shows the new names at once** (§8). Nobody has tried it. If the first runs of
+    K10 show an old name for a while, this ADR decides again, and the suite does not simply wait.
+
+## Alternatives considered
+
+- **`O_DIRECT` in place of dropping the kernel's caches**, which the job `mount` does as root. Chosen, since it needs no right beyond `mount`.
+- **Calls made by the suite's own process, with a timer.** A thread that waits for a dead mount cannot be ended, and the process could then not exit.
+- **A model that accepts several results where the client is in doubt.** Milder rules hide faults. To leave a case out is honest, and §6 lists each.
+- **A switch in strata for the faults.** The owner excluded it. A release would contain a way to lose data.
+- **Faults as mutations made by a tool.** They need no upkeep, but most of them say nothing about lost data.
+- **Replay by the seed alone.** Each change of the draw would make old seeds mean something else.
+- **To check the durability of `blobfs` after a crash.** See Assumption 11.
+- **To import `internal/fsm` by a `replace` line.** Go refuses an internal package of another module, and the owner wants none.
+
+## Consequences
+
+- A fault in the order of plain calls is found on the pull request that makes it, with a short history.
+- Each pull request has one more job of about 10 minutes, beside the others. A failure can take up to 50.
+- Whoever changes what a call through the mount gives must change the model too, and name the document.
+- From K10 on, a change to the code of a cut or of an answer can break a patch, and then the patch must be renewed.
+- A change to the mount command or to the records of start and stop must be made in the harness too, as in the job `mount`.
+- **Hard to change later:** the format of a history, since fixed tests keep old ones. New fields may be added.
+
+## What this does not decide
+
+- Whether the ruleset of `main` requires the job. That is the owner's setting.
+- How the suite meets an S3 store, a second client, a proxy, macOS or FUSE.
+- The machine for the long runs.
+
+## Sources
+
+Read on 2026-12-29, through a tool that summarises, and quotes in part.
+
+- **nfs(5)**, <https://man7.org/linux/man-pages/man5/nfs.5.html>. Of the caches: the client checks a file at `open` and sends its changes at `close`. Of
+  `hard`: it retries for ever. (M1, M7)
+- **RFC 1813**, <https://www.rfc-editor.org/rfc/rfc1813.txt>. §4.11: "The NFS version 3 protocol does not define a policy for caching on the client or
+  server." §3.3.7, of the write verifier: "a cookie that the client can use to determine whether the server has changed state". §3.3.14: "the operation is
+  required to be atomic to the client." §3.3.2: "A failed SETATTR may partially change a file's attributes." §4.5, of the memory of answered calls: it
+  "does not guarantee against these destructive side effects in all failure modes." (M1, M3, M5, §8)
+- **POSIX.1-2024, `write()`**, <https://pubs.opengroup.org/onlinepubs/9799919799/functions/write.html>: a later read shall "return the data specified by
+  the write() for that position". (M2)
+- **lseek(2)**, <https://man7.org/linux/man-pages/man2/lseek.2.html>: reads of a gap "return null bytes". (M2)
+- **rename(2)**, <https://man7.org/linux/man-pages/man2/rename.2.html>: the errors of §6, and "it will be atomically replaced". Also: "On NFS filesystems,
+  you can not assume that if the operation failed, the file was not renamed." (§6, §8)
+- **unlink(2)**, <https://man7.org/linux/man-pages/man2/unlink.2.html>, of `EISDIR`: "This is the non-POSIX value returned since Linux 2.1.132." (§6)
+- **open(2)**, <https://man7.org/linux/man-pages/man2/open.2.html>: "O_DIRECT I/O will bypass the page cache only on the client", and "The Linux NFS client
+  places no alignment restrictions on O_DIRECT I/O." (§6)
+- **fsync(2)**, <https://man7.org/linux/man-pages/man2/fsync.2.html>: a separate `fsync` is needed for the entry in a directory. By ADRs 0042 and 0068 one
+  is not needed on strata. (§8)
+- **flock(2)**, <https://man7.org/linux/man-pages/man2/flock.2.html>: the lock ends when all its descriptors are closed. (§3)
+- **umount(8)**, <https://man7.org/linux/man-pages/man8/umount.8.html>: `-f` "does not guarantee that umount command does not hang"; after `-l`, "Remounts
+  of the share will not be possible." So a run mounts at another port after a crash. (§8)
+- **proc_pid_mountinfo(5)**, <https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html>: the fields of a line. (§3)
+- **The FAQ of the Linux NFS client**, <https://nfs.sourceforge.net/>. A1: "Version 3 clients use COMMIT operations when flushing safe asynchronous writes
+  to the server during a close(2) or fsync(2) system call". D2, of a file removed while open: the client "renames it to a special name that looks like
+  ".nfsXXXXX"". (§6, §8, Assumption 6)
+- **Linux 6.12, `fs/nfs/unlink.c`**, <https://raw.githubusercontent.com/torvalds/linux/v6.12/fs/nfs/unlink.c>: the hidden name, which goes "once the last
+  reference to it is put." (§6)
+- **Linux 6.12, `fs/nfs/inode.c`**, <https://raw.githubusercontent.com/torvalds/linux/v6.12/fs/nfs/inode.c>: `nfs_setattr` writes a file's changes before
+  the `SETATTR`, and sends none if nothing changes. (§8)
+- **Linux 6.12, `fs/nfs/nfs3proc.c`**, <https://raw.githubusercontent.com/torvalds/linux/v6.12/fs/nfs/nfs3proc.c>: a `SETATTR` follows an exclusive
+  `CREATE`, and the wait after `JUKEBOX` ends only for a fatal signal. (§8, Assumption 8)
+- **Linux 6.12, `fs/nfs/super.c`**, <https://raw.githubusercontent.com/torvalds/linux/v6.12/fs/nfs/super.c>: `nfs_compare_super_address` compares the
+  ports, and two mounts share only if they are equal. (§8, Assumption 7)
+- **Linux 6.12, `fs/nfs/file.c` and `fs/nfs/write.c`**, <https://raw.githubusercontent.com/torvalds/linux/v6.12/fs/nfs/file.c> and
+  <https://raw.githubusercontent.com/torvalds/linux/v6.12/fs/nfs/write.c>: `close` calls `nfs_wb_all`, which writes and then calls `nfs_commit_inode`.
+  (Assumption 6)
+- **Linux 6.12, `fs/nfs/direct.c` and `fs/nfs/io.c`**, <https://raw.githubusercontent.com/torvalds/linux/v6.12/fs/nfs/direct.c> and
+  <https://raw.githubusercontent.com/torvalds/linux/v6.12/fs/nfs/io.c>: a direct read first calls `nfs_start_io_direct`. That calls `nfs_sync_mapping`
+  if the file had other reads or writes since the last direct one. (§6)
+- **RFC 6761 §6.2**, <https://www.rfc-editor.org/rfc/rfc6761.txt>: the names below `test.` are reserved, and no registry gives one to anybody. (§1)
+- **Linux, `ip_local_port_range`**, <https://docs.kernel.org/networking/ip-sysctl.html>: "The default values are 32768 and 60999 respectively."
+  (Assumption 4)

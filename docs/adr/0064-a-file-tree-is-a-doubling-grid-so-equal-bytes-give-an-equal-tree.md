@@ -64,6 +64,7 @@ vector changed.
 stops writing (ADR 0068 §5). ADR 0068 §13 also gives the package a new method, `Missing`, with its signature. Part P4a of that ADR
 writes it. The format, the package as it is and the four decisions of 2026-12-23 did not change.
 **Revised:** 2026-12-28 — for ADR 0069, O9. After a failure of the store, a read gets `vfs.ErrJukebox` too, and not `vfs.ErrIO` (§12).
+**Revised:** 2026-12-29 — cross-reference only, for ADR 0070, which meets its duty of *Consequences*. The duty says how.
 **Issue:** #15 (phase 2), with #18, #111, #260, #266 and #278
 
 ## Context
@@ -2387,7 +2388,7 @@ a new version of what holds it, and a new level (ADR 0067 §1, §3). The cap nee
 | 0067 | Decide how a later release can add to format 3. *Done*: a new level (ADR 0067 §1), which also revises ADR 0045 §2 |
 | 0068 | See below |
 | 0069 | Map the errors, and log them (§12). Say the new limits in `CHANGES` and the README. Say in the README how to repair a file (§7). Never report `used` 0 for dirty data. Limit the nodes that one call of `vfs.Sparse` reads, and report data past that limit. Answer for the clamp at `MaxFileSize` (§10) |
-| 0070 | Report a tree that is not on the grid, and a stored chunk of zeros. Both are sound, so it decides how to report them. Decide whether damage in a shared subtree is reported once or for each file (§11) |
+| 0070 | Report a tree that is not on the grid, and a stored chunk of zeros. Both are sound, so it decides how to report them. Decide whether damage in a shared subtree is reported once or for each file (§11). *Settled on 2026-12-29* in its §5: v0.3 reports neither of the two, and damage is reported for each file |
 | 0071 | Find leaves with `Walk`. Limit the read-ahead walks, and end their `ctx` before `StopPrefetch` (§11) |
 | The v0.4 mark | Skip by the key of §11. Delete nothing after any `Err` |
 

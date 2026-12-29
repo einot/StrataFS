@@ -54,6 +54,10 @@ After a review of the same day: that rule holds for a read-only mount too, whose
 `create` joins the list of commands after C2a. No release may write format 3 before the security review of ADR 0073 §4, C2b and C3
 (§14). §13 divides the row about a start block in an unknown form. For ADR 0076, §6 says where the refusals of a flag for the store
 come in the order of errors. No byte of the format and no text of this ADR changed.
+**Revised:** 2026-12-29 — for ADR 0070, which has the commands under `strata admin`. §9 no longer asks `verify` to read `fsinfo` every
+W/2, and says when a missing block is damage. Two refusals of §7 match the new error `volume.ErrLost`. With part K8 of ADR 0070, every
+text of §6 and §7 that says `strata create` says `strata admin create`, and text 16 of §6 names `strata admin test-store` in place of
+`strata --check`. The texts here stay as the record.
 **Revised:** 2026-12-29 — for the block version of ADR 0073, by the owner's decision of that day. The first byte of a body is its block
 version, and level 1 has the versions 0 to 3 (§3). The text says *block version* where it said *form*, but for the notes above. §2 has a row
 for another method of encryption. The three rules of §3, `fsinfo` and what a mount does at each level did not change.
@@ -1133,13 +1137,13 @@ The refusals:
 |---|---|---|
 | Nothing is there | `B holds no filesystem; make one with "strata create"` | none |
 | `root` is there | `B holds a strata filesystem of bucket format 2, and this release reads format 3; make a new filesystem in another, empty bucket with "strata create", and copy the files into it as the README says` | none |
-| Data without `strata-config` | `B holds strata data but no strata-config; restore strata-config from your copy` | none |
+| Data without `strata-config` | `B holds strata data but no strata-config; restore strata-config from your copy` | `volume.ErrLost` if `fsinfo` is there, or if the object that the listing gave has the key of a block, else none (ADR 0070 §3) |
 | Only foreign objects | `B holds no strata filesystem, but it holds "KEY", which strata did not write` | none |
 | `strata-config` is damaged or too long | `B: strata-config is damaged; restore it from your copy` | `seal.ErrConfigDamaged` |
 | No key, a needless key or a wrong key | `B: ` and the text of `policy.OpenFilesystem` | that error |
 | Another error of `UnlockKeyed` or `UnlockPlain` | `B: ` and its text | that error |
 | `strata-config` alone | `B holds strata-config and nothing else; if its creation was interrupted, "strata create --resume" finishes it; if not, strata-config was copied from another filesystem` | none |
-| `strata-config` and a block | `B holds strata-config and blocks but no fsinfo; if its creation was interrupted, "strata create --resume" finishes it; if not, fsinfo was lost` | none |
+| `strata-config` and a block | `B holds strata-config and blocks but no fsinfo; if its creation was interrupted, "strata create --resume" finishes it; if not, fsinfo was lost` | `volume.ErrLost` if the object that the listing gave has the key of a chunk, else none (ADR 0070 §3) |
 | `strata-config` and a foreign object | `B holds strata-config but no fsinfo, and it holds "KEY", which strata did not write` | none |
 | `strata-config` or `fsinfo` of another format | `B: strata-config: ` or `B: fsinfo: `, and the text of `UnknownFormatError` | `*seal.UnknownFormatError` |
 | `fsinfo` is damaged or of another filesystem | `B: ` and the error of `OpenFsinfo` or of the payload | that error: `seal.ErrCorrupt`, `fsinfo.ErrDamaged`, or for a newer record at a known level `*inode.VersionError` |
@@ -1470,9 +1474,10 @@ the filesystem is reserved by the write cache of "host/1" since 2026-12-25T10:00
   reservation in the same run is not logged again.
 - **The mount works as every other read-only mount.** It shows the last whole state in the bucket, and moves on with each upload.
 
-**`info`** reads `fsinfo` once and ends long before W/2, so it need not read again. **`verify`** can run
-longer. It reads `fsinfo` again at least every W/2. It may call a missing block damage only if the
-newest `fsinfo` still holds the root under which it looked for the block. ADR 0070 has the details.
+**`info`** reads `fsinfo` once and ends long before W/2, so it need not read again. **`strata admin check`** can run
+longer. It reads `fsinfo` again before it calls a missing block damage. It may do so only if the newest `fsinfo` still holds the
+root under which it looked, or if the newest active state still names the block at the same place (ADR 0070 §6). Else the check is
+incomplete. A run that misses nothing reads `fsinfo` again only at its end.
 
 ### 10. State machines and policies
 
