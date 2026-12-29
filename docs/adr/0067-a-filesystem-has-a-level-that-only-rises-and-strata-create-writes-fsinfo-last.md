@@ -74,6 +74,8 @@ and no longer 0 to 3 (§3). In v0.3 a new filesystem always has `compression non
 the warning and step 3 of §6 wait for the release that compresses (§6). `CreateOptions` has no `Compression` (§12). Part K8 of ADR 0070 brings this into the
 code. §2, §13 and §14 follow. The review of ADR 0073 §4, C2b and C3 no longer come before the tag of v0.3. This replaces what the first note of this day
 says of them. No byte of `fsinfo` changed. After a review of the same day, §13 also names test 16 among those that part K8 changes.
+**Note:** 2026-12-29 — for the briefs of part K9d of ADR 0069 §25. §13 has a row for the ending after a status 403. That ending comes with every text of
+`internal/volume` that has one of the two beginnings, also outside `Open` (ADR 0069 §20). No rule of this ADR changed.
 
 ## Context
 
@@ -2181,6 +2183,7 @@ it catches:
 | 16 | Without `strata-config`, 18 foreign keys that sort before `b/`, and a block under `b/` or `m/`: data without `strata-config`, after 6 or 7 requests. Without a block, the first foreign key after 6 | One that says that a lost filesystem is no strata filesystem |
 | 16, 21 | From part K9d of ADR 0069. A bucket without `root` that holds `chunks/ab`, or `snapshots/00000000000000000003-ab.json.gz`, or both: the text of §7 for a key of format 2, with the first such key. `Open` in both kinds of mount and `JudgeCreation` with and without `Resume` give it, each with and without a `strata-config` that agrees. The requests are those for any other foreign object. With `root` too: the text for format 2. With `chunks.txt` or `snapshot/a`: the text for a foreign object | One that says that strata did not write the data of an old filesystem, or that advises to empty its bucket |
 | 16, 21 | From part K9d too, for the same callers. `.DS_Store` beside `chunks/ab`, and beside `snapshots/00000000000000000003-ab.json.gz` alone: the text for a key of format 2, with that key and not `.DS_Store`. 17 foreign keys that sort before `chunks/ab`: the same. 18 such keys: the text for a foreign object, with the first of them. A foreign key before 2 start blocks, and `snapshots/a` behind them: `JudgeCreation` names `snapshots/a`, after no fetch. The last listing of `Open` asks for at most 18 keys, and the number of requests is as before | A file of the Finder that hides an old filesystem, one more request, or a listing without a limit |
+| 16, 18, 37 | From part K9d too. Each request of `Open` and of `JudgeCreation` in turn, the fetch of a start block included, fails with an error that matches `store.ErrForbidden`: the text of §7, the error of the store, and the ending of ADR 0069 §20. The error still matches `store.ErrForbidden`. With an error that does not match it, and with `store.ErrNotFound`, there is no ending | One that gives the ending for every error, that leaves it out for a listing, or that loses the cause |
 | 18 | The key `m/` and 64 zeros: text 4, and no fetch | One that gives an error of the block layer |
 
 **The command**, in `cmd/strata`:

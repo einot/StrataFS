@@ -16,6 +16,12 @@ var (
 	ErrPrecondition = errors.New("store: precondition failed")
 	// ErrUnsupported means the backend cannot do conditional writes at all.
 	ErrUnsupported = errors.New("store: operation not supported by backend")
+	// ErrForbidden means the server refused the request with HTTP status 403. The
+	// cause can be a wrong key, a missing permission or a wrong clock. S3 also
+	// answers so for a missing object if the caller may not list the bucket.
+	//
+	// Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §20
+	ErrForbidden = errors.New("store: access denied")
 )
 
 // ObjectInfo describes one listed object.

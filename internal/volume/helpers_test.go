@@ -67,7 +67,7 @@ const (
 	reqHeadFsinfo = `Head "fsinfo"`
 	reqListData   = `List "b/" after "", at most 1`
 	reqListMeta   = `List "m/" after "", at most 1`
-	reqListAll    = `List "" after "", at most 2`
+	reqListAll    = `List "" after "", at most 18`
 )
 
 const formatFour = "it says bucket format 4, and this build reads only format 3; nothing in it is verified yet, so it may also have been altered"
@@ -547,7 +547,7 @@ func asNewer() check {
 func asNone() check {
 	return check{"no error value or type that a package of strata exports", func(err error) bool {
 		for _, target := range []error{
-			store.ErrNotFound, store.ErrPrecondition, store.ErrUnsupported,
+			store.ErrNotFound, store.ErrPrecondition, store.ErrUnsupported, store.ErrForbidden,
 			seal.ErrCorrupt, seal.ErrNewer, seal.ErrOtherConfig, seal.ErrConfigDamaged, seal.ErrNoKey, seal.ErrKeySpent,
 			policy.ErrKeyMissing, policy.ErrKeyNotUsed, policy.ErrKeyMismatch,
 			fsinfo.ErrDamaged, fsinfo.ErrInvalid, inode.ErrDamaged, inode.ErrInvalid, tree.ErrMalformed, block.ErrMissing,

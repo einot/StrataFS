@@ -4,7 +4,8 @@
 first `vfs.FS` on format 3. The owner decided O9 on 2026-12-28, and accepted the three readings of it on 2026-12-29. All parts of §13 are
 written, P7a to P7g.
 **The cutover half is accepted too** (§16 to §25), by the owner's answers of 2026-12-29 and the judgements in Assumptions 29 to 51. Its code is
-open. Until part K9f of §25, no command line reaches the new backend.
+open. Until part K9f of §25, no command line reaches the new backend. Assumptions 52 to 57 are judgements that came later, with the briefs of parts K9d
+and K9e.
 **Date:** 2026-12-28
 **Revised:** 2026-12-29 — with the owner's answer on the three readings of O9, and with what the briefs of P7c and their review found. §1 says
 more of the errors of `Open` and of the attributes of the counters. The largest file of §3 is 2^62 bytes, as ADR 0064 §9 says. Both lines of an
@@ -38,6 +39,9 @@ covers after K11, and its source check has a seventh rule and a narrower fifth o
 **Revised:** 2026-12-29 — for the owner's decision of that day that compression, reading ahead and the flash cache leave v0.3 (ADR 0061 §1). The table of
 memory has one column (§18), and §22 and *What this does not decide* say that all three come later. No rule, no text for users and no part changed.
 **Revised:** 2026-12-29 — Assumption 41 names six more forms that the source check of §21 does not see. No rule changed.
+**Revised:** 2026-12-29 — for the briefs of parts K9d and K9e. Now said: how the errors of the start begin (§16), that a mount takes `SIGPIPE` (§19), when
+an error matches `store.ErrForbidden` and which texts get the hint (§20), and what K9e does beside today's mount (§25). Assumptions 52 to 57 are new. The
+rule on `SIGPIPE` and exemption E35 are new. No other rule changed.
 **Issue:** #250 and #151. #286 has the README of the cutover.
 
 ## Context
@@ -782,6 +786,9 @@ This list was made after P7g, and stays as the record. §16 to §25 decide all o
 - **A mount that fails before step 12 has changed nothing in the bucket**, since nothing is stored before the first change.
 - **strata does not wait for the store at the start.** O9 is about programs that read through a mount, and there is none yet. A store that does not
   answer ends strata with status 1, after the tries of the S3 client. A service manager can start it again.
+- **How an error begins** is as before the cutover: `bucket: ` for step 5, `root directory: ` for step 9, `listen on ADDRESS: ` for step 10, and `serve: ` for
+  step 12. *ADDRESS* is the value of `--listen`. A local directory that does not exist has the text of §20 instead. The errors of steps 4 and 7 get nothing
+  before them.
 
 **What `Open` gets:**
 
@@ -934,6 +941,10 @@ What `SIGINT` and `SIGTERM` do depends on the step of §16:
 - **Why step 4 does not catch them.** The key file can lie on a network disk that hangs, and no context ends the read of a file. Ctrl-C must still work
   then. Nothing was contacted, so nothing has to be stored.
 - **A second signal** changes nothing once strata catches them, so an impatient second Ctrl-C loses no data.
+- **`SIGPIPE`** is taken from step 6 to the end of the stop, and does nothing. With `strata … 2>&1 | tee log`, Ctrl-C ends `tee` too. The next log line then
+  goes to a pipe that nobody reads, and Go would end strata there, before `Close` stored the last changes. `strata admin create` takes the signal for the
+  same reason (ADR 0067 §6, *Sources*). The write of the log line fails, and strata goes on. The session tried v0.2.3 on 2026-12-29, with its output in a
+  pipe. After the reader had gone, `SIGINT` led to an end by `SIGPIPE`, without `clean shutdown`. With the reader still there, the stop was clean.
 - **Any other signal** does what Go does with it. Nothing more is stored then, as after a crash.
 
 **The stop**, by ADR 0033 and O7 of ADR 0068:
@@ -943,7 +954,8 @@ What `SIGINT` and `SIGTERM` do depends on the step of §16:
 2. `Close` stores the last changes, and tries again for up to 60 s. Without unsaved changes it ends at once, also if the store is away.
 3. strata logs `clean shutdown`, if every change is known to be stored and nothing else failed.
 
-So a stop takes up to about 70 s. `stopServing` no longer waits for a committer, because `Close` ends the driver itself. Its parameter `ran` goes.
+So a stop takes up to about 70 s. `stopServing` no longer waits for a committer, because `Close` ends the driver itself. Its parameter `ran` goes with part
+K9f, since the mount of format 2 needs it until then. In K9e, `runMount` gives it a channel that is closed already.
 
 **What the operator reads:**
 
@@ -1038,8 +1050,14 @@ Each is one line after `strata: `, with status 1. *B* is the name of the store. 
   ```
 
 **`store.ErrForbidden`** is a new exported value of `internal/store`, with the text `store: access denied`. An error of the S3 client for a response with
-status 403 matches it by `errors.Is`. The text of that error stays as it is.
+status 403 matches it by `errors.Is`. The text of that error stays as it is. The error has a method `Is` for that, and still wraps nothing (ADR 0037 §3).
 
+- **The older classes come first.** A 403 whose error document has the code `NoSuchKey` or `NoSuchBucket` still gives `store.ErrNotFound`, and one with
+  `PreconditionFailed` or `ConditionalRequestConflict` gives `store.ErrPrecondition`. Neither matches `store.ErrForbidden`. Every other 403 does, also if its
+  text was withheld (ADR 0037 §3).
+- **Only the status decides.** A code such as `AccessDenied` with another status does not match.
+- **Every text of `internal/volume` with one of the two beginnings gets the hint**, not only that of `Open`. So it also comes for the start block that a
+  creation reads, and in the log of a mount that runs and reads `fsinfo` again. The keys can be changed while a mount runs.
 - **Why the hint names `s3:ListBucket`.** Without it, AWS answers 403 for an object that is not there (*Sources*). So a mount of an empty bucket, and every
   look for `root`, fails with a text that says nothing of a listing.
 - **strata cannot tell which permission is missing.** A 403 also comes for a wrong key or a clock that is wrong. So the text says "may".
@@ -1280,7 +1298,7 @@ or describe ones that it cannot mount.
 | K9b | The tests of `internal/nfs` run over `internal/bucketfs` | `test-author` | K4, C2a. It merges last before K9f, since `main` still mounts `blobfs` until then |
 | K9c | The source check of §21 | `test-author` | K4 |
 | K9d | In `internal/store`: `store.ErrForbidden`. In `internal/volume`: the hint of §20 after a 403, and the refusal of a bucket of format 2 without `root`, in `open.go` and `judge.go` | `coder`, `test-author` | K3, which changes `internal/store`. K5 and K8, which change `internal/volume` |
-| K9e | The new mount in a file of its own, `cmd/strata/mount.go`, with the ending of §20 for a missing key. Only tests reach it | `coder`, `test-author` | K8, which changes `cmd/strata`, and C2a |
+| K9e | The new mount in a file of its own, `cmd/strata/mount.go`, with the ending of §20 for a missing key. In `cmd/strata/flags.go`, the refusal of the flags that moved or went. Only tests reach either | `coder`, `test-author` | K8, which changes `cmd/strata`, and C2a |
 | K9f | The switch | all four, below | K7, K9a to K9e |
 
 K9d and K9e share no file, so they can run at the same time.
@@ -1309,6 +1327,18 @@ func runMount(ctx context.Context, p mountPlan, stderr io.Writer, log *slog.Logg
 - **After `Open` and before step 12**: nil, and `clean shutdown`. A writer at `stderr` that ends `ctx` when it gets the first line of step 11 gives that
   moment.
 - **While it serves**: nil, and `clean shutdown`.
+
+**K9e beside today's mount.** `run` keeps its flags, its texts and `internal/blobfs` until K9f:
+
+- **The refusal of a flag that moved or went** is in `parseFlags`, for a `FlagSet` with the name `strata` that does not define the flag. That of `run`
+  still defines all five, so nothing changes there. That of the new mount does not. K9f takes them out of `run`, and the refusal then holds for the user.
+- **`runMount` does not do steps 1 to 3.** `run` does them in K9f: `--help`, `--version`, the logger, `starting`, and `judgeMountFlags`.
+- **`judgeMountFlags` refuses a missing `--bucket` too**, as today: `--bucket is required`.
+- **`runMount` has no table of states** (exemption E35). A mount starts, serves and stops, so it has a lifecycle. But the order of the steps is that of the
+  statements, as in E9 and E19. No variable says which step runs, and no code asks for it, so a table would refuse nothing. The server, the points and the
+  key have their own machines. The tests of K9e pin the order.
+- **What no test of K9e sees**, so that review looks at it: that the key is destroyed after an `Open` that failed, `SIGPIPE`, a second signal, a server that
+  stops serving by itself, and the error of a `Close` that could not store all.
 
 **The files of K9f:**
 
@@ -1481,6 +1511,16 @@ only mounts.
     - a creation judges the bucket by reads, before its first write. A mount creates nothing.
 
     v0.3 deletes no block, so a mistake here destroys no old data. The ADR that brings the first deletion looks at both rules again.
+52. A mount takes `SIGPIPE` (§19). The mount of format 2 does not. The other way was to leave it to Go, as every other signal. A `tee` that ends first
+    would then cost the changes that no call waited for.
+53. The older classes of an S3 error come before `store.ErrForbidden` (§20). A store that sends such a code with 403 is odd. The code that reads the classes
+    today keeps its answers.
+54. Every text with one of the two beginnings gets the hint (§20). The other way was to give it only to `Open` and to a creation. The log of a mount
+    whose keys were changed would then say less than its next start.
+55. The refusal of a flag that moved or went depends on the `FlagSet` until K9f (§25). The other way was to add it in K9f. K9f is large enough.
+56. The list of what no test of K9e sees (§25). A test of the last two would need a listener that fails or a store that is away for 60 s.
+57. `runMount` gets an exemption from the state rule, E35 (§25). The other way was to say that the rule does not reach a straight line. E9 and E19 are
+    straight lines too, and have an entry.
 
 ## Alternatives considered
 
@@ -1532,7 +1572,7 @@ The cutover half changes these:
 - **ADR 0013 §7:** a module goes with its configurations when the code that it models is removed (§21).
 - **ADR 0033 §3 and §6:** `stopServing` waits for no committer (§19), with part K9f. A note in its header says so.
 - **ADR 0008 §3** on `--cache`, and **ADR 0003 §1** on a `--max-dirty` without a limit: §17, with part K9f.
-- **`docs/adr/exemptions.md`:** E8 now names the checks of the mount. The revocations of §21 come with K11.
+- **`docs/adr/exemptions.md`:** E8 now names the checks of the mount, and E35 is new (§25). The revocations of §21 come with K11.
 - **`docs/vocabulary.md`** gains no entry, because the cutover adds no machine and no policy.
 - **The ADRs of the table in §21**, with K11.
 

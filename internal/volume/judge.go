@@ -8,6 +8,7 @@ package volume
 // machine for it (ADR 0067 §10, exemption E19).
 //
 // Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §6, §12;
+// docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §20;
 // docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §12, §13
 
 import (
@@ -31,7 +32,8 @@ const (
 	// one judgement fetches.
 	maxStartBlocks = 16
 
-	// maxListedKeys has room for strata-config, the start blocks, and one key more.
+	// maxListedKeys has room for strata-config, the start blocks, and one key more. Open
+	// asks for as many when it looks for a foreign key.
 	maxListedKeys = maxStartBlocks + 2
 )
 
@@ -247,8 +249,8 @@ const (
 	createRefuseFormatTwo
 	createRefuseConfig
 	createRefuseNoConfig
-	createRefuseOnlyForeign // key is the first object
-	createRefuseForeign     // key is the foreign object
+	createRefuseOnlyForeign // key is the foreign object that firstForeign chose
+	createRefuseForeign     // the same
 	createRefuseAlone
 	createRefuseStartBlocks
 	createRefuseManyCreations
@@ -325,9 +327,10 @@ func decideWithoutConfig(f creationFindings) creationDecision {
 			return decideDataWithoutConfig(f)
 		}
 	}
+	key, found := firstForeign(f.keys)
 	switch {
-	case len(f.keys) > 0:
-		return creationDecision{step: createRefuseOnlyForeign, key: f.keys[0]}
+	case found:
+		return creationDecision{step: createRefuseOnlyForeign, key: key}
 	case f.resume:
 		return creationDecision{step: createRefuseNothing}
 	}
@@ -348,7 +351,8 @@ func decideDataWithoutConfig(f creationFindings) creationDecision {
 }
 
 // decideWithConfig is decideCreation for a strata-config that agrees. The keys are taken
-// in their order, and the first that makes strata refuse is the one that is named.
+// in their order, and the first that makes strata refuse is the one that is named. Only if
+// that is a foreign key, firstForeign chooses the name from the whole listing.
 func decideWithConfig(f creationFindings) creationDecision {
 	configListed := false
 	starts := 0
@@ -358,7 +362,8 @@ func decideWithConfig(f creationFindings) creationDecision {
 			continue
 		}
 		if isForeign(key) {
-			return creationDecision{step: createRefuseForeign, key: key}
+			named, _ := firstForeign(f.keys)
+			return creationDecision{step: createRefuseForeign, key: named}
 		}
 		if _, ok := startBlockRef(key); !ok {
 			return creationDecision{step: createRefuseUsedBlock, key: key}
