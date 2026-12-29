@@ -269,8 +269,7 @@ This line is pinned. It is in `CHANGES` since v0.2.1:
 The new text of transport errors gets no line, because it is the text of an error on a path
 that already failed (ADR 0037 Assumption 12).
 
-This line is pinned too, for *HTTP/1.1 only*. The architect adds it under *Unreleased* with the
-pull request of the code:
+This line is pinned too, for *HTTP/1.1 only*. It is in `CHANGES` since 2026-12-29, with the code:
 
 > strata speaks only HTTP/1.1 to the S3 endpoint, where before it used HTTP/2 with an https endpoint that offers it, usually with all requests on one connection, so a connection that dies no longer holds up the other requests; strata then opens one connection for each request that runs at the same time.
 

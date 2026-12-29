@@ -12,7 +12,7 @@ package store
 // A 5xx, a 429, an object above the read's limit and a caller whose context
 // ended close nothing.
 //
-// P7 to P9 and P12 to P14 show when the client closes them. P10, P11, P15 and
+// P7 to P9, P13 and P14 show when the client closes them. P10, P11, P15 and
 // P16 show what closes nothing, and so does the 503 of P13.
 //
 // Every test drives an *S3 made by NewS3, with a progress limit of 1 s after
@@ -54,9 +54,9 @@ const (
 	// correct. The delay is well inside dcLimit.
 	dcReuseDelay = 100 * time.Millisecond
 
-	// dcWarm is how many idle connections the HTTP/1.1 tests start with. It
-	// is more than the four tries of a call, so that without the rule each
-	// try can take another old one.
+	// dcWarm is how many idle connections every test starts with. It is more
+	// than the four tries of a call, so that without the rule each try can
+	// take another old one.
 	dcWarm = 8
 
 	// dcWarmPath is the path of the warm-up's requests, and of no other.
@@ -89,27 +89,23 @@ type dcFixture struct {
 	warmReqs   int
 	oldReqs    int
 	newReqs    int
-	wrongProto string // the protocol of a request that is not the wanted one
+	wrongProto string // the protocol of a request that is not HTTP/1.1
 }
 
 // dcStart starts the server and its client, and runs the warm-up: warm Gets
-// that are all in flight at once. The server offers HTTP/2 over TLS if h2 is
-// set. The test stops with a fixture error unless the warm-up made exactly warm
-// requests on exactly warm connections and none of them failed.
-func dcStart(t *testing.T, h2 bool, warm int, handle dcHandler) *dcFixture {
+// that are all in flight at once. The test stops with a fixture error unless
+// the warm-up made exactly warm requests on exactly warm connections and none
+// of them failed.
+func dcStart(t *testing.T, warm int, handle dcHandler) *dcFixture {
 	t.Helper()
 	f := &dcFixture{release: make(chan struct{})}
-	wantMajor := 1
-	if h2 {
-		wantMajor = 2
-	}
 	barrier := icNewBarrier(warm)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		isWarm := r.URL.Path == dcWarmPath
 		conn, _ := r.Context().Value(dcConnKey{}).(int64)
 
 		f.mu.Lock()
-		if r.ProtoMajor != wantMajor {
+		if r.ProtoMajor != 1 {
 			f.wrongProto = r.Proto
 		}
 		old := conn <= f.boundary
@@ -142,24 +138,12 @@ func dcStart(t *testing.T, h2 bool, warm int, handle dcHandler) *dcFixture {
 	srv.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
 		return context.WithValue(ctx, dcConnKey{}, f.opened.Add(1))
 	}
-	if h2 {
-		srv.EnableHTTP2 = true
-		srv.StartTLS()
-	} else {
-		srv.Start()
-	}
+	srv.Start()
 	// Cleanups run last first: the client's idle connections close, then the
 	// stalled handlers end, and then the server closes.
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(f.release) })
 	f.s = npNew(t, srv.URL, dcWarmLimit)
-	if h2 {
-		tr, ok := srv.Client().Transport.(*http.Transport)
-		if !ok {
-			t.Fatalf("fixture: the test server's client has a %T, want an *http.Transport", srv.Client().Transport)
-		}
-		f.s.transport.TLSClientConfig = tr.TLSClientConfig.Clone()
-	}
 	t.Cleanup(func() { f.s.transport.CloseIdleConnections() })
 
 	ctx := erCtx(t)
@@ -193,8 +177,7 @@ func dcStart(t *testing.T, h2 bool, warm int, handle dcHandler) *dcFixture {
 	return f
 }
 
-// checkProto stops the test if a request did not use the fixture's version of
-// HTTP.
+// checkProto stops the test if a request did not use HTTP/1.1.
 func (f *dcFixture) checkProto(t *testing.T) {
 	t.Helper()
 	f.mu.Lock()
@@ -314,7 +297,7 @@ func TestS3DeadIdleConnectionsCostOneTry(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := dcStart(t, false, dcWarm, dcOldIsDead)
+			f := dcStart(t, dcWarm, dcOldIsDead)
 			tc.call(t, f)
 			f.wantRequests(t, tc.name+" with 8 dead idle connections", 1, 1, rule)
 		})
@@ -341,7 +324,7 @@ func TestS3BrokenBodyClosesIdleConnections(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := dcStart(t, false, dcWarm, func(f *dcFixture, w http.ResponseWriter, r *http.Request, old bool, _ int) {
+			f := dcStart(t, dcWarm, func(f *dcFixture, w http.ResponseWriter, r *http.Request, old bool, _ int) {
 				if !old {
 					dcAnswer(w, r)
 					return
@@ -372,7 +355,7 @@ func TestS3BrokenBodyClosesIdleConnections(t *testing.T) {
 // itself pass.
 func TestS3StalledSwapSparesTheNextCall(t *testing.T) {
 	t.Parallel()
-	f := dcStart(t, false, dcWarm, dcOldIsDead)
+	f := dcStart(t, dcWarm, dcOldIsDead)
 
 	const swap = "PutIfMatch with 8 dead idle connections"
 	_, err := f.s.PutIfMatch(erCtx(t), "k", []byte("dc-swap"), "e1")
@@ -413,7 +396,7 @@ func TestS3ThrottlingClosesNoConnection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := dcStart(t, false, dcWarm, func(_ *dcFixture, w http.ResponseWriter, r *http.Request, _ bool, n int) {
+			f := dcStart(t, dcWarm, func(_ *dcFixture, w http.ResponseWriter, r *http.Request, _ bool, n int) {
 				if n == 1 {
 					w.WriteHeader(tc.status)
 					return
@@ -431,7 +414,7 @@ func TestS3ThrottlingClosesNoConnection(t *testing.T) {
 
 	t.Run("503 to every try", func(t *testing.T) {
 		t.Parallel()
-		f := dcStart(t, false, dcWarm, func(_ *dcFixture, w http.ResponseWriter, r *http.Request, _ bool, _ int) {
+		f := dcStart(t, dcWarm, func(_ *dcFixture, w http.ResponseWriter, r *http.Request, _ bool, _ int) {
 			if r.Method == http.MethodPut {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
@@ -461,7 +444,7 @@ func TestS3CancelledCallClosesNoConnection(t *testing.T) {
 	t.Parallel()
 	const rule = "a caller whose context ends closes no idle connection (ADR 0054 §5)"
 	arrived := make(chan struct{}, 1)
-	f := dcStart(t, false, dcWarm, func(f *dcFixture, w http.ResponseWriter, r *http.Request, _ bool, _ int) {
+	f := dcStart(t, dcWarm, func(f *dcFixture, w http.ResponseWriter, r *http.Request, _ bool, _ int) {
 		if r.URL.Path != "/b/held" {
 			dcAnswer(w, r)
 			return
@@ -495,33 +478,6 @@ func TestS3CancelledCallClosesNoConnection(t *testing.T) {
 	f.wantOpened(t, next, 0, rule)
 }
 
-// TestS3DeadHTTP2ConnectionCostsOneTry is ADR 0054 §9, P12, and §5: over HTTP/2
-// all requests share one connection. When it is dead and carries one request at
-// a time, it is idle again after the wait, so the client closes it, and the
-// second try dials and succeeds.
-//
-// P12 does not show the blocked write of ADR 0054 §5, in which a large PUT keeps
-// a dead connection busy, because its server reads the request's body to its
-// end and the Put sends a few bytes only.
-//
-// Without the fix it FAILS on an assertion: all four tries go to the one old
-// connection, and the call returns an error after about 5.4 s.
-func TestS3DeadHTTP2ConnectionCostsOneTry(t *testing.T) {
-	t.Parallel()
-	const (
-		what = "Put over HTTP/2 with a dead idle connection"
-		rule = "after a try that stalls, the client closes its idle connections after the wait, just before the next " +
-			"try (ADR 0054 §5)"
-	)
-	f := dcStart(t, true, 1, dcOldIsDead)
-	err := f.s.Put(erCtx(t), "k", []byte("dc-put"))
-	f.checkProto(t)
-	if err != nil {
-		t.Errorf("%s = %v, want a nil error: %s", what, err, rule)
-	}
-	f.wantRequests(t, what, 1, 1, rule)
-}
-
 // TestS3ReplyAfterDeadConnectionClosesNothing is ADR 0054 §9, P13, and §5: a Put
 // loses its first try to a dead connection, and gets a 503 on a new one. Only
 // the first of these tries closes the idle connections, so the third try takes
@@ -538,7 +494,7 @@ func TestS3ReplyAfterDeadConnectionClosesNothing(t *testing.T) {
 			"0054 §5)"
 	)
 	var onNew atomic.Int64
-	f := dcStart(t, false, dcWarm, func(f *dcFixture, w http.ResponseWriter, r *http.Request, old bool, _ int) {
+	f := dcStart(t, dcWarm, func(f *dcFixture, w http.ResponseWriter, r *http.Request, old bool, _ int) {
 		if old {
 			f.stall(r)
 			return
@@ -573,7 +529,7 @@ func TestS3ReplyAfterDeadConnectionClosesNothing(t *testing.T) {
 // itself pass.
 func TestS3LastTryClosesIdleConnections(t *testing.T) {
 	t.Parallel()
-	f := dcStart(t, false, dcWarm, func(f *dcFixture, w http.ResponseWriter, r *http.Request, old bool, n int) {
+	f := dcStart(t, dcWarm, func(f *dcFixture, w http.ResponseWriter, r *http.Request, old bool, n int) {
 		switch {
 		case n <= 3:
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -621,7 +577,7 @@ func TestS3CancelDuringTheWaitClosesNothing(t *testing.T) {
 	t.Parallel()
 	const rule = "a caller whose context ends during the wait after a failed try closes no idle connection (ADR 0054 §5)"
 	gone := make(chan struct{}, 1)
-	f := dcStart(t, false, dcWarm, func(f *dcFixture, w http.ResponseWriter, r *http.Request, _ bool, n int) {
+	f := dcStart(t, dcWarm, func(f *dcFixture, w http.ResponseWriter, r *http.Request, _ bool, n int) {
 		switch {
 		case n <= 2:
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -658,7 +614,7 @@ func TestS3CancelDuringTheWaitClosesNothing(t *testing.T) {
 func TestS3TooLargeObjectClosesNoConnection(t *testing.T) {
 	t.Parallel()
 	const rule = "an object above the read's limit closes no idle connection (ADR 0054 §5)"
-	f := dcStart(t, false, dcWarm, func(_ *dcFixture, w http.ResponseWriter, r *http.Request, _ bool, _ int) {
+	f := dcStart(t, dcWarm, func(_ *dcFixture, w http.ResponseWriter, r *http.Request, _ bool, _ int) {
 		dcAnswer(w, r)
 	})
 

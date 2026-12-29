@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
@@ -96,11 +97,26 @@ func NewS3(cfg S3Config) (*S3, error) {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = defaultNoProgress
 	}
-	// A clone keeps the default's proxy, dial and TLS handshake limits,
-	// HTTP/2 and idle timeout. Only the number of idle connections is raised.
+	// A clone keeps the default's proxy, dial and TLS handshake limits, and
+	// idle timeout. The number of idle connections is raised, and HTTP/2 is
+	// off: its requests share a connection, so one that dies would stall them
+	// all.
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.MaxIdleConns = maxIdleConns
 	t.MaxIdleConnsPerHost = maxIdleConns
+	t.Protocols = new(http.Protocols)
+	t.Protocols.SetHTTP1(true)
+	t.ForceAttemptHTTP2 = false
+	// Protocols alone is not enough. Clone first prepares the default transport
+	// for HTTP/2, which writes h2 into NextProtos, and the clone keeps that
+	// list. The client would still offer h2, the server would choose it, and
+	// the client would then speak HTTP/1.1 to it. The slice is a new one, since
+	// the default transport may share the old one.
+	if t.TLSClientConfig == nil {
+		// Clone prepares nothing with GODEBUG=http2client=0.
+		t.TLSClientConfig = new(tls.Config)
+	}
+	t.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	return &S3{
 		transport:  t,
 		endpoint:   u,
@@ -202,9 +218,9 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 				return nil, nil, ctx.Err()
 			}
 			if broken {
-				// After the wait and not before it: on HTTP/2 the transport may
-				// still count the failed request as active when RoundTrip
-				// returns, and would keep the connection.
+				// After the wait and not before it: a connection that dies or
+				// becomes idle during the wait is closed too, and a caller that
+				// gives up during the wait closes nothing.
 				s.transport.CloseIdleConnections()
 			}
 		}
