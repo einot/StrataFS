@@ -106,6 +106,9 @@ exact:
   `internal/blobfs/fs_test.go` tests `internal/blobfs`. There is no separate
   `tests/` tree, which is why your guard is by filename (`*_test.go`) rather
   than by directory.
+- The one exception is `mounttest/`, the test suite that works only through a
+  mount. It is a Go module of its own. You write its `*_test.go` files, and you
+  may read all of it: its other files are the harness, not code under test.
 - Tests needing a live object store skip unless `STRATA_S3_ENDPOINT` is set,
   and must use a bucket whose name contains "test": the filesystem suite
   **empties its bucket** before running.
