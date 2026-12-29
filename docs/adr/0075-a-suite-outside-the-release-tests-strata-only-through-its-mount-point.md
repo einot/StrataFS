@@ -9,6 +9,8 @@ symbolic links too (§6). Assumptions 14 to 19 are new. The parts did not change
 **Revised:** 2026-12-29 — after a review of this document. A repeat that ends in another class stops the repeats, and its run is kept (§7, §11). The rules
 after a crash have the names C1 to C3 (§6, §8, §9). A failed call counts for what is below its paths too (§6). §4 and §6 say what the reading before a new
 mount does not see. Assumption 18 changed, and 20 to 22 are new.
+**Revised:** 2026-12-29 — after a review of the suite. A run with a wrong result is ended and judged like one without a failure, and can fail a second time
+(§4, §7, §11). Its open files are closed by calls too (§4). Assumption 16 changed, and 23 and 24 are new.
 **Issue:** #326, the first four parts of #325
 
 ## Context
@@ -133,12 +135,29 @@ The limit of `umount` is that of one command. A clean-up after dead runs can nee
 **Files are closed by calls of the history.** Before a new mount and at the end of a run, the suite sends a close for each open file, with the limit and
 the judgement of every other call. A close stores data, so it can hang or fail like a write. The end of the worker then stores nothing.
 
-**After a failure, or when the time is over**, no more calls are sent. The worker then ends with files open, and the kernel closes them. That has the
-limit of 10 s, and nothing of it is judged.
+**After a wrong result the files are closed by calls too**, each with the limit of every other call. Otherwise a strata that hangs would look like a worker
+that does not end. The model no longer fits what is there, so two things differ:
 
-**The end of a run belongs to its history.** After a history without a failure, the test itself ends the worker, unmounts and stops strata, in this
-order. An error of one of them is the failure of the run. So it is reported and the run is kept, and a wrong result is repeated, as for a call. Only then
-is the run closed, and that only deletes.
+- **The answers say which files are open, and not the model.** A file is open if the worker opened it with success and was not asked to close it since.
+- **Only a hang, an end of strata or an error of the harness counts.** Whether a close succeeded is in the history, and is not judged.
+
+These closes are in the history of the run, but they are no steps to repeat or to shrink.
+
+**After any other failure, or when the time is over**, no more calls are sent. The worker then ends with files open, and the kernel closes them. That has
+the limit of 10 s.
+
+**The end of a run belongs to its history.** After a history without a failure, and after one with a wrong result, the test itself closes what is open,
+ends the worker, unmounts and stops strata, in this order. The first error ends this:
+
+- **After a history without a failure**, the error is the failure of the run. So it is reported and the run is kept, and a wrong result is repeated, as for
+  a call.
+- **After a wrong result**, a hang, an end of strata or an error of the harness is a second failure of the run (§7). A second wrong result is only printed.
+- **If the time is over before a close or the `umount`**, a history without a failure is cut off. A wrong result stays, and the rest of the end is not
+  judged.
+
+The end is not judged after any other failure, or after a history that was cut off. Neither is it after a restart whose clean stop was wrong. No strata
+runs then, so no close is sent, and the worker is killed with its files open. Errors of such an end are only printed. The run is closed last. If all of
+its end succeeded, closing it only deletes.
 
 **Before a new mount the whole tree is read and compared**, after the files are closed, and once more after it. Without the first reading, each earlier
 fault in the bytes of a file would be blamed on the new mount.
@@ -298,6 +317,9 @@ difference there is a fault of the model. This is the strongest guard against fa
 - **A repeat or a shorter history can end in another class**: a hang, an end of strata, or an error of the harness. That can be a worse fault than the first
   one. So nothing is repeated or shrunk after it. That run gets a report of its own and is kept, with the logs of strata, as after a first failure. The last
   report names its failure and its directory (§11). A shorter history that was found before it still counts.
+- **A run with a wrong result can fail a second time while it is ended** (§4). It is reported and kept in the same way, and nothing is run after it. That
+  holds for the first run of a seed too, so its wrong result is not repeated. In a later run the wrong result still counts: a repeat shows that the failure
+  came back, and a shorter history is the shortest one.
 - **The first failure of any class is the last one looked for.** The suite repeats and shrinks only that one, and starts no other seed.
 
 ### 8. Crashes
@@ -395,20 +417,23 @@ keeps it. The list is empty at first.
 - the output of `strata --version`, the Go version, the release of the kernel, and the mount options from `mountinfo`;
 - the last 200 lines of each log of strata, or 2,000 after a hang.
 
-It goes to the output of the test and to `report.txt`. It is written directly after the failure, before anything is repeated, and once more after
+It goes to the output of the test and to `report.txt`. It is written before the run is closed and before anything is repeated, and once more after
 shrinking. The second one replaces the first in `report.txt`, and both are in the output of the test.
+
+**A run with a second failure** (§7) has one report, and its class and text are those of the second failure. So the logs have 2,000 lines after a hang.
+The line `other:` has the wrong result.
 
 **Two failures can differ**, that of the run that failed first and that of the shortest history. The first report is about the first run. In the second one:
 
 - the class, the step, the call, the rule and the text belong to the steps that it shows, so to the shortest history;
 - the line `first:` has the failure of the run that failed first. It is there only if the failure came back;
-- the line `other:` has the failure of a repeat or a shorter history that ended in another class (§7), and `kept in:` has the directory of that run. Both
-  are there only if there was one. Its own report is in that directory, and above in the output of the test;
+- the line `other:` has the failure of a repeat or a shorter history that ended in another class, or its second failure (§7). `kept in:` has the directory
+  of that run. Both are there only if there was one. Its own report is in that directory, and above in the output of the test;
 - the line `repeated:` has one of these texts, which are pinned:
 
 | What came of the repeats | The line |
 |---|---|
-| None yet, or a class that is not repeated | `repeated: not tried` |
+| None yet, or a run that is not repeated | `repeated: not tried` |
 | The failure came back | `repeated: yes, the failure came back` |
 | Three whole repeats passed | `repeated: no, the failure did not come back` |
 | The time was over first | `repeated: no, the time was over first` |
@@ -503,8 +528,8 @@ Each is mine, unless it says otherwise.
     gone. Then the report says too little, and the run fails all the same.
 15. **The tree is read twice around a new mount.** That is at most 129 calls more in a history of at most 64 objects. If the seeds do not fit into the 7
     minutes, Assumption 3 holds.
-16. **One look at the budget is enough for the end of a run** (§4). An `umount` and a stop have 70 s and 100 s, and together less than the 180 s of one
-    call.
+16. **One look at the budget is enough for the `umount` and the stop** (§4). They have 70 s and 100 s, and together less than the 180 s of one call. Each
+    close before them is a call and has a look of its own.
 17. **The last report shows the shortest history's failure and not the first one.** A step, a call and a rule that belong to different histories would
     mislead the reader.
 18. **The rule goes by the path that an object has at the call that shows the fault** (§6). A `rename` counts as a change of both paths and of all below
@@ -517,6 +542,11 @@ Each is mine, unless it says otherwise.
     none (§6). nfs(5) says that the client keeps the attributes of a file for at least 3 seconds by default. That this holds after a `chmod` too, and that a
     restart can take longer, is my reading. Nobody has tested it on a mount.
 22. **The names C1 to C3** (§8). The rules are those that §8 had before.
+23. **A second failure stops everything, also after the first run of a seed** (§7). The wrong result is then neither repeated nor shrunk. A second fault with
+    its logs is worth more, and each further run could hang again. The kept history can still be run again by hand. A second wrong result costs no time, so
+    it stops nothing.
+24. **A close that fails after a wrong result is not judged** (§4). It can be a consequence of the first fault, and no document says what is legal then. The
+    reader sees it in the history.
 
 ## Alternatives considered
 
