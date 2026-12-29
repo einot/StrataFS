@@ -830,6 +830,9 @@ from its first access to the charge or to `of.bytes` until its last, and a
   operations' own requests; the entry above gives no signature and stands.
   `Request`'s fields, that ADR's `Advisory` among them, are not entries
   (ADR 0026 §9).
+- `OpOpenByCreate` = `policy.OpOpenByCreate`: the `Op` that a `Create`
+  without `excl` asks about a file that it finds, 14, after `OpExecute`.
+  Reserved, ADR 0077 §2. Its code comes with part K4 of the cutover.
 - `EffectAuthorized`: an optional FileData invariant; reserved, ADR 0014. It
   says that every change a call makes to a file's bytes or size is one that
   `UnixAllows` allows, for that call's caller, against the file's attributes

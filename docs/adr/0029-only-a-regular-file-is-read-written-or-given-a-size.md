@@ -70,6 +70,12 @@ does not decide* said the same, and is corrected. The other questions listed
 there stay open, what a `Create` that is not exclusive answers for a name that is
 not a regular file among them. The text of Assumption 13 stays as the record,
 and nothing else changes.
+**Revised:** 2026-12-29 — cross-reference only: ADR 0077 §5 decides what a `Create`
+that is not exclusive answers for a name that is not a regular file:
+`vfs.ErrExist`, and never the symlink's handle. So the third way in of §2 is
+closed before the size is looked at. `internal/blobfs` keeps the old answer until
+it is removed (ADR 0077 §7), and N9 with it. §2 gains a sentence. The rows and
+all else are unchanged.
 **Issue:** #69
 
 ## Context
@@ -502,7 +508,8 @@ size and chunk list are what they were when it was made or loaded.
   `Create` returns the symlink's handle, and the `create` handler's `SetAttr`
   of the size is now refused. The handler drops that error, as it drops
   every error of that call (ADR 0007, Assumption 9), so the reply is still
-  `NFS3_OK` with the symlink's handle, and the symlink is as it was.
+  `NFS3_OK` with the symlink's handle, and the symlink is as it was. Since ADR
+  0077 §5 such a `CREATE` gets `NFS3ERR_EXIST`.
 
 **On the wire.** A refused `WRITE` answers status 22 and `WRITE3resfail`,
 one `wcc_data`; a refused `SETATTR`, 22 and `SETATTR3resfail`, one

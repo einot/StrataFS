@@ -52,6 +52,8 @@ ADR 0074, the write cache, which comes right after v0.3. §10 gains rows on `Com
 and on `--max-dirty`. §11 names a third way in which phases 1 to 4 are worse. No decision of the owner changed.
 **Revised:** 2026-12-28 — for ADR 0069. Its row in §9 now names the first `vfs.FS` on format 3 too, which comes before the cutover.
 The table of §10 has five new rows. No decision moved.
+**Revised:** 2026-12-29 — for ADR 0077. The table of §10 has two more rows, on a `Create` of a name that exists and on the times of a new file with a
+size. No decision moved.
 **Issue:** #15; with #9, #14, #16, #17, #18, #54, #106, #111 and #153
 
 ## Context
@@ -577,15 +579,19 @@ defect of one of them.
 | What a call that only reads gives while the store cannot be reached | The error of the store, as an I/O error | `vfs.ErrJukebox`, for a listing with attributes too | ADR 0069 §5, O9 |
 | A `Write` over several chunks, if a later one cannot be fetched | It can write the chunks before it, and return a short count | All bytes or none, with an error | ADR 0069 §7 |
 | A `Write` that waits while its file is removed | It returns nil | `vfs.ErrStale` | ADR 0069 §7 |
+| A `Create` with `excl` false of a name that exists | It needs write and search permission on the directory. It gives any object but a directory, whatever its mode. It applies a size as a second call that `SetAttr` judges, and returns no error if that call refuses it | Search permission on the directory is enough. The mode of the file decides, and a refusal is `vfs.ErrAcces`. Any object but a regular file gives `vfs.ErrExist`. The size is in the same step | ADR 0077; #162 |
+| The times of a file that `Create` makes with a size | The size is a second change with a reading of the clock of its own. So the mtime and the ctime can be later than the atime | The size is in the same step, and the three times are equal | ADR 0077 §7 |
 
 `blobfs`'s column describes its code as read at `f2da73b`. The new backend's
 column is the target that its ADRs fix, and it binds the suite only once those
 ADRs are accepted. The three rows of ADR 0068 on `Commit`, on a diverged mount and
 on `--max-dirty` were added on 2026-12-27, from the code at `234a82d`. The suite cannot reach them through
 `vfs.FS` alone: they need a store that fails, a second writer, or the command line.
-The tests of ADR 0068 §14 and of the cutover (ADR 0069) cover them. The last five rows were added on
-2026-12-28, from the code at `b4195b1`. The suite can reach the first two of these. ADR 0069 §12 has the tests of the other three. What every
-backend must show about `ReadDir`, whatever it declares:
+The tests of ADR 0068 §14 and of the cutover (ADR 0069) cover them. The five rows before the last two were added on
+2026-12-28, from the code at `b4195b1`. The suite can reach the first two of these. ADR 0069 §12 has the tests of the other three. The last two rows
+were added on 2026-12-29, and both columns are a target until part K4 of the cutover is merged (ADR 0077 §7). A backend declares the two together.
+The suite tests them, but not that the size is in the same step: that takes a crash (ADR 0077 §9, item 7). What
+every backend must show about `ReadDir`, whatever it declares:
 
 - a listing that follows the cookies from 0 returns every entry exactly once;
 - no real entry has the cookie 0, 1 or 2;
