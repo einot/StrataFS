@@ -155,7 +155,8 @@ const (
 )
 
 // judgeCreateFlags judges the command line, and opens no bucket. The first fault in the
-// order of ADR 0067 §6 is the one reported.
+// order of ADR 0067 §6 is the one reported. The refusals of ADR 0076 §3 come between its
+// cases 2 and 3.
 func judgeCreateFlags(given createFlags) (createPlan, error) {
 	bucket, keyFile := *given.source.bucket, *given.keyFile
 	if bucket == "" {
@@ -164,6 +165,9 @@ func judgeCreateFlags(given createFlags) (createPlan, error) {
 	ref, err := parseBucketSpec(bucket)
 	if err != nil {
 		return createPlan{}, usageError{err}
+	}
+	if err := judgeStoreFlags(ref, given.source); err != nil {
+		return createPlan{}, err
 	}
 
 	// parseFlags refuses an empty value, so an empty one was not given.

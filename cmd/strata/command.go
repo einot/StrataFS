@@ -80,7 +80,8 @@ func commandName(name string) string { return mountName + " " + name }
 // bucket is opened, so a refused command line opens nothing. damaged says that
 // a printed line reports damage.
 //
-// Spec: docs/adr/0059-a-line-from-gos-standard-logger-becomes-a-warning-that-shows-none-of-its-text.md §3
+// Spec: docs/adr/0059-a-line-from-gos-standard-logger-becomes-a-warning-that-shows-none-of-its-text.md §3;
+// docs/adr/0076-a-flag-for-the-store-needs-an-s3-bucket-and-an-endpoint-names-only-a-server.md §3
 func execCommand(ctx context.Context, name string, args []string, stdout, stderr io.Writer) (damaged bool, err error) {
 	if _, ok := commandTitles[name]; !ok {
 		return false, usageErrorf("unknown command %q: the commands are info, snapshots and verify", name)
@@ -113,6 +114,9 @@ func execCommand(ctx context.Context, name string, args []string, stdout, stderr
 	ref, err := parseBucketSpec(*source.bucket)
 	if err != nil {
 		return false, usageError{err}
+	}
+	if err := judgeStoreFlags(ref, source); err != nil {
+		return false, err
 	}
 	r, err := openReader(ref, source)
 	if err != nil {
