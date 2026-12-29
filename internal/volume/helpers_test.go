@@ -551,7 +551,7 @@ func asNone() check {
 			seal.ErrCorrupt, seal.ErrNewer, seal.ErrOtherConfig, seal.ErrConfigDamaged, seal.ErrNoKey, seal.ErrKeySpent,
 			policy.ErrKeyMissing, policy.ErrKeyNotUsed, policy.ErrKeyMismatch,
 			fsinfo.ErrDamaged, fsinfo.ErrInvalid, inode.ErrDamaged, inode.ErrInvalid, tree.ErrMalformed, block.ErrMissing,
-			volume.ErrInvalid, volume.ErrOlder,
+			volume.ErrInvalid, volume.ErrOlder, volume.ErrLost,
 			volume.ErrNotStored, volume.ErrInDoubt, volume.ErrDiverged, volume.ErrNoEpoch,
 			volume.ErrConfigStored, volume.ErrConfigTaken,
 			block.ErrDamaged, block.ErrChanged, block.ErrClosed,

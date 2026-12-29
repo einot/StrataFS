@@ -19,7 +19,8 @@
 // ASCII. The label is in the log, and in the error for a reservation. What the store says
 // beside the objects, such as the text of an error, is passed on as it is.
 //
-// Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §1, §3, §6, §7, §8, §9, §10, §12
+// Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §1, §3, §6, §7, §8, §9, §10, §12;
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §3
 package volume
 
 import (
@@ -77,6 +78,9 @@ var (
 
 	// ErrInvalid is a fault of the caller, and says nothing about the bucket.
 	ErrInvalid = errors.New("invalid argument")
+
+	// ErrLost says that the bucket holds data of a filesystem, and that strata-config or fsinfo is gone.
+	ErrLost = errors.New("an object that every filesystem needs is gone")
 
 	// Only of Run (§6), and never both. ErrConfigStored: a way on is --resume, with the key
 	// file of this run. Not every stop with a strata-config in the bucket matches it.
