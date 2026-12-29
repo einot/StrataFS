@@ -162,10 +162,9 @@ func testCreateExclusiveRefusesAsCreateDoes(t *testing.T, b backend) {
 }
 
 // testWhatClearsTheVerifier: "A file holds the verifier it was made with until
-// the first SetAttr that returns nil having set at least one attribute, or the
-// first Write that returns nil having written at least one byte, whichever comes
-// first. From then on it holds none, and no verifier matches it. No other call
-// clears it".
+// the first SetAttr that has set at least one attribute, or the first Write that
+// has written at least one byte, whichever comes first. From then on it holds
+// none, and no verifier matches it. No other call clears it".
 //
 // Source: the CreateExclusive, SetAttr and Write doc comments; ADR 0041 section
 // 3.

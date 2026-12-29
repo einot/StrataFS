@@ -1,5 +1,10 @@
 package point
 
+// The status of each error, and what of it goes to the log.
+//
+// Spec: docs/adr/0068-a-call-that-must-be-durable-waits-for-a-consistency-point-that-it-shares.md §13;
+// docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §5, §9
+
 import (
 	"errors"
 	"fmt"
@@ -13,8 +18,8 @@ import (
 	"strata/internal/vfs"
 )
 
-// contracts are the errors for a broken contract, each with the package that it is of.
-// Any of them is a fault of strata.
+// contracts are the errors for a broken contract and the one for a fetch that failed
+// inside strata, each with the package that it is of. Any of them is a fault of strata.
 var contracts = []struct {
 	name string
 	err  error
@@ -24,6 +29,7 @@ var contracts = []struct {
 	{"inode", inode.ErrInvalid},
 	{"tree", tree.ErrInvalid},
 	{"block", block.ErrInvalid},
+	{"block", block.ErrFault},
 	{"point", ErrInvalid},
 }
 
@@ -42,22 +48,48 @@ func (p *Points) withStatus(err error) error {
 	return p.classify(err)
 }
 
-// classify adds the status of §13 to an error that has none, and logs a broken contract.
+// classify adds the status of §13 to an error that has none, and logs a fault of strata.
 func (p *Points) classify(err error) error {
-	for _, c := range contracts {
-		if errors.Is(err, c.err) {
-			// Not err itself: a step can have put the name of a file in its text.
-			p.log.Error("a call broke a contract inside strata and changed nothing",
-				"err", c.name+": "+c.err.Error())
-			return withCause(vfs.ErrIO, err)
-		}
+	if fault := Fault(err); fault != "" {
+		p.log.Error("a call broke a contract inside strata and changed nothing", "err", fault)
 	}
-	return withCause(statusOf(err), err)
+	return withCause(StatusOf(err), err)
 }
 
-func statusOf(err error) vfs.Status {
+// Fault is the text for the log if err matches an ErrInvalid that says that strata broke a contract, or
+// block.ErrFault, and else "". It is "" too for an err that matches a vfs.Status, as each error of a Points does.
+// The text names the package and has nothing of err itself, which can have the name of a file in it.
+func Fault(err error) string {
+	var status vfs.Status
+	if errors.As(err, &status) {
+		return ""
+	}
+	return faultText(err)
+}
+
+// faultText is the text of the first row of contracts that err matches, or "".
+func faultText(err error) string {
+	for _, c := range contracts {
+		if errors.Is(err, c.err) {
+			return c.name + ": " + c.err.Error()
+		}
+	}
+	return ""
+}
+
+// StatusOf is the status that a call gets for err, by ADR 0068 §13 and ADR 0069 §5. An error that matches a
+// vfs.Status gives that one, and nil gives vfs.OK. It does not know why a ctx has ended, so the caller looks at
+// its own ctx first.
+func StatusOf(err error) vfs.Status {
+	var status vfs.Status
 	var failed *block.Error
 	switch {
+	case err == nil:
+		return vfs.OK
+	case errors.As(err, &status):
+		return status
+	case faultText(err) != "":
+		return vfs.ErrIO
 	case isAny(err, inode.ErrFull, dir.ErrFull, dir.ErrTooDeep):
 		return vfs.ErrNoSpc
 	case errors.Is(err, inode.ErrTooMany):
@@ -90,6 +122,8 @@ func isAny(err error, targets ...error) bool {
 // out of it, since that of a store can be in it.
 func reasonOf(err error) string {
 	switch {
+	case errors.Is(err, block.ErrFault):
+		return "fault"
 	case errors.Is(err, block.ErrMissing):
 		return "missing"
 	case errors.Is(err, seal.ErrNewer):

@@ -348,7 +348,8 @@ func TestCallerIsGone(t *testing.T) {
 }
 
 // TestErrorsOfTheFunction covers the table of errors of ADR 0068 §13, with errors that the function
-// returns. Each can still be found in what Step returns, and only the ErrInvalid of strata are logged.
+// returns. Each can still be found in what Step returns, and only the ErrInvalid of strata and block.ErrFault
+// are logged.
 func TestErrorsOfTheFunction(t *testing.T) {
 	fs := testNew(t, testMiB, testFiles(0, 2, 2)...)
 	fs.do(Call{}, testChmod(testAt(0, 2)))
@@ -367,6 +368,7 @@ func TestErrorsOfTheFunction(t *testing.T) {
 		{"block.ErrInvalid", block.ErrInvalid, vfs.ErrIO, true},
 		{"block.ErrInvalid in a *block.Error", testFetchError(r, block.ErrInvalid), vfs.ErrIO, true},
 		{"point.ErrInvalid", ErrInvalid, vfs.ErrIO, true},
+		{"block.ErrFault in a *block.Error", testFetchError(r, block.ErrFault), vfs.ErrIO, true},
 		{"inode.ErrFull", inode.ErrFull, vfs.ErrNoSpc, false},
 		{"dir.ErrFull", dir.ErrFull, vfs.ErrNoSpc, false},
 		{"dir.ErrTooDeep", dir.ErrTooDeep, vfs.ErrNoSpc, false},
@@ -512,6 +514,7 @@ func TestLostBlockOfANumber(t *testing.T) {
 		{"newer", fmt.Errorf("%w: %w", block.ErrDamaged, seal.ErrNewer)},
 		{"store failure", errors.New(text)},
 		{"store failure", fmt.Errorf("%s: %w", text, context.DeadlineExceeded)},
+		{"fault", fmt.Errorf("%w: %w", block.ErrFault, errors.New(text))},
 	} {
 		t.Run(tc.reason+", "+tc.cause.Error(), func(t *testing.T) {
 			fs := testNew(t, testMiB, testFile{n: testAt(3, 0)}, testFile{n: testAt(7, 0)})

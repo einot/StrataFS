@@ -563,6 +563,10 @@ type filesystem struct {
 	objects map[inode.Number]object
 	touched []inode.Number // the objects of the last step
 
+	// inRoot says of some objects whether the stored root inRootOf has them.
+	inRoot   map[inode.Number]bool
+	inRootOf inode.FileRecord
+
 	// What no creation may get, beside a number that is in use (ADR 0068 §13): those that a call
 	// holds, those of Avoid, and those that a failed point had sealed as new.
 	holders map[*call]inode.Number
@@ -2273,8 +2277,45 @@ func (f *filesystem) checkNames(sets *change.Sets, names map[inode.Number]*listi
 	return nil
 }
 
-// verify checks that every file reads as its model, the objects, the names, and Newest and Counts.
-// If full is false, it reads only some windows of a file that is not small, and some objects.
+// isStored says whether the stored root has an object. It reads each record one time, since bareEnd notes what a
+// point changes. For a root that a test has set itself, it reads all again.
+func (f *filesystem) isStored(n inode.Number) bool {
+	f.t.Helper()
+	if f.inRoot == nil || f.inRootOf != f.root {
+		f.inRoot, f.inRootOf = make(map[inode.Number]bool), f.root
+	}
+	is, ok := f.inRoot[n]
+	if !ok {
+		raw, err := f.file.Read(context.Background(), f.root, n)
+		f.must(err)
+		// A record that nobody can judge is one that is stored.
+		state, _, err := f.codec.Judge(n, &raw)
+		is = err != nil || state == inode.StateUsed
+		f.inRoot[n] = is
+	}
+	return is
+}
+
+// checkInodes checks Totals.Inodes: the number of the stored root, and what the changes add to it and take from it
+// (ADR 0069). It does not count all objects, since the root of some tests has made up totals.
+func (f *filesystem) checkInodes() {
+	f.t.Helper()
+	count := int64(f.root.Inodes)
+	for n, o := range f.objects {
+		switch isStored := f.isStored(n); {
+		case !o.isGone && !isStored:
+			count++
+		case o.isGone && isStored:
+			count--
+		}
+	}
+	if got, want := f.sets.Totals().Inodes, uint64(max(count, 0)); got != want {
+		f.fatal("Totals has %d inodes, want %d, over %d in the stored root (ADR 0069)", got, want, f.root.Inodes)
+	}
+}
+
+// verify checks that every file reads as its model, the objects, the names, Newest and Counts, and the number of
+// objects. If full is false, it reads only some windows of a file that is not small, and some objects.
 func (f *filesystem) verify(full bool) {
 	f.t.Helper()
 	if err := f.reads(f.sets, f.models, full); err != nil {
@@ -2293,6 +2334,7 @@ func (f *filesystem) verify(full bool) {
 		f.fatal("Counts = %d, %d, want changes in the live set: %v, and in the sealed set: %v (ADR 0068 §13)", live, sealed, f.dirty,
 			f.running != nil)
 	}
+	f.checkInodes()
 }
 
 // letGo judges one part of the held blocks, and says whether there is more.
@@ -2697,6 +2739,12 @@ func (p *point) bareEnd() {
 	f.t.Helper()
 	f.note("the point is stored")
 	f.must(p.commit())
+	if f.inRoot != nil && f.inRootOf == f.root {
+		for n, o := range p.objects {
+			f.inRoot[n] = !o.isGone
+		}
+		f.inRootOf = p.root
+	}
 	f.root, f.running, f.letting = p.root, nil, true
 	for d, l := range p.names {
 		f.below[d] = l
@@ -2795,7 +2843,8 @@ func (f *filesystem) point() *point {
 }
 
 // settle ends the running point, stores all changes, and lets go of all blocks. Then every file
-// reads as its model, nothing is charged, and nobody has changed a block of the store.
+// reads as its model, nothing is charged, Totals has the bytes of the stored root, and nobody has changed a block of
+// the store.
 func (f *filesystem) settle() {
 	f.t.Helper()
 	if f.running != nil {
@@ -2806,6 +2855,9 @@ func (f *filesystem) settle() {
 	f.verify(true)
 	if live, sealed := f.charge(); live != 0 || sealed != 0 {
 		f.fatal("two empty sets that have let go of all blocks are charged %d and %d, want 0 and 0 (ADR 0068 §8)", live, sealed)
+	}
+	if got := f.sets.Totals().Bytes; got != f.root.Bytes {
+		f.fatal("Totals has %d bytes over two empty sets, want the %d of the stored root (ADR 0069)", got, f.root.Bytes)
 	}
 	f.must(f.store.intact())
 }

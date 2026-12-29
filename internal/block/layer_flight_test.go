@@ -739,7 +739,7 @@ func TestLayerAFlightThatPanicsHangsNobody(t *testing.T) {
 					t.Errorf("ADR 0063 %s: when the waiters have returned, the counts are %+v, want 0", what, got)
 				}
 				for _, call := range calls {
-					h.wantError(what, b.ref, call.data, call.err, errFetchPanicked)
+					h.wantError(what, b.ref, call.data, call.err, errFetchPanicked, ErrFault)
 				}
 				h.wantCalls(what, 0, b.ref, c.calls...)
 				h.wantState(what+", no event", b.ref, blockUnknown)

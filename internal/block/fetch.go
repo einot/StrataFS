@@ -3,7 +3,8 @@ package block
 // The fetches: what a caller gets, and the code of a flight, which asks the tier
 // and then the store, and checks every body before anybody sees it.
 //
-// Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §2, §4, §6, §7, §10
+// Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §2, §4, §6, §7, §10;
+// docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §5, §9
 
 import (
 	"context"
@@ -40,8 +41,11 @@ func (l *Layer) Fetch(ctx context.Context, r Ref) ([]byte, error) {
 	if _, ok := err.(*Error); ok {
 		return nil, err // made by the flight, and shared by all its waiters
 	}
-	if err == ErrClosed || err == errFetchPanicked {
+	switch err {
+	case ErrClosed:
 		return nil, fetchError(r, err)
+	case errFetchPanicked:
+		return nil, fetchError(r, faultOf(err))
 	}
 	return nil, err // the caller's own ctx.Err()
 }
@@ -104,8 +108,9 @@ func (l *Layer) fetchBlock(ctx context.Context, r Ref) ([]byte, error) {
 				return plaintext, nil
 			}
 			if !errors.Is(err, seal.ErrCorrupt) {
-				// A fault of this process. The store's body would meet it too.
-				return nil, fetchError(r, err)
+				// A fault of this process, or a newer version. The store's body would meet
+				// it too.
+				return nil, fetchError(r, faultOf(err))
 			}
 			counters.tierDamaged.Add(1)
 			l.tier.Drop(r)
@@ -151,6 +156,8 @@ func (l *Layer) fetchBlock(ctx context.Context, r Ref) ([]byte, error) {
 			counters.damaged.Add(1)
 			err = damagedBy(err)
 			l.recordFailure(r, blockVerifyFailed, "block failed verification", err)
+		} else {
+			err = faultOf(err)
 		}
 		return nil, fetchError(r, err)
 	}
@@ -181,6 +188,15 @@ func (l *Layer) openBody(r Ref, body []byte) ([]byte, error) {
 // damagedBy is the error for a body that err shows to be damaged.
 func damagedBy(err error) error {
 	return fmt.Errorf("%w: %w", ErrDamaged, err)
+}
+
+// faultOf is the error for a fetch that err ended inside strata. A version that this
+// release does not know is in the bytes and no fault, so that error stays as it is.
+func faultOf(err error) error {
+	if errors.Is(err, seal.ErrNewer) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrFault, err)
 }
 
 // recordFailure fires ev for a block that the store does not have whole, and logs

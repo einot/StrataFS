@@ -365,13 +365,42 @@ type DirView struct {
 func (s *Sets) ViewDir(d inode.Number, after uint64, most int) DirView {
 	s.gate.RLock()
 	defer s.gate.RUnlock()
+	return s.viewDir(d, after, math.MaxUint64, most)
+}
+
+// ViewNames is ViewDir of d, and ViewObject of each of numbers in their order, in one shared hold of the gate.
+// If d is gone, the objects are there all the same.
+func (s *Sets) ViewNames(d inode.Number, after uint64, most int, numbers []inode.Number) (DirView, []ObjectView) {
+	s.gate.RLock()
+	defer s.gate.RUnlock()
+	return s.viewDir(d, after, math.MaxUint64, most), s.viewObjects(numbers)
+}
+
+// ViewName is ViewNames with the changed names that have the hash of name, and no others. More is false.
+func (s *Sets) ViewName(d inode.Number, name string, numbers []inode.Number) (DirView, []ObjectView) {
+	hash := s.hasher.DirHash(name)
+	// No hash is 0, so there is a cookie before the first one.
+	after := hash<<hashShift - 1
+	last := after + 1<<hashShift
+	s.gate.RLock()
+	defer s.gate.RUnlock()
+	return s.viewDir(d, after, last, math.MaxInt), s.viewObjects(numbers)
+}
+
+// viewDir is ViewDir for a holder of the gate, with no name whose cookie is above last.
+// In each set it looks at one such name at most.
+func (s *Sets) viewDir(d inode.Number, after, last uint64, most int) DirView {
 	v := DirView{ObjectView: s.viewObject(d)}
 	if v.IsGone {
 		return v
 	}
+	next := func(t *names, after uint64) (dir.Change, bool) {
+		c, ok := firstAfter(t, after)
+		return c, ok && c.Cookie <= last
+	}
 	live, sealed := s.namesOf(d)
-	top, isTop := firstAfter(live, after)
-	below, isBelow := firstAfter(sealed, after)
+	top, isTop := next(live, after)
+	below, isBelow := next(sealed, after)
 	for isTop || isBelow {
 		c := top
 		hasBoth := isTop && isBelow && top.Cookie == below.Cookie
@@ -389,10 +418,10 @@ func (s *Sets) ViewDir(d inode.Number, after uint64, most int) DirView {
 			v.Changes = append(v.Changes, c)
 		}
 		if isTop && top.Cookie == c.Cookie {
-			top, isTop = firstAfter(live, c.Cookie)
+			top, isTop = next(live, c.Cookie)
 		}
 		if isBelow && below.Cookie == c.Cookie {
-			below, isBelow = firstAfter(sealed, c.Cookie)
+			below, isBelow = next(sealed, c.Cookie)
 		}
 	}
 	return v
