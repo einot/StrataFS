@@ -88,7 +88,8 @@ func TestSealerOutlivesTheKey(t *testing.T) {
 }
 
 // TestOpenFindsOutWhatIsThere covers tests 21 and 37 of ADR 0067 §13: each cell of
-// "Finding out what is there", with its text and its requests.
+// "Finding out what is there", with its text and its requests. It also covers each row of
+// the table of volume.ErrLost in ADR 0070 §3.
 func TestOpenFindsOutWhatIsThere(t *testing.T) {
 	const (
 		nothing   = nothingText
@@ -113,45 +114,71 @@ func TestOpenFindsOutWhatIsThere(t *testing.T) {
 	longer, longerQuoted := long+"k", `"`+long+`"...`
 	split, splitQuoted := long[:1023]+"\u00e9 and more", `"`+long[:1023]+`\xc3"...`
 
+	// digits is the name of a block in its key (ADR 0070 §3). The three after it are almost
+	// one.
+	digits := strings.Repeat("0a", 32)
+	short, tooLong, upper := digits[:63], digits+"0", digits[:63]+"A"
+	none, lost := asNone(), is(volume.ErrLost)
+
 	for _, tc := range []struct {
 		what     string
 		config   bool
 		keys     []string
 		text     string
+		want     check
 		requests []string
 	}{
-		{"nothing", false, nil, nothing, noConfigAt},
-		{"root", false, []string{"root"}, formatTwo, noConfigAt[:2]},
-		{"root and all else", false, []string{"a", "b/1", "fsinfo", "m/1", "root"}, formatTwo, noConfigAt[:2]},
-		{"fsinfo", false, []string{"fsinfo"}, noConfig, noConfigAt[:3]},
-		{"fsinfo, blocks and a foreign object", false, []string{"a", "b/1", "fsinfo", "m/1"}, noConfig, noConfigAt[:3]},
-		{"a data block", false, []string{"b/1"}, noConfig, noConfigAt[:4]},
-		{"many blocks and a foreign object", false, []string{"a", "b/1", "b/2", "m/1", "m/2"}, noConfig, noConfigAt[:4]},
-		{"a block of metadata", false, []string{"m/1"}, noConfig, noConfigAt[:5]},
-		{"a block of metadata and a foreign object", false, []string{"a", "m/1"}, noConfig, noConfigAt[:5]},
-		{"one foreign object", false, []string{"photo.jpg"}, foreign(`"photo.jpg"`), noConfigAt},
-		{"three foreign objects", false, []string{"z", "c", "k"}, foreign(`"c"`), noConfigAt},
-		{"keys that are almost those of strata", false, []string{"fsinfo.bak", "root/1"}, foreign(`"fsinfo.bak"`), noConfigAt},
-		{"a key without the slash of a block", false, []string{"b"}, foreign(`"b"`), noConfigAt},
-		{"an odd foreign key", false, []string{odd}, foreign(`"x\"\n\xff\u00e9"`), noConfigAt},
-		{"a foreign key of 1,024 bytes", false, []string{long}, foreign(`"` + long + `"`), noConfigAt},
-		{"a foreign key of 1,024 bytes 0xff", false, []string{bytesFF}, foreign(`"` + strings.Repeat(`\xff`, 1024) + `"`), noConfigAt},
-		{"a foreign key of 1,025 bytes", false, []string{longer}, foreign(longerQuoted), noConfigAt},
-		{"a foreign key with a character across byte 1,024", false, []string{split}, foreign(splitQuoted), noConfigAt},
+		{"nothing", false, nil, nothing, none, noConfigAt},
+		{"root", false, []string{"root"}, formatTwo, none, noConfigAt[:2]},
+		{"root and all else", false, []string{"a", "b/1", "fsinfo", "m/1", "root"}, formatTwo, none, noConfigAt[:2]},
+		{"fsinfo", false, []string{"fsinfo"}, noConfig, lost, noConfigAt[:3]},
+		{"fsinfo, blocks and a foreign object", false, []string{"a", "b/1", "fsinfo", "m/1"}, noConfig, lost, noConfigAt[:3]},
+		{"a data block", false, []string{"b/1"}, noConfig, none, noConfigAt[:4]},
+		{"many blocks and a foreign object", false, []string{"a", "b/1", "b/2", "m/1", "m/2"}, noConfig, none, noConfigAt[:4]},
+		{"a block of metadata", false, []string{"m/1"}, noConfig, none, noConfigAt[:5]},
+		{"a block of metadata and a foreign object", false, []string{"a", "m/1"}, noConfig, none, noConfigAt[:5]},
+		{"one foreign object", false, []string{"photo.jpg"}, foreign(`"photo.jpg"`), none, noConfigAt},
+		{"three foreign objects", false, []string{"z", "c", "k"}, foreign(`"c"`), none, noConfigAt},
+		{"keys that are almost those of strata", false, []string{"fsinfo.bak", "root/1"}, foreign(`"fsinfo.bak"`), none, noConfigAt},
+		{"a key without the slash of a block", false, []string{"b"}, foreign(`"b"`), none, noConfigAt},
+		{"an odd foreign key", false, []string{odd}, foreign(`"x\"\n\xff\u00e9"`), none, noConfigAt},
+		{"a foreign key of 1,024 bytes", false, []string{long}, foreign(`"` + long + `"`), none, noConfigAt},
+		{"a foreign key of 1,024 bytes 0xff", false, []string{bytesFF}, foreign(`"` + strings.Repeat(`\xff`, 1024) + `"`), none, noConfigAt},
+		{"a foreign key of 1,025 bytes", false, []string{longer}, foreign(longerQuoted), none, noConfigAt},
+		{"a foreign key with a character across byte 1,024", false, []string{split}, foreign(splitQuoted), none, noConfigAt},
 
-		{"strata-config alone", true, nil, alone, noFsinfoAt},
-		{"strata-config and root", true, []string{"root"}, formatTwo, noFsinfoAt[:2]},
-		{"strata-config, root and all else", true, []string{"a", "b/1", "fsinfo", "m/1", "root"}, formatTwo, noFsinfoAt[:2]},
-		{"strata-config and a data block", true, []string{"b/1"}, blocks, noFsinfoAt[:4]},
-		{"strata-config, blocks and a foreign object", true, []string{"a", "b/1", "m/1"}, blocks, noFsinfoAt[:4]},
-		{"strata-config and a block of metadata", true, []string{"m/1"}, blocks, noFsinfoAt[:5]},
-		{"strata-config and a foreign object before it", true, []string{"a"}, beside(`"a"`), noFsinfoAt},
-		{"strata-config and a foreign object after it", true, []string{"z"}, beside(`"z"`), noFsinfoAt},
-		{"strata-config and two foreign objects", true, []string{"z", "a"}, beside(`"a"`), noFsinfoAt},
-		{"strata-config and an odd foreign key", true, []string{odd}, beside(`"x\"\n\xff\u00e9"`), noFsinfoAt},
-		{"strata-config and a foreign key of 1,024 bytes", true, []string{long}, beside(`"` + long + `"`), noFsinfoAt},
-		{"strata-config and a foreign key of 1,025 bytes", true, []string{longer}, beside(longerQuoted), noFsinfoAt},
-		{"strata-config and a foreign key with a character across byte 1,024", true, []string{split}, beside(splitQuoted), noFsinfoAt},
+		{"the key of a chunk", false, []string{"b/" + digits}, noConfig, lost, noConfigAt[:4]},
+		{"the key of a block of metadata", false, []string{"m/" + digits}, noConfig, lost, noConfigAt[:5]},
+		{"b/ and 63 digits", false, []string{"b/" + short}, noConfig, none, noConfigAt[:4]},
+		{"b/ and 65 digits", false, []string{"b/" + tooLong}, noConfig, none, noConfigAt[:4]},
+		{"b/ and an upper-case digit", false, []string{"b/" + upper}, noConfig, none, noConfigAt[:4]},
+		{"b/photo.jpg", false, []string{"b/photo.jpg"}, noConfig, none, noConfigAt[:4]},
+		{"m/ and 63 digits", false, []string{"m/" + short}, noConfig, none, noConfigAt[:5]},
+		{"m/ and 65 digits", false, []string{"m/" + tooLong}, noConfig, none, noConfigAt[:5]},
+		{"m/ and an upper-case digit", false, []string{"m/" + upper}, noConfig, none, noConfigAt[:5]},
+		{"the key of a chunk, after another key", false, []string{"b/!", "b/" + digits}, noConfig, none, noConfigAt[:4]},
+
+		{"strata-config alone", true, nil, alone, none, noFsinfoAt},
+		{"strata-config and root", true, []string{"root"}, formatTwo, none, noFsinfoAt[:2]},
+		{"strata-config, root and all else", true, []string{"a", "b/1", "fsinfo", "m/1", "root"}, formatTwo, none, noFsinfoAt[:2]},
+		{"strata-config and a data block", true, []string{"b/1"}, blocks, none, noFsinfoAt[:4]},
+		{"strata-config, blocks and a foreign object", true, []string{"a", "b/1", "m/1"}, blocks, none, noFsinfoAt[:4]},
+		{"strata-config and a block of metadata", true, []string{"m/1"}, blocks, none, noFsinfoAt[:5]},
+		{"strata-config and a foreign object before it", true, []string{"a"}, beside(`"a"`), none, noFsinfoAt},
+		{"strata-config and a foreign object after it", true, []string{"z"}, beside(`"z"`), none, noFsinfoAt},
+		{"strata-config and two foreign objects", true, []string{"z", "a"}, beside(`"a"`), none, noFsinfoAt},
+		{"strata-config and an odd foreign key", true, []string{odd}, beside(`"x\"\n\xff\u00e9"`), none, noFsinfoAt},
+		{"strata-config and a foreign key of 1,024 bytes", true, []string{long}, beside(`"` + long + `"`), none, noFsinfoAt},
+		{"strata-config and a foreign key of 1,025 bytes", true, []string{longer}, beside(longerQuoted), none, noFsinfoAt},
+		{"strata-config and a foreign key with a character across byte 1,024", true, []string{split}, beside(splitQuoted), none, noFsinfoAt},
+
+		{"strata-config and the key of a chunk", true, []string{"b/" + digits}, blocks, lost, noFsinfoAt[:4]},
+		{"strata-config and the key of a block of metadata", true, []string{"m/" + digits}, blocks, none, noFsinfoAt[:5]},
+		{"strata-config, b/ and 63 digits", true, []string{"b/" + short}, blocks, none, noFsinfoAt[:4]},
+		{"strata-config, b/ and 65 digits", true, []string{"b/" + tooLong}, blocks, none, noFsinfoAt[:4]},
+		{"strata-config, b/ and an upper-case digit", true, []string{"b/" + upper}, blocks, none, noFsinfoAt[:4]},
+		{"strata-config and b/photo.jpg", true, []string{"b/photo.jpg"}, blocks, none, noFsinfoAt[:4]},
+		{"strata-config and the key of a chunk, after another key", true, []string{"b/!", "b/" + digits}, blocks, none, noFsinfoAt[:4]},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
 			each(t, allModes, func(t *testing.T, encrypted bool, m mode) {
@@ -162,7 +189,7 @@ func TestOpenFindsOutWhatIsThere(t *testing.T) {
 				for _, key := range tc.keys {
 					f.store.set(key, []byte("x"))
 				}
-				f.wantRefused(f.ctx, tc.what, m, theName+tc.text, asNone(), tc.requests...)
+				f.wantRefused(f.ctx, tc.what, m, theName+tc.text, tc.want, tc.requests...)
 			})
 		})
 	}

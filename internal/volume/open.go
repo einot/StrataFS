@@ -3,10 +3,12 @@ package volume
 // How a filesystem is opened: which objects are read, in which order, and what each
 // refusal says.
 //
-// Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §1, §3, §7, §12
+// Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §1, §3, §7, §12;
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §3
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -186,7 +188,8 @@ func (b namedObjects) errFormatTwo() error {
 		`make a new filesystem in another, empty bucket with "strata create", and copy the files into it as the README says`, b.name)
 }
 
-// errNoConfig is the refusal of a bucket with data of strata and without strata-config.
+// errNoConfig is the refusal of a bucket with data of strata and without strata-config. It
+// has no cause: JudgeCreation returns it too, and a refused creation has lost nothing.
 func (b namedObjects) errNoConfig() error {
 	return fmt.Errorf("%s holds strata data but no strata-config; restore strata-config from your copy", b.name)
 }
@@ -271,19 +274,25 @@ func (b namedObjects) explainNoConfig(ctx context.Context) error {
 	if old {
 		return b.errFormatTwo()
 	}
-	data, err := b.holds(ctx, seal.FsinfoObjectKey)
+	hasFsinfo, err := b.holds(ctx, seal.FsinfoObjectKey)
 	if err != nil {
 		return err
 	}
-	if !data {
-		if data, err = b.holdsBlock(ctx); err != nil {
-			return err
-		}
+	if hasFsinfo {
+		return &fixedError{text: b.errNoConfig().Error(), cause: ErrLost}
 	}
-	if data {
+	key, found, err := b.firstUnderBlocks(ctx)
+	if err != nil {
+		return err
+	}
+	if found && isBlockKey(key) {
+		return &fixedError{text: b.errNoConfig().Error(), cause: ErrLost}
+	}
+	if found {
+		// Another program can have an object such as b/photo.jpg.
 		return b.errNoConfig()
 	}
-	key, found, err := b.foreignKey(ctx)
+	key, found, err = b.foreignKey(ctx)
 	if err != nil {
 		return err
 	}
@@ -296,15 +305,20 @@ func (b namedObjects) explainNoConfig(ctx context.Context) error {
 // explainNoFsinfo is explainNoConfig for a bucket that holds a sound strata-config, no
 // root pointer of format 2 and no fsinfo.
 func (b namedObjects) explainNoFsinfo(ctx context.Context) error {
-	blocks, err := b.holdsBlock(ctx)
+	key, found, err := b.firstUnderBlocks(ctx)
 	if err != nil {
 		return err
 	}
-	if blocks {
-		return fmt.Errorf(`%s holds strata-config and blocks but no fsinfo; if its creation was interrupted, `+
+	if found {
+		refusal := fmt.Errorf(`%s holds strata-config and blocks but no fsinfo; if its creation was interrupted, `+
 			`"strata create --resume" finishes it; if not, fsinfo was lost`, b.name)
+		// An interrupted creation leaves a block of metadata, and never a chunk.
+		if isBlockKey(key) && strings.HasPrefix(key, seal.KindData.Prefix()) {
+			return &fixedError{text: refusal.Error(), cause: ErrLost}
+		}
+		return refusal
 	}
-	key, found, err := b.foreignKey(ctx)
+	key, found, err = b.foreignKey(ctx)
 	if err != nil {
 		return err
 	}
@@ -333,13 +347,36 @@ var blockPrefixes = [...]string{seal.KindData.Prefix(), seal.KindIndirect.Prefix
 
 // holdsBlock reports whether there is an object where blocks are.
 func (b namedObjects) holdsBlock(ctx context.Context) (bool, error) {
+	_, found, err := b.firstUnderBlocks(ctx)
+	return found, err
+}
+
+// firstUnderBlocks returns the key of the first object where blocks are. It need not be
+// the key of a block.
+func (b namedObjects) firstUnderBlocks(ctx context.Context) (key string, found bool, err error) {
 	for _, prefix := range blockPrefixes {
-		found, err := b.list(ctx, prefix, 1)
-		if err != nil || len(found) > 0 {
-			return err == nil, err
+		objects, err := b.list(ctx, prefix, 1)
+		if err != nil {
+			return "", false, err
+		}
+		if len(objects) > 0 {
+			return objects[0].Key, true, nil
 		}
 	}
-	return false, nil
+	return "", false, nil
+}
+
+// isBlockKey reports whether key has the form of the key of a block: a prefix, and then a
+// name as block.Ref.Key writes it.
+func isBlockKey(key string) bool {
+	for _, prefix := range blockPrefixes {
+		digits, ok := strings.CutPrefix(key, prefix)
+		if ok {
+			return len(digits) == hex.EncodedLen(len(seal.Name{})) &&
+				strings.Trim(digits, "0123456789abcdef") == ""
+		}
+	}
+	return false
 }
 
 // foreignKey returns the first key of the bucket that strata does not use. It looks at
