@@ -14,10 +14,10 @@ package main
 // create_helpers_test.go. That last file is only for unix, and so is this one.
 //
 // No command line here may be able to serve, also with a build that does not have
-// the rules of ADR 0076: a mount carries --check, or --read-only with a directory
-// that does not exist, or --chunk-size 1, which is refused before anything is opened
-// (ADR 0049 section 4). No test contacts anything: a run with an S3 bucket has no
-// credentials.
+// the rules of ADR 0076: a mount carries --read-only with a directory that does not
+// exist, or --chunk-size 1, which is refused before anything is opened (ADR 0049
+// section 4). No test contacts anything: a run with an S3 bucket has no credentials.
+// ADR 0070 has the names of the commands.
 
 import (
 	"fmt"
@@ -55,11 +55,11 @@ type sf76Line struct {
 	create bool // it runs runCreate, which no command line reaches yet
 }
 
-// sf76Lines are the mount with --check, and each command.
+// sf76Lines are the mount with a chunk size that is refused later, and each command.
 func sf76Lines() []sf76Line {
-	lines := []sf76Line{{"check", nil, []string{"--check"}, flags49Hint, false}}
+	lines := []sf76Line{{"mount", nil, []string{"--chunk-size", "1"}, flags49Hint, false}}
 	for _, name := range cmd46Names {
-		lines = append(lines, sf76Line{name, []string{name}, nil, cmd46Hint(name), false})
+		lines = append(lines, sf76Line{name, []string{"admin", name}, nil, cmd46Hint(name), false})
 	}
 	return append(lines, sf76Line{"create", nil, []string{"--no-encryption"}, cr67Hint, true})
 }
@@ -92,7 +92,8 @@ func sf76Filesystem(t *testing.T, dir string) {
 	key, stored := cmd46Stored(t, 7)
 	cmd46Put(t, dir, key, stored)
 	cmd46PutRoot(t, dir, 2, 7, 12345, key, "host/1")
-	cmd46Want(t, "setup: strata snapshots of "+dir, cmd46Run(t, "snapshots", dir), 0, cmd46Line(7, key, "yes"), "")
+	cmd46Want(t, "setup: strata admin info of "+dir, cmd46Run(t, "info", dir), 0,
+		cmd46Head(dir, 2, 12345, 7, "host/1", key, "ok")+cmd46Tail(1), "")
 }
 
 // sf76Text is the whole error of ADR 0076 section 1 for the bucket spec and the
@@ -246,8 +247,9 @@ func TestStoreFlagsAdviceOnTheBucket(t *testing.T) {
 		lines := append(sf76Lines(), sf76ReadOnly())
 		if filepath.IsAbs(tc.spec) {
 			// This path is not one of the test. So only the lines are run that make no
-			// directory and serve nothing with a build that does not refuse.
-			lines = slices.DeleteFunc(sf76Lines(), func(l sf76Line) bool { return l.name == "check" })
+			// directory and serve nothing with a build that does not refuse. A wrong
+			// test-store could write there.
+			lines = slices.DeleteFunc(sf76Lines(), func(l sf76Line) bool { return l.name == "test-store" })
 			lines[len(lines)-1].last = nil // create without --no-encryption is refused in any case
 		}
 		for _, line := range lines {
@@ -320,12 +322,10 @@ func TestStoreFlagsAfterTheBucket(t *testing.T) {
 }
 
 // TestStoreFlagsBeforeEveryOtherCheck is the second part of E10 of ADR 0076: both
-// rules win over --read-only with --check, over --chunk-size 1, and in create over
-// the case that neither --key-file nor --no-encryption is given.
+// rules win over --chunk-size 1, and in create over the case that neither --key-file
+// nor --no-encryption is given.
 func TestStoreFlagsBeforeEveryOtherCheck(t *testing.T) {
 	for _, line := range []sf76Line{
-		{"read-only with check", nil, []string{"--read-only", "--check"}, flags49Hint, false},
-		{"check with a small chunk", nil, []string{"--check", "--chunk-size", "1"}, flags49Hint, false},
 		{"writable mount with a small chunk", nil, []string{"--chunk-size", "1"}, flags49Hint, false},
 		{"create with a small chunk", nil, []string{"--no-encryption", "--chunk-size", "1"}, cr67Hint, true},
 		{"create without a choice of encryption", nil, nil, cr67Hint, true},
@@ -378,14 +378,13 @@ func TestDirectoryBesideTheEnvironment(t *testing.T) {
 	}
 
 	dir, keys := cmd46Bucket(t, 7)
-	cmd46Want(t, "strata info", cmd46Run(t, "info", dir), 0,
+	cmd46Want(t, "strata admin info", cmd46Run(t, "info", dir), 0,
 		cmd46Head(dir, 2, 12345, 7, "host/1", keys[0], "ok")+cmd46Tail(1), "")
-	cmd46Want(t, "strata snapshots", cmd46Run(t, "snapshots", dir), 0, cmd46Line(7, keys[0], "yes"), "")
 	whole, _ := vc46Bucket(t, vc46Base())
-	cmd46Want(t, "strata verify", cmd46Run(t, "verify", whole), 0, vc46Intact.line(), "")
+	cmd46Want(t, "strata admin check", cmd46Run(t, "check", whole), 0, vc46Intact.line(), "")
 
-	if got := flags49Run(t, "--check", "--bucket", dir); got.status != 0 {
-		t.Errorf("strata --check of a local directory = %d, want 0 (%s). Its stderr:\n%s", got.status, ref, got.stderr)
+	if got := flags49Run(t, "admin", "test-store", "--bucket", dir); got.status != 0 {
+		t.Errorf("strata admin test-store of a local directory = %d, want 0 (%s). Its stderr:\n%s", got.status, ref, got.stderr)
 	}
 
 	missing := filepath.Join(t.TempDir(), "missing")
@@ -398,5 +397,5 @@ func TestDirectoryBesideTheEnvironment(t *testing.T) {
 
 	made := filepath.Join(t.TempDir(), "bucket")
 	created := cr67Run(t, t.Context(), processCreateEnv(), cr67Args(made, "")...)
-	cr67WantCreated(t, "strata create", ref, created, cr67Defaults(made, ""))
+	cr67WantCreated(t, "strata admin create", ref, created, cr67Defaults(made, ""))
 }

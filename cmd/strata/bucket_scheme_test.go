@@ -7,7 +7,8 @@ package main
 // section 1 pins are in bucket_spec_test.go.
 //
 // As in flags_test.go, no command line here may be able to serve: a mount carries
-// --check, or --read-only with a directory that does not exist.
+// --chunk-size 1, which is refused before anything is opened (ADR 0049 section 4), or
+// --read-only with a directory that does not exist.
 
 import (
 	"maps"
@@ -90,15 +91,16 @@ type bs67Line struct {
 }
 
 // bs67Lines are the mount's command lines and one for each command. A mount without
-// --check and --read-only is not here, since a build that takes the spec for a path
-// would serve.
+// --chunk-size 1 is not here, since a build that takes the spec for a path would serve
+// where the directory exists.
 func bs67Lines() []bs67Line {
 	lines := []bs67Line{
-		{"check", func(spec string) []string { return []string{"--bucket", spec, "--check"} }, flags49Hint},
-		{"check, with the letter", func(spec string) []string { return []string{"-b", spec, "--check"} }, flags49Hint},
+		{"mount", func(spec string) []string { return []string{"--bucket", spec, "--chunk-size", "1"} }, flags49Hint},
+		{"mount, with the letter", func(spec string) []string { return []string{"-b", spec, "--chunk-size", "1"} }, flags49Hint},
 	}
 	for _, name := range cmd46Names {
-		lines = append(lines, bs67Line{name, func(spec string) []string { return []string{name, "--bucket", spec} }, cmd46Hint(name)})
+		lines = append(lines, bs67Line{name, func(spec string) []string { return []string{"admin", name, "--bucket", spec} },
+			cmd46Hint(name)})
 	}
 	return lines
 }
@@ -171,7 +173,8 @@ func TestEveryCommandRefusesAnotherSchemeBesideSuchADirectory(t *testing.T) {
 			cmd46PutRoot(t, dir, 2, 7, 12345, key, "host/1")
 			bs67WantRefusal(t, line.args(spec), line.hint, bs67Text(spec))
 
-			cmd46Want(t, "strata snapshots of "+dir, cmd46Run(t, "snapshots", dir), 0, cmd46Line(7, key, "yes"), "")
+			cmd46Want(t, "strata admin info of "+dir, cmd46Run(t, "info", dir), 0,
+				cmd46Head(dir, 2, 12345, 7, "host/1", key, "ok")+cmd46Tail(1), "")
 		})
 	}
 }

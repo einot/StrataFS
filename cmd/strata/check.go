@@ -12,14 +12,18 @@ import (
 	"strata/internal/store"
 )
 
-// runCheck probes an endpoint for the behaviour strata depends on and prints a
-// report. It exists because "S3-compatible" is a spectrum: on-premise and
+// probesStay is the last line of a report whose probe objects could not all be
+// removed. strata admin create refuses a bucket that holds one (ADR 0070 §2).
+const probesStay = "Some probe objects could not be removed. Delete everything under strata-check/ before you create a filesystem here."
+
+// runCheck is strata admin test-store after its flags were read: it probes an
+// endpoint for the behaviour strata depends on and prints a report. It exists because "S3-compatible" is a spectrum: on-premise and
 // third-party implementations vary most in exactly the places this filesystem
 // is most sensitive to, and reading vendor documentation is a poor substitute
 // for asking the cluster in front of you.
 //
-// Everything it writes is removed before it returns, unless the endpoint cannot
-// list it, which the report then says.
+// Everything it writes is removed before it returns, unless the endpoint fails to
+// list or to delete it, which the last line of the report then says.
 //
 // allowUnconditional is --allow-unconditional-root, so that the report and the
 // exit status say what a mount with the same flags would do on this endpoint
@@ -28,11 +32,16 @@ import (
 // A detail can hold text that the server chose, in an error or an ETag, so it
 // is escaped where the row is printed.
 //
-// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §6
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §6;
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §2
 func runCheck(ctx context.Context, s store.Store, out io.Writer, allowUnconditional bool) error {
 	prefix := fmt.Sprintf("strata-check/%d/", time.Now().UnixNano())
 	var results []result
-	defer cleanup(ctx, s, prefix)
+	defer func() {
+		if !cleanup(ctx, s, prefix) {
+			fmt.Fprintln(out, probesStay)
+		}
+	}()
 
 	fmt.Fprintf(out, "probing %s\n\n", s.Name())
 
@@ -201,7 +210,7 @@ func checkList(ctx context.Context, s store.Store, prefix string) result {
 	if len(objs) != 3 {
 		return fail(name, true, "returned %d objects, want 3", len(objs))
 	}
-	return pass(name, "listing is needed to prune old snapshots")
+	return pass(name, "strata admin check compares what it lists with what the files name")
 }
 
 func checkDelete(ctx context.Context, s store.Store, prefix string) result {
@@ -286,20 +295,26 @@ func checkConditionalWrites(ctx context.Context, s store.Store, prefix string, a
 
 // cleanup deletes the probe objects, those whose keys begin with prefix. It
 // checks that itself, so that a backend that lists other keys does not have
-// them deleted.
+// them deleted. It returns false if the listing or a delete failed, and tries
+// every delete whatever became of the others.
 //
-// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §1
-func cleanup(ctx context.Context, s store.Store, prefix string) {
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §1;
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §2
+func cleanup(ctx context.Context, s store.Store, prefix string) (removed bool) {
 	objs, err := s.List(ctx, prefix, "", 1000)
 	if err != nil {
-		return
+		return false
 	}
+	removed = true
 	for _, o := range objs {
 		if !strings.HasPrefix(o.Key, prefix) {
 			continue
 		}
-		s.Delete(ctx, o.Key)
+		if err := s.Delete(ctx, o.Key); err != nil {
+			removed = false
+		}
 	}
+	return removed
 }
 
 // short returns s, cut to its first 12 characters and "..." if it has more. A

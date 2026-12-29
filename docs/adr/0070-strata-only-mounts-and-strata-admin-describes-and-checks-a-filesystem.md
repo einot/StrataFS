@@ -11,6 +11,8 @@ signatures of §3 are the same, and some of their comments are not. Assumptions 
 **Revised:** 2026-12-29 — after a review of these documents. No name with `twice` is to be removed through a mount (§5, §10). A second limit ends a run
 whose store is gone (§6), so the text of `ErrNoAnswer` has no number any more (§3). A path goes only by names that a mount follows, for files too (§7). The
 first look of a listing always asks for 10,000 keys (§8).
+**Revised:** 2026-12-29 — for the briefs of part K8. Now said: the type in the entry decides what counts as a directory (§5), what `--check=false` and
+`-check` give (§1), and the help texts, the lists and the bucket of format 3 in K8 (§13). Assumptions 26 and 27 are new.
 **Issue:** #123 has one of its findings. #10 asked for the first commands
 
 ## Context
@@ -90,6 +92,8 @@ pinned:
 - **An old form is judged before anything else.** What follows the word is not looked at, so `strata info --help` gives the same text.
 - **`strata admin --help` and `strata admin -h`** print the commands, one line for each, and give status 0.
 - **`strata --read-only --check`** needs no rule of its own any more. ADR 0036 §2 ends with the flag.
+- **`--check` with a value**, such as `--check=false`, gives the text of `--check`. `-check` is an unknown flag, with the text of ADR 0049 §3. So is `--check`
+  after `strata admin COMMAND`.
 - **At the cutover** `--chunk-size`, `--uid` and `--gid` leave the mount (ADR 0067). Each then gives the text
   `--chunk-size is now a flag of "strata admin create"`, with its own name.
 
@@ -412,7 +416,8 @@ the directory can still be found. Neither says that the name can go, and §10 sa
   keeps, since it adds and takes 1 with such an entry.
 
 **The counts.** A file or a symlink needs as many names as its `nlink`. A directory needs an `nlink` of 2 and one for each entry of the type directory in
-it. `Got` of its `links` has the same unit, so it is 2 and the number of these entries. An object without a name is not `links`, but is counted in
+it. The type in the entry decides, and not the type in the record: a file that is named as a directory counts for one, and a directory that is named as a
+file for none. `Got` of its `links` has the same unit, so it is 2 and the number of these entries. An object without a name is not `links`, but is counted in
 `Unreached`: it costs space, and no user can miss it. The root directory needs no name. A directory with a name in its parent, whose chain of parents does
 not lead up to the root directory, is a `loop`. One that has only a name in another directory has the line of that entry, and no `loop`.
 
@@ -864,9 +869,77 @@ cutover.
   `judge.go` of `internal/volume`. A second part would have to wait for K8 or hold it up. No command line reaches `create` before K9, so nothing is urgent.
 - **Until K9, no text names `create`**: `strata create` and `strata admin create` give the texts for an unknown command, the lists of commands leave it
   out, and `strata --bucket B create` gives the text for a stray argument of ADR 0049. `info` and `check` keep the lines and flags of ADR 0046 until then.
+- **The two lists of K8** are `"strata admin" needs a command: info, check or test-store` and
+  `unknown command "admin x": the commands are info, check and test-store`.
+- **A bucket of format 3** is unknown to `info` and `check` until K9. They look only for the objects of format 2, so they say
+  `blobfs: the bucket holds no filesystem`, with status 1 and never 3. No command line makes such a bucket before K9.
+- **The progress record** of `check` is `check is running` from K8 on, with the fields of ADR 0046.
 - **The `CHANGES` line of K8**, pinned:
 
 > BREAKING: strata only mounts, and every other command is under "strata admin": "strata info" is now "strata admin info", "strata verify" is "strata admin check", --check is "strata admin test-store", which no longer creates a local directory, and "strata snapshots" is gone.
+
+**The help texts of K8**, pinned. Before the list of flags, each command has an empty line and the three lines of ADR 0049 §5 that say how to write a flag.
+
+`strata --help` keeps its first paragraph and its first three examples. Its usage, its commands and its last example are:
+
+```text
+Usage:
+  strata --bucket BUCKET [flags]
+  strata --version
+  strata admin COMMAND --bucket BUCKET [flags]
+
+strata only mounts. All other commands are under "strata admin":
+  info         show the filesystem in a bucket
+  check        check the files in a bucket for lost or damaged chunks
+  test-store   test whether a store supports what strata needs
+Run "strata admin COMMAND --help" for a command's flags.
+```
+
+```text
+  # Test whether a store supports what strata needs, without mounting.
+  strata admin test-store --bucket s3://my-filesystem --endpoint https://objectscale.example.net --path-style
+```
+
+`strata admin --help` is the whole of:
+
+```text
+strata admin - describe and check a filesystem, and test a store
+
+Usage:
+  strata admin COMMAND --bucket BUCKET [flags]
+
+Commands:
+  info         show the filesystem in a bucket
+  check        check the files in a bucket for lost or damaged chunks
+  test-store   test whether a store supports what strata needs
+
+info and check read the bucket and write nothing. test-store writes probe
+objects under strata-check/, and deletes them at the end.
+Run "strata admin COMMAND --help" for a command's flags.
+```
+
+`strata admin info --help` and `strata admin check --help` are those of `info` and `verify` in ADR 0046 §1, with the new names. The first line of each is
+`strata admin info - show the filesystem in a bucket` and `strata admin check - check the files in a bucket for lost or damaged chunks`.
+`strata admin test-store --help` begins with:
+
+```text
+strata admin test-store - test whether a store supports what strata needs
+
+It writes probe objects under strata-check/ in the bucket, and deletes them at
+the end. If a run is interrupted, they stay. Delete everything under
+strata-check/ before you create a filesystem in the bucket.
+
+Usage:
+  strata admin test-store --bucket BUCKET [flags]
+
+Exit status:
+  0  strata works with this store; read the report for caveats
+  1  a required check failed, or the bucket could not be opened
+  2  the command line is wrong
+```
+
+Its `--allow-unconditional-root` has the description `test the store for a mount with the same flag: a store that answers a conditional write with HTTP 501
+then passes, with a caveat`, on one line.
 
 ## Assumptions
 
@@ -908,6 +981,9 @@ Each is my judgement and not a stated requirement.
 24. 64 different blocks in a row, and not 64 fetches, and beside it 2,048 fetches (§6). If each try of a request hangs for 30 s, a place takes about 240 s,
     so 32 workers reach the second limit after about 4 hours. If the connection is refused, it takes minutes. Both are calculated.
 25. One pass of a hostile listing can take any time, since the bucket can hold any number of objects. Only its memory is bounded.
+26. The help texts of K8, its two lists without `create`, and the record `check is running` (§13). The text on `snapshots` in §1 says already in K8 that `info`
+    lists the older roots, although that comes with K9. No release has only K8, so no user of a release reads it too early.
+27. What `--check=false` and `-check` give (§1). A script that has the first must learn of the change too, and the second was never a flag since ADR 0049.
 
 ## Alternatives considered
 

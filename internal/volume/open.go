@@ -4,7 +4,7 @@ package volume
 // refusal says.
 //
 // Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §1, §3, §7, §12;
-// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §3
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §3, §12
 
 import (
 	"context"
@@ -185,7 +185,7 @@ func (b namedObjects) errConfigDamaged(cause error) error {
 
 func (b namedObjects) errFormatTwo() error {
 	return fmt.Errorf("%s holds a strata filesystem of bucket format 2, and this release reads format 3; "+
-		`make a new filesystem in another, empty bucket with "strata create", and copy the files into it as the README says`, b.name)
+		`make a new filesystem in another, empty bucket with "strata admin create", and copy the files into it as the README says`, b.name)
 }
 
 // errNoConfig is the refusal of a bucket with data of strata and without strata-config. It
@@ -299,7 +299,7 @@ func (b namedObjects) explainNoConfig(ctx context.Context) error {
 	if found {
 		return b.errOnlyForeign(key)
 	}
-	return fmt.Errorf(`%s holds no filesystem; make one with "strata create"`, b.name)
+	return fmt.Errorf(`%s holds no filesystem; make one with "strata admin create"`, b.name)
 }
 
 // explainNoFsinfo is explainNoConfig for a bucket that holds a sound strata-config, no
@@ -311,7 +311,7 @@ func (b namedObjects) explainNoFsinfo(ctx context.Context) error {
 	}
 	if found {
 		refusal := fmt.Errorf(`%s holds strata-config and blocks but no fsinfo; if its creation was interrupted, `+
-			`"strata create --resume" finishes it; if not, fsinfo was lost`, b.name)
+			`"strata admin create --resume" finishes it; if not, fsinfo was lost`, b.name)
 		// An interrupted creation leaves a block of metadata, and never a chunk.
 		if isBlockKey(key) && strings.HasPrefix(key, seal.KindData.Prefix()) {
 			return &fixedError{text: refusal.Error(), cause: ErrLost}
@@ -326,7 +326,7 @@ func (b namedObjects) explainNoFsinfo(ctx context.Context) error {
 		return b.errForeign(key)
 	}
 	return fmt.Errorf(`%s holds strata-config and nothing else; if its creation was interrupted, `+
-		`"strata create --resume" finishes it; if not, strata-config was copied from another filesystem`, b.name)
+		`"strata admin create --resume" finishes it; if not, strata-config was copied from another filesystem`, b.name)
 }
 
 // holds reports whether there is an object with this key.

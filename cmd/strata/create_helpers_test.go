@@ -2,16 +2,18 @@
 
 package main
 
-// Helpers of the clean-room tests of "strata create", part P7 of ADR 0067, which are
+// Helpers of the clean-room tests of "strata admin create", part P7 of ADR 0067, which are
 // in create_command_test.go and keyfile_test.go. They are written without reading the
 // implementation, from
 // docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md
 // sections 6, 12 and 13, and
 // docs/adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md
-// section 8.
+// section 8. Its name, and that every new filesystem has compression none, are from part
+// K8 of section 13 of
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md.
 //
-// No command line reaches strata create yet, so the tests call runCreate. Every bucket
-// is a local directory of the test, and no test uses a network.
+// No command line reaches strata admin create yet, so the tests call runCreate. Every
+// bucket is a local directory of the test, and no test uses a network.
 
 import (
 	"bytes"
@@ -42,15 +44,7 @@ import (
 
 const (
 	// cr67Hint is the line after an error of the command line (ADR 0067 section 6).
-	cr67Hint = "Run \"strata create --help\" to list the flags.\n"
-
-	// cr67Warning is the owner's text of ADR 0073 section 6, as it is printed.
-	cr67Warning = `Without compression, someone who can read the bucket but has no key can already see roughly how large your files are. With compression, that person also sees how well each part of a file shrinks. This can show what kind of data it holds and where it changes, and makes known files easier to recognise.
-
-If a file holds a secret near text that comes from outsiders, as logs, mailboxes and databases often do, it can help them to guess the secret. They need no access to this filesystem to do that.
-
-If this matters, do not use compression. This cannot be changed later.
-`
+	cr67Hint = "Run \"strata admin create --help\" to list the flags.\n"
 
 	// What is said of a key file that this run made (ADR 0067 section 6): after
 	// cr67Stays comes one of the other two, or nothing.
@@ -333,21 +327,6 @@ func cr67NoOpen(t *testing.T, what, ref string) createEnv {
 	return env
 }
 
-// cr67Writer keeps what is written. on runs first, and an error stops the write.
-type cr67Writer struct {
-	buf bytes.Buffer
-	on  func(p []byte) error
-}
-
-func (w *cr67Writer) Write(p []byte) (int, error) {
-	if w.on != nil {
-		if err := w.on(p); err != nil {
-			return 0, err
-		}
-	}
-	return w.buf.Write(p)
-}
-
 // cr67RunTo runs runCreate in its own goroutine, which recovers a panic, and waits for
 // it under flags49Bound.
 func cr67RunTo(t *testing.T, ctx context.Context, env createEnv, stdout, stderr io.Writer, args ...string) int {
@@ -417,8 +396,23 @@ func cr67WantNoKey(t *testing.T, args []string, got flags49Result, keys ...[]byt
 	}
 }
 
+// cr67WantNoWarning requires that neither output holds a part of the warning about
+// compression that ADR 0073 section 6 has for a later release. One phrase of each of its
+// paragraphs is looked for, and the heading that the help had above it.
+func cr67WantNoWarning(t *testing.T, args []string, got flags49Result) {
+	t.Helper()
+	for _, words := range []string{"Without compression", "shrinks", "easier to recognise", "comes from outsiders", "guess the secret",
+		"do not use compression", "cannot be changed later", "--compression deflate:"} {
+		if strings.Contains(got.stdout, words) || strings.Contains(got.stderr, words) {
+			t.Errorf("runCreate(%q) printed %q, want no word of the warning about compression (ADR 0067 section 6, What v0.3 does about "+
+				"compression)", args, words)
+		}
+	}
+}
+
 // cr67Run runs runCreate and keeps both outputs. After every run it looks for the key
-// in them, with the key file as it was before the run and as it is after it.
+// in them, with the key file as it was before the run and as it is after it, and for the
+// warning that no run prints.
 func cr67Run(t *testing.T, ctx context.Context, env createEnv, args ...string) flags49Result {
 	t.Helper()
 	before := cr67KeyBytes(args)
@@ -426,6 +420,7 @@ func cr67Run(t *testing.T, ctx context.Context, env createEnv, args ...string) f
 	status := cr67RunTo(t, ctx, env, &stdout, &stderr, args...)
 	got := flags49Result{status, stdout.String(), stderr.String()}
 	cr67WantNoKey(t, args, got, before, cr67KeyBytes(args))
+	cr67WantNoWarning(t, args, got)
 	return got
 }
 
@@ -462,9 +457,8 @@ func cr67Rest(t *testing.T, what, stderr string) string {
 }
 
 // cr67WantStop requires a run that stopped: the status, nothing on stdout, and on
-// stderr after the record "starting" exactly before, the error, and for status 2 the
-// hint. before is "" or the warning.
-func cr67WantStop(t *testing.T, what, ref string, got flags49Result, status int, before, text string) {
+// stderr after the record "starting" exactly the error, and for status 2 the hint.
+func cr67WantStop(t *testing.T, what, ref string, got flags49Result, status int, text string) {
 	t.Helper()
 	if got.status != status {
 		t.Errorf("%s = %d, want %d (%s). Its stderr:\n%s", what, got.status, status, ref, got.stderr)
@@ -472,7 +466,7 @@ func cr67WantStop(t *testing.T, what, ref string, got flags49Result, status int,
 	if got.stdout != "" {
 		t.Errorf("%s: stdout = %q, want it empty (%s)", what, got.stdout, ref)
 	}
-	want := before + "strata: " + text + "\n"
+	want := "strata: " + text + "\n"
 	if status == 2 {
 		want += cr67Hint
 	}
@@ -582,26 +576,21 @@ func cr67WantOpens(t *testing.T, what, ref, dir, keyPath string) *volume.Volume 
 	return v
 }
 
-// cr67Created is what a run that made a filesystem must have made.
+// cr67Created is what a run that made a filesystem must have made. Its compression is
+// always none.
 type cr67Created struct {
-	bucket      string // as given
-	dir         string // where the filesystem is
-	keyPath     string // as given, or "" for a plain one
-	maxChunk    uint32
-	compression seal.Compression
-	uid, gid    uint32
-	warning     bool // the warning is due
+	bucket   string // as given
+	dir      string // where the filesystem is
+	keyPath  string // as given, or "" for a plain one
+	maxChunk uint32
+	uid, gid uint32
 }
 
 // cr67Defaults is a filesystem that was made in the local bucket dir with no flag but
 // those of cr67Args (ADR 0067 section 6).
 func cr67Defaults(dir, keyPath string) cr67Created {
 	uid, gid := currentIDs()
-	c := cr67Created{bucket: dir, dir: dir, keyPath: keyPath, maxChunk: 1048576, compression: seal.CompressionDeflate, uid: uid, gid: gid}
-	if keyPath != "" {
-		c.compression = seal.CompressionNone
-	}
-	return c
+	return cr67Created{bucket: dir, dir: dir, keyPath: keyPath, maxChunk: 1048576, uid: uid, gid: gid}
 }
 
 // cr67Result is the whole of standard output for c and the id (ADR 0067 section 6,
@@ -613,31 +602,26 @@ func cr67Result(c cr67Created, id [32]byte) string {
 		last = "key-file=" + strconv.QuoteToASCII(c.keyPath) + "\n" +
 			"Keep a copy of the key file and of strata-config. Without both, nobody can read the data.\n"
 	}
-	word := map[seal.Compression]string{seal.CompressionNone: "none", seal.CompressionDeflate: "deflate"}[c.compression]
-	return fmt.Sprintf("created bucket=%s format=3 id=%s\nencryption=%s max-chunk=%d compression=%s root-uid=%d root-gid=%d\n",
-		strconv.QuoteToASCII(c.bucket), hex.EncodeToString(id[:]), encryption, c.maxChunk, word, c.uid, c.gid) + last
+	return fmt.Sprintf("created bucket=%s format=3 id=%s\nencryption=%s max-chunk=%d compression=none root-uid=%d root-gid=%d\n",
+		strconv.QuoteToASCII(c.bucket), hex.EncodeToString(id[:]), encryption, c.maxChunk, c.uid, c.gid) + last
 }
 
 // cr67WantCreated requires a run that made c: status 0, exactly the result on stdout,
-// nothing but the record "starting" and a due warning on stderr, and a filesystem that
-// opens and says the same.
+// nothing but the record "starting" on stderr, and a filesystem that opens and says the
+// same.
 func cr67WantCreated(t *testing.T, what, ref string, got flags49Result, c cr67Created) *volume.Volume {
 	t.Helper()
 	if got.status != 0 {
 		t.Fatalf("%s = %d, want 0 (%s). Its stderr:\n%s", what, got.status, ref, got.stderr)
 	}
-	want := ""
-	if c.warning {
-		want = cr67Warning
-	}
-	if rest := cr67Rest(t, what, got.stderr); rest != want {
-		t.Errorf("%s: stderr after the first record\n  got  %q\n  want %q\n(%s)", what, rest, want, ref)
+	if rest := cr67Rest(t, what, got.stderr); rest != "" {
+		t.Errorf("%s: stderr after the first record = %q, want nothing (%s)", what, rest, ref)
 	}
 	v := cr67WantOpens(t, what, ref, c.dir, c.keyPath)
 	config := v.Sealer().Config()
-	if config.Encrypted != (c.keyPath != "") || config.MaxChunk != c.maxChunk || config.Compression != c.compression {
+	if config.Encrypted != (c.keyPath != "") || config.MaxChunk != c.maxChunk || config.Compression != seal.CompressionNone {
 		t.Errorf("%s: strata-config says encrypted %v, max-chunk %d and compression %v, want %v, %d and %v (%s)", what,
-			config.Encrypted, config.MaxChunk, config.Compression, c.keyPath != "", c.maxChunk, c.compression, ref)
+			config.Encrypted, config.MaxChunk, config.Compression, c.keyPath != "", c.maxChunk, seal.CompressionNone, ref)
 	}
 	if want := cr67Result(c, config.ID); got.stdout != want {
 		t.Errorf("%s: stdout\n  got\n%s\n  want\n%s\n(%s)", what, got.stdout, want, ref)

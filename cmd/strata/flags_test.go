@@ -5,12 +5,13 @@ package main
 // docs/adr/0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md:
 // sections 1 to 3 (parseFlags), section 4 (the exit status and the streams),
 // section 5 (writeFlags and the help), section 6 (the signatures) and section
-// 7 (the test surface).
+// 7 (the test surface). --check left the mount with part K8 of ADR 0070, and what
+// it gives now is in admin_command_test.go.
 //
 // A runMain test must never be able to serve, because that would hang. Every
 // command line that a wrong parser could take for a mount therefore carries
-// --check, --version, or --read-only with a missing directory, and every call
-// has a bound.
+// --version, or --read-only with a missing directory, and every call has a
+// bound.
 
 import (
 	"bytes"
@@ -419,7 +420,6 @@ func flags49Strata() []flags49Flag {
 		{"region", "us-east-1"},
 		{"path-style", ""},
 		{"read-only", ""},
-		{"check", ""},
 		{"listen", "127.0.0.1:0"},
 		{"export", "/"},
 		{"chunk-size", "1024"},
@@ -652,12 +652,11 @@ func TestRunMainWithoutArguments(t *testing.T) {
 
 // TestRunMainOwnChecksAreUsageErrors pins ADR 0049 section 4: each refusal of
 // ADRs 0008, 0009, 0010 and 0036 that looks only at the flags gives 2, names
-// its flag with two dashes, and comes before anything is touched. --check
-// makes a build that does not refuse end by itself.
+// its flag with two dashes, and comes before anything is touched. --read-only
+// with a missing directory makes a build that does not refuse end by itself.
 //
 // The owner decided on 2026-12-13 that a --chunk-size of 1 to 3 KiB is one of
-// these refusals, with exactly the text below. Its cases come last, because a
-// build that does not refuse them creates the directory that every case shares.
+// these refusals, with exactly the text below.
 func TestRunMainOwnChecksAreUsageErrors(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
@@ -668,14 +667,13 @@ func TestRunMainOwnChecksAreUsageErrors(t *testing.T) {
 		flags []string // the flags that the error names
 		exact string   // the whole error, or "" where only the flags are pinned
 	}{
-		{"key prefix", []string{"--bucket", "s3://b/p", "--check"}, []string{"--bucket"}, ""},
-		{"read-only check", []string{"--bucket", missing, "--read-only", "--check"}, []string{"--read-only", "--check"}, ""},
-		{"chunk size", []string{"--bucket", missing, "--check", "--chunk-size", "-1"}, []string{"--chunk-size"}, ""},
-		{"commit interval", []string{"--bucket", missing, "--check", "--commit-interval", "-5s"}, []string{"--commit-interval"}, ""},
-		{"uid", []string{"--bucket", missing, "--check", "--uid", "-2"}, []string{"--uid"}, ""},
-		{"gid", []string{"--bucket", missing, "--check", "--gid", "-2"}, []string{"--gid"}, ""},
-		{"chunk size 1", []string{"--bucket", missing, "--check", "--chunk-size", "1"}, []string{"--chunk-size"}, "--chunk-size 1 is too small: give at least 4 KiB, or 0 for the default"},
-		{"chunk size 3", []string{"--bucket", missing, "--check", "--chunk-size", "3"}, []string{"--chunk-size"}, "--chunk-size 3 is too small: give at least 4 KiB, or 0 for the default"},
+		{"key prefix", []string{"--bucket", "s3://b/p", "--read-only"}, []string{"--bucket"}, ""},
+		{"chunk size", []string{"--bucket", missing, "--read-only", "--chunk-size", "-1"}, []string{"--chunk-size"}, ""},
+		{"commit interval", []string{"--bucket", missing, "--read-only", "--commit-interval", "-5s"}, []string{"--commit-interval"}, ""},
+		{"uid", []string{"--bucket", missing, "--read-only", "--uid", "-2"}, []string{"--uid"}, ""},
+		{"gid", []string{"--bucket", missing, "--read-only", "--gid", "-2"}, []string{"--gid"}, ""},
+		{"chunk size 1", []string{"--bucket", missing, "--read-only", "--chunk-size", "1"}, []string{"--chunk-size"}, "--chunk-size 1 is too small: give at least 4 KiB, or 0 for the default"},
+		{"chunk size 3", []string{"--bucket", missing, "--read-only", "--chunk-size", "3"}, []string{"--chunk-size"}, "--chunk-size 3 is too small: give at least 4 KiB, or 0 for the default"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := flags49WantOwnRefusal(t, tc.args, flags49Run(t, tc.args...))
@@ -706,7 +704,7 @@ func TestRunMainFailuresThatAreNotUsageErrors(t *testing.T) {
 	}{
 		{"missing directory", []string{"--read-only", "--bucket", missing}, "--read-only needs an existing directory"},
 		// The endpoint keeps a build that does not refuse off the network.
-		{"missing credential", []string{"--bucket", "s3://b", "--endpoint", "http://127.0.0.1:9", "--check"}, "AWS_ACCESS_KEY_ID"},
+		{"missing credential", []string{"--bucket", "s3://b", "--endpoint", "http://127.0.0.1:9", "--read-only"}, "AWS_ACCESS_KEY_ID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := flags49Run(t, tc.args...)
@@ -724,26 +722,13 @@ func TestRunMainFailuresThatAreNotUsageErrors(t *testing.T) {
 	}
 }
 
-// TestRunMainCheckSucceeds pins ADR 0049 section 4's status 0 for a run that
-// succeeded, with the long flag and with the letter.
-func TestRunMainCheckSucceeds(t *testing.T) {
-	dir := t.TempDir()
-	for _, args := range [][]string{
-		{"--check", "--bucket", dir},
-		{"-b", dir, "--check"},
-	} {
-		if got := flags49Run(t, args...); got.status != 0 {
-			t.Errorf("runMain(%q) = %d, want 0 (ADR 0049 section 4). Its stderr:\n%s", args, got.status, got.stderr)
-		}
-	}
-}
-
 // TestRunMainRefusedCommandLineCreatesNothing pins ADR 0049 section 7: "a
 // refused command line creates no local directory". The working directory is
 // the empty one that holds the missing path, so that a directory "ucket",
-// which the old form would name if it were read as letters, shows too. --check
-// makes a build that does not refuse end by itself. The last case is refused
-// by strata's own checks, the others by parseFlags.
+// which the old form would name if it were read as letters, shows too.
+// --read-only with the missing directory makes a build that does not refuse end
+// by itself. The last case is refused by strata's own checks, the others by
+// parseFlags.
 func TestRunMainRefusedCommandLineCreatesNothing(t *testing.T) {
 	base := t.TempDir()
 	t.Chdir(base)
@@ -757,13 +742,13 @@ func TestRunMainRefusedCommandLineCreatesNothing(t *testing.T) {
 		want string
 		own  bool // refused by strata's own checks, after the record "starting"
 	}{
-		{[]string{"-bucket", missing, "--check"}, oldForm, false},
-		{[]string{"-bucket=" + missing, "--check"}, oldForm, false},
-		{[]string{"--check", "-bucket", missing}, oldForm, false},
-		{[]string{"--bucket", missing, "--check", "x"}, stray, false},
-		{[]string{"--check", "--bucket", missing, "x", "--read-only"}, stray, false},
-		{[]string{"--check", "-buckt", missing}, `unknown flag "-buckt": -b takes its value as the next argument, and a long flag takes two dashes`, false},
-		{[]string{"--check", "--bucket", missing, "--chunk-size", "3"}, `--chunk-size 3 is too small: give at least 4 KiB, or 0 for the default`, true},
+		{[]string{"-bucket", missing, "--read-only"}, oldForm, false},
+		{[]string{"-bucket=" + missing, "--read-only"}, oldForm, false},
+		{[]string{"--read-only", "-bucket", missing}, oldForm, false},
+		{[]string{"--bucket", missing, "--read-only", "x"}, stray, false},
+		{[]string{"--read-only", "--bucket", missing, "x", "--verbose"}, stray, false},
+		{[]string{"--read-only", "-buckt", missing}, `unknown flag "-buckt": -b takes its value as the next argument, and a long flag takes two dashes`, false},
+		{[]string{"--read-only", "--bucket", missing, "--chunk-size", "3"}, `--chunk-size 3 is too small: give at least 4 KiB, or 0 for the default`, true},
 	} {
 		got := flags49Run(t, tc.args...)
 		if !tc.own {

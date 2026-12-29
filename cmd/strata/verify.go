@@ -1,9 +1,11 @@
 package main
 
-// The command verify: how its findings, its verdict and its progress are
-// printed.
+// The command strata admin check: how its findings, its verdict and its progress
+// are printed. It reads bucket format 2, for which the rules of ADR 0046 still
+// hold.
 //
-// Spec: docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md §4, §5
+// Spec: docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §1, §13;
+// docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md §4, §5
 
 import (
 	"context"
@@ -34,7 +36,7 @@ func runVerify(ctx context.Context, r store.Reader, opts blobfs.VerifyOptions, l
 			return
 		}
 		last = time.Now()
-		log.Info("verify is running", "step", step, "done", done, "of", total)
+		log.Info("check is running", "step", step, "done", done, "of", total)
 	}
 
 	res, err := blobfs.Verify(ctx, r, opts, func(f blobfs.Finding) error {

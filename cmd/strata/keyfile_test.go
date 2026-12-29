@@ -337,7 +337,7 @@ func TestJudgeNewKey(t *testing.T) {
 	}
 }
 
-// TestCreateJudgesTheContentOfTheKey is KF7 and KF8 through strata create, with and
+// TestCreateJudgesTheContentOfTheKey is KF7 and KF8 through strata admin create, with and
 // without --resume: status 1, and the bucket is not opened (ADR 0062 section 8; ADR
 // 0067 section 12).
 func TestCreateJudgesTheContentOfTheKey(t *testing.T) {
@@ -350,19 +350,19 @@ func TestCreateJudgesTheContentOfTheKey(t *testing.T) {
 		{"32 equal bytes", bytes.Repeat([]byte{0xa5}, 32), "holds 32 equal bytes; a key is 32 random bytes"},
 	} {
 		for _, extra := range [][]string{nil, {"--resume"}} {
-			what := fmt.Sprintf("strata create %q with a key file of %s", extra, tc.name)
+			what := fmt.Sprintf("strata admin create %q with a key file of %s", extra, tc.name)
 			base := t.TempDir()
 			path := filepath.Join(base, "key")
 			cr67WriteFile(t, path, tc.b, 0o600)
 			before := cr67Tree(t, base)
 			got := cr67Run(t, t.Context(), cr67NoOpen(t, what, cr67ReadRef), cr67Args(filepath.Join(base, "bucket"), path, extra...)...)
-			cr67WantStop(t, what, cr67ReadRef, got, 1, "", "the key file "+strconv.QuoteToASCII(path)+" "+tc.want)
+			cr67WantStop(t, what, cr67ReadRef, got, 1, "the key file "+strconv.QuoteToASCII(path)+" "+tc.want)
 			cr67WantSame(t, what, cr67ReadRef, base, before)
 		}
 	}
 }
 
-// TestCreateAdvisesGenerateKey is the advice that strata create adds to KF1, only where
+// TestCreateAdvisesGenerateKey is the advice that strata admin create adds to KF1, only where
 // --generate-key can help (ADR 0062 section 8; ADR 0067 section 13, test 45).
 func TestCreateAdvisesGenerateKey(t *testing.T) {
 	const advice = "; to make a new key file, give --generate-key"
@@ -395,9 +395,9 @@ func TestCreateAdvisesGenerateKey(t *testing.T) {
 			dir := cr67Mkdir(t, base+"/bucket")
 			path := tc.setup(t, base)
 			before := cr67Tree(t, base)
-			what := "strata create with " + tc.name + " as the key file"
+			what := "strata admin create with " + tc.name + " as the key file"
 			got := cr67Run(t, t.Context(), cr67NoOpen(t, what, cr67ReadRef), cr67Args(dir, path, tc.extra...)...)
-			cr67WantStop(t, what, cr67ReadRef, got, 1, "", "the key file "+strconv.QuoteToASCII(path)+" cannot be read: "+tc.want)
+			cr67WantStop(t, what, cr67ReadRef, got, 1, "the key file "+strconv.QuoteToASCII(path)+" cannot be read: "+tc.want)
 			cr67WantSame(t, what, cr67ReadRef, base, before)
 		})
 	}
@@ -463,7 +463,7 @@ func TestMakeKeyFileUnderEveryUmask(t *testing.T) {
 }
 
 // TestMakeKeyFileWhereSomethingIs is KF9 of ADR 0062 section 8, for makeKeyFile and for
-// strata create --generate-key: whatever is at the path stays as it is, and the target
+// strata admin create --generate-key: whatever is at the path stays as it is, and the target
 // of a link is not made. After KF9 nothing is said of a key file of this run.
 func TestMakeKeyFileWhereSomethingIs(t *testing.T) {
 	for _, tc := range []struct {
@@ -491,9 +491,9 @@ func TestMakeKeyFileWhereSomethingIs(t *testing.T) {
 			}
 			cr67WantSame(t, "makeKeyFile over "+tc.name, cr67MakeRef, base, before)
 
-			what := "strata create --generate-key over " + tc.name
+			what := "strata admin create --generate-key over " + tc.name
 			got := cr67Run(t, t.Context(), processCreateEnv(), cr67Args(base+"/bucket", path, "--generate-key")...)
-			cr67WantStop(t, what, cr67MakeRef, got, 1, "", want)
+			cr67WantStop(t, what, cr67MakeRef, got, 1, want)
 			cr67WantSame(t, what, cr67MakeRef, base, before)
 		})
 	}
@@ -509,8 +509,8 @@ func TestMakeKeyFileWithoutADirectory(t *testing.T) {
 	_, err := makeKeyFile(path, processCreateEnv())
 	cr67WantText(t, "makeKeyFile in a missing directory", cr67MakeRef, err, want)
 	got := cr67Run(t, t.Context(), processCreateEnv(), cr67Args(base+"/bucket", path, "--generate-key")...)
-	cr67WantStop(t, "strata create --generate-key in a missing directory", cr67MakeRef, got, 1, "", want)
-	cr67WantSame(t, "strata create --generate-key in a missing directory", cr67MakeRef, base, before)
+	cr67WantStop(t, "strata admin create --generate-key in a missing directory", cr67MakeRef, got, 1, want)
+	cr67WantSame(t, "strata admin create --generate-key in a missing directory", cr67MakeRef, base, before)
 }
 
 // TestMakeKeyFileThatFails is KF11 of ADR 0062 section 8: a write that fails or is
@@ -569,7 +569,7 @@ func TestMakeKeyFileThatFails(t *testing.T) {
 			}
 			cr67WantSame(t, "makeKeyFile after "+tc.name, cr67MakeRef, base, before)
 
-			what := "strata create --generate-key after " + tc.name
+			what := "strata admin create --generate-key after " + tc.name
 			env = processCreateEnv()
 			tc.change(&env)
 			// The key that failed is in no file, so the run records it here.
@@ -581,7 +581,7 @@ func TestMakeKeyFileThatFails(t *testing.T) {
 			}
 			args := cr67Args(base+"/bucket", path, "--generate-key")
 			got := cr67Run(t, t.Context(), env, args...)
-			cr67WantStop(t, what, cr67MakeRef, got, 1, "", want)
+			cr67WantStop(t, what, cr67MakeRef, got, 1, want)
 			cr67WantNoKey(t, args, got, drawn)
 			cr67WantSame(t, what, cr67MakeRef, base, before)
 		})

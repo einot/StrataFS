@@ -1,5 +1,6 @@
 // Command strata mounts an S3-backed filesystem by serving NFSv3 on loopback.
-// Its commands, info, snapshots and verify, read a bucket without mounting it.
+// The commands under strata admin describe and check a filesystem without mounting
+// it, and test a store.
 //
 // The whole filesystem lives in one bucket. See the blobfs package for the
 // object layout and the commit protocol.
@@ -38,29 +39,51 @@ func main() {
 }
 
 // runMain runs strata with args, which leave out the program's name, and returns the
-// exit status. The first argument decides between a command and the mount (ADR
-// 0046 §1). Every error is printed as one line of ASCII, since it can hold text
+// exit status. The first argument decides between strata admin and the mount (ADR
+// 0070 §1). Every error is printed as one line of ASCII, since it can hold text
 // that the bucket chose.
 //
-// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §6
+// Spec: docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md §6;
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §1
 func runMain(args []string, stdout, stderr io.Writer) int {
 	// Judged by the argument taken rather than by the name, which is empty for
 	// an empty first argument too: that one must not start a mount.
-	if name, rest := splitCommand(args); len(rest) < len(args) {
-		return runCommand(context.Background(), name, rest, stdout, stderr)
+	name, rest := splitCommand(args)
+	taken := len(rest) < len(args)
+	if taken && name == adminWord {
+		return runAdmin(context.Background(), rest, stdout, stderr)
 	}
 
-	err := run(args, stdout, stderr)
-	if err == nil {
-		return 0
+	var err error
+	if taken {
+		err = refuseWord(name)
+	} else {
+		err = run(args, stdout, stderr)
 	}
-	fmt.Fprintln(stderr, "strata: "+escapeText(err.Error()))
-	var usage usageError
-	if errors.As(err, &usage) {
-		fmt.Fprintln(stderr, `Run "strata --help" to list the flags.`)
+	switch {
+	case err == nil:
+		return 0
+	case printError(stderr, err, mountName):
 		return 2
 	}
 	return 1
+}
+
+// printError prints err, and a hint after it if err says that the command line is
+// wrong, which it reports. flagSet is the name of the FlagSet that the arguments
+// were read into; the hint names it unless err has a hint of its own.
+func printError(stderr io.Writer, err error, flagSet string) (wrongCommandLine bool) {
+	fmt.Fprintln(stderr, "strata: "+escapeText(err.Error()))
+	var usage usageError
+	if !errors.As(err, &usage) {
+		return false
+	}
+	hint := usage.hint
+	if hint == "" {
+		hint = `Run "` + flagSet + ` --help" to list the flags.`
+	}
+	fmt.Fprintln(stderr, hint)
+	return true
 }
 
 // shutdownTimeout bounds the final commit (ADR 0016 §3).
@@ -79,6 +102,7 @@ const drainTimeout = 10 * time.Second
 // docs/adr/0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md;
 // docs/adr/0055-each-log-message-is-limited-to-a-burst-of-10-then-one-every-5-s.md §1, §5;
 // docs/adr/0059-a-line-from-gos-standard-logger-becomes-a-warning-that-shows-none-of-its-text.md §3;
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §1;
 // docs/adr/0076-a-flag-for-the-store-needs-an-s3-bucket-and-an-endpoint-names-only-a-server.md §3
 //
 // TLA+: docs/tla/NfsDurability.tla Init
@@ -87,7 +111,6 @@ func run(args []string, stdout, stderr io.Writer) (err error) {
 	source := registerBucketFlags(flags)
 	var (
 		readOnly = flags.Bool("read-only", false, "refuse all modifications")
-		check    = flags.Bool("check", false, "probe the endpoint for the S3 behaviour strata needs, then exit; it writes and deletes probe objects, so not with --read-only")
 
 		listen    = flags.String("listen", "127.0.0.1:20490", "`ADDRESS` to serve NFS on")
 		export    = flags.String("export", "/", "exported `PATH` clients mount")
@@ -143,46 +166,39 @@ func run(args []string, stdout, stderr io.Writer) (err error) {
 	}
 
 	// Judged before the store is opened, so that a refused --bucket, a flag for
-	// the store with a local directory, a refused --endpoint, a refused
-	// --read-only with --check, or a refused --chunk-size, --commit-interval,
-	// --uid or --gid creates and contacts nothing, --check and --read-only
-	// included, even for a bucket whose filesystem the owner flags would never
-	// touch (ADR 0008 §5, ADR 0009 §3, ADR 0010 §5, ADR 0036 §4, ADR 0076 §3).
+	// the store with a local directory, a refused --endpoint, or a refused
+	// --chunk-size, --commit-interval, --uid or --gid creates and contacts
+	// nothing, --read-only included, even for a bucket whose filesystem the
+	// owner flags would never touch (ADR 0008 §5, ADR 0009 §3, ADR 0010 §5, ADR
+	// 0036 §4, ADR 0076 §3).
 	ref, err := parseBucketSpec(*source.bucket)
 	if err != nil {
-		return usageError{err}
+		return usageError{err: err}
 	}
 	if err = judgeStoreFlags(ref, source); err != nil {
 		return err
 	}
-	if err = modeConflict(*readOnly, *check); err != nil {
-		return usageError{err}
-	}
 	chunkSize, err := chunkSizeBytes(*chunkKiB)
 	if err != nil {
-		return usageError{err}
+		return usageError{err: err}
 	}
 	commitEvery, err := commitInterval(*interval)
 	if err != nil {
-		return usageError{err}
+		return usageError{err: err}
 	}
 	uid, gid := currentIDs()
 	uid, err = ownerID("--uid", *uidFlag, uid)
 	if err != nil {
-		return usageError{err}
+		return usageError{err: err}
 	}
 	gid, err = ownerID("--gid", *gidFlag, gid)
 	if err != nil {
-		return usageError{err}
+		return usageError{err: err}
 	}
 
 	bucket, err := openStore(ref, *readOnly, *source.endpoint, *source.region, envCredentials(), *source.pathStyle)
 	if err != nil {
 		return fmt.Errorf("bucket: %w", err)
-	}
-
-	if *check {
-		return runCheck(context.Background(), bucket, stdout, *allowUnconditional)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -438,7 +454,7 @@ func ownerID(flagName string, given int, current uint32) (uint32, error) {
 const mountName = "strata"
 
 // errBucketRequired refuses a command line without --bucket.
-var errBucketRequired = usageError{errors.New("--bucket is required")}
+var errBucketRequired = usageError{err: errors.New("--bucket is required")}
 
 // bucketFlags holds the values of the flags that say which bucket to open and
 // how to reach it.
@@ -454,7 +470,7 @@ type bucketFlags struct {
 }
 
 // registerBucketFlags defines those flags in fs. The mount and the commands
-// share it, so that the flags cannot drift apart (ADR 0046 §1).
+// share it, so that the flags cannot drift apart (ADR 0070 §1).
 func registerBucketFlags(fs *flag.FlagSet) bucketFlags {
 	return bucketFlags{
 		bucket:    fs.String("bucket", "", "bucket holding the filesystem: s3://`BUCKET`, with no key prefix, or a local directory path"),
@@ -587,15 +603,6 @@ func canBeBucketName(spec string) bool {
 	return spec != ""
 }
 
-// modeConflict refuses --read-only together with --check: the probe is made of
-// writes and deletes, a promise --read-only cannot keep (ADR 0036 §2).
-func modeConflict(readOnly, check bool) error {
-	if readOnly && check {
-		return errors.New("--check writes and deletes probe objects in the bucket, so it cannot run with --read-only: run it without --read-only")
-	}
-	return nil
-}
-
 // openStore turns a bucketRef into a Store. Under readOnly, a local directory
 // is opened only if it exists, and nothing is created. It never wraps the
 // store in store.ReadOnly, which New does for a read-only mount, and it
@@ -686,7 +693,7 @@ Locking is kept local: strata serves NFS but not the separate NLM protocol.
 `, host, port, strings.Join(mountOptions(runtime.GOOS, port, ro), ","), host, export)
 }
 
-// flagsIntro comes before the list of flags in every help text.
+// flagsIntro comes before the list of flags in every help text that has one.
 const flagsIntro = `Flags:
 A long flag takes two dashes and a one-letter flag takes one. Give a value as
 --flag VALUE or --flag=VALUE, or as -f VALUE.
@@ -707,15 +714,13 @@ the next.
 Usage:
   strata --bucket BUCKET [flags]
   strata --version
-  strata info --bucket BUCKET [flags]
-  strata snapshots --bucket BUCKET [flags]
-  strata verify --bucket BUCKET [flags]
+  strata admin COMMAND --bucket BUCKET [flags]
 
-Commands, which read the bucket and never write it:
-  info        show the filesystem in the bucket
-  snapshots   list the snapshots in the bucket
-  verify      check the files in the bucket for lost or damaged chunks
-Run "strata COMMAND --help" for a command's flags.
+strata only mounts. All other commands are under "strata admin":
+  info         show the filesystem in a bucket
+  check        check the files in a bucket for lost or damaged chunks
+  test-store   test whether a store supports what strata needs
+Run "strata admin COMMAND --help" for a command's flags.
 
 Examples:
   # A local directory, no credentials needed.
@@ -728,8 +733,8 @@ Examples:
   # An on-premise S3-compatible cluster.
   strata --bucket s3://my-filesystem --endpoint https://objectscale.example.net --path-style
 
-  # Check that an endpoint supports what strata needs, without mounting.
-  strata --bucket s3://my-filesystem --endpoint https://objectscale.example.net --path-style --check
+  # Test whether a store supports what strata needs, without mounting.
+  strata admin test-store --bucket s3://my-filesystem --endpoint https://objectscale.example.net --path-style
 
 `+flagsIntro); err != nil {
 		return err

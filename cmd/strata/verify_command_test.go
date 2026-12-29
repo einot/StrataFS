@@ -1,14 +1,16 @@
 package main
 
-// Clean-room tests for the command "strata verify", issue #10, written without
-// reading the implementation, from
+// Clean-room tests for the command "strata admin check" on a filesystem of format
+// 2, issue #10, written without reading the implementation, from
 // docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md: section 1
 // (its two flags), section 5 (the lines, the verdict, the exit status and the
-// case table) and section 8 (the test surface).
+// case table) and section 8 (the test surface). The command was "strata verify"
+// there, and has its name from part K8 of
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md.
 //
 // The helpers cmd46* are in commands_test.go and flags49* in flags_test.go.
-// What verify shares with the other commands, and the buckets whose current
-// snapshot does not load, are in commands_test.go too. What verify finds, and
+// What check shares with the other commands, and the buckets whose current
+// snapshot does not load, are in commands_test.go too. What check finds, and
 // what it must not call damage, is in internal/blobfs/verify_bucket_test.go.
 
 import (
@@ -136,21 +138,21 @@ func vc46Flip(t *testing.T, dir string, c vc46Chunk) {
 	cmd46Put(t, dir, c.key(), b)
 }
 
-// vc46Run runs strata verify on the bucket dir with more flags, and requires
+// vc46Run runs strata admin check on the bucket dir with more flags, and requires
 // the directory to have the same names and bytes before and after it.
 func vc46Run(t *testing.T, dir string, flags ...string) flags49Result {
 	t.Helper()
 	before := cmd46Tree(t, dir)
-	got := flags49Run(t, append([]string{"verify", "--bucket", dir}, flags...)...)
+	got := flags49Run(t, append([]string{"admin", "check", "--bucket", dir}, flags...)...)
 	after := cmd46Tree(t, dir)
 	for path, b := range before {
 		if a, ok := after[path]; !ok || a != b {
-			t.Errorf("strata verify %q changed or removed %q, want nothing written (ADR 0046 sections 3 and 8)", flags, path)
+			t.Errorf("strata admin check %q changed or removed %q, want nothing written (ADR 0046 sections 3 and 8)", flags, path)
 		}
 	}
 	for path := range after {
 		if _, ok := before[path]; !ok {
-			t.Errorf("strata verify %q created %q, want nothing written (ADR 0046 sections 3 and 8)", flags, path)
+			t.Errorf("strata admin check %q created %q, want nothing written (ADR 0046 sections 3 and 8)", flags, path)
 		}
 	}
 	return got
@@ -226,9 +228,9 @@ var vc46Intact = vc46Verdict{result: "intact", snapshots: 1, chunks: 3}
 // intact bucket byte for byte, with each choice of flags.
 func TestVerifyCommandOnAnIntactBucket(t *testing.T) {
 	dir, _ := vc46Bucket(t, vc46Base())
-	cmd46Want(t, "strata verify", cmd46Run(t, "verify", dir), 0, "result=intact complete=yes epoch=7 all=no contents=no "+
+	cmd46Want(t, "strata admin check", cmd46Run(t, "check", dir), 0, "result=intact complete=yes epoch=7 all=no contents=no "+
 		"snapshots=1 chunks=3 missing=0 wrong-size=0 corrupt=0 namespace=0 damaged-snapshots=0 unchecked=0\n", "")
-	cmd46Want(t, "strata verify -b", flags49Run(t, "verify", "-b", dir), 0, vc46Intact.line(), "")
+	cmd46Want(t, "strata admin check -b", flags49Run(t, "admin", "check", "-b", dir), 0, vc46Intact.line(), "")
 	for _, tc := range []struct {
 		flags []string
 		want  vc46Verdict
@@ -237,11 +239,11 @@ func TestVerifyCommandOnAnIntactBucket(t *testing.T) {
 		{[]string{"--all"}, vc46Verdict{result: "intact", all: true, snapshots: 2, chunks: 4}},
 		{[]string{"--all", "--contents"}, vc46Verdict{result: "intact", all: true, contents: true, snapshots: 2, chunks: 4}},
 	} {
-		cmd46Want(t, fmt.Sprintf("strata verify %q", tc.flags), vc46Run(t, dir, tc.flags...), 0, tc.want.line(), "")
+		cmd46Want(t, fmt.Sprintf("strata admin check %q", tc.flags), vc46Run(t, dir, tc.flags...), 0, tc.want.line(), "")
 	}
 
 	v1 := cmd46V1(t)
-	cmd46Want(t, "strata verify on a format-1 bucket", vc46Run(t, v1), 0, "result=intact complete=yes epoch=3 all=no "+
+	cmd46Want(t, "strata admin check on a format-1 bucket", vc46Run(t, v1), 0, "result=intact complete=yes epoch=3 all=no "+
 		"contents=no snapshots=1 chunks=0 missing=0 wrong-size=0 corrupt=0 namespace=0 damaged-snapshots=0 unchecked=0\n", "")
 }
 
@@ -259,17 +261,17 @@ func TestVerifyCommandOnADamagedBucket(t *testing.T) {
 			"wrong-size epoch=7 chunk=" + vc46B.hash + " size=100 found=50 file=\"/b\" offset=4096 places=1\n",
 		}
 		want := vc46Verdict{result: "damaged", snapshots: 1, chunks: 3, missing: 1, wrongSize: 1}
-		vc46Want(t, "strata verify", vc46Run(t, dir), 3, findings, want, "")
+		vc46Want(t, "strata admin check", vc46Run(t, dir), 3, findings, want, "")
 		want.contents, want.corrupt = true, 1
-		vc46Want(t, "strata verify --contents", vc46Run(t, dir, "--contents"), 3, append(findings,
+		vc46Want(t, "strata admin check --contents", vc46Run(t, dir, "--contents"), 3, append(findings,
 			"corrupt epoch=7 chunk="+vc46C.hash+" size=4096 file=\"/d/c\" offset=0 places=1\n"), want, "")
 	})
 
 	t.Run("one chunk flipped", func(t *testing.T) {
 		dir, _ := vc46Bucket(t, vc46Base())
 		vc46Flip(t, dir, vc46C)
-		vc46Want(t, "strata verify", vc46Run(t, dir), 0, nil, vc46Intact, "")
-		vc46Want(t, "strata verify --contents", vc46Run(t, dir, "--contents"), 3,
+		vc46Want(t, "strata admin check", vc46Run(t, dir), 0, nil, vc46Intact, "")
+		vc46Want(t, "strata admin check --contents", vc46Run(t, dir, "--contents"), 3,
 			[]string{"corrupt epoch=7 chunk=" + vc46C.hash + " size=4096 file=\"/d/c\" offset=0 places=1\n"},
 			vc46Verdict{result: "damaged", contents: true, snapshots: 1, chunks: 3, corrupt: 1}, "")
 	})
@@ -279,7 +281,7 @@ func TestVerifyCommandOnADamagedBucket(t *testing.T) {
 		ns["4"] = vc46Dir(4, map[string]int{})
 		dir, _ := vc46Bucket(t, ns)
 		cmd46Delete(t, dir, vc46C.key())
-		vc46Want(t, "strata verify", vc46Run(t, dir), 3,
+		vc46Want(t, "strata admin check", vc46Run(t, dir), 3,
 			[]string{"missing epoch=7 chunk=" + vc46C.hash + " size=4096 inode=5 offset=0 places=1\n"},
 			vc46Verdict{result: "damaged", snapshots: 1, chunks: 3, missing: 1}, "")
 	})
@@ -288,7 +290,7 @@ func TestVerifyCommandOnADamagedBucket(t *testing.T) {
 		ns := vc46Base()
 		delete(ns, "2")
 		dir, _ := vc46Bucket(t, ns)
-		vc46Want(t, "strata verify", vc46Run(t, dir), 3,
+		vc46Want(t, "strata admin check", vc46Run(t, dir), 3,
 			[]string{`namespace epoch=7 error="directory inode 1 has the entry \"a\", which names no inode"` + "\n"},
 			vc46Verdict{result: "damaged", snapshots: 1, chunks: 3, namespace: 1}, "")
 	})
@@ -296,8 +298,8 @@ func TestVerifyCommandOnADamagedBucket(t *testing.T) {
 	t.Run("a chunk of an older snapshot", func(t *testing.T) {
 		dir, _ := vc46Bucket(t, vc46Base())
 		cmd46Delete(t, dir, vc46D.key())
-		vc46Want(t, "strata verify", vc46Run(t, dir), 0, nil, vc46Intact, "")
-		vc46Want(t, "strata verify --all", vc46Run(t, dir, "--all"), 3,
+		vc46Want(t, "strata admin check", vc46Run(t, dir), 0, nil, vc46Intact, "")
+		vc46Want(t, "strata admin check --all", vc46Run(t, dir, "--all"), 3,
 			[]string{"missing epoch=6 chunk=" + vc46D.hash + " size=4096 file=\"/old\" offset=0 places=1\n"},
 			vc46Verdict{result: "damaged", all: true, snapshots: 2, chunks: 4, missing: 1}, "")
 	})
@@ -324,9 +326,9 @@ func vc46CutError(t *testing.T, what string, got flags49Result) flags49Result {
 func TestVerifyCommandOnADamagedOlderSnapshot(t *testing.T) {
 	dir, older := vc46Bucket(t, vc46Base())
 	cmd46Put(t, dir, older, []byte("not the snapshot"))
-	vc46Want(t, "strata verify", vc46Run(t, dir), 0, nil, vc46Intact, "")
-	got := vc46CutError(t, "strata verify --all", vc46Run(t, dir, "--all"))
-	vc46Want(t, "strata verify --all", got, 3, []string{"snapshot epoch=6 key=" + strconv.QuoteToASCII(older) + " error=\n"},
+	vc46Want(t, "strata admin check", vc46Run(t, dir), 0, nil, vc46Intact, "")
+	got := vc46CutError(t, "strata admin check --all", vc46Run(t, dir, "--all"))
+	vc46Want(t, "strata admin check --all", got, 3, []string{"snapshot epoch=6 key=" + strconv.QuoteToASCII(older) + " error=\n"},
 		vc46Verdict{result: "damaged", all: true, snapshots: 1, chunks: 3, damagedSnapshots: 1}, "")
 }
 
@@ -357,20 +359,20 @@ func TestVerifyCommandOnAnUnreadableChunk(t *testing.T) {
 	const text = "blobfs: chunks that could not be checked: 1"
 	line := "unchecked epoch=7 chunk=" + vc46A.hash + " size=4096 error=\n"
 	want := vc46Verdict{result: "unknown", incomplete: true, contents: true, snapshots: 1, chunks: 3, unchecked: 1}
-	got := flags49Run(t, "verify", "--bucket", dir, "--contents")
-	vc46Want(t, "strata verify --contents", vc46CutError(t, "strata verify --contents", got), 1, []string{line}, want, text)
+	got := flags49Run(t, "admin", "check", "--bucket", dir, "--contents")
+	vc46Want(t, "strata admin check --contents", vc46CutError(t, "strata admin check --contents", got), 1, []string{line}, want, text)
 
 	cmd46Delete(t, dir, vc46C.key())
 	want.result, want.missing = "damaged", 1
 	missing := "missing epoch=7 chunk=" + vc46C.hash + " size=4096 file=\"/d/c\" offset=0 places=1\n"
-	got = flags49Run(t, "verify", "--bucket", dir, "--contents")
+	got = flags49Run(t, "admin", "check", "--bucket", dir, "--contents")
 	if strings.HasPrefix(got.stdout, missing) { // the unchecked line is to be the first
 		rest := strings.TrimPrefix(got.stdout, missing)
 		first, last, _ := strings.Cut(rest, "\n")
 		got.stdout = first + "\n" + missing + last
 	}
-	vc46Want(t, "strata verify --contents with a chunk deleted too",
-		vc46CutError(t, "strata verify --contents with a chunk deleted too", got), 3, []string{line, missing}, want, text)
+	vc46Want(t, "strata admin check --contents with a chunk deleted too",
+		vc46CutError(t, "strata admin check --contents with a chunk deleted too", got), 3, []string{line, missing}, want, text)
 }
 
 // TestVerifyCommandWhenStdoutFails pins the last row of ADR 0046 section 5's
@@ -389,8 +391,8 @@ func TestVerifyCommandWhenStdoutFails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
-			if got := runMain([]string{"verify", "--bucket", tc.dir}, cmd46NoWriter{}, &stderr); got != tc.want {
-				t.Errorf("strata verify with a stdout that cannot be written = %d, want %d (ADR 0046 sections 5 and 7). Its "+
+			if got := runMain([]string{"admin", "check", "--bucket", tc.dir}, cmd46NoWriter{}, &stderr); got != tc.want {
+				t.Errorf("strata admin check with a stdout that cannot be written = %d, want %d (ADR 0046 sections 5 and 7). Its "+
 					"stderr:\n%s", got, tc.want, stderr.String())
 			}
 		})
@@ -406,20 +408,20 @@ func TestVerifyCommandPrintsAFileNameAsASCII(t *testing.T) {
 	dir, _ := vc46Bucket(t, ns)
 	cmd46Delete(t, dir, vc46C.key())
 	got := vc46Run(t, dir)
-	vc46Want(t, "strata verify", got, 3, []string{"missing epoch=7 chunk=" + vc46C.hash + " size=4096 file=" +
+	vc46Want(t, "strata admin check", got, 3, []string{"missing epoch=7 chunk=" + vc46C.hash + " size=4096 file=" +
 		strconv.QuoteToASCII("/d/"+name) + " offset=0 places=1\n"},
 		vc46Verdict{result: "damaged", snapshots: 1, chunks: 3, missing: 1}, "")
-	cmd46WantASCII(t, "strata verify stdout", got.stdout)
-	cmd46WantASCII(t, "strata verify stderr", got.stderr)
+	cmd46WantASCII(t, "strata admin check stdout", got.stdout)
+	cmd46WantASCII(t, "strata admin check stderr", got.stderr)
 }
 
-// TestOnlyVerifyHasItsFlags pins ADR 0046 section 1: --all and --contents are
-// flags of verify alone.
-func TestOnlyVerifyHasItsFlags(t *testing.T) {
+// TestOnlyCheckHasItsFlags pins ADR 0046 section 1: --all and --contents are
+// flags of check alone.
+func TestOnlyCheckHasItsFlags(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
-	for _, name := range []string{"info", "snapshots"} {
+	for _, name := range []string{"info", "test-store"} {
 		for _, flag := range []string{"--all", "--contents"} {
-			for _, args := range [][]string{{name, flag}, {name, "--bucket", missing, flag}} {
+			for _, args := range [][]string{{"admin", name, flag}, {"admin", name, "--bucket", missing, flag}} {
 				cmd46WantRefusal(t, name, args, flags49Run(t, args...), fmt.Sprintf("unknown flag %q", flag))
 				flags49WantAbsent(t, args, missing)
 			}

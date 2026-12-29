@@ -23,9 +23,9 @@ import (
 
 const configDamagedText = ": strata-config is damaged; restore it from your copy"
 
-const nothingText = ` holds no filesystem; make one with "strata create"`
+const nothingText = ` holds no filesystem; make one with "strata admin create"`
 
-const aloneText = ` holds strata-config and nothing else; if its creation was interrupted, "strata create --resume" finishes it; if not, strata-config was copied from another filesystem`
+const aloneText = ` holds strata-config and nothing else; if its creation was interrupted, "strata admin create --resume" finishes it; if not, strata-config was copied from another filesystem`
 
 // TestOpen covers test 37 of ADR 0067 §13 for a success, and what the Volume then says.
 func TestOpen(t *testing.T) {
@@ -93,10 +93,10 @@ func TestSealerOutlivesTheKey(t *testing.T) {
 func TestOpenFindsOutWhatIsThere(t *testing.T) {
 	const (
 		nothing   = nothingText
-		formatTwo = ` holds a strata filesystem of bucket format 2, and this release reads format 3; make a new filesystem in another, empty bucket with "strata create", and copy the files into it as the README says`
+		formatTwo = ` holds a strata filesystem of bucket format 2, and this release reads format 3; make a new filesystem in another, empty bucket with "strata admin create", and copy the files into it as the README says`
 		noConfig  = ` holds strata data but no strata-config; restore strata-config from your copy`
 		alone     = aloneText
-		blocks    = ` holds strata-config and blocks but no fsinfo; if its creation was interrupted, "strata create --resume" finishes it; if not, fsinfo was lost`
+		blocks    = ` holds strata-config and blocks but no fsinfo; if its creation was interrupted, "strata admin create --resume" finishes it; if not, fsinfo was lost`
 	)
 	foreign := func(quoted string) string {
 		return ` holds no strata filesystem, but it holds ` + quoted + `, which strata did not write`
@@ -333,6 +333,49 @@ func TestOpenOfAHigherLevel(t *testing.T) {
 	})
 }
 
+// TestOpenWithDeflate covers property 31 of ADR 0073 §19: the level decides what Open does
+// with a strata-config that says compression deflate, and never the word.
+func TestOpenWithDeflate(t *testing.T) {
+	requests := []string{reqConfig, reqRoot, reqFsinfo}
+	each(t, allModes, func(t *testing.T, encrypted bool, m mode) {
+		f := newFilesystem(t, encrypted)
+		f.useChunkAndCompression(maxChunk, seal.CompressionDeflate)
+		payload := f.put(f.info(5))
+		v := f.mustOpen(m)
+		f.wantRequests("Open with deflate at level 1", requests...)
+		f.wantLog("Open with deflate at level 1")
+		f.wantInfo("with deflate at level 1", v.Info(), f.decoded(payload))
+		if got, want := v.Sealer().Config(), f.sealer.Config(); got != want {
+			t.Errorf("the Sealer has the Config %+v, want %+v, with compression deflate (ADR 0073 §19)", got, want)
+		}
+		if !m.readOnly {
+			if err := v.Swap(f.ctx, v.Info().Active, v.Info().Change+1); err != nil {
+				t.Errorf("Swap with deflate at level 1 = %v, want nil (ADR 0073 §19)", err)
+			}
+			for _, r := range f.log.take() {
+				text := strings.ToLower(fmt.Sprintf("%s %v", r.message, r.fields))
+				if strings.Contains(text, "compress") || strings.Contains(text, "deflate") {
+					t.Errorf("the record %q speaks of compression, want no such record (ADR 0073 §19)", text)
+				}
+			}
+		}
+
+		f = newFilesystem(t, encrypted)
+		f.useChunkAndCompression(maxChunk, seal.CompressionDeflate)
+		payload = atLevel(f.encode(f.info(5)), 2)
+		f.putPayload(payload)
+		const what = "deflate at level 2"
+		if !m.readOnly {
+			f.wantRefused(f.ctx, what, m, theName+": "+levelTwoRefusal, asLevel(2), requests...)
+			return
+		}
+		v = f.mustOpen(m)
+		f.wantRequests(what, requests...)
+		f.wantInfo(what, v.Info(), f.decoded(payload))
+		f.wantLog(what, line(slog.LevelWarn, theName+": "+levelTwoWarning))
+	})
+}
+
 // TestOpenLogsSnapshots covers ADR 0067 §5, §7 and §9: a reference that is not zero is
 // logged once, beside the warning of the level if that is due.
 func TestOpenLogsSnapshots(t *testing.T) {
@@ -364,7 +407,7 @@ func TestOpenNamesTheStore(t *testing.T) {
 		f := newFilesystem(t, false)
 		f.store.setName(name)
 		f.wantRefused(f.ctx, "strata-config alone", m, name+
-			` holds strata-config and nothing else; if its creation was interrupted, "strata create --resume" finishes it; if not, strata-config was copied from another filesystem`,
+			` holds strata-config and nothing else; if its creation was interrupted, "strata admin create --resume" finishes it; if not, strata-config was copied from another filesystem`,
 			asNone(), reqConfig, reqRoot, reqFsinfo, reqListData, reqListMeta, reqListAll)
 	}
 }
@@ -537,8 +580,11 @@ func TestOpenOfABucketThatDoesNotExist(t *testing.T) {
 		f.store.vanish()
 		f.wantRefused(f.ctx, "no bucket", m, theName+listNotFoundText, is(store.ErrNotFound),
 			reqConfig, reqRoot, reqHeadFsinfo, reqListData)
-		if _, err := f.open(f.ctx, m); err != nil && strings.Contains(err.Error(), "strata create") {
-			t.Errorf("Open of a bucket that does not exist says %q, want no advice to create a filesystem (ADR 0067 §7)", err)
+		_, err := f.open(f.ctx, m)
+		for _, advice := range []string{"strata create", "strata admin create"} {
+			if err != nil && strings.Contains(err.Error(), advice) {
+				t.Errorf("Open of a bucket that does not exist says %q, want no advice to create a filesystem (ADR 0067 §7)", err)
+			}
 		}
 	})
 }

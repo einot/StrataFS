@@ -8,7 +8,7 @@ package volume
 // machine for it (ADR 0067 §10, exemption E19).
 //
 // Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §6, §12;
-// docs/adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md §6, §14
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §12, §13
 
 import (
 	"bytes"
@@ -40,8 +40,7 @@ type CreateOptions struct {
 	Objects            Objects
 	Encrypted          bool
 	Resume             bool
-	MaxChunk           uint32           // bytes. 0 is the default of 1 MiB, or what strata-config says with Resume
-	Compression        seal.Compression // 0 is the default: deflate, or none if Encrypted; with Resume, what strata-config says
+	MaxChunk           uint32 // bytes. 0 is the default of 1 MiB, or what strata-config says with Resume
 	UID, GID           uint32
 	AllowUnconditional bool
 	Label              string           // any string. fsinfo.First cuts and cleans it
@@ -84,7 +83,6 @@ func JudgeCreation(ctx context.Context, o CreateOptions, key *seal.Key) (*Creati
 	found := creationFindings{
 		resume:            o.Resume,
 		askedChunk:        o.MaxChunk,
-		askedCompression:  o.Compression,
 		config:            config.state,
 		configChunk:       config.maxChunk,
 		configCompression: config.compression,
@@ -218,8 +216,7 @@ const (
 // creationFindings is all that decideCreation knows.
 type creationFindings struct {
 	resume            bool
-	askedChunk        uint32           // 0 if the operator asked for none
-	askedCompression  seal.Compression // 0 if the operator did not say
+	askedChunk        uint32 // 0 if the operator asked for none
 	config            configState
 	configChunk       uint32           // of a strata-config that agrees
 	configCompression seal.Compression // the same
@@ -392,7 +389,8 @@ func decideWithConfig(f creationFindings) creationDecision {
 		return creationDecision{step: createRefuseStartBlocks}
 	case f.askedChunk != 0 && f.askedChunk != f.configChunk:
 		return creationDecision{step: createRefuseChunk}
-	case f.askedCompression != 0 && f.askedCompression != f.configCompression:
+	case f.configCompression == seal.CompressionDeflate:
+		// Another release began it. Open takes such a filesystem, but this one makes none.
 		return creationDecision{step: createRefuseCompression}
 	}
 	return creationDecision{step: createAccept}
@@ -510,20 +508,20 @@ func (b namedObjects) errCreation(d creationDecision, o CreateOptions, config ju
 		return b.errForeign(d.key)
 	case createRefuseAlone:
 		return fmt.Errorf(`%s holds %s, and no other object; if a creation was interrupted here, finish it with `+
-			`"strata create --resume", or delete strata-config with a tool of the store and start again; `+
+			`"strata admin create --resume", or delete strata-config with a tool of the store and start again; `+
 			`if none was, strata-config was copied from another filesystem`, b.name, held)
 	case createRefuseStartBlocks:
 		return fmt.Errorf(`%s holds %s, and blocks of an interrupted creation, but no fsinfo; if a creation was `+
-			`interrupted here, finish it with "strata create --resume"; if none was, these objects were copied `+
+			`interrupted here, finish it with "strata admin create --resume"; if none was, these objects were copied `+
 			`from another filesystem`, b.name, held)
 	case createRefuseManyCreations:
 		return fmt.Errorf("%s holds the blocks of more than %d interrupted creations; use another bucket", b.name, maxStartBlocks)
 	case createRefuseUsedBlock:
 		return fmt.Errorf("%s holds strata-config and the block %s, which no interrupted creation leaves, but no fsinfo; "+
-			"it may be a filesystem that lost its fsinfo, so strata create does not write to it", b.name, quoteKey(d.key))
+			"it may be a filesystem that lost its fsinfo, so strata admin create does not write to it", b.name, quoteKey(d.key))
 	case createRefuseKeyedNoKey:
 		return fmt.Errorf(`%s already holds a strata-config, so no key file was made; if a creation was interrupted here, `+
-			`finish it with "strata create --resume" and its key file, without --generate-key; `+
+			`finish it with "strata admin create --resume" and its key file, without --generate-key; `+
 			`if none was, strata-config was copied from another filesystem`, b.name)
 	case createRefusePlainNoKey:
 		return fmt.Errorf("%s already holds the strata-config of a filesystem that is not encrypted, so no key file was made", b.name)
@@ -537,8 +535,8 @@ func (b namedObjects) errCreation(d creationDecision, o CreateOptions, config ju
 		return fmt.Errorf("%s: strata-config has a chunk size of %d KiB, and --chunk-size asks for %d KiB; "+
 			"leave out --chunk-size to finish this creation", b.name, config.maxChunk/1024, o.MaxChunk/1024)
 	case createRefuseCompression:
-		return fmt.Errorf("%s: strata-config has compression %s, and --compression asks for %s; "+
-			"leave out --compression to finish this creation", b.name, config.compression, o.Compression)
+		return fmt.Errorf("%s: strata-config has compression deflate, and this release of strata does not compress; "+
+			"finish this creation with the release that began it", b.name)
 	case createRefuseContradiction:
 		return fmt.Errorf("%s: one request found %s, and another did not; if something else is writing to the bucket, "+
 			"run the command again when it has ended; if not, look at that object", b.name, quoteKey(d.key))

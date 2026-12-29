@@ -2,7 +2,7 @@
 
 package main
 
-// Clean-room tests of the command "strata create", written without reading the
+// Clean-room tests of the command "strata admin create", written without reading the
 // implementation, from
 // docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md:
 // section 6 (the command, its texts and its steps), section 12 (the functions) and
@@ -10,10 +10,13 @@ package main
 // docs/adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md:
 // properties 9, 10, 19 and 20 of section 14; and
 // docs/adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md:
-// section 6 (the warning). The key file itself is in keyfile_test.go, and the helpers
-// are in create_helpers_test.go.
+// section 19 (this release does not compress); and
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md:
+// part K8 of section 13 (the names). The key file itself is in keyfile_test.go, and the
+// helpers are in create_helpers_test.go.
 //
-// Every run looks for the key in what it printed: see cr67Run.
+// Every run looks for the key in what it printed, and for the warning about compression
+// that this release does not have: see cr67Run.
 
 import (
 	"bytes"
@@ -49,7 +52,7 @@ const (
 	cr67DotsRef      = "ADR 0067 section 6, A --bucket that leads to two directories is refused; section 13, test 29"
 	cr67ChunkRef     = "ADR 0067 section 6, The largest --chunk-size; section 13, test 30"
 	cr67ResultRef    = "ADR 0067 section 6, What it prints; section 13, test 31"
-	cr67WarningRef   = "ADR 0067 section 6; ADR 0073 section 6; ADR 0067 section 13, test 31"
+	cr67CompressRef  = "ADR 0067 section 6, What v0.3 does about compression; ADR 0073 section 19"
 	cr67StaysRef     = "ADR 0067 section 6, A key file is never called useless; section 13, test 31"
 	cr67JudgeRef     = "ADR 0067 section 6, How step 2 judges the bucket; section 13, test 33; ADR 0062 section 14, property 9"
 	cr67ResumeRef    = "ADR 0067 section 6; section 13, test 33; ADR 0062 section 14, property 20"
@@ -60,8 +63,8 @@ const (
 
 	cr67Unprinted = ": the filesystem was created, but the result could not be printed; mount it, and keep a copy of " +
 		"strata-config, and of the key file if the filesystem is encrypted: "
-	cr67BlockLost  = `: the first block was not stored; run "strata create --resume" to finish the creation: `
-	cr67FsinfoLost = `: fsinfo was not stored; run "strata create --resume" to finish the creation: `
+	cr67BlockLost  = `: the first block was not stored; run "strata admin create --resume" to finish the creation: `
+	cr67FsinfoLost = `: fsinfo was not stored; run "strata admin create --resume" to finish the creation: `
 )
 
 // TestParentDir is ADR 0067 section 12: everything up to and with the last separator,
@@ -106,11 +109,11 @@ func TestCreateRefusesWhatParseFlagsRefuses(t *testing.T) {
 		{[]string{"--bucket", "b", "--no-encryption", "--foo"}, `unknown flag "--foo"`},
 		{[]string{"--bucket", "b", "--no-encryption", "--read-only"}, `unknown flag "--read-only"`},
 		{[]string{"-bucket", "b"}, `unknown flag -bucket; did you mean --bucket?`},
-		{[]string{"--bucket", "b", "--no-encryption", "x"}, `unexpected argument "x": strata create takes only flags`},
+		{[]string{"--bucket", "b", "--no-encryption", "x"}, `unexpected argument "x": strata admin create takes only flags`},
 		{[]string{"--bucket", "b", "--key-file="}, `--key-file has an empty value`},
 		{[]string{"--bucket", "b", "--no-encryption", "--chunk-size", "x"}, `invalid value "x" for --chunk-size: parse error`},
 	} {
-		what := fmt.Sprintf("strata create %q", tc.args)
+		what := fmt.Sprintf("strata admin create %q", tc.args)
 		got := cr67Run(t, t.Context(), cr67NoOpen(t, what, cr67LineRef), tc.args...)
 		if want := "strata: " + tc.text + "\n" + cr67Hint; got.status != 2 || got.stdout != "" || got.stderr != want {
 			t.Errorf("%s = %d with stdout %q and stderr\n  %q\nwant 2, nothing and\n  %q\n(%s)", what, got.status, got.stdout,
@@ -147,9 +150,10 @@ func TestCreateRefusesTheCommandLine(t *testing.T) {
 		plain    = " is out of range: for a plain filesystem it cannot be negative or more than 16384 KiB"
 		keyed    = " is out of range: for an encrypted filesystem it cannot be negative or more than 32768 KiB"
 		tooSmall = " is too small: give at least 4 KiB, or 0 for the default"
+		deflate  = "--compression deflate is not possible: this release of strata does not compress; leave out --compression, or give none"
 	)
 	unknown := func(word string) string {
-		return "--compression " + strconv.QuoteToASCII(word) + " is not known; give none or deflate"
+		return "--compression " + strconv.QuoteToASCII(word) + " is not known; give none"
 	}
 	aDirectory := func(path string) string {
 		return "--key-file " + strconv.QuoteToASCII(path) + " names a directory; give the path of a file"
@@ -171,6 +175,12 @@ func TestCreateRefusesTheCommandLine(t *testing.T) {
 		{"7, gzip", cr67Args(bucket, "", "--compression", "gzip"), unknown("gzip")},
 		{"7, a capital letter", cr67Args(bucket, "", "--compression", "Deflate"), unknown("Deflate")},
 		{"7, not ASCII", cr67Args(bucket, "", "--compression", "z\u00e4\n"), unknown("z\u00e4\n")},
+		{"7, gzip with --resume", cr67Args(bucket, "", "--resume", "--compression", "gzip"), unknown("gzip")},
+		{"7, deflate, plain", cr67Args(bucket, "", "--compression", "deflate"), deflate},
+		{"7, deflate, plain, --resume", cr67Args(bucket, "", "--compression", "deflate", "--resume"), deflate},
+		{"7, deflate, a key file that is missing", cr67Args(bucket, key, "--compression", "deflate"), deflate},
+		{"7, deflate, a missing key file, --resume", cr67Args(bucket, key, "--compression", "deflate", "--resume"), deflate},
+		{"7, deflate, --generate-key", cr67Args(bucket, key, "--compression", "deflate", "--generate-key"), deflate},
 		{"8, plain, below 0", cr67Args(bucket, "", "--chunk-size", "-1"), "--chunk-size -1" + plain},
 		{"8, plain, above", cr67Args(bucket, "", "--chunk-size", "16385"), "--chunk-size 16385" + plain},
 		{"8, encrypted, below 0", cr67Args(bucket, key, "--chunk-size", "-1"), "--chunk-size -1" + keyed},
@@ -190,7 +200,10 @@ func TestCreateRefusesTheCommandLine(t *testing.T) {
 		{"4 before 6", []string{"--bucket", bucket, "--key-file", key, "--no-encryption", "--generate-key", "--resume"}, both},
 		{"5 before 6", cr67Args(bucket, "", "--generate-key", "--resume"), needs},
 		{"6 before 7", cr67Args(bucket, key, "--generate-key", "--resume", "--compression", "gzip"), resumed},
+		{"6 before 7, deflate", cr67Args(bucket, key, "--generate-key", "--resume", "--compression", "deflate"), resumed},
 		{"7 before 8", cr67Args(bucket, "", "--chunk-size", "-1", "--compression", "gzip"), unknown("gzip")},
+		{"7 before 8, deflate", cr67Args(bucket, "", "--chunk-size", "-1", "--compression", "deflate"), deflate},
+		{"7 before 9, deflate", cr67Args(bucket, key, "--chunk-size", "1", "--compression", "deflate"), deflate},
 		{"8 before 10", cr67Args(bucket, "", "--uid", "-2", "--chunk-size", "16385"), "--chunk-size 16385" + plain},
 		{"9 before 10", cr67Args(bucket, "", "--uid", "-2", "--chunk-size", "3"), "--chunk-size 3" + tooSmall},
 		{"--uid before --gid", cr67Args(bucket, "", "--gid", "-2", "--uid", "-2"), badUID.Error()},
@@ -199,10 +212,10 @@ func TestCreateRefusesTheCommandLine(t *testing.T) {
 		{"12 before 13", cr67Args(dots, base+"/b/key"), cr67TwoDirectories(dots)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			what := fmt.Sprintf("strata create %q", tc.args)
+			what := fmt.Sprintf("strata admin create %q", tc.args)
 			before := cr67Tree(t, base)
 			got := cr67Run(t, t.Context(), cr67NoOpen(t, what, cr67LineRef), tc.args...)
-			cr67WantStop(t, what, cr67LineRef, got, 2, "", tc.text)
+			cr67WantStop(t, what, cr67LineRef, got, 2, tc.text)
 			cr67WantSame(t, what, cr67LineRef, base, before)
 		})
 	}
@@ -254,7 +267,7 @@ func TestCreateRefusesAKeyFileInTheBucket(t *testing.T) {
 				before := cr67Tree(t, base)
 				what := "a key file " + tc.name
 				got := cr67Run(t, t.Context(), cr67NoOpen(t, what, cr67InsideRef), args...)
-				cr67WantStop(t, what, cr67InsideRef, got, 2, "", cr67InBucket(path))
+				cr67WantStop(t, what, cr67InsideRef, got, 2, cr67InBucket(path))
 				cr67WantSame(t, what, cr67InsideRef, base, before)
 			})
 		}
@@ -287,7 +300,7 @@ func TestCreateRefusesAKeyFileInTheBucket(t *testing.T) {
 			}
 			before := cr67Tree(t, base)
 			got := cr67Run(t, t.Context(), cr67NoOpen(t, tc.name, cr67InsideRef), cr67Args(dir, path)...)
-			cr67WantStop(t, tc.name, cr67InsideRef, got, 2, "", cr67InBucket(path))
+			cr67WantStop(t, tc.name, cr67InsideRef, got, 2, cr67InBucket(path))
 			cr67WantSame(t, tc.name, cr67InsideRef, base, before)
 		})
 	}
@@ -376,7 +389,7 @@ func TestCreateRefusesABucketThatIsTwoDirectories(t *testing.T) {
 			bucket := cr67Dots(t, base+tc.path)
 			what := "--bucket T" + tc.path + " where " + tc.name
 			got := cr67Run(t, t.Context(), cr67NoOpen(t, what, cr67DotsRef), cr67Args(bucket, "")...)
-			cr67WantStop(t, what, cr67DotsRef, got, 2, "", cr67TwoDirectories(bucket))
+			cr67WantStop(t, what, cr67DotsRef, got, 2, cr67TwoDirectories(bucket))
 			cr67WantSame(t, what, cr67DotsRef, base, before)
 		})
 	}
@@ -445,7 +458,6 @@ func TestCreateMakesAFilesystem(t *testing.T) {
 		keyed
 		generated
 	)
-	none, deflate := seal.CompressionNone, seal.CompressionDeflate
 	for _, tc := range []struct {
 		name  string
 		mode  int
@@ -454,18 +466,12 @@ func TestCreateMakesAFilesystem(t *testing.T) {
 		ref   string
 	}{
 		{"plain", plain, nil, func(*cr67Created) {}, cr67ResultRef},
-		{"plain, none", plain, []string{"--compression", "none"}, func(c *cr67Created) { c.compression = none }, cr67ResultRef},
-		{"plain, deflate", plain, []string{"--compression", "deflate"}, func(c *cr67Created) { c.compression = deflate }, cr67ResultRef},
+		{"plain, none", plain, []string{"--compression", "none"}, func(*cr67Created) {}, cr67CompressRef},
 		{"plain, flags that are off", plain, []string{"--generate-key=false", "--resume=false"}, func(*cr67Created) {}, cr67ResultRef},
 		{"a key file", keyed, nil, func(*cr67Created) {}, cr67ResultRef},
-		{"a key file, none", keyed, []string{"--compression", "none"}, func(c *cr67Created) { c.compression = none }, cr67ResultRef},
-		{"a key file, deflate", keyed, []string{"--compression", "deflate"}, func(c *cr67Created) {
-			c.compression, c.warning = deflate, true
-		}, cr67WarningRef},
+		{"a key file, none", keyed, []string{"--compression", "none"}, func(*cr67Created) {}, cr67CompressRef},
 		{"a new key file", generated, nil, func(*cr67Created) {}, cr67ResultRef},
-		{"a new key file, deflate", generated, []string{"--compression", "deflate"}, func(c *cr67Created) {
-			c.compression, c.warning = deflate, true
-		}, cr67WarningRef},
+		{"a new key file, none", generated, []string{"--compression", "none"}, func(*cr67Created) {}, cr67CompressRef},
 		{"an owner", keyed, []string{"--uid", "7", "--gid", "8"}, func(c *cr67Created) { c.uid, c.gid = 7, 8 }, cr67ResultRef},
 		{"root as the owner", plain, []string{"--uid", "0", "--gid", "0"}, func(c *cr67Created) { c.uid, c.gid = 0, 0 }, cr67ResultRef},
 		{"plain, 0 KiB", plain, []string{"--chunk-size", "0"}, func(*cr67Created) {}, cr67ChunkRef},
@@ -490,9 +496,9 @@ func TestCreateMakesAFilesystem(t *testing.T) {
 			c := cr67Defaults(dir, path)
 			tc.want(&c)
 			got := cr67Run(t, t.Context(), processCreateEnv(), cr67Args(dir, path, extra...)...)
-			cr67WantCreated(t, "strata create, "+tc.name, tc.ref, got, c)
+			cr67WantCreated(t, "strata admin create, "+tc.name, tc.ref, got, c)
 			if path != "" {
-				cr67WantKeyFile(t, "strata create, "+tc.name, tc.ref, path)
+				cr67WantKeyFile(t, "strata admin create, "+tc.name, tc.ref, path)
 			}
 		})
 	}
@@ -506,7 +512,7 @@ func TestCreateQuotesWhatWasGiven(t *testing.T) {
 		base := t.TempDir()
 		dir, path := base+"/b\u00fccket", base+"/a \"key\" \u20ac"
 		got := cr67Run(t, t.Context(), processCreateEnv(), cr67Args(dir, path, "--generate-key")...)
-		cr67WantCreated(t, "strata create with paths that are not ASCII", cr67ResultRef, got, cr67Defaults(dir, path))
+		cr67WantCreated(t, "strata admin create with paths that are not ASCII", cr67ResultRef, got, cr67Defaults(dir, path))
 		cmd46WantASCII(t, "the result (ADR 0067 section 6)", got.stdout)
 	})
 	t.Run("s3", func(t *testing.T) {
@@ -530,8 +536,8 @@ func TestCreateQuotesWhatWasGiven(t *testing.T) {
 		args := cr67Args("s3://b", path, "--endpoint", "http://127.0.0.1:9", "--region", "here", "--path-style")
 		c := cr67Defaults(dir, path)
 		c.bucket = "s3://b"
-		cr67WantCreated(t, "strata create --bucket s3://b", cr67ResultRef, cr67Run(t, t.Context(), env, args...), c)
-		cr67WantStop(t, "a second strata create --bucket s3://b", cr67JudgeRef, cr67Run(t, t.Context(), env, args...), 1, "",
+		cr67WantCreated(t, "strata admin create --bucket s3://b", cr67ResultRef, cr67Run(t, t.Context(), env, args...), c)
+		cr67WantStop(t, "a second strata admin create --bucket s3://b", cr67JudgeRef, cr67Run(t, t.Context(), env, args...), 1,
 			"s3:b already holds a strata filesystem, so nothing was created; mount it to use it")
 	})
 }
@@ -544,7 +550,7 @@ func TestCreateSaysWhenAndWho(t *testing.T) {
 	now := time.Unix(1700000000, 123456789)
 	env := processCreateEnv()
 	env.now = func() time.Time { return now }
-	v := cr67WantCreated(t, "strata create", cr67ResultRef, cr67Run(t, t.Context(), env, cr67Args(dir, "")...), cr67Defaults(dir, ""))
+	v := cr67WantCreated(t, "strata admin create", cr67ResultRef, cr67Run(t, t.Context(), env, cr67Args(dir, "")...), cr67Defaults(dir, ""))
 	info := v.Info()
 	if info.Time != now.UnixNano() {
 		t.Errorf("the first fsinfo has the time %d, want that of env.now, %d (ADR 0067 section 6, What the first fsinfo holds)",
@@ -653,122 +659,36 @@ func cr67Record(events *cr67Events, onSync func()) createEnv {
 	return env
 }
 
-// TestCreateWarnsBeforeItMakesAnything is ADR 0067 section 6 and ADR 0073 section 6:
-// the warning is exact, is one Write, and comes before the key file, before a missing
-// directory of the bucket and before the first write to the store. That it is not due
-// for a plain filesystem, for none and without the flag is in TestCreateMakesAFilesystem.
-func TestCreateWarnsBeforeItMakesAnything(t *testing.T) {
+// TestCreateSyncsTheKeyFileBeforeItMakesAnythingElse is property 19 of ADR 0062 section
+// 14: the key file is synced, then its directory, and only then the missing directory
+// of the bucket is made and the store is written. With a key file that is there, only the
+// store is written, in the same order.
+func TestCreateSyncsTheKeyFileBeforeItMakesAnythingElse(t *testing.T) {
+	const ref = "ADR 0062 section 14, property 19; ADR 0067 section 6, The order of steps"
 	for _, generate := range []bool{false, true} {
 		t.Run(fmt.Sprintf("generate %v", generate), func(t *testing.T) {
 			base := t.TempDir()
 			dir, path := base+"/bucket", base+"/key"
-			args := cr67Args(dir, path, "--compression", "deflate")
+			args := cr67Args(dir, path)
+			want := []string{"store strata-config", "store the block", "store fsinfo"}
 			if generate {
 				args = append(args, "--generate-key")
+				want = append([]string{"write the key file", "sync the key file", "sync the directory"}, want...)
 			} else {
-				cr67PutKey(t, path, "warned")
+				cr67PutKey(t, path, "there")
 			}
-			before := cr67Tree(t, base)
 			events := &cr67Events{}
-			var stdout bytes.Buffer
-			stderr := &cr67Writer{on: func(p []byte) error {
-				if !strings.Contains(string(p), "Without compression") {
-					return nil
+			env := cr67Record(events, func() {
+				if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("at a sync of step 4, Lstat of the directory of the bucket gives %v, want that it is not made yet (%s)", err, ref)
 				}
-				events.add("warn")
-				if string(p) != cr67Warning {
-					t.Errorf("the Write of the warning holds\n  %q\nwant it alone and whole\n  %q\n(%s)", p, cr67Warning, cr67WarningRef)
-				}
-				if now := cr67Tree(t, base); len(now) != len(before) {
-					t.Errorf("at the warning, the files are %q, want nothing made yet (%s)", now, cr67WarningRef)
-				}
-				return nil
-			}}
-			status := cr67RunTo(t, t.Context(), cr67Record(events, func() {}), &stdout, stderr, args...)
-			got := flags49Result{status, stdout.String(), stderr.buf.String()}
-			c := cr67Defaults(dir, path)
-			c.compression, c.warning = seal.CompressionDeflate, true
-			cr67WantCreated(t, "strata create --compression deflate", cr67WarningRef, got, c)
-			cr67WantNoKey(t, args, got, cr67ReadFile(t, path))
-			want := []string{"warn", "store strata-config", "store the block", "store fsinfo"}
-			if generate {
-				want = slices.Insert(want, 1, "write the key file", "sync the key file", "sync the directory")
-			}
+			})
+			got := cr67Run(t, t.Context(), env, args...)
+			cr67WantCreated(t, "strata admin create", ref, got, cr67Defaults(dir, path))
 			if all := events.all(); !slices.Equal(all, want) {
-				t.Errorf("the run did %q, want %q (%s)", all, want, cr67WarningRef)
+				t.Errorf("the run did %q, want %q (%s)", all, want, ref)
 			}
 		})
-	}
-}
-
-// TestCreateWarnsWithResume is ADR 0067 section 6: with --resume the warning is due if
-// --compression deflate is given, and not without the flag, although the filesystem
-// that is finished compresses.
-func TestCreateWarnsWithResume(t *testing.T) {
-	base := t.TempDir()
-	dir, path := base+"/bucket", cr67PutKey(t, base+"/key", "warned")
-	cr67Make(t, dir, path, "--compression", "deflate")
-	c := cr67Defaults(dir, path)
-	c.compression = seal.CompressionDeflate
-	for _, due := range []bool{true, false} {
-		cr67Remove(t, dir+"/"+cr67Fsinfo)
-		c.warning = due
-		args := cr67Args(dir, path, "--resume")
-		if due {
-			args = append(args, "--compression", "deflate")
-		}
-		cr67WantCreated(t, fmt.Sprintf("strata create %q", args[4:]), cr67WarningRef, cr67Run(t, t.Context(), processCreateEnv(), args...), c)
-	}
-}
-
-// TestCreateStopsIfTheWarningCannotBePrinted is text 27 of ADR 0067 section 6: standard
-// error fails only for the write that holds the warning, and nothing is made.
-func TestCreateStopsIfTheWarningCannotBePrinted(t *testing.T) {
-	for _, generate := range []bool{false, true} {
-		base := t.TempDir()
-		path := base + "/key"
-		args := cr67Args(base+"/bucket", path, "--compression", "deflate")
-		if generate {
-			args = append(args, "--generate-key")
-		} else {
-			cr67PutKey(t, path, "warned")
-		}
-		before := cr67Tree(t, base)
-		var stdout bytes.Buffer
-		stderr := &cr67Writer{on: func(p []byte) error {
-			if strings.Contains(string(p), "Without compression") {
-				return errors.New("injected write failure")
-			}
-			return nil
-		}}
-		status := cr67RunTo(t, t.Context(), processCreateEnv(), &stdout, stderr, args...)
-		got := flags49Result{status, stdout.String(), stderr.buf.String()}
-		what := fmt.Sprintf("a warning that cannot be printed, generate %v", generate)
-		cr67WantStop(t, what, cr67WarningRef, got, 1, "",
-			"the warning about compression could not be printed, so nothing was created: injected write failure")
-		cr67WantSame(t, what, cr67WarningRef, base, before)
-	}
-}
-
-// TestCreateSyncsTheKeyFileBeforeItMakesAnythingElse is property 19 of ADR 0062 section
-// 14: the key file is synced, then its directory, and only then the missing directory
-// of the bucket is made and the store is written.
-func TestCreateSyncsTheKeyFileBeforeItMakesAnythingElse(t *testing.T) {
-	const ref = "ADR 0062 section 14, property 19; ADR 0067 section 6, The order of steps"
-	base := t.TempDir()
-	dir, path := base+"/bucket", base+"/key"
-	events := &cr67Events{}
-	env := cr67Record(events, func() {
-		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("at a sync of step 4, Lstat of the directory of the bucket gives %v, want that it is not made yet (%s)", err, ref)
-		}
-	})
-	got := cr67Run(t, t.Context(), env, cr67Args(dir, path, "--generate-key")...)
-	cr67WantCreated(t, "strata create --generate-key", ref, got, cr67Defaults(dir, path))
-	want := []string{"write the key file", "sync the key file", "sync the directory", "store strata-config", "store the block",
-		"store fsinfo"}
-	if all := events.all(); !slices.Equal(all, want) {
-		t.Errorf("the run did %q, want %q (%s)", all, want, ref)
 	}
 }
 
@@ -780,7 +700,7 @@ func TestCreateSaysThatTheKeyFileStays(t *testing.T) {
 	t.Run("the directory cannot be made", func(t *testing.T) {
 		base := t.TempDir()
 		dir, path := cr67Link(t, base+"/nowhere", base+"/bucket"), base+"/key"
-		const what = "strata create --generate-key in a link that leads nowhere"
+		const what = "strata admin create --generate-key in a link that leads nowhere"
 		got := cr67Run(t, t.Context(), processCreateEnv(), cr67Args(dir, path, "--generate-key")...)
 		cr67WantStopLike(t, what, cr67StaysRef, got, "local:"+dir+": the directory could not be made: ", cr67Stays(path)+cr67UseAgain)
 		cr67WantKeyFile(t, what, cr67StaysRef, path)
@@ -806,9 +726,9 @@ func TestCreateSaysThatTheKeyFileStays(t *testing.T) {
 		env := second(func(st store.Store) (store.Store, error) {
 			return st, st.Put(context.Background(), "notes.txt", []byte("x"))
 		})
-		const what = "strata create --generate-key in a directory that somebody uses at once"
+		const what = "strata admin create --generate-key in a directory that somebody uses at once"
 		got := cr67Run(t, t.Context(), env, cr67Args(dir, path, "--generate-key")...)
-		cr67WantStop(t, what, cr67StaysRef, got, 1, "", "local:"+dir+
+		cr67WantStop(t, what, cr67StaysRef, got, 1, "local:"+dir+
 			` holds no strata filesystem, but it holds "notes.txt", which strata did not write`+cr67Stays(path)+cr67UseAgain)
 		cr67WantKeyFile(t, what, cr67StaysRef, path)
 		cr67WantGone(t, what, cr67StaysRef, dir+"/"+cr67Config)
@@ -825,9 +745,9 @@ func TestCreateSaysThatTheKeyFileStays(t *testing.T) {
 		})
 		// The judgement after step 5 has the key, so it compares it, and does not say that
 		// no key file was made.
-		const what = "strata create --generate-key where a strata-config of another key appears before step 5 ends"
+		const what = "strata admin create --generate-key where a strata-config of another key appears before step 5 ends"
 		got := cr67Run(t, t.Context(), env, cr67Args(dir, path, "--generate-key")...)
-		cr67WantStop(t, what, cr67StaysRef, got, 1, "", "local:"+dir+": "+policy.ErrKeyMismatch.Error()+cr67Stays(path)+cr67UseAgain)
+		cr67WantStop(t, what, cr67StaysRef, got, 1, "local:"+dir+": "+policy.ErrKeyMismatch.Error()+cr67Stays(path)+cr67UseAgain)
 		cr67WantKeyFile(t, what, cr67StaysRef, path)
 		if b := cr67ReadFile(t, dir+"/"+cr67Config); !bytes.Equal(b, other) {
 			t.Errorf("%s changed the strata-config that is there (%s)", what, cr67StaysRef)
@@ -837,9 +757,9 @@ func TestCreateSaysThatTheKeyFileStays(t *testing.T) {
 		base := t.TempDir()
 		dir, path := base+"/bucket", base+"/key"
 		env := second(func(store.Store) (store.Store, error) { return nil, errors.New("injected open failure") })
-		const what = "strata create --generate-key whose second open fails"
+		const what = "strata admin create --generate-key whose second open fails"
 		got := cr67Run(t, t.Context(), env, cr67Args(dir, path, "--generate-key")...)
-		cr67WantStop(t, what, cr67StaysRef, got, 1, "", "bucket: injected open failure"+cr67Stays(path)+cr67UseAgain)
+		cr67WantStop(t, what, cr67StaysRef, got, 1, "bucket: injected open failure"+cr67Stays(path)+cr67UseAgain)
 		cr67WantKeyFile(t, what, cr67StaysRef, path)
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 			t.Errorf("%s: the directory of step 5 is gone (%v), want that it stays (ADR 0067 section 6)", what, err)
@@ -851,13 +771,13 @@ func TestCreateSaysThatTheKeyFileStays(t *testing.T) {
 		base := t.TempDir()
 		dir, path := base+"/bucket", base+"/key"
 		env := cr67EnvWith(cr67Hooks{conditional: store.ErrUnsupported})
-		const what = "strata create --generate-key on a store that answers 501"
+		const what = "strata admin create --generate-key on a store that answers 501"
 		got := cr67Run(t, t.Context(), env, cr67Args(dir, path, "--generate-key")...)
-		cr67WantStop(t, what, cr67StaysRef, got, 1, "", "local:"+dir+": the store does not support conditional writes, so nothing was "+
-			`written; see "strata --check" and --allow-unconditional-root`+cr67Stays(path)+cr67UseAgain)
+		cr67WantStop(t, what, cr67StaysRef, got, 1, "local:"+dir+": the store does not support conditional writes, so nothing was "+
+			`written; see "strata admin test-store" and --allow-unconditional-root`+cr67Stays(path)+cr67UseAgain)
 		cr67WantKeyFile(t, what, cr67StaysRef, path)
 		got = cr67Run(t, t.Context(), env, cr67Args(dir, path, "--allow-unconditional-root")...)
-		cr67WantCreated(t, "strata create --allow-unconditional-root on a store that answers 501", cr67StaysRef, got, cr67Defaults(dir, path))
+		cr67WantCreated(t, "strata admin create --allow-unconditional-root on a store that answers 501", cr67StaysRef, got, cr67Defaults(dir, path))
 	})
 	t.Run("the strata-config of another run", func(t *testing.T) {
 		base := t.TempDir()
@@ -874,10 +794,10 @@ func TestCreateSaysThatTheKeyFileStays(t *testing.T) {
 			}
 			return nil
 		}})
-		const what = "strata create --generate-key beside another run"
+		const what = "strata admin create --generate-key beside another run"
 		got := cr67Run(t, t.Context(), env, cr67Args(dir, path, "--generate-key")...)
-		cr67WantStop(t, what, cr67StaysRef, got, 1, "", "local:"+dir+": another run of strata create has written strata-config, so this "+
-			`run stopped and wrote nothing; if no other run is active, finish that creation with "strata create --resume", and for an `+
+		cr67WantStop(t, what, cr67StaysRef, got, 1, "local:"+dir+": another run of strata admin create has written strata-config, so this "+
+			`run stopped and wrote nothing; if no other run is active, finish that creation with "strata admin create --resume", and for an `+
 			"encrypted filesystem with the key file of that run"+cr67Stays(path))
 		cr67WantKeyFile(t, what, cr67StaysRef, path)
 		if b := cr67ReadFile(t, dir+"/"+cr67Config); !bytes.Equal(b, other) {
@@ -892,10 +812,10 @@ func TestCreateRefusesABucketThatIsNotEmpty(t *testing.T) {
 	const (
 		foreign = ` holds no strata filesystem, but it holds "photos/a.jpg", which strata did not write`
 		format2 = ` holds a strata filesystem of bucket format 2, and this release reads format 3; make a new filesystem in another, ` +
-			`empty bucket with "strata create", and copy the files into it as the README says`
+			`empty bucket with "strata admin create", and copy the files into it as the README says`
 		whole = ` already holds a strata filesystem, so nothing was created; mount it to use it`
 		keyed = ` already holds a strata-config, so no key file was made; if a creation was interrupted here, finish it with ` +
-			`"strata create --resume" and its key file, without --generate-key; if none was, strata-config was copied from another filesystem`
+			`"strata admin create --resume" and its key file, without --generate-key; if none was, strata-config was copied from another filesystem`
 		plain = ` already holds the strata-config of a filesystem that is not encrypted, so no key file was made`
 	)
 	alone := func(t *testing.T, dir string) {
@@ -932,9 +852,9 @@ func TestCreateRefusesABucketThatIsNotEmpty(t *testing.T) {
 				runs = append(runs, cr67Args(dir, key), cr67Args(dir, ""))
 			}
 			for _, args := range runs {
-				what := fmt.Sprintf("strata create %q in a bucket with %s", args[2:], tc.name)
+				what := fmt.Sprintf("strata admin create %q in a bucket with %s", args[2:], tc.name)
 				got := cr67Run(t, t.Context(), processCreateEnv(), args...)
-				cr67WantStop(t, what, cr67JudgeRef, got, 1, "", "local:"+dir+tc.text)
+				cr67WantStop(t, what, cr67JudgeRef, got, 1, "local:"+dir+tc.text)
 				cr67WantSame(t, what, cr67JudgeRef, base, before)
 			}
 		})
@@ -956,7 +876,7 @@ func TestCreateResumes(t *testing.T) {
 				what := "a creation that is cut before " + cut
 				got := cr67Run(t, t.Context(), cr67FailAt(cut), cr67Args(dir, path, "--chunk-size", "64")...)
 				if cut == cr67Fsinfo {
-					cr67WantStop(t, what, cr67ResumeRef, got, 1, "", "local:"+dir+cr67FsinfoLost+"injected store failure")
+					cr67WantStop(t, what, cr67ResumeRef, got, 1, "local:"+dir+cr67FsinfoLost+"injected store failure")
 				} else {
 					cr67WantStopLike(t, what, cr67ResumeRef, got, "local:"+dir+cr67BlockLost, "")
 				}
@@ -985,9 +905,9 @@ func TestCreateResumesNothing(t *testing.T) {
 		}
 		before := cr67Tree(t, base)
 		for _, args := range [][]string{cr67Args(dir, "", "--resume"), cr67Args(dir, path, "--resume")} {
-			what := fmt.Sprintf("strata create %q, where the directory exists: %v", args[2:], exists)
+			what := fmt.Sprintf("strata admin create %q, where the directory exists: %v", args[2:], exists)
 			got := cr67Run(t, t.Context(), processCreateEnv(), args...)
-			cr67WantStop(t, what, cr67ResumeRef, got, 1, "",
+			cr67WantStop(t, what, cr67ResumeRef, got, 1,
 				"local:"+dir+" holds nothing, so there is no creation to resume; leave out --resume to make a filesystem")
 			cr67WantSame(t, what, cr67ResumeRef, base, before)
 		}
@@ -1008,7 +928,7 @@ func TestCreateEscapesItsErrors(t *testing.T) {
 		before := cr67Tree(t, base)
 		what := fmt.Sprintf("--resume with a bucket whose name is not ASCII, where the directory exists: %v", exists)
 		got := cr67Run(t, t.Context(), processCreateEnv(), cr67Args(dir, "", "--resume")...)
-		cr67WantStop(t, what, ref, got, 1, "", "local:"+base+`/b\u00fccket\nstrata: \x1b[31m`+
+		cr67WantStop(t, what, ref, got, 1, "local:"+base+`/b\u00fccket\nstrata: \x1b[31m`+
 			" holds nothing, so there is no creation to resume; leave out --resume to make a filesystem")
 		cr67WantSame(t, what, ref, base, before)
 	}
@@ -1086,13 +1006,13 @@ func TestCreateWithAPlantedConfig(t *testing.T) {
 		text string
 	}{
 		{cr67Args(dir, key), "local:" + dir + " holds a strata-config that was made with this key, and no other object; if a creation was " +
-			`interrupted here, finish it with "strata create --resume", or delete strata-config with a tool of the store and start again; ` +
+			`interrupted here, finish it with "strata admin create --resume", or delete strata-config with a tool of the store and start again; ` +
 			"if none was, strata-config was copied from another filesystem"},
 		{cr67Args(dir, other), "local:" + dir + ": " + policy.ErrKeyMismatch.Error()},
 		{cr67Args(dir, other, "--resume"), "local:" + dir + ": " + policy.ErrKeyMismatch.Error()},
 	} {
-		what := fmt.Sprintf("strata create %q beside a planted strata-config", tc.args[2:])
-		cr67WantStop(t, what, cr67ResumeRef, cr67Run(t, t.Context(), processCreateEnv(), tc.args...), 1, "", tc.text)
+		what := fmt.Sprintf("strata admin create %q beside a planted strata-config", tc.args[2:])
+		cr67WantStop(t, what, cr67ResumeRef, cr67Run(t, t.Context(), processCreateEnv(), tc.args...), 1, tc.text)
 		cr67WantSame(t, what, cr67ResumeRef, base, before)
 	}
 	got := cr67Run(t, t.Context(), processCreateEnv(), cr67Args(dir, key, "--resume")...)
@@ -1102,58 +1022,89 @@ func TestCreateWithAPlantedConfig(t *testing.T) {
 	}
 }
 
-// TestCreateResumesWithOtherFlags is texts 9 and 23 of ADR 0067 section 6: a
-// --chunk-size or a --compression that differs from strata-config is refused, and one
-// that is not given is not compared. One that is given with the value of the default is
-// compared all the same. A refusal comes before the warning.
+// cr67OtherSize is text 9 of ADR 0067 section 6, after the name of the store, for a
+// strata-config with chunks of 64 KiB.
+const cr67OtherSize = ": strata-config has a chunk size of 64 KiB, and --chunk-size asks for %d KiB; leave out --chunk-size to finish this creation"
+
+// TestCreateResumesWithOtherFlags is text 9 of ADR 0067 section 6: a --chunk-size that
+// differs from strata-config is refused, and one that is not given is not compared. One
+// that is given with the value of the default is compared all the same. --compression none
+// is the same as no flag.
 func TestCreateResumesWithOtherFlags(t *testing.T) {
-	const (
-		size = ": strata-config has a chunk size of 64 KiB, and --chunk-size asks for %d KiB; leave out --chunk-size to finish this creation"
-		word = ": strata-config has compression %s, and --compression asks for %s; leave out --compression to finish this creation"
-	)
-	for _, tc := range []struct {
-		name        string
-		encrypted   bool
-		made, asked string // the words of --compression
-		compression seal.Compression
-	}{
-		{"plain, deflate", false, "deflate", "none", seal.CompressionDeflate},
-		{"plain, none", false, "none", "deflate", seal.CompressionNone},
-		{"encrypted, none", true, "none", "deflate", seal.CompressionNone},
-		{"encrypted, deflate", true, "deflate", "none", seal.CompressionDeflate},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, encrypted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("encrypted %v", encrypted), func(t *testing.T) {
 			base := t.TempDir()
 			dir, path := base+"/bucket", ""
-			if tc.encrypted {
+			if encrypted {
 				path = cr67PutKey(t, base+"/key", "flags")
 			}
-			cr67Make(t, dir, path, "--chunk-size", "64", "--compression", tc.made)
+			cr67Make(t, dir, path, "--chunk-size", "64")
 			cr67Remove(t, dir+"/"+cr67Fsinfo)
 			before := cr67Tree(t, base)
 			for _, run := range []struct {
 				extra []string
 				text  string
 			}{
-				{[]string{"--chunk-size", "128"}, fmt.Sprintf(size, 128)},
-				{[]string{"--chunk-size", "1024"}, fmt.Sprintf(size, 1024)},
-				{[]string{"--compression", tc.asked}, fmt.Sprintf(word, tc.made, tc.asked)},
-				{[]string{"--chunk-size", "128", "--compression", tc.asked}, fmt.Sprintf(size, 128)},
+				{[]string{"--chunk-size", "128"}, fmt.Sprintf(cr67OtherSize, 128)},
+				{[]string{"--chunk-size", "1024"}, fmt.Sprintf(cr67OtherSize, 1024)},
+				{[]string{"--chunk-size", "128", "--compression", "none"}, fmt.Sprintf(cr67OtherSize, 128)},
 			} {
-				what := fmt.Sprintf("strata create --resume %q", run.extra)
+				what := fmt.Sprintf("strata admin create --resume %q", run.extra)
 				got := cr67Run(t, t.Context(), processCreateEnv(), append(cr67Args(dir, path, "--resume"), run.extra...)...)
-				cr67WantStop(t, what, cr67ResumeRef, got, 1, "", "local:"+dir+run.text)
+				cr67WantStop(t, what, cr67ResumeRef, got, 1, "local:"+dir+run.text)
 				cr67WantSame(t, what, cr67ResumeRef, base, before)
 			}
 			c := cr67Defaults(dir, path)
-			c.maxChunk, c.compression = 65536, tc.compression
-			for i, extra := range [][]string{nil, {"--chunk-size", "0"}, {"--chunk-size", "64", "--compression", tc.made}} {
+			c.maxChunk = 65536
+			for i, extra := range [][]string{nil, {"--chunk-size", "0"}, {"--compression", "none"}, {"--chunk-size", "64", "--compression", "none"}} {
 				if i > 0 {
 					cr67Remove(t, dir+"/"+cr67Fsinfo)
 				}
-				c.warning = tc.encrypted && slices.Contains(extra, "deflate")
 				got := cr67Run(t, t.Context(), processCreateEnv(), append(cr67Args(dir, path, "--resume"), extra...)...)
-				cr67WantCreated(t, fmt.Sprintf("strata create --resume %q", extra), cr67ResumeRef, got, c)
+				cr67WantCreated(t, fmt.Sprintf("strata admin create --resume %q", extra), cr67ResumeRef, got, c)
+			}
+		})
+	}
+}
+
+// TestCreateDoesNotResumeWithCompression is text 29 of ADR 0067 section 6: a creation that
+// a later release began with deflate is refused, whether --compression none is given or
+// not, and nothing is written. Another --chunk-size is reported first, with text 9.
+func TestCreateDoesNotResumeWithCompression(t *testing.T) {
+	const deflate = ": strata-config has compression deflate, and this release of strata does not compress; finish this creation with the " +
+		"release that began it"
+	for _, encrypted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("encrypted %v", encrypted), func(t *testing.T) {
+			base := t.TempDir()
+			dir, path := cr67Mkdir(t, base+"/bucket"), ""
+			var config []byte
+			var err error
+			if encrypted {
+				path = cr67PutKey(t, base+"/key", "deflate")
+				config, err = seal.NewKeyedConfig(65536, seal.CompressionDeflate, cr67SealKey(t, cr67KeyOf("deflate")))
+			} else {
+				config, err = seal.NewPlainConfig(65536, seal.CompressionDeflate)
+			}
+			if err != nil {
+				t.Fatalf("setup: making a strata-config with deflate: %v", err)
+			}
+			cr67WriteFile(t, dir+"/"+cr67Config, config, 0o644)
+			before := cr67Tree(t, base)
+			for _, tc := range []struct {
+				extra []string
+				text  string
+			}{
+				{nil, deflate},
+				{[]string{"--compression", "none"}, deflate},
+				{[]string{"--chunk-size", "64"}, deflate},
+				{[]string{"--chunk-size", "0", "--compression", "none"}, deflate},
+				{[]string{"--chunk-size", "128"}, fmt.Sprintf(cr67OtherSize, 128)},
+				{[]string{"--chunk-size", "128", "--compression", "none"}, fmt.Sprintf(cr67OtherSize, 128)},
+			} {
+				what := fmt.Sprintf("strata admin create --resume %q where strata-config has compression deflate", tc.extra)
+				got := cr67Run(t, t.Context(), processCreateEnv(), append(cr67Args(dir, path, "--resume"), tc.extra...)...)
+				cr67WantStop(t, what, cr67CompressRef, got, 1, "local:"+dir+tc.text)
+				cr67WantSame(t, what, cr67CompressRef, base, before)
 			}
 		})
 	}
@@ -1178,7 +1129,7 @@ func cr67Swap(t *testing.T, dir string, key []byte) {
 }
 
 // TestSubstitutedObjects is property 10 of ADR 0062 section 14, on filesystems that
-// strata create made: what volume.Open gives after objects of the bucket were replaced.
+// strata admin create made: what volume.Open gives after objects of the bucket were replaced.
 // ours and mate have the same key file, theirs has another one, and plain has none.
 func TestSubstitutedObjects(t *testing.T) {
 	ourKey, theirKey := cr67KeyOf("ours"), cr67KeyOf("theirs")
@@ -1322,25 +1273,22 @@ func TestCreateInterrupted(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		exists   bool // the directory of the bucket
-		deflate  bool
 		first    bool // the context has ended before the run
-		warning  bool // it ends in the Write of the warning
 		env      func(cancel context.CancelFunc) createEnv
 		text     string // after the name of the store
 		sentence string // what is said of the key file after its first part
 		made     bool   // the key file is made
 		next     []string
 	}{
-		{"before the run", false, false, true, false, untouched, nothing, "", false, []string{"--generate-key"}},
-		{"in the judgement", true, false, false, false, func(cancel context.CancelFunc) createEnv {
+		{"before the run", false, true, untouched, nothing, "", false, []string{"--generate-key"}},
+		{"in the judgement", true, false, func(cancel context.CancelFunc) createEnv {
 			return cr67EnvWith(cr67Hooks{onList: cancel})
 		}, nothing, "", false, []string{"--generate-key"}},
-		{"in the warning", false, true, false, true, untouched, nothing, "", false, []string{"--generate-key"}},
-		{"in the sync of the key file", true, false, false, false, atSync, notStored, cr67UseAgain, true, nil},
-		{"in the sync of the key file, without a directory", false, false, false, false, atSync, notStored, cr67UseAgain, true, nil},
-		{"at strata-config", true, false, false, false, atWrite(cr67Config), notStored, cr67UseAgain, true, nil},
-		{"at the block", true, false, false, false, atWrite("m/"), cr67BlockLost, cr67UseResume, true, []string{"--resume"}},
-		{"at fsinfo", true, false, false, false, atWrite(cr67Fsinfo), fsinfoText, cr67UseResume, true, []string{"--resume"}},
+		{"in the sync of the key file", true, false, atSync, notStored, cr67UseAgain, true, nil},
+		{"in the sync of the key file, without a directory", false, false, atSync, notStored, cr67UseAgain, true, nil},
+		{"at strata-config", true, false, atWrite(cr67Config), notStored, cr67UseAgain, true, nil},
+		{"at the block", true, false, atWrite("m/"), cr67BlockLost, cr67UseResume, true, []string{"--resume"}},
+		{"at fsinfo", true, false, atWrite(cr67Fsinfo), fsinfoText, cr67UseResume, true, []string{"--resume"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()
@@ -1348,31 +1296,14 @@ func TestCreateInterrupted(t *testing.T) {
 			if tc.exists {
 				cr67Mkdir(t, dir)
 			}
-			c := cr67Defaults(dir, path)
-			var extra []string
-			warning := ""
-			if tc.deflate {
-				extra, warning = []string{"--compression", "deflate"}, cr67Warning
-				c.compression, c.warning = seal.CompressionDeflate, true
-			}
 			before := cr67Tree(t, base)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			if tc.first {
 				cancel()
 			}
-			var stdout bytes.Buffer
-			stderr := &cr67Writer{on: func(p []byte) error {
-				if tc.warning && strings.Contains(string(p), "Without compression") {
-					cancel()
-				}
-				return nil
-			}}
-			what := "strata create --generate-key whose context ends " + tc.name
-			args := cr67Args(dir, path, append([]string{"--generate-key"}, extra...)...)
-			status := cr67RunTo(t, ctx, tc.env(cancel), &stdout, stderr, args...)
-			got := flags49Result{status, stdout.String(), stderr.buf.String()}
-			cr67WantNoKey(t, args, got, cr67KeyBytes(args))
+			what := "strata admin create --generate-key whose context ends " + tc.name
+			got := cr67Run(t, ctx, tc.env(cancel), cr67Args(dir, path, "--generate-key")...)
 
 			said := ""
 			if tc.made {
@@ -1384,11 +1315,11 @@ func TestCreateInterrupted(t *testing.T) {
 			if tc.text == cr67BlockLost {
 				cr67WantStopLike(t, what, cr67InterruptRef, got, "local:"+dir+tc.text, said)
 			} else {
-				cr67WantStop(t, what, cr67InterruptRef, got, 1, warning, "local:"+dir+tc.text+said)
+				cr67WantStop(t, what, cr67InterruptRef, got, 1, "local:"+dir+tc.text+said)
 			}
 
-			got = cr67Run(t, t.Context(), processCreateEnv(), cr67Args(dir, path, append(slices.Clone(tc.next), extra...)...)...)
-			cr67WantCreated(t, "the way on after "+what, cr67InterruptRef, got, c)
+			got = cr67Run(t, t.Context(), processCreateEnv(), cr67Args(dir, path, tc.next...)...)
+			cr67WantCreated(t, "the way on after "+what, cr67InterruptRef, got, cr67Defaults(dir, path))
 		})
 	}
 }
@@ -1417,9 +1348,9 @@ func TestCreateFinishesStep5AfterAnInterrupt(t *testing.T) {
 		cancel()
 		return sync(f)
 	}
-	const what = "strata create --generate-key whose context ends before a judgement on a store that obeys it"
+	const what = "strata admin create --generate-key whose context ends before a judgement on a store that obeys it"
 	got := cr67Run(t, ctx, env, cr67Args(dir, path, "--generate-key")...)
-	cr67WantStop(t, what, cr67InterruptRef, got, 1, "", "local:"+dir+
+	cr67WantStop(t, what, cr67InterruptRef, got, 1, "local:"+dir+
 		": strata-config was not stored; run the command again: context canceled"+cr67Stays(path)+cr67UseAgain)
 	if opened != 1 {
 		t.Errorf("%s opened the bucket %d times after it existed, want once (ADR 0067 section 12)", what, opened)
@@ -1441,7 +1372,7 @@ func TestCreateStopsAtASignal(t *testing.T) {
 
 			base := t.TempDir()
 			dir, path := base+"/bucket", base+"/key"
-			what := "strata create that gets " + sig.String()
+			what := "strata admin create that gets " + sig.String()
 			env := cr67EnvWith(cr67Hooks{onWrite: func(ctx context.Context, key string) error {
 				if key != cr67Config {
 					t.Errorf("%s wrote %q after the signal, want no write (%s)", what, key, cr67InterruptRef)
@@ -1459,7 +1390,7 @@ func TestCreateStopsAtASignal(t *testing.T) {
 				}
 			}})
 			got := cr67Run(t, t.Context(), env, cr67Args(dir, path, "--generate-key")...)
-			cr67WantStop(t, what, cr67InterruptRef, got, 1, "", "local:"+dir+
+			cr67WantStop(t, what, cr67InterruptRef, got, 1, "local:"+dir+
 				": strata-config was not stored; run the command again: context canceled"+cr67Stays(path)+cr67UseAgain)
 			cr67WantKeyFile(t, what, cr67InterruptRef, path)
 		})
@@ -1487,8 +1418,8 @@ func TestCreateWhoseResultCannotBePrinted(t *testing.T) {
 			var stderr bytes.Buffer
 			status := cr67RunTo(t, t.Context(), processCreateEnv(), cmd46NoWriter{}, &stderr, args...)
 			got := flags49Result{status, "", stderr.String()}
-			what := "strata create, " + mode + ", whose result cannot be printed"
-			cr67WantStop(t, what, ref, got, 1, "", "local:"+dir+cr67Unprinted+"injected write failure"+said)
+			what := "strata admin create, " + mode + ", whose result cannot be printed"
+			cr67WantStop(t, what, ref, got, 1, "local:"+dir+cr67Unprinted+"injected write failure"+said)
 			cr67WantNoKey(t, args, got, cr67KeyBytes(args))
 			cr67WantOpens(t, what, ref, dir, path)
 		})
@@ -1499,7 +1430,7 @@ func TestCreateWhoseResultCannotBePrinted(t *testing.T) {
 // JSON, for a child process of a test.
 const cr67ChildArgs = "STRATA_CR67_CHILD_ARGS"
 
-// cr67IfChild runs strata create and ends the process, if this is the child of a test.
+// cr67IfChild runs strata admin create and ends the process, if this is the child of a test.
 // 10 is added to the status, so that the parent can tell a return of runCreate from the
 // statuses 0, 1 and 2 of the test program itself.
 func cr67IfChild(t *testing.T) {
@@ -1515,7 +1446,7 @@ func cr67IfChild(t *testing.T) {
 	os.Exit(10 + runCreate(context.Background(), args, os.Stdout, os.Stderr, processCreateEnv()))
 }
 
-// cr67Child runs the calling test again as a child process, which runs strata create
+// cr67Child runs the calling test again as a child process, which runs strata admin create
 // with args. A broken output is a pipe that nobody reads.
 func cr67Child(t *testing.T, stdoutBroken, stderrBroken bool, args ...string) flags49Result {
 	t.Helper()
@@ -1553,11 +1484,12 @@ func cr67Child(t *testing.T, stdoutBroken, stderrBroken bool, args ...string) fl
 	err = cmd.Run()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() < 10 {
-		t.Fatalf("the child that ran strata create %q ended with %v, want that runCreate returned, and no signal ended it (%s). Its "+
+		t.Fatalf("the child that ran strata admin create %q ended with %v, want that runCreate returned, and no signal ended it (%s). Its "+
 			"stderr:\n%s", args, err, cr67PipeRef, stderr.String())
 	}
 	got := flags49Result{exit.ExitCode() - 10, stdout.String(), stderr.String()}
 	cr67WantNoKey(t, args, got, cr67KeyBytes(args))
+	cr67WantNoWarning(t, args, got)
 	return got
 }
 
@@ -1568,7 +1500,7 @@ func TestCreateIntoABrokenStdout(t *testing.T) {
 	base := t.TempDir()
 	dir, path := base+"/bucket", base+"/key"
 	got := cr67Child(t, true, false, cr67Args(dir, path, "--generate-key")...)
-	const what = "strata create with a broken standard output"
+	const what = "strata admin create with a broken standard output"
 	cr67WantStopLike(t, what, cr67PipeRef, got, "local:"+dir+cr67Unprinted, cr67Stays(path))
 	cr67WantOpens(t, what, cr67PipeRef, dir, path)
 }
@@ -1580,35 +1512,21 @@ func TestCreateIntoTwoBrokenPipes(t *testing.T) {
 	base := t.TempDir()
 	dir, path := base+"/bucket", base+"/key"
 	got := cr67Child(t, true, true, cr67Args(dir, path, "--generate-key")...)
-	const what = "strata create with both outputs broken"
+	const what = "strata admin create with both outputs broken"
 	if got.status != 1 {
 		t.Errorf("%s = %d, want 1 (%s)", what, got.status, cr67PipeRef)
 	}
 	cr67WantOpens(t, what, cr67PipeRef, dir, path)
 }
 
-// TestCreateWarnsIntoABrokenStderr is ADR 0067 section 6, A pipe that nobody reads: a
-// warning that is due cannot be printed, so nothing is created.
-func TestCreateWarnsIntoABrokenStderr(t *testing.T) {
-	cr67IfChild(t)
-	base := t.TempDir()
-	before := cr67Tree(t, base)
-	got := cr67Child(t, false, true, cr67Args(base+"/bucket", base+"/key", "--generate-key", "--compression", "deflate")...)
-	const what = "strata create --compression deflate with a broken standard error"
-	if got.status != 1 || got.stdout != "" {
-		t.Errorf("%s = %d with stdout %q, want 1 and nothing (%s)", what, got.status, got.stdout, cr67PipeRef)
-	}
-	cr67WantSame(t, what, cr67PipeRef, base, before)
-}
-
-// TestCreateIntoABrokenStderr is ADR 0067 section 6, A pipe that nobody reads: without
-// a warning only the log is lost. The status is 0, and the result is whole.
+// TestCreateIntoABrokenStderr is ADR 0067 section 6, A pipe that nobody reads: only the
+// log is lost. The status is 0, and the result is whole.
 func TestCreateIntoABrokenStderr(t *testing.T) {
 	cr67IfChild(t)
 	base := t.TempDir()
 	dir, path := base+"/bucket", base+"/key"
 	got := cr67Child(t, false, true, cr67Args(dir, path, "--generate-key")...)
-	const what = "strata create with a broken standard error"
+	const what = "strata admin create with a broken standard error"
 	if got.status != 0 {
 		t.Errorf("%s = %d, want 0 (%s)", what, got.status, cr67PipeRef)
 	}
@@ -1619,51 +1537,57 @@ func TestCreateIntoABrokenStderr(t *testing.T) {
 }
 
 // TestCreateIsHidden is test 47 of ADR 0067 section 13: no command line reaches strata
-// create, since no release can mount what it makes. ADR 0069 adds create to the list of
-// commands, and changes this test.
+// create, since no release can mount what it makes, and no help names it (ADR 0070 section
+// 13, part K8). Part K9 adds create to the list of commands, and changes this test.
 func TestCreateIsHidden(t *testing.T) {
-	base := t.TempDir()
-	dir := base + "/bucket"
-	before := cr67Tree(t, base)
-	for _, args := range [][]string{
-		{"create"},
-		{"create", "-h"},
-		{"create", "--bucket", dir, "--no-encryption"},
-		{"help"},
-		{"help", "-h"},
+	const (
+		strata = `unknown command "create": strata mounts a bucket, and all other commands are under "strata admin"`
+		admin  = `unknown command "admin create": the commands are info, check and test-store`
+		stray  = `unexpected argument "create": strata takes only flags`
+	)
+	bs67Workdir(t)
+	for _, tc := range []struct {
+		args       []string
+		text, hint string
+	}{
+		{[]string{"create"}, strata, ad70Hint},
+		{[]string{"create", "-h"}, strata, ad70Hint},
+		{[]string{"create", "--bucket", "bucket", "--no-encryption"}, strata, ad70Hint},
+		{[]string{"admin", "create"}, admin, ad70Hint},
+		{[]string{"admin", "create", "--help"}, admin, ad70Hint},
+		{[]string{"admin", "create", "--bucket", "bucket", "--no-encryption"}, admin, ad70Hint},
+		{[]string{"--read-only", "--bucket", "bucket", "create"}, stray, flags49Hint},
+		{[]string{"--read-only", "--bucket", "bucket", "create", "--help"}, stray, flags49Hint},
 	} {
-		got := flags49Run(t, args...)
-		want := "strata: unknown command \"" + args[0] + "\": the commands are info, snapshots and verify\n" +
-			"Run \"strata --help\" to list the flags.\n"
-		if got.status != 2 || got.stdout != "" || got.stderr != want {
-			t.Errorf("runMain(%q) = %d with stdout %q and stderr\n  %q\nwant 2, nothing and\n  %q\n(ADR 0067 section 6; section 13, test 47)",
-				args, got.status, got.stdout, got.stderr, want)
-		}
-		flags49WantAbsent(t, args, dir)
+		ad70WantRefusal(t, tc.args, tc.text, tc.hint)
 	}
-	cr67WantSame(t, "a command that is unknown", "ADR 0067 section 13, test 47", base, before)
 
-	help := flags49Run(t, "--help").stdout
-	if !strings.Contains(help, "\n  strata info --bucket BUCKET [flags]\n") {
-		t.Fatalf("strata --help has no line of Usage for info, so this test looks at the wrong place. It is:\n%s", help)
-	}
-	if line := regexp.MustCompile(`(?m)^  (?:strata )?create\b.*$`).FindString(help); line != "" {
-		t.Errorf("strata --help has the line %q, want create named in no line of Usage or Commands (ADR 0067 section 13, test 47)", line)
+	named := regexp.MustCompile(`(?m)^.*(?:^  create\b|strata (?:admin )?create\b).*$`)
+	for _, args := range [][]string{
+		{"--help"},
+		{"admin", "--help"},
+		{"admin", "info", "--help"},
+		{"admin", "check", "--help"},
+		{"admin", "test-store", "--help"},
+	} {
+		help := cmd46WantHelp(t, args)
+		if line := named.FindString(help); line != "" {
+			t.Errorf("runMain(%q) has the line %q, want create named as a command in no help (ADR 0070 section 13, part K8)", args, line)
+		}
 	}
 }
 
-// cr67Help is the help up to the list of the flags: the text of ADR 0067 section 6, the
-// warning of ADR 0073 section 6, and what stands above the flags of every command (ADR
-// 0049 section 5).
-const cr67Help = `strata create - make a filesystem in an empty bucket
+// cr67Help is the help up to the list of the flags: the text of ADR 0067 section 6, and
+// what stands above the flags of every command (ADR 0049 section 5).
+const cr67Help = `strata admin create - make a filesystem in an empty bucket
 
 It writes to the bucket, and refuses one that already holds something.
 
 Usage:
-  strata create --bucket BUCKET --key-file PATH [--generate-key] [flags]
-  strata create --bucket BUCKET --no-encryption [flags]
-  strata create --bucket BUCKET --resume --key-file PATH [flags]
-  strata create --bucket BUCKET --resume --no-encryption [flags]
+  strata admin create --bucket BUCKET --key-file PATH [--generate-key] [flags]
+  strata admin create --bucket BUCKET --no-encryption [flags]
+  strata admin create --bucket BUCKET --resume --key-file PATH [flags]
+  strata admin create --bucket BUCKET --resume --no-encryption [flags]
 
 The key file holds the key of an encrypted filesystem. If you lose it, you lose
 the data: nothing in the bucket helps, and nobody can help. Keep a copy of the
@@ -1678,22 +1602,14 @@ Exit status:
   0  the filesystem was created
   1  the bucket was refused, or the creation failed
   2  the command line is wrong
-
-With --key-file and --compression deflate:
-
-` + cr67Warning + `
-Flags:
-A long flag takes two dashes and a one-letter flag takes one. Give a value as
---flag VALUE or --flag=VALUE, or as -f VALUE.
-
-`
+` + cmd46FlagsHead
 
 // TestCreateHelpThatCannotBePrinted is ADR 0067 section 6: a help that standard output
 // does not take is a failure, with status 1 and the error of the writer on standard
 // error. The command line is not wrong, so no hint follows.
 func TestCreateHelpThatCannotBePrinted(t *testing.T) {
 	for _, arg := range []string{"--help", "-h"} {
-		what := "strata create " + arg + " into a standard output that fails"
+		what := "strata admin create " + arg + " into a standard output that fails"
 		var stderr bytes.Buffer
 		status := cr67RunTo(t, t.Context(), cr67NoOpen(t, what, cr67HelpRef), cmd46NoWriter{}, &stderr, arg)
 		if status != 1 {
@@ -1715,7 +1631,7 @@ func TestCreateHelp(t *testing.T) {
 	names := []string{"allow-unconditional-root", "bucket", "chunk-size", "compression", "endpoint", "generate-key", "gid", "help",
 		"key-file", "no-encryption", "path-style", "region", "resume", "uid"}
 	for _, args := range [][]string{{"--help"}, {"-h"}} {
-		what := "strata create " + args[0]
+		what := "strata admin create " + args[0]
 		got := cr67Run(t, t.Context(), cr67NoOpen(t, what, cr67HelpRef), args...)
 		if got.status != 0 || got.stderr != "" {
 			t.Errorf("%s = %d with stderr %q, want 0 and nothing (%s)", what, got.status, got.stderr, cr67HelpRef)
@@ -1737,8 +1653,7 @@ func TestCreateHelp(t *testing.T) {
 				"replace a later strata-config or fsinfo. A saved copy of strata-config repairs the first"},
 			{"      --chunk-size KiB", "chunk size in KiB, at most 16384 for a plain filesystem and 32768 for an encrypted one; 0 means " +
 				"the default (default 1024)"},
-			{"      --compression METHOD", "METHOD to compress the data with: none or deflate. The default is deflate for a plain " +
-				"filesystem and none for an encrypted one, for which the text above says what deflate gives away"},
+			{"      --compression METHOD", "METHOD to compress the data with; this release has only none, which is the default"},
 			{"      --generate-key", "make the key file first; there must be nothing at its path"},
 			{"      --gid GID", "owner GID of the root directory (-1: the group strata runs as) (default -1)"},
 			{"  -h, --help", "print this help, then exit"},

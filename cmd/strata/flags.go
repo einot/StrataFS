@@ -5,7 +5,7 @@ package main
 // strata keeps its FlagSet for the definitions and reads the arguments itself.
 //
 // Spec: docs/adr/0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md §1 to §6;
-// docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md §1
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §1
 
 import (
 	"flag"
@@ -27,7 +27,10 @@ var flagLetters = map[byte]string{
 }
 
 // usageError says that the command line is wrong.
-type usageError struct{ err error }
+type usageError struct {
+	err  error
+	hint string // the line after the error; empty for the one that names --help of the FlagSet
+}
 
 func (e usageError) Error() string { return e.err.Error() }
 
@@ -35,7 +38,13 @@ func (e usageError) Unwrap() error { return e.err }
 
 // usageErrorf is fmt.Errorf as a usageError.
 func usageErrorf(format string, args ...any) error {
-	return usageError{fmt.Errorf(format, args...)}
+	return usageError{err: fmt.Errorf(format, args...)}
+}
+
+// commandErrorf is usageErrorf for a fault after which the operator needs the list
+// of commands, and not that of the flags.
+func commandErrorf(format string, args ...any) error {
+	return usageError{err: fmt.Errorf(format, args...), hint: `Run "strata admin --help" to list the commands.`}
 }
 
 // parseFlags reads args into fs. It returns nil, flag.ErrHelp when help was asked
@@ -70,11 +79,24 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 }
 
 // strayArgument refuses arg, which is not a flag. On the mount's command line a
-// command's name gets a text of its own, since the operator most likely put the
-// flags first.
+// command's name, also an old one, gets a text of its own, since the operator most
+// likely put the flags first.
 func strayArgument(fs *flag.FlagSet, arg string) error {
-	if _, ok := commandTitles[arg]; ok && fs.Name() == mountName {
-		return usageErrorf("unexpected argument %q: a command comes first, as in \"strata %s --bucket BUCKET\"", arg, arg)
+	if fs.Name() == mountName {
+		example := ""
+		switch arg {
+		case "info", adminWord:
+			example = "info"
+		case "check", "verify":
+			example = "check"
+		case "test-store":
+			example = "test-store"
+		case "snapshots":
+			return commandErrorf("unexpected argument %q: "+snapshotsGone, arg)
+		}
+		if example != "" {
+			return commandErrorf("unexpected argument %q: a command comes first, as in \"%s --bucket BUCKET\"", arg, commandName(example))
+		}
 	}
 	return usageErrorf("unexpected argument %q: %s takes only flags", arg, fs.Name())
 }
@@ -83,6 +105,9 @@ func strayArgument(fs *flag.FlagSet, arg string) error {
 // of rest, the arguments after it.
 func parseLong(fs *flag.FlagSet, arg string, rest []string) ([]string, error) {
 	name, value, hasValue := strings.Cut(arg[2:], "=")
+	if name == "check" && fs.Name() == mountName {
+		return nil, commandErrorf(`--check is now "strata admin test-store"`)
+	}
 	f := fs.Lookup(name)
 	if f == nil {
 		if len(name) == 1 && letterFlag(fs, rune(name[0])) != nil {

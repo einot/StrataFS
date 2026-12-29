@@ -464,7 +464,7 @@ type testBucket struct {
 func testNewBucket(t testing.TB, maxChunk uint32) *testBucket {
 	t.Helper()
 	o := testNewObjects()
-	creation, err := volume.JudgeCreation(context.Background(), volume.CreateOptions{Objects: o, MaxChunk: maxChunk, Compression: seal.CompressionNone}, nil)
+	creation, err := volume.JudgeCreation(context.Background(), volume.CreateOptions{Objects: o, MaxChunk: maxChunk}, nil)
 	if err == nil {
 		_, err = creation.Run(context.Background(), nil)
 	}

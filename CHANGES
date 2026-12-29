@@ -2,6 +2,7 @@ Changes to strata that a user can see, newest first, one line each, under the re
 
 Unreleased
 
+BREAKING: strata only mounts, and every other command is under "strata admin": "strata info" is now "strata admin info", "strata verify" is "strata admin check", --check is "strata admin test-store", which no longer creates a local directory, and "strata snapshots" is gone.
 strata speaks only HTTP/1.1 to the S3 endpoint, where before it used HTTP/2 with an https endpoint that offers it, usually with all requests on one connection, so a connection that dies no longer holds up the other requests; strata then opens one connection for each request that runs at the same time.
 BREAKING: strata refuses --endpoint, --region and --path-style if --bucket names a local directory, also with a default value, where before it ignored them, so that a bucket name without s3:// quietly became a local directory; write s3:// before the name of the bucket, or leave the flags out.
 BREAKING: strata refuses an --endpoint that is not http://HOST[:PORT] or https://HOST[:PORT], where before it dropped a path without a word, took a user name and password that it did not use, and could print them in an error; give the address of the server alone, and the credentials in the environment.

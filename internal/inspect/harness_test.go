@@ -512,11 +512,12 @@ func secretOf(first byte) []byte {
 	return p
 }
 
-// newBucket is a bucket with a new filesystem, encrypted if secret is not nil.
+// newBucket is a bucket with a new filesystem, encrypted if secret is not nil. A creation gives only compression
+// none (ADR 0073 §19), so sealAgain makes one with deflate.
 func newBucket(t testing.TB, secret []byte, compression seal.Compression) *bucket {
 	t.Helper()
 	b := &bucket{t: t, secret: secret, objects: make(map[string][]byte)}
-	o := volume.CreateOptions{Objects: writing{b}, Encrypted: secret != nil, MaxChunk: chunkSize, Compression: compression,
+	o := volume.CreateOptions{Objects: writing{b}, Encrypted: secret != nil, MaxChunk: chunkSize,
 		UID: ownerUID, GID: ownerGID, Label: "test"}
 	var key *seal.Key
 	if secret != nil {
@@ -527,7 +528,67 @@ func newBucket(t testing.TB, secret []byte, compression seal.Compression) *bucke
 	must(t, "JudgeCreation", err)
 	_, err = c.Run(ctx, key)
 	must(t, "Creation.Run", err)
+	if compression == seal.CompressionDeflate {
+		b.sealAgain(compression)
+	}
 	return b
+}
+
+// sealAgain gives a new filesystem a strata-config with this compression, and seals its fsinfo and its one block for
+// that. The compression of a filesystem never changes, so its strata-config is another one, with another id.
+func (b *bucket) sealAgain(compression seal.Compression) {
+	b.t.Helper()
+	b.wantThree("before it was sealed again")
+	v := b.volume()
+	info, old := *v.Info(), v.Sealer()
+
+	var config []byte
+	var sealer seal.Sealer
+	var err error
+	if b.secret != nil {
+		config, err = seal.NewKeyedConfig(chunkSize, compression, newKey(b.t, b.secret))
+		must(b.t, "NewKeyedConfig", err)
+		sealer, err = seal.UnlockKeyed(config, newKey(b.t, b.secret))
+		must(b.t, "UnlockKeyed", err)
+	} else {
+		config, err = seal.NewPlainConfig(chunkSize, compression)
+		must(b.t, "NewPlainConfig", err)
+		sealer, err = seal.UnlockPlain(config)
+		must(b.t, "UnlockPlain", err)
+	}
+
+	was := refOf(seal.KindInodeFile, info.Active.Tree.Name)
+	stored, err := b.object(was.Key())
+	must(b.t, "the block of the inode file", err)
+	plaintext, err := old.Open(was.Kind, was.Name, stored)
+	must(b.t, "Open of the block of the inode file", err)
+	name, err := sealer.Name(was.Kind, plaintext)
+	must(b.t, "Name of the block of the inode file", err)
+	body, err := sealer.Seal(was.Kind, plaintext, name)
+	must(b.t, "Seal of the block of the inode file", err)
+	info.Active.Tree.Name = name
+	payload, err := info.Encode()
+	must(b.t, "Encode of an fsinfo", err)
+	object, err := sealer.SealFsinfo(payload)
+	must(b.t, "SealFsinfo", err)
+
+	// In a plain filesystem the block keeps its name, so the old object goes before the new one comes.
+	b.lose(was.Key())
+	b.put(refOf(was.Kind, name).Key(), body)
+	b.put(fsinfoKey, object)
+	b.put(configKey, config)
+	b.wantThree("after it was sealed again")
+	if got := b.volume().Sealer().Config().Compression; got != compression {
+		b.t.Fatalf("the test itself failed: the filesystem has the compression %v, want %v", got, compression)
+	}
+}
+
+// wantThree checks that the bucket holds what a new filesystem has: strata-config, one block and fsinfo.
+func (b *bucket) wantThree(when string) {
+	b.t.Helper()
+	if n := len(b.snapshot()); n != 3 {
+		b.t.Fatalf("the test itself failed: a new filesystem has %d objects %s, want 3", n, when)
+	}
 }
 
 // plainBucket is a plain filesystem that build has changed once.

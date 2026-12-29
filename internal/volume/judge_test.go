@@ -535,7 +535,7 @@ func TestJudgeAStartBlockThatIsGone(t *testing.T) {
 }
 
 // TestJudgeTheChunkSize covers test 16 of ADR 0067 §13 for text 9, which comes last but for
-// text 23, and only with --resume (§6).
+// text 29, and only with --resume (§6).
 func TestJudgeTheChunkSize(t *testing.T) {
 	const other uint32 = 4 << 20
 	for _, encrypted := range []bool{false, true} {
@@ -600,96 +600,83 @@ func TestJudgeTheChunkSize(t *testing.T) {
 	}
 }
 
-// TestJudgeTheCompression covers test 16 of ADR 0067 §13 for text 23, which comes last of all,
-// after text 9, and only with --resume (§6; ADR 0073 §14).
+// TestJudgeTheCompression covers property 30 of ADR 0073 §19: with --resume, a strata-config
+// that says compression deflate is refused with text 29, which comes last of all, after text 9.
+// The requests show that nothing is written.
 func TestJudgeTheCompression(t *testing.T) {
-	const otherChunk uint32 = 4 << 20
-	none, deflate := seal.CompressionNone, seal.CompressionDeflate
+	const other uint32 = 4 << 20
 	for _, encrypted := range []bool{false, true} {
-		for _, pair := range []struct {
-			has, other         seal.Compression
-			hasWord, otherWord string
+		name := fmt.Sprintf("encrypted %v, a strata-config of deflate", encrypted)
+		start := func() *filesystem {
+			f := newFilesystem(t, encrypted)
+			f.useChunkAndCompression(maxChunk, seal.CompressionDeflate)
+			return f
+		}
+
+		// text is empty if only the word is wrong. Each such bucket gets text 9 with another
+		// chunk size. In the others, neither the size nor the word is a reason.
+		for _, tc := range []struct {
+			what string
+			set  func(f *filesystem) (text string, requests []string)
 		}{
-			{none, deflate, "none", "deflate"},
-			{deflate, none, "deflate", "none"},
+			{"strata-config alone", func(*filesystem) (string, []string) { return "", after4() }},
+			{"a start block", func(f *filesystem) (string, []string) {
+				return "", after4(f.setBlocks(f.directoryBlock(1, 1))...)
+			}},
+			{"16 start blocks", func(f *filesystem) (string, []string) {
+				return "", after4(f.setBlocks(f.directoryBlocks(16, 1)...)...)
+			}},
+			{"a foreign object", func(f *filesystem) (string, []string) {
+				f.setAll("a")
+				return besideText("a"), after4()
+			}},
+			{"a bad block", func(f *filesystem) (string, []string) {
+				b := f.directoryBlock(1, 2)
+				return blockText(b.key), after4(f.setBlocks(b)...)
+			}},
+			{"17 start blocks", func(f *filesystem) (string, []string) {
+				return manyText, after4(f.setBlocks(f.directoryBlocks(17, 1)...)[:16]...)
+			}},
+			{"fsinfo", func(f *filesystem) (string, []string) {
+				f.setAll(fsinfoKey)
+				return finishedText, []string{reqConfig, reqRoot, reqHeadFsinfo}
+			}},
+			{"a strata-config that disappears", func(f *filesystem) (string, []string) {
+				f.afterRequest(0, func() { f.store.remove(configKey) })
+				return changedText(configKey), after4()
+			}},
 		} {
-			name := fmt.Sprintf("encrypted %v, a strata-config of %s", encrypted, pair.hasWord)
-			start := func() *filesystem {
-				f := newFilesystem(t, encrypted)
-				f.useChunkAndCompression(maxChunk, pair.has)
-				return f
-			}
-			differs := compressionText(pair.hasWord, pair.otherWord)
-
-			// Each bucket is judged with 0, with the word of strata-config, with the other word,
-			// and with 3, which differs from every word. The requests are the same. text is
-			// empty if only the word can be wrong.
-			for _, tc := range []struct {
-				what string
-				set  func(f *filesystem) (text string, requests []string)
-			}{
-				{"strata-config alone", func(*filesystem) (string, []string) { return "", after4() }},
-				{"a start block", func(f *filesystem) (string, []string) {
-					return "", after4(f.setBlocks(f.directoryBlock(1, 1))...)
-				}},
-				{"16 start blocks", func(f *filesystem) (string, []string) {
-					return "", after4(f.setBlocks(f.directoryBlocks(16, 1)...)...)
-				}},
-				{"a foreign object", func(f *filesystem) (string, []string) {
-					f.setAll("a")
-					return besideText("a"), after4()
-				}},
-				{"a bad block", func(f *filesystem) (string, []string) {
-					b := f.directoryBlock(1, 2)
-					return blockText(b.key), after4(f.setBlocks(b)...)
-				}},
-				{"17 start blocks", func(f *filesystem) (string, []string) {
-					return manyText, after4(f.setBlocks(f.directoryBlocks(17, 1)...)[:16]...)
-				}},
-				{"fsinfo", func(f *filesystem) (string, []string) {
-					f.setAll(fsinfoKey)
-					return finishedText, []string{reqConfig, reqRoot, reqHeadFsinfo}
-				}},
-				{"a strata-config that disappears", func(f *filesystem) (string, []string) {
-					f.afterRequest(0, func() { f.store.remove(configKey) })
-					return changedText(configKey), after4()
-				}},
-			} {
-				for _, given := range []seal.Compression{0, pair.has, pair.other, 3} {
-					f := start()
-					text, requests := tc.set(f)
-					c := f.try(fmt.Sprintf("%s, Compression(%d), and %s", name, uint8(given), tc.what), true)
-					c.o.Compression = given
-					if text == "" && given == pair.other {
-						text = differs
-					}
-					if text == "" && given == 3 {
-						text = compressionText(pair.hasWord, "compression(3)")
-					}
-					if text == "" {
-						c.accepted(requests...)
-					} else {
-						c.refused(text, asNone(), requests...)
-					}
-				}
-			}
-
-			// The chunk size is judged first. An equal one is no reason.
-			c := start().try(name+", another chunk size and the other word", true)
-			c.o.MaxChunk, c.o.Compression = otherChunk, pair.other
-			c.refused(chunkText(maxChunk, otherChunk), asNone(), after4()...)
-			c = start().try(name+", the same chunk size and the other word", true)
-			c.o.MaxChunk, c.o.Compression = maxChunk, pair.other
-			c.refused(differs, asNone(), after4()...)
-
-			// Without --resume, texts 1 and 2 stay.
-			for blocks, text := range []string{configOnlyText(encrypted), startBlocksText(encrypted)} {
+			for _, size := range []uint32{0, maxChunk, other} {
 				f := start()
-				fetches := f.setBlocks(f.directoryBlocks(blocks, 1)...)
-				c := f.try(fmt.Sprintf("%s, the other word without --resume, and %d start blocks", name, blocks), false)
-				c.o.Compression = pair.other
-				c.refused(text, asNone(), after4(fetches...)...)
+				text, requests := tc.set(f)
+				switch {
+				case text != "":
+				case size == other:
+					text = chunkText(maxChunk, other)
+				default:
+					text = deflateText
+				}
+				c := f.try(fmt.Sprintf("%s, a chunk size of %d, and %s", name, size, tc.what), true)
+				c.o.MaxChunk = size
+				c.refused(text, asNone(), requests...)
 			}
+		}
+
+		// A key that does not fit comes first too.
+		want := policy.ErrKeyNotUsed
+		if encrypted {
+			want = policy.ErrKeyMismatch
+		}
+		c := start().try(name+", and a key that does not fit", true)
+		c.o.Encrypted, c.key = true, newKey(t, randomKey(t))
+		c.refused(": "+want.Error(), is(want), reqConfig, reqRoot, reqHeadFsinfo)
+
+		// Without --resume, texts 1 and 2 stay.
+		for blocks, text := range []string{configOnlyText(encrypted), startBlocksText(encrypted)} {
+			f := start()
+			fetches := f.setBlocks(f.directoryBlocks(blocks, 1)...)
+			f.try(fmt.Sprintf("%s, without --resume, and %d start blocks", name, blocks), false).
+				refused(text, asNone(), after4(fetches...)...)
 		}
 	}
 }
@@ -822,8 +809,10 @@ func TestJudgeLeavesNoRequestBehind(t *testing.T) {
 // TestJudgeAListingThatIsNotFound covers "a listing that gives not found is a bucket that
 // does not exist" of ADR 0067 §6, for test 16 of §13. The text advises no creation.
 func TestJudgeAListingThatIsNotFound(t *testing.T) {
-	if strings.Contains(listNotFoundText, "strata create") {
-		t.Fatal("the text of this test advises to create a filesystem (ADR 0067 §7)")
+	for _, advice := range []string{"strata create", "strata admin create"} {
+		if strings.Contains(listNotFoundText, advice) {
+			t.Fatal("the text of this test advises to create a filesystem (ADR 0067 §7)")
+		}
 	}
 	eachCreation(t, func(t *testing.T, encrypted, resume bool) {
 		f := newFilesystem(t, encrypted)

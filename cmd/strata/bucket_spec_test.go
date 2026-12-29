@@ -1,10 +1,10 @@
 package main
 
-// Clean-room tests for cmd/strata's reading of --bucket, its refusal of
-// --read-only together with --check, and its opening of the store, written from
+// Clean-room tests for cmd/strata's reading of --bucket and its opening of the
+// store, written from
 // docs/adr/0036-bucket-names-a-whole-bucket-and-read-only-creates-nothing.md:
-// §1 (parseBucketSpec), §2 (modeConflict), §3 (openStore) and §7 (the test
-// surface).
+// §1 (parseBucketSpec), §3 (openStore) and §7 (the test surface). Its §2 ended
+// with --check (ADR 0070 §1).
 //
 // ADR 0049 writes long flags with two dashes. A comment that quotes ADR 0036
 // keeps its one dash.
@@ -110,42 +110,6 @@ func TestBucketSpecParse(t *testing.T) {
 		}
 		if quoted := strconv.Quote(tc.spec); !strings.Contains(msg, quoted) {
 			t.Errorf("parseBucketSpec(%q) error %q, want it to contain the spec as strconv.Quote writes it, %s: %s (ADR 0036 §1, §7)", tc.spec, msg, quoted, tc.why)
-		}
-	}
-}
-
-// TestModeConflictReadOnlyCheck pins every row of ADR 0036 §2's table:
-// modeConflict returns nil unless readOnly and check are both true, and then
-// a non-nil error whose text contains --check and --read-only (ADR 0036 §2, §7).
-func TestModeConflictReadOnlyCheck(t *testing.T) {
-	cases := []struct {
-		readOnly bool
-		check    bool
-		refused  bool
-		why      string
-	}{
-		{false, false, false, "neither flag is no conflict (row false, false)"},
-		{true, false, false, "--read-only alone is no conflict (row true, false)"},
-		{false, true, false, "--check alone is no conflict (row false, true)"},
-		{true, true, true, "--check writes and deletes probe objects, which --read-only forbids (row true, true)"},
-	}
-	for _, tc := range cases {
-		err := modeConflict(tc.readOnly, tc.check)
-		if !tc.refused {
-			if err != nil {
-				t.Errorf("modeConflict(%v, %v) = %q, want nil: %s (ADR 0036 §2)", tc.readOnly, tc.check, err.Error(), tc.why)
-			}
-			continue
-		}
-		if err == nil {
-			t.Errorf("modeConflict(%v, %v) = nil, want a non-nil error: %s (ADR 0036 §2)", tc.readOnly, tc.check, tc.why)
-			continue
-		}
-		msg := err.Error()
-		for _, flagName := range []string{"--check", "--read-only"} {
-			if !strings.Contains(msg, flagName) {
-				t.Errorf("modeConflict(%v, %v) error %q, want it to contain %q: %s (ADR 0036 §2, §7)", tc.readOnly, tc.check, msg, flagName, tc.why)
-			}
 		}
 	}
 }

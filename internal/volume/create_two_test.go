@@ -1,6 +1,6 @@
 package volume_test
 
-// Test 19 of ADR 0067 §13: two runs of strata create in one bucket, in every order of their
+// Test 19 of ADR 0067 §13: two runs of strata admin create in one bucket, in every order of their
 // requests, and several at once. Also a mount between the write of fsinfo and its read.
 
 import (

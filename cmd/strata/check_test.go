@@ -17,22 +17,29 @@ package main
 // caveat text, and it returns nil. An endpoint that honours conditional
 // writes passes either way.
 //
-// Each case runs over its own *store.Local under t.TempDir(), since --check
+// Each case runs over its own *store.Local under t.TempDir(), since runCheck
 // writes and deletes probe objects under strata-check/ (ADR 0021 section 6).
 // The output is captured in a bytes.Buffer and asserted only by containment of
 // the strings section 6 lists; the rest of it is not pinned.
 //
+// The command is "strata admin test-store", which was --check, since part K8 of
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md.
+// The two tests at the end are of section 2 of that ADR: the row "list with
+// prefix", and what the report says of objects that stay. That the flag reaches
+// runCheck is in admin_command_test.go.
+//
 // Not covered, on purpose: that run passes --allow-unconditional-root to
-// runCheck and to blobfs.Config, the flag's help text, and that --check's
-// severity turns on store.ErrUnsupported from any of the three probes, with
-// the probes skipped after it, and on nothing else, which ADR 0021 section 6
-// leaves to review.
+// blobfs.Config, and that runCheck's severity turns on store.ErrUnsupported
+// from any of the three probes, with the probes skipped after it, and on
+// nothing else, which ADR 0021 section 6 leaves to review.
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -268,7 +275,7 @@ func TestCheckPassesAnEndpointWithConditionalWritesEitherWay(t *testing.T) {
 }
 
 // TestCheckRefusesAnEndpointHonouringOnlyIfNoneMatch is C4 of ADR 0021
-// section 6, added on review: --check's severity turns on a 501 from any
+// section 6, added on review: runCheck's severity turns on a 501 from any
 // conditional-write probe, not only the first, and so does every probe
 // skipped after it (ADR 0021 section 2; Assumption 10). On an endpoint that
 // honours If-None-Match but answers If-Match 501, the create probe passes,
@@ -319,4 +326,123 @@ func TestCheckRefusesAnEndpointHonouringOnlyIfNoneMatch(t *testing.T) {
 		ck91Contains(t, out, []string{"with the caveats noted above", "Run exactly one mount per bucket."}, what,
 			where)
 	})
+}
+
+// TestCheckSaysWhatComparesTheListing pins the one text that ADR 0070 section 2
+// changes in the rows of the report.
+func TestCheckSaysWhatComparesTheListing(t *testing.T) {
+	out, err := ck91Run(t, ck91Local(t), false)
+	if err != nil {
+		t.Errorf("runCheck of a plain *store.Local = %v, want nil. The report:\n%s", err, out)
+	}
+	want := fmt.Sprintf("  [ok  ] %-34s %s", "list with prefix", "strata admin check compares what it lists with what the files name")
+	if got, _ := ck91Line(out, "list with prefix"); got != want {
+		t.Errorf("the row of the listing\n  got  %q\n  want %q\n(ADR 0070 section 2). The report:\n%s", got, want, out)
+	}
+}
+
+// ck70Leftover is the last line of a report whose probe objects could not all be
+// removed (ADR 0070 section 2).
+const ck70Leftover = "Some probe objects could not be removed. Delete everything under strata-check/ before you create a filesystem here."
+
+// ck70Store is a store whose requests can fail at the end of runCheck. In a run
+// on a working store, the listing probe makes the first List, and the probe
+// "delete" makes the first Delete. Every later call is of the removal at the end.
+// Before the second List it stores two objects more under the prefix of that List,
+// so that there are always several to remove.
+type ck70Store struct {
+	store.Store
+	failList   bool             // the second List fails
+	failDelete func(n int) bool // whether the removal n fails, counted from 1; nil for none
+
+	lists, deletes int
+	failed         []string // the keys whose removal failed
+}
+
+func (s *ck70Store) List(ctx context.Context, prefix, after string, max int) ([]store.ObjectInfo, error) {
+	if s.lists++; s.lists == 2 {
+		if s.failList {
+			return nil, errors.New("injected list failure")
+		}
+		for _, name := range []string{"/one-more", "/and-another"} {
+			if err := s.Store.Put(ctx, strings.TrimSuffix(prefix, "/")+name, []byte("x")); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return s.Store.List(ctx, prefix, after, max)
+}
+
+func (s *ck70Store) Delete(ctx context.Context, key string) error {
+	if s.deletes++; s.deletes > 1 && s.failDelete != nil && s.failDelete(s.deletes-1) {
+		s.failed = append(s.failed, key)
+		return errors.New("injected delete failure")
+	}
+	return s.Store.Delete(ctx, key)
+}
+
+// TestCheckSaysWhatItLeavesBehind pins ADR 0070 section 2: if the listing at the
+// end or a removal fails, the report says so once, in its last line. The result
+// is that of the probes, and one failed removal does not stop the others.
+func TestCheckSaysWhatItLeavesBehind(t *testing.T) {
+	const ref = "ADR 0070 section 2"
+	all := func(int) bool { return true }
+	for _, tc := range []struct {
+		name       string
+		noCAS      bool // the store has no conditional writes, so a required probe fails
+		failList   bool
+		failDelete func(n int) bool
+		leaves     bool
+	}{
+		{"everything is removed", false, false, nil, false},
+		{"everything is removed, and a required probe failed", true, false, nil, false},
+		{"the listing fails", false, true, nil, true},
+		{"the listing fails, and a required probe failed", true, true, nil, true},
+		{"the first removal fails", false, false, func(n int) bool { return n == 1 }, true},
+		{"the second removal fails", false, false, func(n int) bool { return n == 2 }, true},
+		{"every removal fails", false, false, all, true},
+		{"every removal fails, and a required probe failed", true, false, all, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local := ck91Local(t)
+			s := &ck70Store{Store: local, failList: tc.failList, failDelete: tc.failDelete}
+			if tc.noCAS {
+				s.Store = &ck91NoCAS{inner: local}
+			}
+			out, err := ck91Run(t, s, false)
+			if (err != nil) != tc.noCAS {
+				t.Errorf("runCheck = %v, want an error: %v, since only the probes decide (%s). The report:\n%s", err, tc.noCAS, ref, out)
+			}
+			if s.lists < 2 {
+				t.Fatalf("runCheck listed %d times, want a listing at the end too (%s). The report:\n%s", s.lists, ref, out)
+			}
+
+			want := 0
+			if tc.leaves {
+				want = 1
+				if !strings.HasSuffix(out, "\n"+ck70Leftover+"\n") {
+					t.Errorf("the report does not end with the line\n  %s\n(%s). It is:\n%s", ck70Leftover, ref, out)
+				}
+			}
+			if n := strings.Count(out, "could not be removed"); n != want {
+				t.Errorf("the report says %d times that objects could not be removed, want %d (%s). It is:\n%s", n, want, ref, out)
+			}
+			if tc.failList {
+				return
+			}
+
+			left, lerr := local.List(t.Context(), "", "", 1000)
+			if lerr != nil {
+				t.Fatalf("listing the bucket after the run: %v", lerr)
+			}
+			for _, o := range left {
+				if !slices.Contains(s.failed, o.Key) {
+					t.Errorf("%q is still in the bucket, and its removal did not fail, want it removed (%s). The report:\n%s", o.Key, ref, out)
+				}
+			}
+			if tc.leaves && len(s.failed) == 0 {
+				t.Errorf("runCheck tried to remove nothing at the end, want every probe object removed (%s). The report:\n%s", ref, out)
+			}
+		})
+	}
 }

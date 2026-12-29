@@ -1,15 +1,17 @@
 package main
 
-// Clean-room tests for the commands "strata info" and "strata snapshots", and
-// for what every command shares, issue #10, written without reading the
-// implementation, from
+// Clean-room tests for the command "strata admin info", and for what every
+// command shares, issue #10, written without reading the implementation, from
 // docs/adr/0046-admin-commands-read-the-bucket-and-never-write-it.md: section 1
-// (the command line, the texts and the help), section 5 (the output, the exit
-// status and the case table), section 7 (splitCommand) and section 8 (the test
-// surface). What "strata verify" prints is in verify_command_test.go.
+// (the command line), section 5 (the output, the exit status and the case
+// table), section 7 (splitCommand) and section 8 (the test surface), and from
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md:
+// section 1 (the names of the commands) and part K8 of section 13, with the help
+// of each command.
 //
-// As in flags_test.go, no command line here may be able to serve: a mount
-// command line that a wrong build could accept carries --check.
+// What "strata admin check" prints is in verify_command_test.go. The old forms,
+// the group "strata admin" itself and "strata admin test-store" are in
+// admin_command_test.go.
 
 import (
 	"bytes"
@@ -42,13 +44,18 @@ const (
 	cmd46V1Snap = `{"version":1,"epoch":3,"next_ino":3,"chunk_size":4096,"inodes":{"1":{"id":1,"gen":1,"t":2,"m":493,"u":501,"g":20,"n":2,"sz":0,"at":1700000000000000000,"mt":1700000000000000000,"ct":1700000000000000000,"e":{"hello.txt":2}},"2":{"id":2,"gen":1,"t":1,"m":420,"u":501,"g":20,"n":1,"sz":0,"at":1700000000000000000,"mt":1700000000000000000,"ct":1700000000000000000,"p":1}},"created":1700000000000000000}`
 )
 
-// cmd46Names are the commands.
-var cmd46Names = []string{"info", "snapshots", "verify"}
+var (
+	// cmd46Names are the commands of "strata admin".
+	cmd46Names = []string{"info", "check", "test-store"}
+
+	// cmd46Readers are those that read a filesystem and write nothing.
+	cmd46Readers = []string{"info", "check"}
+)
 
 // cmd46Hint is the last line after a refused command line of a command (ADR
-// 0046 section 1).
+// 0046 section 1, ADR 0070 section 1).
 func cmd46Hint(name string) string {
-	return "Run \"strata " + name + " --help\" to list the flags.\n"
+	return "Run \"strata admin " + name + " --help\" to list the flags.\n"
 }
 
 // cmd46Put stores b at key in the bucket dir.
@@ -178,18 +185,6 @@ func cmd46Tail(snapshots int) string {
 		"chunk-size=4096 chunks=2 chunk-bytes=4196\nsnapshots=%d\n", snapshots)
 }
 
-// cmd46Line is the line of snapshots for the format-2 fixture, sound.
-func cmd46Line(epoch uint64, key, current string) string {
-	return fmt.Sprintf("epoch=%d created=%s inodes=4 check=ok current=%s key=%s\n", epoch, cmd46Time, current,
-		strconv.QuoteToASCII(key))
-}
-
-// cmd46Bad is the line of snapshots for a damaged or missing snapshot.
-func cmd46Bad(epoch uint64, key, check, current string) string {
-	return fmt.Sprintf("epoch=%d created=unknown inodes=unknown check=%s current=%s key=%s\n", epoch, check, current,
-		strconv.QuoteToASCII(key))
-}
-
 // cmd46Tree returns every name below dir, and the bytes of each file.
 func cmd46Tree(t *testing.T, dir string) map[string]string {
 	t.Helper()
@@ -212,21 +207,22 @@ func cmd46Tree(t *testing.T, dir string) map[string]string {
 	return tree
 }
 
-// cmd46Run runs a command on the bucket dir, and requires the directory to have
-// the same names and bytes before and after it (ADR 0046 section 8).
+// cmd46Run runs a command of cmd46Readers on the bucket dir, and requires the
+// directory to have the same names and bytes before and after it (ADR 0046
+// section 8).
 func cmd46Run(t *testing.T, name, dir string) flags49Result {
 	t.Helper()
 	before := cmd46Tree(t, dir)
-	got := flags49Run(t, name, "--bucket", dir)
+	got := flags49Run(t, "admin", name, "--bucket", dir)
 	after := cmd46Tree(t, dir)
 	for path, b := range before {
 		if a, ok := after[path]; !ok || a != b {
-			t.Errorf("strata %s changed or removed %q, want nothing written (ADR 0046 sections 3 and 8)", name, path)
+			t.Errorf("strata admin %s changed or removed %q, want nothing written (ADR 0046 sections 3 and 8)", name, path)
 		}
 	}
 	for path := range after {
 		if _, ok := before[path]; !ok {
-			t.Errorf("strata %s created %q, want nothing written (ADR 0046 sections 3 and 8)", name, path)
+			t.Errorf("strata admin %s created %q, want nothing written (ADR 0046 sections 3 and 8)", name, path)
 		}
 	}
 	return got
@@ -286,37 +282,31 @@ func TestCommandsOnTheFixtures(t *testing.T) {
 	t.Run("format 2", func(t *testing.T) {
 		dir, keys := cmd46Bucket(t, 7)
 		q, k := strconv.QuoteToASCII(dir), strconv.QuoteToASCII(keys[0])
-		cmd46Want(t, "strata info", cmd46Run(t, "info", dir), 0, "bucket="+q+" format=2 fsid=12345\n"+
+		cmd46Want(t, "strata admin info", cmd46Run(t, "info", dir), 0, "bucket="+q+" format=2 fsid=12345\n"+
 			"epoch=7 committed=2023-11-14T22:13:20Z writer=\"host/1\"\n"+
 			"snapshot="+k+" snapshot-check=ok\n"+
 			"files=2 directories=1 symlinks=1 file-bytes=12388\n"+
 			"chunk-size=4096 chunks=2 chunk-bytes=4196\n"+
 			"snapshots=1\n", "")
-		cmd46Want(t, "strata snapshots", cmd46Run(t, "snapshots", dir), 0,
-			"epoch=7 created=2023-11-14T22:13:20Z inodes=4 check=ok current=yes key="+k+"\n", "")
 	})
 	t.Run("format 1", func(t *testing.T) {
 		dir := cmd46V1(t)
 		q, k := strconv.QuoteToASCII(dir), strconv.QuoteToASCII(cmd46V1Key)
-		cmd46Want(t, "strata info", cmd46Run(t, "info", dir), 0, "bucket="+q+" format=1 fsid=12345\n"+
+		cmd46Want(t, "strata admin info", cmd46Run(t, "info", dir), 0, "bucket="+q+" format=1 fsid=12345\n"+
 			"epoch=3 committed=2023-11-14T22:13:20Z writer=\"legacy-host/1\"\n"+
 			"snapshot="+k+" snapshot-check=unverifiable\n"+
 			"files=1 directories=1 symlinks=0 file-bytes=0\n"+
 			"chunk-size=4096 chunks=0 chunk-bytes=0\n"+
 			"snapshots=1\n", "")
-		cmd46Want(t, "strata snapshots", cmd46Run(t, "snapshots", dir), 0,
-			"epoch=3 created=2023-11-14T22:13:20Z inodes=2 check=unverifiable current=yes key="+k+"\n", "")
 	})
 }
 
-// cmd46Case is a bucket and what the two commands give on it.
+// cmd46Case is a bucket and what info gives on it.
 type cmd46Case struct {
-	dir             string
-	info            string // stdout
-	infoStatus      int
-	snapshots       string // stdout
-	snapshotsStatus int
-	text            string // what the error contains
+	dir    string
+	stdout string
+	status int
+	text   string // what the error contains
 }
 
 // cmd46BelowOne is the case of a root pointer whose version, below 1, is read as
@@ -329,7 +319,7 @@ func cmd46BelowOne(t *testing.T, root []byte, version int) cmd46Case {
 	} else {
 		cmd46PutRoot(t, dir, version, 7, 12345, k[1], "host/1")
 	}
-	return cmd46Case{dir, "", 3, cmd46Line(6, k[0], "no") + cmd46Line(7, k[1], "no"), 3, fmt.Sprintf(
+	return cmd46Case{dir, "", 3, fmt.Sprintf(
 		"bucket holds format version %d; this build reads versions 1 and 2, and writes 2: %s", version, cmd46Integrity)}
 }
 
@@ -337,8 +327,8 @@ func cmd46BelowOne(t *testing.T, root []byte, version int) cmd46Case {
 // directory can produce. A store error, a snapshot pruned during the run and a
 // root pointer that moves need a store that a test controls: they are in
 // internal/blobfs/inspect_test.go. Where the current snapshot does not load,
-// strata verify prints nothing on stdout, and gives the error and the status of
-// strata info.
+// strata admin check prints nothing on stdout, and gives the error and the status
+// of strata admin info.
 func TestCommandsInEachCase(t *testing.T) {
 	const missing = ", which is not in the bucket: " + cmd46Integrity
 	for _, tc := range []struct {
@@ -347,59 +337,55 @@ func TestCommandsInEachCase(t *testing.T) {
 	}{
 		{"healthy", func(t *testing.T) cmd46Case {
 			dir, k := cmd46Bucket(t, 6, 7)
-			return cmd46Case{dir, cmd46Head(dir, 2, 12345, 7, "host/1", k[1], "ok") + cmd46Tail(2), 0,
-				cmd46Line(6, k[0], "no") + cmd46Line(7, k[1], "yes"), 0, ""}
+			return cmd46Case{dir, cmd46Head(dir, 2, 12345, 7, "host/1", k[1], "ok") + cmd46Tail(2), 0, ""}
 		}},
 		{"current snapshot damaged", func(t *testing.T) cmd46Case {
 			dir, k := cmd46Bucket(t, 6, 7)
 			cmd46Damage(t, dir, k[1], 7)
-			return cmd46Case{dir, cmd46Head(dir, 2, 12345, 7, "host/1", k[1], "damaged"), 3,
-				cmd46Line(6, k[0], "no") + cmd46Bad(7, k[1], "damaged", "yes"), 3, "failed verification"}
+			return cmd46Case{dir, cmd46Head(dir, 2, 12345, 7, "host/1", k[1], "damaged"), 3, "failed verification"}
 		}},
 		{"current snapshot does not decode", func(t *testing.T) cmd46Case {
-			dir, k := cmd46Bucket(t, 6)
+			dir, _ := cmd46Bucket(t, 6)
 			stored := []byte("not gzip")
 			key := cmd46Key(7, stored)
 			cmd46Put(t, dir, key, stored)
 			cmd46PutRoot(t, dir, 2, 7, 12345, key, "host/1")
-			return cmd46Case{dir, cmd46Head(dir, 2, 12345, 7, "host/1", key, "damaged"), 3,
-				cmd46Line(6, k[0], "no") + cmd46Bad(7, key, "damaged", "yes"), 3, cmd46Integrity}
+			return cmd46Case{dir, cmd46Head(dir, 2, 12345, 7, "host/1", key, "damaged"), 3, cmd46Integrity}
 		}},
 		{"current snapshot missing", func(t *testing.T) cmd46Case {
 			dir, k := cmd46Bucket(t, 6, 7)
 			cmd46Delete(t, dir, k[1])
 			return cmd46Case{dir, cmd46Head(dir, 2, 12345, 7, "host/1", k[1], "missing"), 3,
-				cmd46Line(6, k[0], "no") + cmd46Bad(7, k[1], "missing", "yes"), 3,
 				"root pointer names snapshot \"" + k[1] + "\"" + missing}
 		}},
 		{"root pointer of another fsid", func(t *testing.T) cmd46Case {
 			dir, k := cmd46Bucket(t, 7)
 			cmd46PutRoot(t, dir, 2, 7, 12346, k[0], "host/1")
 			return cmd46Case{dir, cmd46Head(dir, 2, 12346, 7, "host/1", k[0], "damaged"), 3,
-				cmd46Line(7, k[0], "yes"), 3, "fsid 12346 in the root pointer, 12345 in the snapshot"}
+				"fsid 12346 in the root pointer, 12345 in the snapshot"}
 		}},
 		{"root pointer of another epoch", func(t *testing.T) cmd46Case {
 			dir, k := cmd46Bucket(t, 7)
 			cmd46PutRoot(t, dir, 2, 8, 12345, k[0], "host/1")
 			return cmd46Case{dir, cmd46Head(dir, 2, 12345, 8, "host/1", k[0], "damaged"), 3,
-				cmd46Line(7, k[0], "yes"), 3, "epoch 8 in the root pointer, 7 in the key, 7 in the snapshot"}
+				"epoch 8 in the root pointer, 7 in the key, 7 in the snapshot"}
 		}},
 		{"root pointer lost", func(t *testing.T) cmd46Case {
-			dir, k := cmd46Bucket(t, 6, 7)
+			dir, _ := cmd46Bucket(t, 6, 7)
 			cmd46Delete(t, dir, "root")
-			return cmd46Case{dir, "", 3, cmd46Line(6, k[0], "no") + cmd46Line(7, k[1], "no"), 3,
+			return cmd46Case{dir, "", 3,
 				"blobfs: the root pointer is gone, but the bucket holds a filesystem's snapshots or chunks"}
 		}},
 		{"root pointer lost, with only a chunk", func(t *testing.T) cmd46Case {
 			dir := cmd46Empty(t)
 			cmd46Put(t, dir, "chunks/"+strings.Repeat("ab", 32), []byte("x"))
-			return cmd46Case{dir, "", 3, "", 3,
+			return cmd46Case{dir, "", 3,
 				"blobfs: the root pointer is gone, but the bucket holds a filesystem's snapshots or chunks"}
 		}},
 		{"root pointer not readable as one", func(t *testing.T) cmd46Case {
-			dir, k := cmd46Bucket(t, 6, 7)
+			dir, _ := cmd46Bucket(t, 6, 7)
 			cmd46Put(t, dir, "root", []byte("not a root pointer"))
-			return cmd46Case{dir, "", 3, cmd46Line(6, k[0], "no") + cmd46Line(7, k[1], "no"), 3, cmd46Integrity}
+			return cmd46Case{dir, "", 3, cmd46Integrity}
 		}},
 		{"root pointer null", func(t *testing.T) cmd46Case {
 			return cmd46BelowOne(t, []byte("null"), 0)
@@ -414,63 +400,49 @@ func TestCommandsInEachCase(t *testing.T) {
 			return cmd46BelowOne(t, nil, -1)
 		}},
 		{"first run cut short", func(t *testing.T) cmd46Case {
-			dir, k := cmd46Bucket(t, 1)
+			dir, _ := cmd46Bucket(t, 1)
 			cmd46Delete(t, dir, "root")
-			return cmd46Case{dir, "", 1, cmd46Line(1, k[0], "no"), 1, "first run was cut short"}
+			return cmd46Case{dir, "", 1, "first run was cut short"}
 		}},
 		{"empty", func(t *testing.T) cmd46Case {
-			return cmd46Case{cmd46Empty(t), "", 1, "", 1, "blobfs: the bucket holds no filesystem"}
+			return cmd46Case{cmd46Empty(t), "", 1, "blobfs: the bucket holds no filesystem"}
 		}},
 		{"no object of strata's", func(t *testing.T) cmd46Case {
 			dir := cmd46Empty(t)
 			cmd46Put(t, dir, "unrelated/object", []byte("x"))
-			return cmd46Case{dir, "", 1, "", 1, "blobfs: the bucket holds no filesystem"}
+			return cmd46Case{dir, "", 1, "blobfs: the bucket holds no filesystem"}
 		}},
 		{"unknown format", func(t *testing.T) cmd46Case {
 			dir, k := cmd46Bucket(t, 7)
 			cmd46PutRoot(t, dir, 3, 7, 12345, k[0], "host/1")
-			return cmd46Case{dir, "", 1, "", 1, "bucket holds format version 3"}
+			return cmd46Case{dir, "", 1, "bucket holds format version 3"}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := tc.setup(t)
 			info := cmd46Run(t, "info", c.dir)
-			cmd46Want(t, "strata info", info, c.infoStatus, c.info, c.text)
-			cmd46Want(t, "strata snapshots", cmd46Run(t, "snapshots", c.dir), c.snapshotsStatus, c.snapshots, c.text)
+			cmd46Want(t, "strata admin info", info, c.status, c.stdout, c.text)
 			if c.text == "" { // the snapshot loads, but the fixture has no chunks
 				return
 			}
-			verify := cmd46Run(t, "verify", c.dir)
-			cmd46Want(t, "strata verify", verify, c.infoStatus, "", c.text)
-			got, want := cmd46Errors(t, "strata verify", verify.stderr), cmd46Errors(t, "strata info", info.stderr)
+			check := cmd46Run(t, "check", c.dir)
+			cmd46Want(t, "strata admin check", check, c.status, "", c.text)
+			got, want := cmd46Errors(t, "strata admin check", check.stderr), cmd46Errors(t, "strata admin info", info.stderr)
 			if !slices.Equal(got, want) {
-				t.Errorf("strata verify printed the errors %q, want those of strata info, %q (ADR 0046 sections 4 and 5)", got, want)
+				t.Errorf("strata admin check printed the errors %q, want those of strata admin info, %q (ADR 0046 sections 4 and 5)", got, want)
 			}
 		})
 	}
 }
 
-// TestCommandsOnADamagedOlderSnapshot pins the row "Only an older snapshot
-// damaged" of ADR 0046 section 5: info does not read it, and snapshots exits 3
-// with every line, and gives the reason on stderr. The table names no error
-// line for it, so none is wanted or refused here.
-func TestCommandsOnADamagedOlderSnapshot(t *testing.T) {
+// TestInfoOnADamagedOlderSnapshot pins the row "Only an older snapshot damaged"
+// of ADR 0046 section 5 for info, which does not read it. The row for check is in
+// verify_command_test.go.
+func TestInfoOnADamagedOlderSnapshot(t *testing.T) {
 	dir, k := cmd46Bucket(t, 6, 7)
 	cmd46Damage(t, dir, k[0], 6)
-	cmd46Want(t, "strata info", cmd46Run(t, "info", dir), 0,
+	cmd46Want(t, "strata admin info", cmd46Run(t, "info", dir), 0,
 		cmd46Head(dir, 2, 12345, 7, "host/1", k[1], "ok")+cmd46Tail(2), "")
-
-	got := cmd46Run(t, "snapshots", dir)
-	if got.status != 3 {
-		t.Errorf("strata snapshots = %d, want 3 (ADR 0046 section 5). Its stderr:\n%s", got.status, got.stderr)
-	}
-	if want := cmd46Bad(6, k[0], "damaged", "no") + cmd46Line(7, k[1], "yes"); got.stdout != want {
-		t.Errorf("strata snapshots stdout\n  got\n%s\n  want\n%s\n(ADR 0046 section 5)", got.stdout, want)
-	}
-	if !strings.Contains(got.stderr, "failed verification") {
-		t.Errorf("strata snapshots stderr = %q, want the reason for the damaged snapshot (ADR 0046 section 5)", got.stderr)
-	}
-	cmd46Errors(t, "strata snapshots", got.stderr)
 }
 
 // cmd46NoWriter is a stdout whose every Write fails.
@@ -492,9 +464,9 @@ func TestCommandsWhenStdoutFails(t *testing.T) {
 		args []string
 		want int
 	}{
-		{"snapshots, the root pointer lost", []string{"snapshots", "--bucket", lost}, 3},
-		{"snapshots, healthy", []string{"snapshots", "--bucket", healthy}, 1},
-		{"info, the current snapshot damaged", []string{"info", "--bucket", damaged}, 3},
+		{"info, the root pointer lost", []string{"admin", "info", "--bucket", lost}, 3},
+		{"info, healthy", []string{"admin", "info", "--bucket", healthy}, 1},
+		{"info, the current snapshot damaged", []string{"admin", "info", "--bucket", damaged}, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
@@ -522,43 +494,14 @@ func cmd46WantRefusal(t *testing.T, name string, args []string, got flags49Resul
 	}
 }
 
-// TestRunMainRefusesAnUnknownCommand pins ADR 0046 section 1: the first
-// argument is the command if it does not begin with "-", the empty one
-// included. The mount's hint follows.
-func TestRunMainRefusesAnUnknownCommand(t *testing.T) {
-	missing := filepath.Join(t.TempDir(), "missing")
-	for _, word := range []string{"x", ""} {
-		for _, args := range [][]string{
-			{word},
-			{word, "--bucket", missing, "--check"},
-			{word, "--help", "--check"},
-		} {
-			flags49WantParserRefusal(t, args, flags49Run(t, args...),
-				fmt.Sprintf("unknown command %q: the commands are info, snapshots and verify", word))
-			flags49WantAbsent(t, args, missing)
-		}
-	}
-}
-
-// TestRunMainRefusesACommandAfterAFlag pins ADR 0046 section 1: a command name
-// after a flag never starts a mount, and the text says where it goes.
-func TestRunMainRefusesACommandAfterAFlag(t *testing.T) {
-	missing := filepath.Join(t.TempDir(), "missing")
-	for _, name := range cmd46Names {
-		args := []string{"--bucket", missing, name, "--check"}
-		flags49WantParserRefusal(t, args, flags49Run(t, args...), fmt.Sprintf(
-			"unexpected argument %q: a command comes first, as in \"strata %s --bucket BUCKET\"", name, name))
-		flags49WantAbsent(t, args, missing)
-	}
-}
-
 // TestCommandsRefuseACommandLine pins ADR 0046 section 1's texts for a command's
-// own command line that parseFlags refuses.
+// own command line that parseFlags refuses. --check is no flag of a command: only
+// the mount's line says where it went (ADR 0070 section 1).
 func TestCommandsRefuseACommandLine(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	for _, name := range cmd46Names {
 		stray := func(word string) string {
-			return fmt.Sprintf("unexpected argument %q: strata %s takes only flags", word, name)
+			return fmt.Sprintf("unexpected argument %q: strata admin %s takes only flags", word, name)
 		}
 		for _, tc := range []struct {
 			rest []string
@@ -574,9 +517,11 @@ func TestCommandsRefuseACommandLine(t *testing.T) {
 			{[]string{"--bucket", missing, "--listen", "X"}, `unknown flag "--listen"`},
 			{[]string{"--read-only"}, `unknown flag "--read-only"`},
 			{[]string{"--bucket", missing, "--read-only"}, `unknown flag "--read-only"`},
+			{[]string{"--check"}, `unknown flag "--check"`},
+			{[]string{"--bucket", missing, "--check=true"}, `unknown flag "--check"`},
 			{[]string{"-bucket", missing}, `unknown flag -bucket; did you mean --bucket?`},
 		} {
-			args := append([]string{name}, tc.rest...)
+			args := append([]string{"admin", name}, tc.rest...)
 			cmd46WantRefusal(t, name, args, flags49Run(t, args...), tc.text)
 			flags49WantAbsent(t, args, missing)
 		}
@@ -597,7 +542,7 @@ func TestCommandsRefuseABucket(t *testing.T) {
 			{nil, "--bucket is required"},
 			{[]string{"--bucket", "s3://b/p"}, ""},
 		} {
-			args := append([]string{name}, tc.rest...)
+			args := append([]string{"admin", name}, tc.rest...)
 			got := flags49Run(t, args...)
 			if got.status != 2 || got.stdout != "" {
 				t.Errorf("runMain(%q) = %d with stdout %q, want 2 and nothing (ADR 0046 section 1)", args, got.status, got.stdout)
@@ -626,9 +571,16 @@ func TestCommandsRefuseABucket(t *testing.T) {
 func TestCommandsOnAMissingDirectory(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	for _, name := range cmd46Names {
-		args := []string{name, "--bucket", missing}
+		args := []string{"admin", name, "--bucket", missing}
 		got := flags49Run(t, args...)
-		cmd46Want(t, "strata "+name, got, 1, "", "bucket: store: stat "+missing+": no such file or directory")
+		text := "bucket: store: stat " + missing + ": no such file or directory"
+		if name == "test-store" { // only the beginning of its text is pinned
+			text = "bucket: "
+		}
+		cmd46Want(t, "strata admin "+name, got, 1, "", text)
+		if !strings.Contains(got.stderr, "\nstrata: bucket: ") {
+			t.Errorf("runMain(%q) stderr = %q, want an error that begins \"strata: bucket: \" (ADR 0070 section 1)", args, got.stderr)
+		}
 		if strings.Contains(got.stderr, "--read-only") {
 			t.Errorf("runMain(%q) stderr = %q, want it not to name --read-only, which a command does not have (ADR 0046 "+
 				"section 1)", args, got.stderr)
@@ -648,79 +600,121 @@ func cmd46WantHelp(t *testing.T, args []string) string {
 	return got.stdout
 }
 
-// TestMountHelpNamesTheCommands pins what ADR 0046 section 1 adds to
-// "strata --help".
-func TestMountHelpNamesTheCommands(t *testing.T) {
-	const want = `Usage:
-  strata --bucket BUCKET [flags]
-  strata --version
-  strata info --bucket BUCKET [flags]
-  strata snapshots --bucket BUCKET [flags]
-  strata verify --bucket BUCKET [flags]
-
-Commands, which read the bucket and never write it:
-  info        show the filesystem in the bucket
-  snapshots   list the snapshots in the bucket
-  verify      check the files in the bucket for lost or damaged chunks
-Run "strata COMMAND --help" for a command's flags.
-`
-	for _, args := range [][]string{{"--help"}, {"-h"}} {
-		help := cmd46WantHelp(t, args)
-		if !strings.Contains(help, want) {
-			t.Errorf("runMain(%q) stdout does not contain\n%s\n(ADR 0046 section 1). It is:\n%s", args, want, help)
-		}
-	}
-}
-
-// TestCommandHelp pins ADR 0046 section 1's help of each command: the text
-// before the flags, and exactly the flags that the command has. Only verify has
-// --all and --contents, and the others name neither them nor verify.
-func TestCommandHelp(t *testing.T) {
-	flagLine := regexp.MustCompile(`(?m)^(?:  -[A-Za-z],|     ) --([a-z-]+)`)
-	shared := []string{"bucket", "endpoint", "help", "path-style", "region"}
-	lines := []string{"\n  -b, --bucket BUCKET\n", "\n  -e, --endpoint ", "\n  -h, --help\n"}
-	for _, tc := range []struct {
-		name   string
-		first  string
-		status string // the line of status 3
-		flags  []string
-		lines  []string
-		absent []string
-	}{
-		{"info", "strata info - show the filesystem in a bucket",
-			"  3  the root pointer or a snapshot is lost or damaged",
-			shared, lines, []string{"verify", "--all", "--contents", "--listen"}},
-		{"snapshots", "strata snapshots - list the snapshots in a bucket",
-			"  3  the root pointer or a snapshot is lost or damaged",
-			shared, lines, []string{"verify", "--all", "--contents", "--listen"}},
-		{"verify", "strata verify - check the files in a bucket for lost or damaged chunks",
-			"  3  the root pointer, a snapshot or a chunk is lost or damaged",
-			[]string{"all", "bucket", "contents", "endpoint", "help", "path-style", "region"},
-			append([]string{
-				"\n      --all\n        check the files of the older snapshots too\n",
-				"\n      --contents\n        fetch every chunk and check its contents, which downloads all the data\n",
-			}, lines...), []string{"--listen", "--verify-chunks"}},
-	} {
-		name := tc.name
-		want := tc.first + `
-
-It reads the bucket and writes nothing, so it can run beside a mount.
-
-Usage:
-  strata ` + name + ` --bucket BUCKET [flags]
-
-Exit status:
-  0  no damage was found
-  1  strata cannot tell: no filesystem, an unknown format or an error
-  2  the command line is wrong
-` + tc.status + `
-
+// cmd46FlagsHead is what stands between the text of a help and its list of flags
+// (ADR 0049 section 5).
+const cmd46FlagsHead = `
 Flags:
 A long flag takes two dashes and a one-letter flag takes one. Give a value as
 --flag VALUE or --flag=VALUE, or as -f VALUE.
 
 `
-		help := cmd46WantHelp(t, []string{name, "--help"})
+
+// TestMountHelpNamesTheCommands pins what part K8 of ADR 0070 changes in
+// "strata --help". --check is no flag of the mount any more.
+func TestMountHelpNamesTheCommands(t *testing.T) {
+	const (
+		usage = `
+Usage:
+  strata --bucket BUCKET [flags]
+  strata --version
+  strata admin COMMAND --bucket BUCKET [flags]
+
+strata only mounts. All other commands are under "strata admin":
+  info         show the filesystem in a bucket
+  check        check the files in a bucket for lost or damaged chunks
+  test-store   test whether a store supports what strata needs
+Run "strata admin COMMAND --help" for a command's flags.
+`
+		example = `
+  # Test whether a store supports what strata needs, without mounting.
+  strata admin test-store --bucket s3://my-filesystem --endpoint https://objectscale.example.net --path-style
+`
+	)
+	for _, args := range [][]string{{"--help"}, {"-h"}} {
+		help := cmd46WantHelp(t, args)
+		for _, want := range []string{usage, example, cmd46FlagsHead} {
+			if n := strings.Count(help, want); n != 1 {
+				t.Errorf("runMain(%q) stdout contains %d times\n%s\nwant it once (ADR 0070 section 13, part K8). It is:\n%s", args, n, want, help)
+			}
+		}
+		if strings.Contains(help, "--check") {
+			t.Errorf("runMain(%q) stdout names --check, want it gone (ADR 0070 section 13, part K8). It is:\n%s", args, help)
+		}
+	}
+}
+
+// TestCommandHelp pins the help of each command: the text before the flags, and
+// exactly the flags that the command has. Only check has --all and --contents.
+func TestCommandHelp(t *testing.T) {
+	const (
+		info = `strata admin info - show the filesystem in a bucket
+
+It reads the bucket and writes nothing, so it can run beside a mount.
+
+Usage:
+  strata admin info --bucket BUCKET [flags]
+
+Exit status:
+  0  no damage was found
+  1  strata cannot tell: no filesystem, an unknown format or an error
+  2  the command line is wrong
+  3  the root pointer or a snapshot is lost or damaged
+`
+		check = `strata admin check - check the files in a bucket for lost or damaged chunks
+
+It reads the bucket and writes nothing, so it can run beside a mount.
+
+Usage:
+  strata admin check --bucket BUCKET [flags]
+
+Exit status:
+  0  no damage was found
+  1  strata cannot tell: no filesystem, an unknown format or an error
+  2  the command line is wrong
+  3  the root pointer, a snapshot or a chunk is lost or damaged
+`
+		testStore = `strata admin test-store - test whether a store supports what strata needs
+
+It writes probe objects under strata-check/ in the bucket, and deletes them at
+the end. If a run is interrupted, they stay. Delete everything under
+strata-check/ before you create a filesystem in the bucket.
+
+Usage:
+  strata admin test-store --bucket BUCKET [flags]
+
+Exit status:
+  0  strata works with this store; read the report for caveats
+  1  a required check failed, or the bucket could not be opened
+  2  the command line is wrong
+`
+	)
+	flagLine := regexp.MustCompile(`(?m)^(?:  -[A-Za-z],|     ) --([a-z-]+)`)
+	shared := []string{"bucket", "endpoint", "help", "path-style", "region"}
+	lines := []string{"\n  -b, --bucket BUCKET\n", "\n  -e, --endpoint ", "\n  -h, --help\n"}
+	for _, tc := range []struct {
+		name   string
+		text   string // before the flags
+		flags  []string
+		lines  []string
+		absent []string
+	}{
+		{"info", info, shared, lines, []string{"verify", "--all", "--contents", "--listen"}},
+		{"check", check,
+			[]string{"all", "bucket", "contents", "endpoint", "help", "path-style", "region"},
+			append([]string{
+				"\n      --all\n        check the files of the older snapshots too\n",
+				"\n      --contents\n        fetch every chunk and check its contents, which downloads all the data\n",
+			}, lines...), []string{"--listen", "--verify-chunks"}},
+		{"test-store", testStore,
+			[]string{"allow-unconditional-root", "bucket", "endpoint", "help", "path-style", "region"},
+			append([]string{
+				"\n      --allow-unconditional-root\n        test the store for a mount with the same flag: a store that answers a " +
+					"conditional write with HTTP 501 then passes, with a caveat\n",
+			}, lines...), []string{"verify", "--all\n", "--contents", "--listen"}},
+	} {
+		name := "admin " + tc.name
+		want := tc.text + cmd46FlagsHead
+		help := cmd46WantHelp(t, []string{"admin", tc.name, "--help"})
 		if !strings.HasPrefix(help, want) {
 			t.Errorf("strata %s --help does not begin with\n%s\n(ADR 0046 section 1). It is:\n%s", name, want, help)
 		}
@@ -742,7 +736,7 @@ A long flag takes two dashes and a one-letter flag takes one. Give a value as
 				t.Errorf("strata %s --help contains %q, want it absent (ADR 0046 section 1). It is:\n%s", name, word, help)
 			}
 		}
-		if short := cmd46WantHelp(t, []string{name, "-h"}); short != help {
+		if short := cmd46WantHelp(t, []string{"admin", tc.name, "-h"}); short != help {
 			t.Errorf("strata %s -h printed\n%s\nwant what --help prints (ADR 0049 section 2)", name, short)
 		}
 	}
@@ -751,9 +745,8 @@ A long flag takes two dashes and a one-letter flag takes one. Give a value as
 // TestCommandsTakeTheLetter pins ADR 0046 section 1: -b works in a command.
 func TestCommandsTakeTheLetter(t *testing.T) {
 	dir, k := cmd46Bucket(t, 7)
-	cmd46Want(t, "strata info -b", flags49Run(t, "info", "-b", dir), 0,
+	cmd46Want(t, "strata admin info -b", flags49Run(t, "admin", "info", "-b", dir), 0,
 		cmd46Head(dir, 2, 12345, 7, "host/1", k[0], "ok")+cmd46Tail(1), "")
-	cmd46Want(t, "strata snapshots -b", flags49Run(t, "snapshots", "-b", dir), 0, cmd46Line(7, k[0], "yes"), "")
 }
 
 // cmd46WantASCII requires every byte of s to be printable ASCII or the end of a
@@ -778,29 +771,29 @@ func TestCommandsPrintOneASCIILine(t *testing.T) {
 		key := "snapshots/" + odd + ".json.gz"
 		cmd46PutRoot(t, dir, 1, 3, 12345, key, odd)
 		for name, stdout := range map[string]string{
-			"info":      cmd46Head(dir, 1, 12345, 3, odd, key, "missing"),
-			"snapshots": cmd46Bad(3, key, "missing", "yes"),
+			"info":  cmd46Head(dir, 1, 12345, 3, odd, key, "missing"),
+			"check": "",
 		} {
 			got := cmd46Run(t, name, dir)
-			cmd46Want(t, "strata "+name, got, 3, stdout, strings.Trim(strconv.QuoteToASCII(odd), `"`)+".json.gz")
-			cmd46WantASCII(t, "strata "+name+" stdout", got.stdout)
-			cmd46WantASCII(t, "strata "+name+" stderr", got.stderr)
+			cmd46Want(t, "strata admin "+name, got, 3, stdout, strings.Trim(strconv.QuoteToASCII(odd), `"`)+".json.gz")
+			cmd46WantASCII(t, "strata admin "+name+" stdout", got.stdout)
+			cmd46WantASCII(t, "strata admin "+name+" stderr", got.stderr)
 		}
 	})
 	t.Run("a root pointer that is not one", func(t *testing.T) {
 		dir := cmd46Empty(t)
 		cmd46Put(t, dir, "root", []byte(odd))
-		for _, name := range cmd46Names {
+		for _, name := range cmd46Readers {
 			got := cmd46Run(t, name, dir)
-			cmd46Want(t, "strata "+name, got, 3, "", cmd46Integrity)
-			cmd46WantASCII(t, "strata "+name+" stderr", got.stderr)
+			cmd46Want(t, "strata admin "+name, got, 3, "", cmd46Integrity)
+			cmd46WantASCII(t, "strata admin "+name+" stderr", got.stderr)
 		}
 	})
 }
 
 // TestSplitCommand pins ADR 0046 sections 1 and 7: the first argument is the
 // command if it does not begin with "-". The empty argument is
-// TestRunMainRefusesAnUnknownCommand's, since section 7 does not say how
+// TestRefusedForms's, in admin_command_test.go, since section 7 does not say how
 // splitCommand tells it from no command.
 func TestSplitCommand(t *testing.T) {
 	for _, tc := range []struct {

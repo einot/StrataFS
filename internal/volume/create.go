@@ -7,7 +7,7 @@ package volume
 // (ADR 0067 §10, exemption E19).
 //
 // Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §6, §8, §10, §12;
-// docs/adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md §6, §14
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §12, §13
 
 import (
 	"bytes"
@@ -27,16 +27,6 @@ import (
 
 // defaultMaxChunk is the max-chunk of a new filesystem if the operator asks for none.
 const defaultMaxChunk = 1 << 20
-
-// defaultCompression is the compression of a new filesystem if the operator does not say.
-// In an encrypted one the lengths of compressed blocks tell something about the files, so
-// there the operator has to ask for it (ADR 0073 §6).
-func defaultCompression(encrypted bool) seal.Compression {
-	if encrypted {
-		return seal.CompressionNone
-	}
-	return seal.CompressionDeflate
-}
 
 // Run does steps 6 to 8. It judges key as JudgeCreation does, but if Encrypted is
 // true, a nil key always gives seal.ErrNoKey. With Resume it unlocks the strata-config
@@ -83,22 +73,19 @@ func (c *Creation) Run(ctx context.Context, key *seal.Key) (seal.Config, error) 
 	return sealer.Config(), nil
 }
 
-// makeConfig makes the strata-config of a new filesystem, with an id of its own.
+// makeConfig makes the strata-config of a new filesystem, with an id of its own. It has no
+// compression, since this release does not compress (ADR 0070 §13).
 func (c *Creation) makeConfig(key *seal.Key) ([]byte, error) {
 	maxChunk := c.options.MaxChunk
 	if maxChunk == 0 {
 		maxChunk = defaultMaxChunk
 	}
-	compression := c.options.Compression
-	if compression == 0 {
-		compression = defaultCompression(c.options.Encrypted)
-	}
 	var object []byte
 	var err error
 	if c.options.Encrypted {
-		object, err = seal.NewKeyedConfig(maxChunk, compression, key)
+		object, err = seal.NewKeyedConfig(maxChunk, seal.CompressionNone, key)
 	} else {
-		object, err = seal.NewPlainConfig(maxChunk, compression)
+		object, err = seal.NewPlainConfig(maxChunk, seal.CompressionNone)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", c.bucket.name, err)
@@ -329,8 +316,8 @@ func (b namedObjects) errStop(text string, kinds []error, causes ...error) error
 // errConfigTaken is for a strata-config that is not of this run. wrote is " and wrote
 // nothing", or empty after an unconditional write.
 func (b namedObjects) errConfigTaken(wrote string) error {
-	return b.errStop("another run of strata create has written strata-config, so this run stopped"+wrote+
-		`; if no other run is active, finish that creation with "strata create --resume", `+
+	return b.errStop("another run of strata admin create has written strata-config, so this run stopped"+wrote+
+		`; if no other run is active, finish that creation with "strata admin create --resume", `+
 		"and for an encrypted filesystem with the key file of that run",
 		[]error{ErrConfigTaken})
 }
@@ -341,7 +328,7 @@ func (b namedObjects) errConfigNotStored(causes ...error) error {
 }
 
 func (b namedObjects) errConfigInDoubt(causes ...error) error {
-	return b.errStop(`it is not known whether strata-config was stored; run "strata create --resume", `+
+	return b.errStop(`it is not known whether strata-config was stored; run "strata admin create --resume", `+
 		"and if that finds nothing, run this command again",
 		[]error{ErrInDoubt, ErrConfigStored}, causes...)
 }
@@ -356,12 +343,12 @@ func (b namedObjects) errConfigLate(causes ...error) error {
 
 func (b namedObjects) errConfigUnsupported() error {
 	return b.errStop("the store does not support conditional writes, so nothing was written; "+
-		`see "strata --check" and --allow-unconditional-root`,
+		`see "strata admin test-store" and --allow-unconditional-root`,
 		[]error{ErrNotStored, store.ErrUnsupported})
 }
 
 func (b namedObjects) errBlockNotStored(cause error) error {
-	return b.errStop(`the first block was not stored; run "strata create --resume" to finish the creation`,
+	return b.errStop(`the first block was not stored; run "strata admin create --resume" to finish the creation`,
 		[]error{ErrNotStored, ErrConfigStored}, cause)
 }
 
@@ -374,12 +361,12 @@ func (b namedObjects) errCreated() error {
 }
 
 func (b namedObjects) errFsinfoNotStored(causes ...error) error {
-	return b.errStop(`fsinfo was not stored; run "strata create --resume" to finish the creation`,
+	return b.errStop(`fsinfo was not stored; run "strata admin create --resume" to finish the creation`,
 		[]error{ErrNotStored, ErrConfigStored}, causes...)
 }
 
 func (b namedObjects) errFsinfoInDoubt(causes ...error) error {
-	return b.errStop(`it is not known whether fsinfo was stored; run "strata create --resume", `+
+	return b.errStop(`it is not known whether fsinfo was stored; run "strata admin create --resume", `+
 		"which finishes the creation or says to mount the filesystem",
 		[]error{ErrInDoubt, ErrConfigStored}, causes...)
 }
@@ -394,6 +381,6 @@ func (b namedObjects) errFsinfoLate(causes ...error) error {
 
 func (b namedObjects) errFsinfoUnsupported() error {
 	return b.errStop("the store does not support conditional writes, so fsinfo was not stored; "+
-		`to finish the creation, run "strata create --resume --allow-unconditional-root"`,
+		`to finish the creation, run "strata admin create --resume --allow-unconditional-root"`,
 		[]error{ErrNotStored, ErrConfigStored, store.ErrUnsupported})
 }

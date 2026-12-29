@@ -1,7 +1,8 @@
 package main
 
-// strata create makes a filesystem of bucket format 3. Nothing can mount one yet, so no
-// command line reaches it: only tests call runCreate.
+// strata admin create makes a filesystem of bucket format 3. Nothing can mount one yet, so
+// no command line reaches it: only tests call runCreate. It makes no filesystem with
+// compression, since this release does not compress (ADR 0070 §13).
 //
 // The run is a straight line, and its state is in the bucket. So there is no machine for it
 // (ADR 0067 §10, exemption E19). The checks of its flags judge whether an input is fit to
@@ -9,7 +10,7 @@ package main
 //
 // Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §6, §10, §12;
 // docs/adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md §8, §9, §10;
-// docs/adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md §6
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §1, §13
 
 import (
 	"context"
@@ -35,7 +36,7 @@ import (
 	"strata/internal/volume"
 )
 
-// createEnv is what strata create takes from its surroundings. A test replaces fields.
+// createEnv is what strata admin create takes from its surroundings. A test replaces fields.
 type createEnv struct {
 	// open opens the bucket and creates nothing. For a local directory that does not
 	// exist, the error matches fs.ErrNotExist.
@@ -55,8 +56,8 @@ func processCreateEnv() createEnv {
 	}
 }
 
-// runCreate runs strata create with args, which leave out the word create, and returns
-// the exit status. SIGINT and SIGTERM end the context that it makes from ctx.
+// runCreate runs strata admin create with args, which leave out the words admin and create,
+// and returns the exit status. SIGINT and SIGTERM end the context that it makes from ctx.
 //
 // Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §6, §12
 func runCreate(ctx context.Context, args []string, stdout, stderr io.Writer, env createEnv) int {
@@ -88,24 +89,21 @@ func runCreate(ctx context.Context, args []string, stdout, stderr io.Writer, env
 	defer restoreStdLog()
 	logBuild(log, currentBuild())
 
-	return endCreate(stderr, createFilesystem(ctx, given, stdout, stderr, log, env))
+	return endCreate(stderr, createFilesystem(ctx, given, stdout, log, env))
 }
 
 // endCreate prints err, if there is one, and returns the exit status.
 func endCreate(stderr io.Writer, err error) int {
-	if err == nil {
+	switch {
+	case err == nil:
 		return 0
-	}
-	fmt.Fprintln(stderr, "strata: "+escapeText(err.Error()))
-	var usage usageError
-	if errors.As(err, &usage) {
-		fmt.Fprintf(stderr, "Run \"%s --help\" to list the flags.\n", commandName("create"))
+	case printError(stderr, err, commandName("create")):
 		return 2
 	}
 	return 1
 }
 
-// createFlags holds the values of the flags of strata create.
+// createFlags holds the values of the flags of strata admin create.
 type createFlags struct {
 	source             bucketFlags
 	keyFile            *string
@@ -119,18 +117,17 @@ type createFlags struct {
 	allowUnconditional *bool
 }
 
-// registerCreateFlags defines the flags of strata create in fs.
+// registerCreateFlags defines the flags of strata admin create in fs.
 func registerCreateFlags(fs *flag.FlagSet) createFlags {
 	// parseFlags reports help by its error, so the value itself is not needed.
 	fs.Bool("help", false, "print this help, then exit")
-	// The default of --compression depends on another flag, so only its usage says it.
 	return createFlags{
 		source:             registerBucketFlags(fs),
 		keyFile:            fs.String("key-file", "", "encrypt the filesystem with the key in the file at `PATH`, which holds exactly 32 random bytes"),
 		generateKey:        fs.Bool("generate-key", false, "make the key file first; there must be nothing at its path"),
 		noEncryption:       fs.Bool("no-encryption", false, "make a filesystem that is not encrypted"),
 		chunkKiB:           fs.Int("chunk-size", 1024, "chunk size in `KiB`, at most 16384 for a plain filesystem and 32768 for an encrypted one; 0 means the default"),
-		compression:        fs.String("compression", "", "`METHOD` to compress the data with: none or deflate. The default is deflate for a plain filesystem and none for an encrypted one, for which the text above says what deflate gives away"),
+		compression:        fs.String("compression", "", "`METHOD` to compress the data with; this release has only none, which is the default"),
 		uid:                fs.Int("uid", -1, "owner `UID` of the root directory (-1: the user strata runs as)"),
 		gid:                fs.Int("gid", -1, "owner `GID` of the root directory (-1: the group strata runs as)"),
 		resume:             fs.Bool("resume", false, "finish a creation that was interrupted"),
@@ -138,7 +135,7 @@ func registerCreateFlags(fs *flag.FlagSet) createFlags {
 	}
 }
 
-// createPlan is a command line of strata create that was accepted.
+// createPlan is a command line of strata admin create that was accepted.
 type createPlan struct {
 	source   bucketFlags
 	ref      bucketRef
@@ -164,7 +161,7 @@ func judgeCreateFlags(given createFlags) (createPlan, error) {
 	}
 	ref, err := parseBucketSpec(bucket)
 	if err != nil {
-		return createPlan{}, usageError{err}
+		return createPlan{}, usageError{err: err}
 	}
 	if err := judgeStoreFlags(ref, given.source); err != nil {
 		return createPlan{}, err
@@ -183,13 +180,12 @@ func judgeCreateFlags(given createFlags) (createPlan, error) {
 		return createPlan{}, usageErrorf("--generate-key cannot be given with --resume: a creation that is resumed has its key file already")
 	}
 
-	compression, err := compressionFlag(*given.compression)
-	if err != nil {
-		return createPlan{}, usageError{err}
+	if err := judgeCompression(*given.compression); err != nil {
+		return createPlan{}, usageError{err: err}
 	}
 	maxChunk, err := createChunkSize(*given.chunkKiB, encrypted)
 	if err != nil {
-		return createPlan{}, usageError{err}
+		return createPlan{}, usageError{err: err}
 	}
 	if !given.chunkGiven {
 		// So that --resume compares only what the operator asked for.
@@ -197,10 +193,10 @@ func judgeCreateFlags(given createFlags) (createPlan, error) {
 	}
 	uid, gid := currentIDs()
 	if uid, err = ownerID("--uid", *given.uid, uid); err != nil {
-		return createPlan{}, usageError{err}
+		return createPlan{}, usageError{err: err}
 	}
 	if gid, err = ownerID("--gid", *given.gid, gid); err != nil {
-		return createPlan{}, usageError{err}
+		return createPlan{}, usageError{err: err}
 	}
 
 	if encrypted && os.IsPathSeparator(keyFile[len(keyFile)-1]) {
@@ -230,7 +226,6 @@ func judgeCreateFlags(given createFlags) (createPlan, error) {
 			Encrypted:          encrypted,
 			Resume:             *given.resume,
 			MaxChunk:           maxChunk,
-			Compression:        compression,
 			UID:                uid,
 			GID:                gid,
 			AllowUnconditional: *given.allowUnconditional,
@@ -239,18 +234,16 @@ func judgeCreateFlags(given createFlags) (createPlan, error) {
 	}, nil
 }
 
-// compressionFlag reads --compression, which is empty if it was not given. 0 then lets
-// internal/volume take the default, or what strata-config says (ADR 0073 §6).
-func compressionFlag(word string) (seal.Compression, error) {
+// judgeCompression judges --compression, which is empty if it was not given. Nothing takes
+// its value from here, since every filesystem is made with none (ADR 0070 §13).
+func judgeCompression(word string) error {
 	switch word {
-	case "":
-		return 0, nil
-	case "none":
-		return seal.CompressionNone, nil
+	case "", "none":
+		return nil
 	case "deflate":
-		return seal.CompressionDeflate, nil
+		return errors.New("--compression deflate is not possible: this release of strata does not compress; leave out --compression, or give none")
 	}
-	return 0, fmt.Errorf("--compression %s is not known; give none or deflate", strconv.QuoteToASCII(word))
+	return fmt.Errorf("--compression %s is not known; give none", strconv.QuoteToASCII(word))
 }
 
 // createChunkSize is chunkSizeBytes with the ranges of format 3.
@@ -382,10 +375,10 @@ func isAtOrBelow(path string, info, dir fs.FileInfo) (bool, error) {
 	}
 }
 
-// createFilesystem is strata create after its flags were read.
+// createFilesystem is strata admin create after its flags were read.
 //
 // Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §6
-func createFilesystem(ctx context.Context, given createFlags, stdout, stderr io.Writer, log *slog.Logger, env createEnv) error {
+func createFilesystem(ctx context.Context, given createFlags, stdout io.Writer, log *slog.Logger, env createEnv) error {
 	p, err := judgeCreateFlags(given)
 	if err != nil {
 		return err
@@ -393,7 +386,7 @@ func createFilesystem(ctx context.Context, given createFlags, stdout, stderr io.
 	p.options.Now = env.now
 
 	// The key is destroyed when this returns, and so before the result is printed.
-	name, config, err := p.create(ctx, stderr, log, env)
+	name, config, err := p.create(ctx, log, env)
 	if err != nil {
 		return err
 	}
@@ -409,7 +402,7 @@ func createFilesystem(ctx context.Context, given createFlags, stdout, stderr io.
 
 // create does steps 1 to 8 of ADR 0067 §6, but for the check of the flags. It returns the
 // name of the store and what the new filesystem is.
-func (p createPlan) create(ctx context.Context, stderr io.Writer, log *slog.Logger, env createEnv) (name string, config seal.Config, err error) {
+func (p createPlan) create(ctx context.Context, log *slog.Logger, env createEnv) (name string, config seal.Config, err error) {
 	var key *seal.Key
 	defer func() {
 		if key != nil {
@@ -440,11 +433,6 @@ func (p createPlan) create(ctx context.Context, stderr io.Writer, log *slog.Logg
 		}
 	}
 
-	if p.options.Encrypted && p.options.Compression == seal.CompressionDeflate {
-		if _, err := io.WriteString(stderr, compressionWarning); err != nil {
-			return "", seal.Config{}, fmt.Errorf("the warning about compression could not be printed, so nothing was created: %w", err)
-		}
-	}
 	if err := ctx.Err(); err != nil {
 		return "", seal.Config{}, fmt.Errorf("%s: the creation was interrupted, and nothing was written; run the command again: %w", name, err)
 	}
@@ -535,7 +523,7 @@ func (p createPlan) adviseKeyFile(err error) error {
 	return fmt.Errorf("%w; %s", err, advice)
 }
 
-// result is what strata create prints of the filesystem that it made.
+// result is what strata admin create prints of the filesystem that it made.
 func (p createPlan) result(config seal.Config) string {
 	encryption := "none"
 	if config.Encrypted {
@@ -555,25 +543,16 @@ func (p createPlan) result(config seal.Config) string {
 	return b.String()
 }
 
-// compressionWarning is printed before an encrypted filesystem with compression is made,
-// and is in the help (ADR 0073 §6).
-const compressionWarning = `Without compression, someone who can read the bucket but has no key can already see roughly how large your files are. With compression, that person also sees how well each part of a file shrinks. This can show what kind of data it holds and where it changes, and makes known files easier to recognise.
-
-If a file holds a secret near text that comes from outsiders, as logs, mailboxes and databases often do, it can help them to guess the secret. They need no access to this filesystem to do that.
-
-If this matters, do not use compression. This cannot be changed later.
-`
-
-// createHelpText is the help of strata create up to the warning about compression.
-const createHelpText = `strata create - make a filesystem in an empty bucket
+// createHelpText is the help of strata admin create up to the list of flags.
+const createHelpText = `strata admin create - make a filesystem in an empty bucket
 
 It writes to the bucket, and refuses one that already holds something.
 
 Usage:
-  strata create --bucket BUCKET --key-file PATH [--generate-key] [flags]
-  strata create --bucket BUCKET --no-encryption [flags]
-  strata create --bucket BUCKET --resume --key-file PATH [flags]
-  strata create --bucket BUCKET --resume --no-encryption [flags]
+  strata admin create --bucket BUCKET --key-file PATH [--generate-key] [flags]
+  strata admin create --bucket BUCKET --no-encryption [flags]
+  strata admin create --bucket BUCKET --resume --key-file PATH [flags]
+  strata admin create --bucket BUCKET --resume --no-encryption [flags]
 
 The key file holds the key of an encrypted filesystem. If you lose it, you lose
 the data: nothing in the bucket helps, and nobody can help. Keep a copy of the
@@ -589,13 +568,12 @@ Exit status:
   1  the bucket was refused, or the creation failed
   2  the command line is wrong
 
-With --key-file and --compression deflate:
-
 `
 
-// writeCreateHelp writes what strata create --help prints, flags being the flags it lists.
+// writeCreateHelp writes what strata admin create --help prints, flags being the flags it
+// lists.
 func writeCreateHelp(w io.Writer, flags *flag.FlagSet) error {
-	if _, err := io.WriteString(w, createHelpText+compressionWarning+"\n"+flagsIntro); err != nil {
+	if _, err := io.WriteString(w, createHelpText+flagsIntro); err != nil {
 		return err
 	}
 	return writeFlags(w, flags)
