@@ -147,9 +147,10 @@ func (f testFault) of(key string) error {
 	return nil
 }
 
-// testHang lets each Get of a key that match accepts wait.
+// testHang lets each Get of a key that match accepts wait, or each Put if isPut is set.
 type testHang struct {
 	match func(string) bool
+	isPut bool
 	free  chan struct{}
 	once  sync.Once
 }
@@ -193,7 +194,16 @@ func (b *testBucket) failPuts(match func(key string) bool, err error) {
 
 // hang makes each Get and GetWithETag of a key that match accepts wait until release or the end of its ctx.
 func (b *testBucket) hang(match func(key string) bool) (release func()) {
-	h := &testHang{match: match, free: make(chan struct{})}
+	return b.addHang(match, false)
+}
+
+// hangPuts is hang for Put and PutIfMatch. Such a call has stored nothing while it waits, and puts counts it.
+func (b *testBucket) hangPuts(match func(key string) bool) (release func()) {
+	return b.addHang(match, true)
+}
+
+func (b *testBucket) addHang(match func(key string) bool, isPut bool) (release func()) {
+	h := &testHang{match: match, isPut: isPut, free: make(chan struct{})}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.hangs = append(b.hangs, h)
@@ -294,22 +304,11 @@ func (b *testBucket) beginGet(ctx context.Context, key string, canHang bool) err
 	b.mu.Lock()
 	b.getKeys = append(b.getKeys, key)
 	var hang *testHang
-	for _, h := range b.hangs {
-		if canHang && h.match(key) {
-			select {
-			case <-h.free:
-			default:
-				hang = h
-			}
-		}
+	if canHang {
+		hang = b.hangOf(key, false)
 	}
 	b.mu.Unlock()
-	if hang != nil {
-		select {
-		case <-hang.free:
-		case <-ctx.Done():
-		}
-	}
+	hang.wait(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -318,15 +317,45 @@ func (b *testBucket) beginGet(ctx context.Context, key string, canHang bool) err
 	return b.getFault.of(key)
 }
 
-// beginPut notes a write, and gives the error that it then has.
+// beginPut notes a write, waits if it must, and gives the error that the write then has.
 func (b *testBucket) beginPut(ctx context.Context, key string) error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.putKeys = append(b.putKeys, key)
+	hang := b.hangOf(key, true)
+	b.mu.Unlock()
+	hang.wait(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	return b.putFault.of(key)
+}
+
+// hangOf is what a read or a write of this key waits for, or nil. The caller has the lock.
+func (b *testBucket) hangOf(key string, isPut bool) *testHang {
+	var hang *testHang
+	for _, h := range b.hangs {
+		if h.isPut == isPut && h.match(key) {
+			select {
+			case <-h.free:
+			default:
+				hang = h
+			}
+		}
+	}
+	return hang
+}
+
+// wait returns at release or at the end of ctx, and at once for nil.
+func (h *testHang) wait(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	select {
+	case <-h.free:
+	case <-ctx.Done():
+	}
 }
 
 func (b *testBucket) Name() string { return "test:bucket" }

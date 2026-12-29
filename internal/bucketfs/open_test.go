@@ -114,19 +114,48 @@ func TestOpen_MaxDirty(t *testing.T) {
 	}
 }
 
-// TestOpen_LostRootDirectory covers ADR 0069: a mount without its root directory does not begin.
+// TestOpen_LostRootDirectory covers ADR 0069 and ADR 0067 §7: a mount without its root directory does not begin, and
+// writes nothing. A mount that made a new root directory in its place would hide every file.
 func TestOpen_LostRootDirectory(t *testing.T) {
-	b := testMake(t, testChunk)
-	for _, key := range b.keys(testBlockKey) {
-		b.lose(key)
-	}
-	_, o := testPrepare(t, b)
-	err := testOpenRefused(t, o)
-	if !errors.Is(err, block.ErrMissing) {
-		t.Errorf("Open = %v, want an error that matches block.ErrMissing (ADR 0069)", err)
-	}
-	if text := err.Error(); !strings.HasPrefix(text, "test:bucket: ") || !strings.Contains(text, "the root directory cannot be read") {
-		t.Errorf("Open = %q, want the name of the bucket, and that the root directory cannot be read (ADR 0069)", text)
+	for _, tc := range []struct {
+		name string
+		make func(t *testing.T) *testBucket
+	}{
+		{"every block of a new filesystem", func(t *testing.T) *testBucket {
+			b := testMake(t, testChunk)
+			for _, key := range b.keys(testBlockKey) {
+				b.lose(key)
+			}
+			return b
+		}},
+		{"the block of the inode file with the root directory", func(t *testing.T) *testBucket {
+			b := testMutateLeaf(t)
+			fs := testOpen(t, b, func(o *Options) { o.ReadOnly = true })
+			key := fs.inodeKey(inode.Root)
+			testMust(t, "Close of the mount that finds the block", fs.Close(context.Background()))
+			b.lose(key)
+			return b
+		}},
+	} {
+		for _, isReadOnly := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, read-only: %v", tc.name, isReadOnly), func(t *testing.T) {
+				b := tc.make(t)
+				_, o := testPrepare(t, b)
+				o.ReadOnly = isReadOnly
+				before := b.puts(testAny)
+				err := testOpenRefused(t, o)
+				if !errors.Is(err, block.ErrMissing) {
+					t.Errorf("Open = %v, want an error that matches block.ErrMissing (ADR 0069)", err)
+				}
+				if text := err.Error(); !strings.HasPrefix(text, "test:bucket: ") ||
+					!strings.Contains(text, "the root directory cannot be read") {
+					t.Errorf("Open = %q, want the name of the bucket, and that the root directory cannot be read (ADR 0069)", text)
+				}
+				if puts := b.puts(testAny); before != 0 || puts != 0 {
+					t.Errorf("the bucket got %d writes before Open and %d with it, want none (ADR 0067 §7)", before, puts)
+				}
+			})
+		}
 	}
 }
 
