@@ -11,16 +11,18 @@ import (
 )
 
 // TestSuiteOnWrappedBlobfs is a check of the suite and not of a backend. blobfs
-// declares neither a zero verifier nor a namespace that is durable on return, so
-// TestBlobfs skips the tests of both, and a mistake in their bodies would show
-// only once another backend ran them. Here two thin wrappers give blobfs the
-// other values of ADR 0061 section 10, and the bodies run.
+// declares neither a zero verifier, nor an exact max, nor a namespace that is
+// durable on return, so TestBlobfs skips the tests of all three, and only another
+// backend would run their bodies. Here two thin wrappers give blobfs the other
+// values of ADR 0061 section 10, and the bodies run.
 func TestSuiteOnWrappedBlobfs(t *testing.T) {
+	t.Parallel()
 	t.Run("KeyedHashListing", func(t *testing.T) {
 		b := wrapped(func(fs vfs.FS) vfs.FS { return hashOrderFS{fs} })
 		b.name = "blobfs listed in keyed-hash order"
 		b.caps.readDirByName = false
 		b.caps.readDirVerifier = verifierAlwaysZero
+		b.caps.readDirMaxExact = true
 		runGroupNamed(t, b, "ReadDir")
 	})
 	t.Run("CommitBeforeReturn", func(t *testing.T) {
@@ -67,7 +69,8 @@ func unwrap(fs vfs.FS) vfs.FS {
 
 // hashOrderFS lists a directory in the order of a keyed hash of its names. An
 // entry's cookie is its hash, so it depends on no other entry, and the verifier
-// is always zero. Its max counts bytes, at 24 for each entry and its name.
+// is always zero. Its max is exact, by the size of the reply that replySize gives
+// (ADR 0069 section 3).
 type hashOrderFS struct{ vfs.FS }
 
 // hashCookie is the cookie of a real entry, never 0, 1 or 2.
@@ -114,12 +117,12 @@ func (f hashOrderFS) ReadDir(ctx context.Context, c vfs.Caller, dir vfs.Handle, 
 	slices.SortFunc(all, func(a, b vfs.DirEntry) int { return cmp.Compare(a.Cookie, b.Cookie) })
 
 	var page []vfs.DirEntry
-	size := 0
+	size := replyBase
 	for _, ent := range all {
 		if ent.Cookie <= cookie {
 			continue
 		}
-		size += 24 + len(ent.Name)
+		size += entrySize(ent, plus)
 		if size > int(limit) {
 			if len(page) == 0 {
 				return nil, false, zeroVerf, vfs.ErrTooSmall
@@ -131,8 +134,8 @@ func (f hashOrderFS) ReadDir(ctx context.Context, c vfs.Caller, dir vfs.Handle, 
 	return page, true, zeroVerf, nil
 }
 
-// commitEachFS commits before each of the six calls of ADR 0061 section 10's
-// first row returns nil.
+// commitEachFS commits before each of the eight calls of ADR 0061 section 10's
+// first row returns nil: SetAttr, and the seven that change a directory.
 type commitEachFS struct{ vfs.FS }
 
 // stored returns err, or what a Commit returns if err is nil. It commits through
@@ -148,9 +151,20 @@ func (f commitEachFS) stored(ctx context.Context, err error) error {
 	return f.FS.Commit(ctx, h, 0, 0)
 }
 
+func (f commitEachFS) SetAttr(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.SetAttr) (vfs.Attr, error) {
+	a, err := f.FS.SetAttr(ctx, c, h, sa)
+	return a, f.stored(ctx, err)
+}
+
 func (f commitEachFS) Create(ctx context.Context, c vfs.Caller, dir vfs.Handle, name string, sa vfs.SetAttr,
 	excl bool) (vfs.Handle, vfs.Attr, error) {
 	h, a, err := f.FS.Create(ctx, c, dir, name, sa, excl)
+	return h, a, f.stored(ctx, err)
+}
+
+func (f commitEachFS) CreateExclusive(ctx context.Context, c vfs.Caller, dir vfs.Handle, name string,
+	verf [8]byte) (vfs.Handle, vfs.Attr, error) {
+	h, a, err := f.FS.CreateExclusive(ctx, c, dir, name, verf)
 	return h, a, f.stored(ctx, err)
 }
 

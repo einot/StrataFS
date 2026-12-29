@@ -3,6 +3,7 @@ package conformance
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -18,6 +19,8 @@ var readDirTests = []conformanceTest{
 	{"VerifierChangesOnModify", testReadDirVerifierChanges},
 	{"VerifierAlwaysZero", testReadDirVerifierAlwaysZero},
 	{"AfterConcurrentCreates", testReadDirAfterConcurrentCreates},
+	{"NoReplyIsLargerThanMax", testReadDirNoReplyIsLargerThanMax},
+	{"MaxAndTheFirstEntry", testReadDirMaxAndTheFirstEntry},
 }
 
 // fillDir makes a directory "dir" with many entries of every kind, and returns
@@ -40,6 +43,114 @@ func fillDir(e *env) (vfs.Handle, []string) {
 		e.create(callerOwner, dir, add(name), 0o644)
 	}
 	return dir, names
+}
+
+// longNamesDir makes a directory "long" with 40 files whose names have 241 bytes,
+// and returns its handle and their names. The files are made at the same time, so
+// that a backend that stores each before it returns can store them together.
+func longNamesDir(e *env) (vfs.Handle, []string) {
+	e.t.Helper()
+	const count, length = 40, 241
+	dir := e.mkdir(callerOwner, e.root(), "long", 0o755)
+	names := make([]string, count)
+	errs := make([]error, count)
+	var wg sync.WaitGroup
+	for i := range count {
+		prefix := fmt.Sprintf("%02d-", i)
+		names[i] = prefix + strings.Repeat("n", length-len(prefix))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, errs[i] = e.fs.Create(e.ctx, callerOwner, dir, names[i], vfs.SetAttr{}, true)
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		e.must(fmt.Sprintf("Create of %q", names[i]), err)
+	}
+	return dir, names
+}
+
+// testReadDirNoReplyIsLargerThanMax: max is "the most that the READDIR3resok or
+// READDIRPLUS3resok which carries the entries may take, its other fields and all
+// XDR overhead included", and a caller that follows the cookies gets every entry
+// "exactly once".
+//
+// Source: the ReadDir doc comment; ADR 0069 section 3, and section 12, test 6;
+// ADR 0061 section 10, the row on max.
+func testReadDirNoReplyIsLargerThanMax(t *testing.T, b backend) {
+	if !b.caps.readDirMaxExact {
+		t.Skipf("%s declares that its max is an estimate", b.name)
+	}
+	e := newEnv(t, b)
+	for _, fill := range []func(*env) (vfs.Handle, []string){longNamesDir, fillDir} {
+		dir, names := fill(e)
+		slices.Sort(names)
+		for _, plus := range []bool{false, true} {
+			for _, limit := range []uint32{512, 1024, 4096, 8192, 65536} {
+				what := fmt.Sprintf("%d names, max %d, plus %v", len(names), limit, plus)
+				l, err := e.tryReadDir(callerOwner, dir, 0, zeroVerf, limit, plus)
+				if err != nil {
+					t.Errorf("%s: %v", what, err)
+					continue
+				}
+				if l.largest > int(limit) {
+					t.Errorf("%s: a reply has %d bytes", what, l.largest)
+				}
+				if got := sortedNames(realEntries(l.entries)); !slices.Equal(got, names) {
+					t.Errorf("%s: ReadDir listed %q, want each of %q once", what, got, names)
+				}
+			}
+		}
+	}
+}
+
+// testReadDirMaxAndTheFirstEntry: ReadDir "returns at least one if any is left to
+// list. If the first of those does not fit in max, it fails with ErrTooSmall. If
+// none is left, it returns none and eof, whatever max is." The first entry that is
+// left here is the one after "..", whose cookie is 2.
+//
+// Source: the ReadDir doc comment; ADR 0069 section 3, and section 12, test 6.
+func testReadDirMaxAndTheFirstEntry(t *testing.T, b backend) {
+	if !b.caps.readDirMaxExact {
+		t.Skipf("%s declares that its max is an estimate", b.name)
+	}
+	const afterDotDot = 2
+	e := newEnv(t, b)
+	for _, fill := range []func(*env) (vfs.Handle, []string){longNamesDir, fillDir} {
+		dir, names := fill(e)
+		for _, plus := range []bool{false, true} {
+			what := fmt.Sprintf("%d names, plus %v", len(names), plus)
+			all, verf := e.readDirFrom(callerOwner, dir, afterDotDot, zeroVerf, largeMax, plus)
+			if len(all) != len(names) {
+				t.Fatalf("%s: ReadDir after \"..\" listed %d entries, want %d", what, len(all), len(names))
+			}
+			first, last := all[0], all[len(all)-1]
+			need := uint32(replySize(all[:1], plus))
+
+			for _, limit := range []uint32{0, 1, need - 1} {
+				_, _, _, err := e.fs.ReadDir(e.ctx, callerOwner, dir, afterDotDot, verf, limit, plus)
+				wantStatus(t, fmt.Sprintf("%s: ReadDir with max %d, where the first entry needs %d", what, limit, need), err,
+					vfs.ErrTooSmall)
+			}
+
+			got, eof, _, err := e.fs.ReadDir(e.ctx, callerOwner, dir, afterDotDot, verf, need, plus)
+			e.must(fmt.Sprintf("%s: ReadDir with max %d, which the first entry needs", what, need), err)
+			if len(got) != 1 || got[0].Name != first.Name || got[0].Cookie != first.Cookie {
+				t.Errorf("%s: with max %d ReadDir listed %q, want just %q", what, need, sortedNames(got), first.Name)
+			}
+			if eof {
+				t.Errorf("%s: with max %d ReadDir gave eof, with %d entries left", what, need, len(all)-1)
+			}
+
+			got, eof, _, err = e.fs.ReadDir(e.ctx, callerOwner, dir, last.Cookie, verf, 0, plus)
+			e.must(what+": ReadDir with max 0 from the cookie of the last entry", err)
+			if len(got) != 0 || !eof {
+				t.Errorf("%s: with max 0 from the cookie of the last entry, ReadDir listed %q with eof %v, want nothing and eof",
+					what, sortedNames(got), eof)
+			}
+		}
+	}
 }
 
 // sortedNames returns the names of entries, sorted.

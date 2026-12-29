@@ -13,7 +13,10 @@ import (
 )
 
 // TestBlobfs runs the whole suite against blobfs over a local directory.
-func TestBlobfs(t *testing.T) { runConformance(t, blobfsBackend()) }
+func TestBlobfs(t *testing.T) {
+	t.Parallel()
+	runConformance(t, blobfsBackend())
+}
 
 // blobfsBackend describes blobfs, with the capabilities that ADR 0061 section
 // 10 gives it. It never calls Run, so nothing commits in the background.
@@ -23,6 +26,8 @@ func blobfsBackend() backend {
 	b.caps.namespaceDurableOnReturn = false
 	b.caps.readDirByName = true
 	b.caps.readDirVerifier = verifierChangesOnModify
+	b.caps.readDirMaxExact = false
+	b.caps.snapshotNameRefused = false
 	b.openWritable = openBlobfsWritable
 	b.openReadOnly = openBlobfsReadOnly
 	b.closeFS = closeBlobfs

@@ -44,11 +44,16 @@ func runConformance(t *testing.T, b backend) {
 	}
 }
 
-// runGroup runs one group against b.
+// runGroup runs one group against b. Its tests run at the same time, since each
+// has a directory of its own, and a backend whose calls wait for the store spends
+// most of a test waiting.
 func runGroup(t *testing.T, b backend, g testGroup) {
 	t.Run(g.name, func(t *testing.T) {
 		for _, ct := range g.tests {
-			t.Run(ct.name, func(t *testing.T) { ct.fn(t, b) })
+			t.Run(ct.name, func(t *testing.T) {
+				t.Parallel()
+				ct.fn(t, b)
+			})
 		}
 	})
 }

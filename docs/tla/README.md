@@ -204,8 +204,9 @@ This file says what the directory holds, how to read it and how to run it.
   before its code, `internal/change` and `internal/point`. It is checked
   against `9fba2b6` and the code of part P6c of ADR 0068 on top of it. The
   module takes the contracts of `Splice` and `ReadAt` of `internal/tree` as
-  given. Four of its actions have no Go symbol, and so no row in `trace.tsv`:
-  `TakeOld`, `Land` and `Crash`, and `UseView` until part P7 brings the reads.
+  given. Three of its actions have no Go symbol, and so no row in `trace.tsv`:
+  `TakeOld`, `Land` and `Crash`. The row of `UseView` came on 2026-12-29, with
+  the reads of `internal/bucketfs`. It was checked against `3b5fbfd`.
   Its eight `Fixes` members are rules of ADR 0068 §1. The code has all of them,
   and `docs/vocabulary.md`, V19, says where. The header of the module lists the
   rules that no configuration shows to be needed.
@@ -644,7 +645,8 @@ refers to another row. An action that no Go symbol performs, such as
 `StrayDirty`, has no row. A module that comes before its code has no row at
 all, and a comment in the table says so. No module here is in that state now.
 Its rows arrive with the code. If code will come for a single action, a comment
-says so in its place, as for `UseView` of `TreeData`. The tripwire does not
+says so in its place. No action here is in that state now. `UseView` of
+`TreeData` was the last one. The tripwire does not
 notice if rows are missing, so review checks that. For
 actions `trace.tsv` is authoritative, and the
 Go column of `docs/vocabulary.md` indicative (rule 7).

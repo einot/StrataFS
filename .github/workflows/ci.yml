@@ -142,6 +142,7 @@ jobs:
       STRATA_S3_ENDPOINT: http://127.0.0.1:9000
       STRATA_S3_BUCKET: strata-test
       STRATA_S3_FS_BUCKET: strata-test-fs
+      STRATA_S3_BUCKETFS_BUCKET: strata-test-bucketfs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -170,10 +171,10 @@ jobs:
           echo "MinIO did not become live within 60 s"
           cat "$RUNNER_TEMP/minio.log"
           exit 1
-      - name: Create the two test buckets
+      - name: Create the three test buckets
         shell: bash
         run: |
-          for b in "$STRATA_S3_BUCKET" "$STRATA_S3_FS_BUCKET"; do
+          for b in "$STRATA_S3_BUCKET" "$STRATA_S3_FS_BUCKET" "$STRATA_S3_BUCKETFS_BUCKET"; do
             curl -fsS -X PUT --aws-sigv4 'aws:amz:us-east-1:s3' \
               --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
               -H 'x-amz-content-sha256: UNSIGNED-PAYLOAD' \
@@ -185,9 +186,9 @@ jobs:
       - name: Live S3 suites (must run, not skip)
         shell: bash
         run: |
-          go test -race -count=1 -v -run '^(TestS3Conformance|TestFilesystemOverS3)$' \
-            ./internal/store ./internal/blobfs | tee "$RUNNER_TEMP/s3.out"
-          for t in TestS3Conformance TestFilesystemOverS3; do
+          go test -race -count=1 -v -run '^(TestS3Conformance|TestFilesystemOverS3|TestBucketfsOverS3)$' \
+            ./internal/store ./internal/blobfs ./internal/bucketfs | tee "$RUNNER_TEMP/s3.out"
+          for t in TestS3Conformance TestFilesystemOverS3 TestBucketfsOverS3; do
             if ! grep -Eq "^--- PASS: $t \(" "$RUNNER_TEMP/s3.out"; then
               echo "$t did not report PASS"
               exit 1

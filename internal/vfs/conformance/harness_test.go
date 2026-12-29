@@ -48,9 +48,24 @@ const (
 // capabilities are the differences between backends that ADR 0061 section 10
 // allows, and no others.
 type capabilities struct {
-	namespaceDurableOnReturn bool         // section 10 row 1: Create, Mkdir, Symlink, Remove, Rmdir, Rename
-	readDirByName            bool         // section 10 row 2
-	readDirVerifier          verifierKind // section 10 row 3
+	// The row "When a namespace change or a SetAttr is durable": SetAttr, Create,
+	// CreateExclusive, Mkdir, Symlink, Remove, Rmdir and Rename, when the call
+	// returns nil.
+	namespaceDurableOnReturn bool
+
+	// The row "The order of ReadDir": real entries in byte order of name.
+	readDirByName bool
+
+	// The row "ReadDir's verifier".
+	readDirVerifier verifierKind
+
+	// The row "ReadDir's max": exact, by the size of the reply. ErrTooSmall if the
+	// first entry does not fit.
+	readDirMaxExact bool
+
+	// The row "The name .snapshot in the root directory": no call can add it:
+	// vfs.ErrInval.
+	snapshotNameRefused bool
 }
 
 // backend is one implementation of vfs.FS under test.
@@ -418,12 +433,50 @@ func (e *env) commit() {
 	e.must("Commit", e.fs.Commit(e.ctx, h, 0, 0))
 }
 
+// replyBase is the size in bytes of a reply to READDIR or READDIRPLUS without
+// its entries: the attributes of the directory with 88, the verifier with 8, the
+// end of the list with 4 and eof with 4 (ADR 0069 section 3).
+const replyBase = 104
+
+// pad rounds n up to a multiple of 4, as XDR does for an opaque or a string.
+func pad(n int) int { return (n + 3) / 4 * 4 }
+
+// entrySize is what ent adds to the size of a reply (ADR 0069 section 3).
+func entrySize(ent vfs.DirEntry, plus bool) int {
+	size := 24 + pad(len(ent.Name))
+	if !plus {
+		return size
+	}
+	if ent.Attr != nil {
+		size += 88
+	} else {
+		size += 4
+	}
+	if ent.Handle != nil {
+		size += 8 + pad(len(ent.Handle))
+	} else {
+		size += 4
+	}
+	return size
+}
+
+// replySize is the size in bytes of a reply that carries entries.
+func replySize(entries []vfs.DirEntry, plus bool) int {
+	size := replyBase
+	for _, ent := range entries {
+		size += entrySize(ent, plus)
+	}
+	return size
+}
+
 // listing is what a walk of a directory returned: the entries in the order they
-// came, the last verifier, and how many calls it took.
+// came, the last verifier, how many calls it took, and the size of the largest
+// reply, by replySize.
 type listing struct {
 	entries []vfs.DirEntry
 	verf    [8]byte
 	calls   int
+	largest int
 }
 
 // tryReadDir lists dir from cookie to its end, following the cookies.
@@ -438,6 +491,7 @@ func (e *env) tryReadDir(c vfs.Caller, dir vfs.Handle, cookie uint64, verf [8]by
 		}
 		l.calls++
 		l.entries = append(l.entries, entries...)
+		l.largest = max(l.largest, replySize(entries, plus))
 		l.verf = outVerf
 		if eof {
 			return l, nil

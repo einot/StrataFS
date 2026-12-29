@@ -268,8 +268,9 @@ func testHandleOfAnUndoneObject(t *testing.T, b backend) {
 type change struct {
 	name string
 
-	// namespace is set for the six calls of ADR 0061 section 10's first row.
-	namespace bool
+	// onReturn is set for the calls of ADR 0061 section 10's first row, which are
+	// all but Write: a backend may declare that they are durable on return.
+	onReturn bool
 
 	// setup makes what the change needs, and may be nil. It is committed.
 	setup func(e *env)
@@ -332,7 +333,7 @@ func changes() []change {
 			func(e *env) { e.wantAbsent(e.root(), "removed-dir") },
 		},
 		{
-			"SetAttr", false,
+			"SetAttr", true,
 			func(e *env) { e.create(callerOwner, e.root(), "chmodded", 0o644) },
 			func(e *env) {
 				h, _ := e.lookup(e.root(), "chmodded")
@@ -341,7 +342,7 @@ func changes() []change {
 			func(e *env) { e.wantObject("chmodded", vfs.TypeReg, 0o600) },
 		},
 		{
-			"CreateExclusive", false, nil,
+			"CreateExclusive", true, nil,
 			func(e *env) { e.createExclusive(callerOwner, e.root(), "exclusive", [8]byte{1, 2, 3}) },
 			func(e *env) {
 				if _, a := e.lookup(e.root(), "exclusive"); a.Type != vfs.TypeReg {
@@ -579,17 +580,18 @@ func testStableWriteMakesEveryChangeDurable(t *testing.T, b backend) {
 	}
 }
 
-// testNamespaceChangeIsDurableOnReturn: where a backend declares it, each of
-// Create, Mkdir, Symlink, Remove, Rmdir and Rename is durable when the call
-// returns nil, with no Commit.
+// testNamespaceChangeIsDurableOnReturn: where a backend declares it, "A SetAttr,
+// Create, CreateExclusive, Mkdir, Symlink, Remove, Rmdir or Rename that returns
+// nil has made its change durable", with no Commit. An Unstable Write is not one
+// of them.
 //
-// Source: ADR 0061 section 10, first row.
+// Source: the Commit doc comment; ADR 0061 section 10, first row.
 func testNamespaceChangeIsDurableOnReturn(t *testing.T, b backend) {
 	if !b.caps.namespaceDurableOnReturn {
 		t.Skipf("%s declares that a namespace change is durable only after a Commit or a stable Write", b.name)
 	}
 	for _, ch := range changes() {
-		if !ch.namespace {
+		if !ch.onReturn {
 			continue
 		}
 		t.Run(ch.name, func(t *testing.T) {

@@ -19,6 +19,7 @@ var setAttrTests = []conformanceTest{
 	{"GuardComesAfterEveryOtherRefusal", testGuardComesLast},
 	{"GuardAlone", testGuardAlone},
 	{"CreationRefusesAGuard", testCreationRefusesAGuard},
+	{"ModeKeepsOnlyThePermissionBits", testSetAttrModeKeepsOnlyThePermissionBits},
 }
 
 // chosenATime and chosenMTime are times that no clock gives a test by chance.
@@ -52,6 +53,22 @@ func testSetAttrAllOrNone(t *testing.T, b backend) {
 		e.wantAttr("after "+what, h, before)
 	}
 	e.wantContents("after the refused calls", h, []byte("0123456789"))
+}
+
+// testSetAttrModeKeepsOnlyThePermissionBits: "Of the mode that sa.Mode sets, only
+// the bits in 0o7777 are kept, and a call is not refused for the others."
+//
+// Source: the SetAttr doc comment; ADR 0069 section 7 and section 12, test 1.
+func testSetAttrModeKeepsOnlyThePermissionBits(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	h := e.create(callerOwner, e.root(), "file", 0o600)
+	a := e.setAttr(callerOwner, h, vfs.SetAttr{Mode: ptr(uint32(0o100644))})
+	if a.Mode != 0o644 {
+		t.Errorf("SetAttr of mode 0100644 returned mode %#o, want 0644", a.Mode)
+	}
+	if got := e.getAttr(h).Mode; got != 0o644 {
+		t.Errorf("after SetAttr of mode 0100644, GetAttr shows mode %#o, want 0644", got)
+	}
 }
 
 // testSetAttrSizeIsForARegularFile: "Given a directory it fails with ErrIsDir,

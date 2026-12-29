@@ -712,8 +712,11 @@ truncate, rename edge cases, stale handles, the two-writer conflict, snapshot
 pruning) and the protocol end-to-end over a real TCP socket with a hand-written
 RPC client.
 
-Two suites additionally run against a live S3 endpoint when one is configured,
-and skip otherwise:
+Three suites additionally run against a live S3 endpoint when one is configured,
+and skip otherwise. Each needs a bucket that exists.
+
+> **Caution:** Two of the suites delete every object in their bucket before they
+> run. Use buckets that hold nothing else.
 
 ```bash
 STRATA_S3_ENDPOINT=http://127.0.0.1:9000 \
@@ -721,13 +724,19 @@ AWS_ACCESS_KEY_ID=minioadmin AWS_SECRET_ACCESS_KEY=minioadmin \
 go test -race ./...
 ```
 
-They use separate buckets (`strata-test` and `strata-test-fs`) because the
-filesystem suite empties its bucket before running, and `go test ./...` runs
-packages in parallel. Both refuse to run against a bucket whose name does not
-contain "test".
+They use separate buckets, because `go test ./...` runs packages in parallel:
+
+| Test | Package | Variable | Default bucket | Empties it first |
+|---|---|---|---|---|
+| `TestS3Conformance` | `internal/store` | `STRATA_S3_BUCKET` | `strata-test` | no |
+| `TestFilesystemOverS3` | `internal/blobfs` | `STRATA_S3_FS_BUCKET` | `strata-test-fs` | yes |
+| `TestBucketfsOverS3` | `internal/bucketfs` | `STRATA_S3_BUCKETFS_BUCKET` | `strata-test-bucketfs` | yes |
+
+The two that empty their bucket refuse to run against a bucket whose name does
+not contain "test".
 
 CI runs the same commands on Linux (amd64) on every pull request and every push
-to `main`. It builds with the Go version `go.mod` declares, and runs both live
+to `main`. It builds with the Go version `go.mod` declares, and runs all three live
 suites and `--check` against a MinIO it builds and starts itself. It also mounts
 strata on Linux (amd64), on a local bucket, with the command strata prints,
 restarts strata under the mount, and runs the smoke test below: see

@@ -22,11 +22,12 @@
 \*   after that. Only the driver starts a point, and it does both before it starts
 \*   anything else. So the two are one action here. No action, variable, property or
 \*   configuration moved.
+\* Revised: 2026-12-29 -- comments only. UseView has a Go symbol and a row now: Read of
+\*   internal/bucketfs, checked by reading at 3b5fbfd. It takes one view, and all that it
+\*   needs from that view and the stored root in it. No other row was checked again.
 \*
 \* Without a Go symbol, and so without a row
 \*   - TakeOld: it comes only without ViewInOneHold, and the code has that rule.
-\*   - UseView: the reads that use a view come with part P7 of ADR 0068 section 16.
-\*     They must take all that they need from that one view.
 \*   - Land: the store applies an attempt that strata no longer waits for.
 \*   - Crash: the process ends, at any point. The new process begins as in Init.
 \*
