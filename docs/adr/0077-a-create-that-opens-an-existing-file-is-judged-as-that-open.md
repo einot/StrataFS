@@ -1,6 +1,7 @@
 # 0077. A create that opens an existing file is judged as that open
 
-**Status:** Accepted, on the owner's answer of 2026-12-29 (*Context*)
+**Status:** Accepted, on the owner's answer of 2026-12-29 (*Context*). Its code is written, as part K4 of the cutover. No command line reaches
+`internal/bucketfs` before the cutover (§10)
 **Date:** 2026-12-29
 **Issue:** #162
 
@@ -201,8 +202,7 @@ call, or, if that call fails, those from before it, and no error. So:
   mtime and the ctime are those of the second reading, and the atime is that of the first. The contract says that the three are equal. ADR 0061 §10
   has a row for this too.
 
-**The comments of `internal/vfs/vfs.go` have the new contract already.** They name this section, because no backend fulfils it before part K4 is
-merged.
+**The comments of `internal/vfs/vfs.go` have the new contract.** They name this section, because `internal/blobfs` does not fulfil it.
 
 ### 8. The rules for state and policies
 

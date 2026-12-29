@@ -4,7 +4,8 @@ package bucketfs
 // object, so that no two kinds of creation can differ in the order of their refusals.
 //
 // Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §5, §6, §8;
-// docs/adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md §7, §9
+// docs/adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md §7, §9;
+// docs/adr/0077-a-create-that-opens-an-existing-file-is-judged-as-that-open.md §1, §2, §3, §4, §5
 
 import (
 	"context"
@@ -54,8 +55,14 @@ type creation struct {
 	target    []byte   // of a symlink
 }
 
-// Create makes a regular file. If excl is false and the name is there, the answer is what it
-// names, unless that is a directory.
+// opens says whether the creation opens a regular file that has the name already.
+func (w *creation) opens() bool {
+	return !w.mustBeNew && w.verifier == nil
+}
+
+// Create makes a regular file with the size that sa sets. If excl is false and the name is
+// there, it opens the regular file that has it, if the mode of that file lets c do so, and
+// gives it that size.
 func (f *FS) Create(ctx context.Context, c vfs.Caller, dir vfs.Handle, name string, sa vfs.SetAttr, excl bool) (vfs.Handle, vfs.Attr, error) {
 	return f.newObject(ctx, c, dir, name, sa, creation{kind: vfs.TypeReg, mode: 0o644, mustBeNew: excl})
 }
@@ -84,8 +91,8 @@ func (f *FS) Symlink(ctx context.Context, c vfs.Caller, dir vfs.Handle, name, ta
 	return f.newObject(ctx, c, dir, name, sa, creation{kind: vfs.TypeLnk, mode: 0o777, mustBeNew: true, target: []byte(target)})
 }
 
-// newObject makes the object of every creation. It ignores the times in sa, and applies no
-// size.
+// newObject makes the object of every creation. It ignores the times in sa, and applies the
+// size only to a regular file, in the step that makes or opens it.
 //
 // Exemption E18 (docs/adr/exemptions.md) covers the create verifier. This is the one place
 // that sets it.
@@ -143,7 +150,12 @@ func (s *stepRun) makeObject(c vfs.Caller, at handle, name string, sa vfs.SetAtt
 	if d.number == inode.Root && name == snapshotName {
 		return object{}, vfs.ErrInval
 	}
-	if err := policy.Unix().Check(policy.Request{Op: policy.OpAddEntry, Caller: c, Object: d.policyObject()}); err != nil {
+	// To open a file that is there, search permission is enough (ADR 0077 §4).
+	ask := policy.Request{Op: policy.OpAddEntry, Caller: c, Object: d.policyObject()}
+	if want.opens() {
+		ask.Op = policy.OpLookup
+	}
+	if err := policy.Unix().Check(ask); err != nil {
 		return object{}, err
 	}
 	e, isThere, err := s.Lookup(d.number, name)
@@ -151,7 +163,13 @@ func (s *stepRun) makeObject(c vfs.Caller, at handle, name string, sa vfs.SetAtt
 		return object{}, err
 	}
 	if isThere {
-		return s.existing(&d, e, want)
+		return s.existing(c, &d, e, sa.Size, want)
+	}
+	if want.opens() {
+		ask.Op = policy.OpAddEntry
+		if err := policy.Unix().Check(ask); err != nil {
+			return object{}, err
+		}
 	}
 
 	r := inode.Record{
@@ -192,16 +210,24 @@ func (s *stepRun) makeObject(c vfs.Caller, at handle, name string, sa vfs.SetAtt
 			return object{}, err
 		}
 	}
+	if want.kind == vfs.TypeReg && sa.Size != nil && *sa.Size > 0 {
+		if err := s.Resize(n, *sa.Size); err != nil {
+			return object{}, err
+		}
+	}
 	d.record.MTime, d.record.CTime = s.now, s.now
 	if err := s.save(&d); err != nil {
 		return object{}, err
 	}
-	// Looked up again, since the target of a symlink has given it a size.
+	// Looked up again, since the target of a symlink or the call has given it a size.
 	return s.resolve(handle{number: n, generation: generation})
 }
 
-// existing decides what a creation does with entry e of directory d, which has its name.
-func (s *stepRun) existing(d *object, e dir.Entry, want creation) (object, error) {
+// existing decides what a creation by c does with entry e of directory d, which has its name.
+// size is that of the call, or nil. A creation that opens the file gives it that size, also if
+// the file has it already: the times move then too (ADR 0077 §1). Nothing else changes the file,
+// and nothing changes the directory.
+func (s *stepRun) existing(c vfs.Caller, d *object, e dir.Entry, size *uint64, want creation) (object, error) {
 	if want.mustBeNew {
 		// The record is not read, so a lost one cannot hide that the name is taken.
 		return object{}, vfs.ErrExist
@@ -211,13 +237,35 @@ func (s *stepRun) existing(d *object, e dir.Entry, want creation) (object, error
 		return object{}, err
 	}
 	r := &o.record
-	if r.Type == vfs.TypeDir {
+	if r.Type != vfs.TypeReg {
 		return object{}, vfs.ErrExist
 	}
-	if want.verifier != nil && (r.Type != vfs.TypeReg || !r.Exclusive || r.Verifier != *want.verifier) {
-		return object{}, vfs.ErrExist
+	if !want.opens() {
+		if !r.Exclusive || r.Verifier != *want.verifier {
+			return object{}, vfs.ErrExist
+		}
+		return o, nil
 	}
-	return o, nil
+	ask := policy.Request{Op: policy.OpOpenByCreate, Caller: c, Object: o.policyObject(), Size: sizeAskOf(&o, size)}
+	if err := policy.Unix().Check(ask); err != nil {
+		return object{}, err
+	}
+	if size == nil {
+		return o, nil
+	}
+	return s.setAttributes(o, &vfs.SetAttr{Size: size})
+}
+
+// sizeAskOf says what a call with this size asks of the size of o. size is nil if the call has
+// none.
+func sizeAskOf(o *object, size *uint64) policy.SizeAsk {
+	switch {
+	case size == nil:
+		return policy.SizeNotAsked
+	case *size == o.size:
+		return policy.SizeSame
+	}
+	return policy.SizeOther
 }
 
 // objectOfEntry returns the object that entry e of directory d names. An entry whose record is

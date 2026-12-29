@@ -59,6 +59,14 @@ package policy_test
 // only OpSetTimes reads Touch, and set_times_test.go's T1 asks it
 // exhaustively.
 //
+// Since ADR 0077 §2
+// (docs/adr/0077-a-create-that-opens-an-existing-file-is-judged-as-that-open.md),
+// 14 is OpOpenByCreate, so P6's unknown Ops are 0 and 15 to 255.
+// OpOpenByCreate's rows in unixCases() and p5Cases() below ask it by name, and
+// so P13 asks that it reads no field but Op, Caller, Object and Size.
+// open_by_create_test.go asks it exhaustively, and asks that no other row
+// reads Size.
+//
 // The oracles here, oracleInGroup and oraclePermits, are written from §5's
 // rules alone. Every refusal Unix() gives is compared with == against the bare
 // vfs.Status, since §5 says it is never wrapped. No test sleeps: the
@@ -225,6 +233,8 @@ func opName(op policy.Op) string {
 		return "OpRename"
 	case policy.OpExecute:
 		return "OpExecute"
+	case policy.OpOpenByCreate:
+		return "OpOpenByCreate"
 	}
 	return fmt.Sprintf("Op(%d)", uint8(op))
 }
@@ -310,8 +320,9 @@ func panicked(f func()) (did bool, value any) {
 
 // TestConstantsArePinned checks the values §5 pins: PermExec 1, PermWrite 2,
 // PermRead 4, and OpRead 1 to OpRename 12 in §5's order; and, since ADR 0027
-// §2, OpExecute 13 after them. The oracles and P6 rely on them. This is beyond
-// §11's list, but §5 and ADR 0027 §2 pin every value.
+// §2, OpExecute 13 after them, and since ADR 0077 §2, OpOpenByCreate 14. The
+// oracles and P6 rely on them. This is beyond §11's list, but §5, ADR 0027 §2
+// and ADR 0077 §2 pin every value.
 func TestConstantsArePinned(t *testing.T) {
 	if policy.PermExec != 1 || policy.PermWrite != 2 || policy.PermRead != 4 {
 		t.Errorf("PermExec, PermWrite, PermRead = %d, %d, %d, want 1, 2, 4 (ADR 0014 §5)", policy.PermExec, policy.PermWrite, policy.PermRead)
@@ -320,12 +331,12 @@ func TestConstantsArePinned(t *testing.T) {
 		policy.OpRead, policy.OpWrite, policy.OpTruncate, policy.OpChmod,
 		policy.OpChown, policy.OpChgrp, policy.OpSetTimes, policy.OpLookup,
 		policy.OpReadDir, policy.OpAddEntry, policy.OpRemoveEntry, policy.OpRename,
-		policy.OpExecute,
+		policy.OpExecute, policy.OpOpenByCreate,
 	}
 	for i, op := range ops {
 		if want := policy.Op(i + 1); op != want {
-			t.Errorf("%s = %d, want %d: OpRead is iota + 1, so OpRead is 1 and OpRename is 12 (ADR 0014 §5), and "+
-				"OpExecute is 13 (ADR 0027 §2)", opName(want), uint8(op), uint8(want))
+			t.Errorf("%s = %d, want %d: OpRead is iota + 1, so OpRead is 1 and OpRename is 12 (ADR 0014 §5), "+
+				"OpExecute is 13 (ADR 0027 §2), and OpOpenByCreate is 14 (ADR 0077 §2)", opName(want), uint8(op), uint8(want))
 		}
 	}
 }
@@ -852,6 +863,28 @@ func unixCases() []unixCase {
 	add("advisory OpRead: the owner, of a symlink 0o000"+x6,
 		acAdvisory(mkReq(rd, callerOwner(), mkObj(lnk, 0))), vfs.ErrAcces)
 
+	// The OpOpenByCreate row of ADR 0077 §2, by name. open_by_create_test.go
+	// asks it exhaustively.
+	k4 := " (ADR 0077 §2)"
+	none, same, another := policy.SizeNotAsked, policy.SizeSame, policy.SizeOther
+	add("OpOpenByCreate: root, of 0o000, another size"+k4, mkOpenByCreate(callerRoot(), mkObj(reg, 0), another), nil)
+	add("OpOpenByCreate: the owner, of 0o000, no size"+k4, mkOpenByCreate(callerOwner(), mkObj(reg, 0), none), nil)
+	add("OpOpenByCreate: the owner, of 0o444, the same size"+k4, mkOpenByCreate(callerOwner(), mkObj(reg, 0o444), same), nil)
+	add("OpOpenByCreate: the owner, of 0o200, another size"+k4, mkOpenByCreate(callerOwner(), mkObj(reg, 0o200), another), nil)
+	add("OpOpenByCreate: a primary-group member, of 0o020, another size"+k4,
+		mkOpenByCreate(callerGroup(), mkObj(reg, 0o020), another), nil)
+	add("OpOpenByCreate: other, of 0o004, no size"+k4, mkOpenByCreate(callerOther(), mkObj(reg, 0o004), none), nil)
+	add("OpOpenByCreate: the owner, of 0o444, another size"+k4,
+		mkOpenByCreate(callerOwner(), mkObj(reg, 0o444), another), vfs.ErrAcces)
+	add("OpOpenByCreate: other, of 0o004, the same size"+k4, mkOpenByCreate(callerOther(), mkObj(reg, 0o004), same), vfs.ErrAcces)
+	add("OpOpenByCreate: other, of 0o711, no size"+k4, mkOpenByCreate(callerOther(), mkObj(reg, 0o711), none), vfs.ErrAcces)
+	add("OpOpenByCreate: a supplementary-group member, of 0o707, no size"+k4,
+		mkOpenByCreate(callerSupp(), mkObj(reg, 0o707), none), vfs.ErrAcces)
+	add("OpOpenByCreate: root, of a directory 0o777"+k4, mkOpenByCreate(callerRoot(), mkObj(dir, 0o777), none), vfs.ErrIsDir)
+	add("OpOpenByCreate: the owner, of a symlink 0o777"+k4, mkOpenByCreate(callerOwner(), mkObj(lnk, 0o777), none), vfs.ErrInval)
+	add("OpOpenByCreate: root, of 0o777, a Size of 3"+k4,
+		mkOpenByCreate(callerRoot(), mkObj(reg, 0o777), policy.SizeAsk(3)), vfs.ErrServerFault)
+
 	return cs
 }
 
@@ -903,14 +936,16 @@ func p5Cases() []unixCase {
 		{name: "OpRead: the owner, of a symlink 0o000 (ADR 0029 §1)", req: mkReq(policy.OpRead, callerOwner(), mkObj(lnk, 0)), want: vfs.ErrInval},
 		{name: "OpWrite: other, of a symlink 0o000 (ADR 0029 §1)", req: mkReq(policy.OpWrite, callerOther(), mkObj(lnk, 0)), want: vfs.ErrInval},
 		{name: "OpTruncate: a primary-group member, of a symlink 0o000 (ADR 0029 §1)", req: mkReq(policy.OpTruncate, callerGroup(), mkObj(lnk, 0)), want: vfs.ErrInval},
+		{name: "OpOpenByCreate: other, of a directory 0o000, another size (ADR 0077 §2)", req: mkOpenByCreate(callerOther(), mkObj(dir, 0), policy.SizeOther), want: vfs.ErrIsDir},
+		{name: "OpOpenByCreate: other, of a symlink 0o000, another size (ADR 0077 §2)", req: mkOpenByCreate(callerOther(), mkObj(lnk, 0), policy.SizeOther), want: vfs.ErrInval},
 	}
 }
 
-// unknownOps is Op(0) and every Op from 14 to 255 (§11 P6): since ADR 0027
-// §2, 13 is OpExecute.
+// unknownOps is Op(0) and every Op from 15 to 255 (§11 P6): since ADR 0027
+// §2, 13 is OpExecute, and since ADR 0077 §2, 14 is OpOpenByCreate.
 func unknownOps() []policy.Op {
 	ops := []policy.Op{0}
-	for op := 14; op <= 255; op++ {
+	for op := 15; op <= 255; op++ {
 		ops = append(ops, policy.Op(op))
 	}
 	return ops
@@ -959,8 +994,9 @@ func TestUnixChecksTypeBeforePermission(t *testing.T) {
 }
 
 // TestUnixRefusesAnUnknownOp covers P6 (ADR 0014 §11): Op(0), and every Op
-// from 14 to 255, give vfs.ErrServerFault, for every caller, root included
-// (§5). Since ADR 0027 §2, 13 is OpExecute, which X5 asks. Since ADR 0031
+// from 15 to 255, give vfs.ErrServerFault, for every caller, root included
+// (§5). Since ADR 0027 §2, 13 is OpExecute, which X5 asks, and since ADR 0077
+// §2, 14 is OpOpenByCreate, which open_by_create_test.go asks. Since ADR 0031
 // §11, T3, each is asked with Request.Touch false and true, and still fails
 // closed: only the OpSetTimes row reads Touch (ADR 0031 §2).
 func TestUnixRefusesAnUnknownOp(t *testing.T) {
@@ -1020,7 +1056,7 @@ func (r *refusal) Error() string { return r.why }
 
 // sampleRequest is a request with every field set, Entry and Replaced (ADR
 // 0026 §2) included, each pointing to an Object of its own, Advisory (ADR
-// 0027 §2) set, and Touch (ADR 0031 §2) set.
+// 0027 §2) set, Touch (ADR 0031 §2) set, and Size (ADR 0077 §2) not zero.
 func sampleRequest() policy.Request {
 	return policy.Request{
 		Op:       policy.OpRename,
@@ -1033,6 +1069,7 @@ func sampleRequest() policy.Request {
 		Replaced: &policy.Object{Type: vfs.TypeLnk, Mode: 0o777, UID: 2468, GID: 1357},
 		Advisory: true,
 		Touch:    true,
+		Size:     policy.SizeOther,
 	}
 }
 
@@ -1220,12 +1257,13 @@ func stkSameObject(a, b *policy.Object) bool {
 
 // sameRequest reports whether a and b have the same fields, comparing GIDs by
 // content, Entry and Replaced by what they point to, Advisory (ADR 0027 §2),
-// and Touch (ADR 0031 §2).
+// Touch (ADR 0031 §2), and Size (ADR 0077 §2).
 func sameRequest(a, b policy.Request) bool {
 	return a.Op == b.Op && a.Caller.UID == b.Caller.UID && a.Caller.GID == b.Caller.GID &&
 		slices.Equal(a.Caller.GIDs, b.Caller.GIDs) && a.Object == b.Object && a.Dst == b.Dst &&
 		a.UID == b.UID && a.GID == b.GID && stkSameObject(a.Entry, b.Entry) &&
-		stkSameObject(a.Replaced, b.Replaced) && a.Advisory == b.Advisory && a.Touch == b.Touch
+		stkSameObject(a.Replaced, b.Replaced) && a.Advisory == b.Advisory && a.Touch == b.Touch &&
+		a.Size == b.Size
 }
 
 // TestFuncCallsItsFunctionOnce covers P8 (ADR 0014 §11): Func(f).Check(r)
@@ -1361,7 +1399,8 @@ func TestTwoUnixValuesDecideAlike(t *testing.T) {
 // No callee can change the caller's length, since a slice header is passed by
 // value, so the length is not checked. Since ADR 0027 §10, X7, AccessBits is
 // called as AccessBits(Unix(), c, o, allAccess, true), and the Checks are
-// asked every Op from 0 to 14, OpExecute included.
+// asked every Op from 0 to 15, OpExecute and OpOpenByCreate (ADR 0077 §2)
+// included.
 func TestNoCallModifiesCallerGIDs(t *testing.T) {
 	bases := []vfs.Caller{
 		{UID: 0, GID: 0, GIDs: []uint32{902, fileGID, 901, 902, 7}},
@@ -1406,7 +1445,7 @@ func TestNoCallModifiesCallerGIDs(t *testing.T) {
 			run(fmt.Sprintf("AccessBits(Unix(), c, %+v, allAccess, true)", o), base, func(c vfs.Caller) {
 				policy.AccessBits(u, c, o, allAccess, true)
 			})
-			for op := 0; op <= 14; op++ {
+			for op := 0; op <= 15; op++ {
 				r := policy.Request{Op: policy.Op(op), Object: o, Dst: o, UID: 5555, GID: fileGID}
 				run(fmt.Sprintf("Unix().Check(%s of %+v)", opName(policy.Op(op)), o), base, func(c vfs.Caller) {
 					r.Caller = c

@@ -21,7 +21,7 @@ test there runs in parallel. *Status* and §13 say that P7g is written. No rule 
 **Revised:** 2026-12-29 — for ADR 0077 (#162), the first piece of the cutover half that is decided. **The answer of `Create` with `excl` false for
 a name that exists changes:** the mode of the file decides, the directory needs only search permission, and a symbolic link gives
 `vfs.ErrExist`. The size is in the same step. §3 loses its exception, and §8, §12, §15 and Assumption 12 follow. If such a
-size meets a lost chunk, the log names the file (§5, §6). Part K4 brings the code.
+size meets a lost chunk, the log names the file (§5, §6). The code is written, as part K4 of the cutover.
 **Issue:** #250 and #151. #286 has the README of the cutover.
 
 ## Context
@@ -730,8 +730,8 @@ It comes as a revision of this ADR, after P7g:
 - **The README must also say that the keys need `s3:ListBucket`**, and quote the refusal that a mount without it gets (§5). The cutover can add
   the name of the permission to the text of that refusal, which is a change of ADR 0067 §7.
 - The removal of `internal/blobfs`, its exemptions E1, E3 to E5, E10, E11, E13 and E15, and the notes in the ADRs that were written for it.
-- **`CREATE` with a size as one step.** ADR 0077 decides it, with the permission that a `CREATE` of an existing name needs (#162). Its code, part K4,
-  must be there before a command line reaches the backend. The cutover adds the two lines of its §10 to `CHANGES`.
+- **`CREATE` with a size as one step.** ADR 0077 decides it, with the permission that a `CREATE` of an existing name needs (#162). Its code is
+  written, as part K4. The cutover adds the two lines of its §10 to `CHANGES`.
 - Test 14 of ADR 0068 §14, by hand, with a Linux and a macOS client. Beside it, the rest of test 7 (§12): such a client lists and removes a name
   whose record is free (ADR 0066 §9, §14).
 - **The first parts of the test suite through the mount** (#326), which the owner wants for v0.3: an ADR of its own, a harness, random operations

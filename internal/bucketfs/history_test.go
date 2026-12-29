@@ -379,13 +379,13 @@ func (m *testHistoryModel) make(kind int) {
 		s.d.names[s.name] = made
 		m.all = append(m.all, made)
 		m.isChanged = true
-	case isUnchecked:
-		// The contract leaves open what this gives for a name that is not of a regular file.
-		if got.err == nil && !bytes.Equal(got.h, old.h) || got.err != nil && old.kind == vfs.TypeReg {
-			m.fail("it gives %x, %v for a name of the type %d, want the object that is there, %x (ADR 0069 §8)", got.h, got.err, old.kind, old.h)
+	case isUnchecked && old.kind == vfs.TypeReg:
+		if got.err != nil || !bytes.Equal(got.h, old.h) {
+			m.fail("it gives %x, %v for the name of a file, want the file that is there, %x, and nil (ADR 0069 §8)", got.h, got.err, old.h)
 		}
 		m.wantSame(s.d, before)
 	default:
+		// An UNCHECKED Create too gives ErrExist for a name that is of no regular file (ADR 0077 §5).
 		if got.err != vfs.ErrExist {
 			m.fail("it gives %x, %v for a name that is there, want ErrExist (vfs.FS)", got.h, got.err)
 		}

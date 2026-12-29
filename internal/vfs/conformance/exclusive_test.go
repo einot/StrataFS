@@ -162,15 +162,23 @@ func testCreateExclusiveRefusesAsCreateDoes(t *testing.T, b backend) {
 }
 
 // testWhatClearsTheVerifier: "A file holds the verifier it was made with until
-// the first SetAttr that has set at least one attribute, or the first Write that
-// has written at least one byte, whichever comes first. From then on it holds
-// none, and no verifier matches it. No other call clears it".
+// the first SetAttr that has set at least one attribute, the first Write that has
+// written at least one byte, or the first Create that has given it a size,
+// whichever comes first. From then on it holds none, and no verifier matches it.
+// No other call clears it".
 //
 // Source: the CreateExclusive, SetAttr and Write doc comments; ADR 0041 section
-// 3.
+// 3; ADR 0077 section 1.
 func testWhatClearsTheVerifier(t *testing.T, b backend) {
 	set := func(sa vfs.SetAttr) func(e *env, h vfs.Handle) {
 		return func(e *env, h vfs.Handle) { e.setAttr(callerOwner, h, sa) }
+	}
+	create := func(c vfs.Caller, sa vfs.SetAttr) func(e *env, h vfs.Handle) {
+		return func(e *env, h vfs.Handle) {
+			got, _, err := e.fs.Create(e.ctx, c, e.root(), "file", sa, false)
+			e.must("Create without excl of the file", err)
+			wantSame(e.t, "Create without excl of the file", got, h)
+		}
 	}
 	cases := []struct {
 		name   string
@@ -184,6 +192,19 @@ func testWhatClearsTheVerifier(t *testing.T, b backend) {
 		{"SetAttr of a time", true, set(vfs.SetAttr{MTime: serverTime()})},
 		{"Write of one byte", true, func(e *env, h vfs.Handle) {
 			e.write(callerOwner, h, 0, []byte("x"), vfs.Unstable)
+		}},
+		{"Create with a size of 0", true, create(callerOwner, vfs.SetAttr{Size: ptr(uint64(0))})},
+		{"Create with a size of 10", true, create(callerOwner, vfs.SetAttr{Size: ptr(uint64(10))})},
+		{"Create by root with a size of 0", true, create(callerRoot, vfs.SetAttr{Size: ptr(uint64(0))})},
+		{"Create without a size", false, create(callerOwner, vfs.SetAttr{})},
+		{"Create with a mode and times, and without a size", false, create(callerOwner,
+			vfs.SetAttr{Mode: ptr(uint32(0o600)), ATime: serverTime(), MTime: serverTime()})},
+		{"Create by root without a size", false, create(callerRoot, vfs.SetAttr{})},
+		// The caller may write neither the file nor the directory, so each backend refuses it.
+		{"a refused Create with a size of 0", false, func(e *env, h vfs.Handle) {
+			e.chmod(e.root(), 0o755)
+			_, _, err := e.fs.Create(e.ctx, callerOther, e.root(), "file", vfs.SetAttr{Size: ptr(uint64(0))}, false)
+			wantStatus(e.t, "Create with a size by another user", err, vfs.ErrAcces)
 		}},
 		{"SetAttr of nothing", false, set(vfs.SetAttr{})},
 		{"SetAttr of a guard that matches", false, func(e *env, h vfs.Handle) {
