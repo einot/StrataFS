@@ -4,6 +4,7 @@ package block
 // and then the store, and checks every body before anybody sees it.
 //
 // Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §2, §4, §6, §7, §10;
+// docs/adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md §3, §5;
 // docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §5, §9
 
 import (
@@ -102,19 +103,23 @@ func (l *Layer) fetchBlock(ctx context.Context, r Ref) ([]byte, error) {
 		if body, ok := l.tier.Get(ctx, r, limit); ok {
 			// A local cache is no evidence about the bucket, so nothing here fires
 			// an event.
-			plaintext, err := l.openBody(r, body)
-			if err == nil {
+			plaintext, err := l.sealer.Open(r.Kind, r.Name, body)
+			switch {
+			case err == nil:
 				counters.tierHits.Add(1)
 				return plaintext, nil
-			}
-			if !errors.Is(err, seal.ErrCorrupt) {
-				// A fault of this process, or a newer version. The store's body would meet
-				// it too.
+			case errors.Is(err, seal.ErrCorrupt):
+				err = damagedBy(err)
+			case errors.Is(err, seal.ErrNewer):
+				// A local file whose first bytes are wrong looks like this too, and must
+				// not hide a sound object of the bucket. So the store decides.
+			default:
+				// A fault of this process, which the store's body would meet too.
 				return nil, fetchError(r, faultOf(err))
 			}
 			counters.tierDamaged.Add(1)
 			l.tier.Drop(r)
-			l.logBlock(slog.LevelWarn, "local cache entry failed verification", r, damagedBy(err))
+			l.logBlock(slog.LevelWarn, "local cache entry failed verification", r, err)
 		} else {
 			counters.tierMisses.Add(1)
 		}
@@ -150,39 +155,31 @@ func (l *Layer) fetchBlock(ctx context.Context, r Ref) ([]byte, error) {
 	}
 	counters.getBytes.Add(int64(len(body)))
 
-	plaintext, err := l.openBody(r, body)
+	plaintext, err := l.sealer.Open(r.Kind, r.Name, body)
 	if err != nil {
-		if errors.Is(err, seal.ErrCorrupt) {
+		switch {
+		case errors.Is(err, seal.ErrCorrupt):
 			counters.damaged.Add(1)
 			err = damagedBy(err)
 			l.recordFailure(r, blockVerifyFailed, "block failed verification", err)
-		} else {
+		case errors.Is(err, seal.ErrNewer):
+			// Not called damage, so nothing is counted or logged, a first overflow
+			// included. But an object that was overwritten most often looks like this,
+			// and while the block counted as Known, no Store would repair it.
+			l.fireBlock(r, blockVerifyFailed)
+			err = faultOf(err)
+		default:
 			err = faultOf(err)
 		}
 		return nil, fetchError(r, err)
 	}
 	l.fireBlock(r, blockVerified)
 	if l.tier != nil {
-		// The store's own reply, and never the checked copy: a tier that changed
-		// that would change the cache, where nothing would find it.
+		// The store's own reply. It shares no memory with the plaintext, so a tier
+		// that changed it could not change the cache, where nothing would find it.
 		l.tier.Put(r, body)
 	}
 	return plaintext, nil
-}
-
-// openBody returns the plaintext of a body from the store or the tier, in memory
-// that neither of them holds.
-//
-// A plain Open returns its argument, so there it gets a copy, and the bytes that
-// were checked are the bytes that are cached. A body above the limit is not
-// copied: its length is somebody else's choice, and Open refuses it.
-func (l *Layer) openBody(r Ref, body []byte) ([]byte, error) {
-	if !l.config.Encrypted && int64(len(body)) <= l.sealer.MaxBody(r.Kind) {
-		own := make([]byte, len(body))
-		copy(own, body)
-		body = own
-	}
-	return l.sealer.Open(r.Kind, r.Name, body)
 }
 
 // damagedBy is the error for a body that err shows to be damaged.

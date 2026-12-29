@@ -254,57 +254,63 @@ key = HKDF-Expand(PRK, info = label, L = 32)
 | `nameKey[kind]`, one for each kind of block | `strata/3/name/` ‖ kind |
 | `bodyKey` | `strata/3/body` |
 | `orderKey`, for the order of a directory (section 4) | `strata/3/dir-order` |
-| `formKey`, for a compressed block | `strata/3/form` |
+| `textKey`, for a compressed and encrypted block | `strata/3/text` |
 
 The `3` is the bucket format. The kinds are the words of the table above: `data`,
 `indirect`, `inode-file` and `dirent`.
 
 **A block** is named from its plaintext, then compressed if that saves enough, then
-encrypted in an encrypted filesystem. Its body begins with one byte, its form.
-Form 0 holds `P` as it is. Form 1 holds `T`, which is the length of `P` in 4 bytes and
-then `P` compressed with raw deflate (RFC 1951):
+encrypted in an encrypted filesystem. The name is SHA-256(`P`) in a plain filesystem, and
+HMAC-SHA-256(`nameKey[kind]`, `P`) in an encrypted one.
 
-| | Plain | Encrypted |
-|---|---|---|
-| Name | SHA-256(`P`) | HMAC-SHA-256(`nameKey[kind]`, `P`) |
-| Body, form 0 | 0 ‖ `P` | 0 ‖ the AES-256-GCM ciphertext of `P` ‖ the 16-byte tag |
-| Body, form 1 | 1 ‖ `T` | 1 ‖ `s` ‖ the AES-256-GCM ciphertext of `T` ‖ the 16-byte tag |
+**The body begins with one byte, the block version.** One number describes the whole layout. `T` is the
+length of `P` in 4 bytes and then `P` compressed with raw deflate (RFC 1951):
+
+| Block version | Name | Body | A filesystem that can hold it |
+|---|---|---|---|
+| 0 | regular | 0 ‖ `P` | plain |
+| 1 | encrypted | 1 ‖ the AES-256-GCM ciphertext of `P` ‖ the 16-byte tag | encrypted |
+| 2 | compressed | 2 ‖ `T` | plain, with `compression deflate` |
+| 3 | compressed and encrypted | 3 ‖ `s` ‖ the AES-256-GCM ciphertext of `T` ‖ the 16-byte tag | encrypted, with `compression deflate` |
 
 ```
-form 0:
+version 1:
 A        = "strata/3/block/" ‖ kind ‖ "/" ‖ name     the name's 32 raw bytes
 blockKey = HKDF-Expand(bodyKey, info = A, L = 32)
 sealed   = AES-256-GCM(key = blockKey, nonce = 12 zero bytes, plaintext = P, associated data = A)
 
-form 1:
-A1       = "strata/3/block-1/" ‖ kind ‖ "/" ‖ name
-s        = HMAC-SHA-256(formKey, A1 ‖ T)              32 bytes
-blockKey = HKDF-Expand(bodyKey, info = A1 ‖ s, L = 32)
-sealed   = AES-256-GCM(key = blockKey, nonce = 12 zero bytes, plaintext = T, associated data = A1 ‖ s)
+version 3:
+A3       = "strata/3/block-3/" ‖ kind ‖ "/" ‖ name
+s        = HMAC-SHA-256(textKey, A3 ‖ T)              32 bytes
+blockKey = HKDF-Expand(bodyKey, info = A3 ‖ s, L = 32)
+sealed   = AES-256-GCM(key = blockKey, nonce = 12 zero bytes, plaintext = T, associated data = A3 ‖ s)
 ```
 
 The nonce can be constant because one `blockKey` only ever encrypts one text
 with one associated data. Four rules keep that true. The kind is part of both
-the name and the key. In form 0, the bytes that are named are the bytes that are
-encrypted. In form 1, the key also depends on a keyed hash of the exact bytes that are
+the name and the key. In version 1, the bytes that are named are the bytes that are
+encrypted. In version 3, the key also depends on a keyed hash of the exact bytes that are
 encrypted, since two builds can compress one plaintext differently. And no code seals a
 plaintext under a name that it was given.
 
 [ADR 0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md)
 gives the reasons, and what a reader accepts:
 
-- **A filesystem compresses or not from its creation**, as the configuration object says. With
-  `compression none`, a body of form 1 is damage.
-- **A form that strata does not know is newer, and not damage** (*The level of a filesystem*
-  below). There is one exception. If the rest of the body is sound in a form that the filesystem
-  has, only the first byte is wrong, and that is damage.
+- **The configuration object says which block versions a filesystem can hold**, and never the byte. No key
+  protects the byte. A known version that the filesystem cannot hold is damage, and nothing after the
+  byte is read. So an encrypted filesystem refuses a regular block.
+- **A filesystem compresses or not from its creation**, as the configuration object says. Part C2b of
+  ADR 0073 brings versions 2 and 3, after a security review of version 3.
+- **A block version that strata does not know is newer, and not damage** (*The level of a filesystem*
+  below). There is one exception. If the rest of the body is sound as a version that the filesystem
+  can hold, only the first byte is wrong, and that is damage.
 - **What a writer compresses.** `data` blocks, and in a plain filesystem `inode-file` blocks
   too. `indirect` and `dirent` blocks are never compressed. An encrypted filesystem compresses
-  only `data`. A block is stored in form 1 only if
-  that saves at least an eighth. A reader accepts both forms for every kind.
+  only `data`. A block is stored compressed only if
+  that saves at least an eighth. A reader accepts a compressed version for every kind.
 - **What a reader checks.** The compressed bytes give exactly the length that is named, and then
   end. The length is at most the largest plaintext of the kind.
-- **A writer expands what it compressed** and compares it, before it stores form 1.
+- **A writer expands what it compressed** and compares it, before it stores a compressed body.
 
 Nothing is padded in format 3.
 
@@ -333,7 +339,7 @@ check <64 lowercase hex characters>
 |---|---|
 | `format` | The bucket format. Every later format keeps the first two lines, so that a release can name a format it does not know |
 | `encryption` | `aes-256-gcm` or `none` |
-| `compression` | `none` or `deflate`. A new plain filesystem gets `deflate` unless the operator asks for `none`. An encrypted one gets `none` unless the operator asks for `deflate`, and a warning then comes first. There is never a third word: a later method is a new form of a body, and comes with a new level ([ADR 0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) §6, §7) |
+| `compression` | `none` or `deflate`. A new plain filesystem gets `deflate` unless the operator asks for `none`. An encrypted one gets `none` unless the operator asks for `deflate`, and a warning then comes first. There is never a third word: a later method is a new block version, and comes with a new level ([ADR 0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) §6, §7) |
 | `max-chunk` | The largest plaintext of a `data` block in bytes, a multiple of 1,024 from 4,096 to 4,294,966,272. In a plain object it is at most 16,777,216, because no key protects the value there ([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) §9) |
 | `id` | 32 random bytes, in both modes |
 | `check` | Encrypted: HMAC-SHA-256(`checkKey`, `C`). Plain: SHA-256(`C`). `C` is every byte before this line |
@@ -444,19 +450,19 @@ other fields keep their place and their meaning at every level.
 
 **What a release does not know is an error, and never wrong data or damage.** Each later
 change that an older reader would misread carries a new version. An inode record and a
-block of a tree hold one. In the body of a block, the first byte is the form, and an unknown
-form does the same. A later form keeps that byte in its place, and its body is never longer
+block of a tree hold one. The first byte of a body is the block version, and an unknown
+one does the same. Level 1 has the block versions 0 to 3. A later one keeps that byte in its place, and its body is never longer
 than the largest body of its kind at level 1. What follows the byte is never what follows it in
-a sound body of an earlier form for the same name, since an older reader would call that damage.
-An object with such a version or form gives `NFS3ERR_IO`.
+a sound body of an earlier block version for the same name, since an older reader would call that damage.
+An object with such a version or block version gives `NFS3ERR_IO`.
 
 **The level only rises.** One swap of `fsinfo` raises it (section 5), and only a command of
 the operator does that. Every point copies the level, and so does a rewind. If a level
 defines a new version of a structure, every such structure that a point stores after the
 raise has that version, also one that needs nothing of it. Old ones stay as they are, and
-every later release reads them. A new form of a body is not a new version in this sense.
-The ADR of that level says which bodies get it. A block keeps its form until equal content is
-stored again. A body in a new form can then replace the old one, also under a file or a retained
+every later release reads them. A new block version is not a new version of a structure.
+The ADR of that level says which blocks get it. A block keeps its block version until equal content is
+stored again. A body with a new block version can then replace the old one, also under a file or a retained
 root that nobody touched, and an older release can no longer read the block there. v0.3 has no
 command to raise the level.
 
@@ -1779,6 +1785,6 @@ section 14 names are the exception.
 | [0067](adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md) | `fsinfo` begins with the level of the filesystem, which one swap raises and nothing lowers, so a later release can add something with no new format and no copy; a release that finds a higher level than it knows can only read, and what it does not know is an error, never wrong data or damage; every later release reads every level; `fsinfo` holds the active root, the 16 roots before it, W, K, the counter of `change` and a reference of 256 bytes to a snapshot table outside it, and is at most 65,536 bytes; the upper 4 bits of byte 60 of an inode record are its version; `strata create` is the only way to make a filesystem, writes `strata-config` first and `fsinfo` last, and finishes an interrupted creation with `--resume`; a mount knows its own late write by a random writer id, and refuses an `fsinfo` with a lower epoch | 3, 4, 5, 6, 8, 15 — ADRs 0068 to 0073 build on it |
 | [0068](adr/0068-a-call-that-must-be-durable-waits-for-a-consistency-point-that-it-shares.md) | A call that must be durable waits for a consistency point, which every waiting call shares: the namespace procedures, `SETATTR`, `COMMIT` and a stable `WRITE`, where `--async-namespace` opts out the first two; changes live in a live and a sealed set, and a write during a point copies a sealed chunk and never waits for the point; a call gets every old block that its point will need before it changes anything, so a lost block refuses the calls that need it, and a point fetches nothing and leaves nothing out; a set is as large as about 12 seconds of upload, within `--max-dirty`, of which 0 or less is refused; while the store does not answer, a call that has changed nothing gets `vfs.ErrJukebox` after 30 seconds, and one that has made a change gets `vfs.ErrIO` after 2 minutes, but a `COMMIT` or a stable `WRITE` gets `vfs.ErrJukebox`; a fault of strata in a point halts the mount, which then only reads | 5, 9, 11, 12, 14, 15 — ADRs 0069 and 0071 build on it, and ADR 0074 stands behind the interface of its §15 |
 | [0069](adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md) | `internal/bucketfs` is the first `vfs.FS` on format 3; each call answers from one view of the changes and the stored root under it; a read that cannot reach the store waits, by `vfs.ErrJukebox`, and only a missing or damaged block gives `vfs.ErrIO`; only a read that misses the cache takes a permit, and gives it back at its end; a listing keeps `max` exactly; the totals for FSSTAT follow each change in memory. The cutover is its second half and is open | 4, 5 — and 14 and 16 through the cutover |
-| [0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) | A block is named, then compressed with deflate, then encrypted; each stored body begins with a byte that says its form, so that another algorithm can come later; a compressed block's key also depends on a keyed hash of the exact bytes that are encrypted; `compression none` or `deflate` in `strata-config` is fixed at creation, `deflate` by default without encryption and `none` with it, with a warning before `deflate` in an encrypted filesystem; another method comes with a new level, and a form that a release does not know is newer, and not damage; an encrypted filesystem compresses only `data`; a block is compressed only if it saves an eighth, and is expanded and compared before it is stored; sizes that a user sees count bytes before compression | 3, 4, 13 — ADRs 0067, 0069, 0070 and 0072 build on it |
+| [0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) | A block is named, then compressed with deflate, then encrypted; each stored body begins with its block version, one byte that describes the whole layout (0 regular, 1 encrypted, 2 compressed, 3 compressed and encrypted), so that another algorithm can come later; `strata-config` says which versions a filesystem can hold, and an encrypted one refuses a regular block; a compressed block's key also depends on a keyed hash of the exact bytes that are encrypted; `compression none` or `deflate` in `strata-config` is fixed at creation, `deflate` by default without encryption and `none` with it, with a warning before `deflate` in an encrypted filesystem; another method comes with a new block version and a new level, and a block version that a release does not know is newer, and not damage; an encrypted filesystem compresses only `data`; a block is compressed only if it saves an eighth, and is expanded and compared before it is stored; sizes that a user sees count bytes before compression | 3, 4, 13 — ADRs 0067, 0069, 0070 and 0072 build on it |
 | [0074](adr/0074-a-write-cache-on-a-local-disk-is-reserved-in-fsinfo-and-only-its-holder-writes.md) | An optional write cache on a local disk comes right after v0.3, and its full design is still to come: a consistency point is stored on the disk first and uploaded behind the answer, so an answered call survives a crash of the machine if the disk survives; the client reserves the filesystem in `fsinfo` with a random id, and no other client writes while the reservation stands; it goes only when everything is in the bucket, or when an administrator removes it by a command and gives up what was not uploaded, after which the first client never writes its cached data; level 1 of format 3 has the reservation from the start, and v0.3 only refuses to write past one | 3, 9 |
 | [0077](adr/0077-a-create-that-opens-an-existing-file-is-judged-as-that-open.md) | A `CREATE` that is not exclusive and finds a regular file is judged by the mode of that file, as the open it stands for; its owner passes unless the call changes the size; the size is applied in the same step; search permission on the directory is enough, and any other object gives `EEXIST` | 4 |

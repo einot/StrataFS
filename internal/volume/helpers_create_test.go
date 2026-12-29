@@ -215,9 +215,10 @@ func (f *filesystem) setBlocks(blocks ...blockObject) []string {
 	return fetches
 }
 
-// fetch is the request for a block of metadata.
+// fetch is the request for a block of metadata. Its limit is the longest body: the version byte
+// and 65,536 bytes, and in an encrypted filesystem a tag of 16 bytes (ADR 0073 §3).
 func (f *filesystem) fetch(key string) string {
-	limit := 65_536
+	limit := 65_537
 	if f.key != nil {
 		limit += 16
 	}

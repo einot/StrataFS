@@ -17,11 +17,13 @@
 // plaintext's name. Any other wrong argument is the caller's fault and matches
 // none of them, so that a block is never marked as damaged for it. Nor does a
 // failure of Go's cryptography match one. No error repeats a byte of what it was
-// given, and every error comes with the zero value.
+// given, except that a *BlockVersionError holds the block version, which is the first
+// byte of a body and is never secret. Every error comes with the zero value.
 //
 // Spec: docs/adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md §2, §3, §4, §5, §6, §8, §10, §12, §13;
 // docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §1, §2, §3, §4;
 // docs/adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md §1;
+// docs/adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md §3, §5;
 // docs/adr/0014-state-machines-are-tables-and-permission-checks-are-policies.md §2, §3
 package seal
 
@@ -101,10 +103,13 @@ type Sealer interface {
 	Seal(k Kind, plaintext []byte, want Name) ([]byte, error)
 
 	// Open returns the plaintext of body, which was fetched as name. It does
-	// not change body, and the result can share memory with it.
+	// not change body. The result is new memory that shares nothing with body,
+	// in both modes (ADR 0073 §10).
 	Open(k Kind, name Name, body []byte) ([]byte, error)
 
-	// MaxBody is the largest stored body of kind k, and 0 if k is not valid.
+	// MaxBody is the largest stored body of kind k, and 0 if k is not valid. It
+	// is above the limit of a plaintext, since it counts the block version, and
+	// the tag of an encrypted body (ADR 0073 §3).
 	MaxBody(k Kind) int64
 
 	// SealFsinfo and OpenFsinfo convert between a payload and the fsinfo object.
@@ -126,6 +131,23 @@ var ErrCorrupt = errors.New("the stored bytes are damaged or altered")
 // release does not know. It is not damage: no such error matches ErrCorrupt, or an
 // error for damage of another package (ADR 0067 §3).
 var ErrNewer = errors.New("a version that this release of strata does not know")
+
+// BlockVersionError is the error of Open for a body with a block version that this release does
+// not know. It is returned as a pointer. It wraps ErrNewer, and does not match ErrCorrupt (ADR 0073 §5).
+type BlockVersionError struct {
+	Kind    Kind
+	Version byte // the first byte of the body, and never a version that this release knows
+}
+
+// Error names the kind and the block version (ADR 0073 §5).
+func (e *BlockVersionError) Error() string {
+	return fmt.Sprintf("a block of kind %s has block version %d: %v", e.Kind, e.Version, ErrNewer)
+}
+
+// Unwrap returns ErrNewer.
+func (e *BlockVersionError) Unwrap() error {
+	return ErrNewer
+}
 
 // ErrOtherConfig is wrapped, beside ErrCorrupt, by the error of OpenFsinfo when
 // the encryption, id or config of the header is not the configuration object's

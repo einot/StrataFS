@@ -12,6 +12,8 @@ package block
 //   - 45 and 46, what Fetch and Prefetch do;
 //   - 51 and 52.
 //
+// It also covers property 22 of ADR 0073 §16: what Open gets, and what Fetch returns.
+//
 // layer_test.go covers the rest of what P6 shows. layer_store_test.go, layer_join_test.go and
 // layer_stats_test.go cover what P7 shows.
 
@@ -73,55 +75,89 @@ func TestLayerSharesNoMemoryWithAReply(t *testing.T) {
 	})
 }
 
-// L12, which bodies a plain flight copies.
-func TestLayerPlainCopiesNoBodyAboveTheLimit(t *testing.T) {
-	const what = "§6, a body above MaxBody is not copied"
-	s := layerTestPlainSealer(t)
-	for _, k := range allKinds {
-		b := layerTestMake(t, s, k.kind, 1, layerTestLimit(k.kind))
-		for _, tooLong := range []bool{false, true} {
-			for _, fromTier := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s/tooLong=%v/tier=%v", k.name, tooLong, fromTier), func(t *testing.T) {
-					// The flight's goroutine writes opened, and the test reads it after Fetch.
-					var opened [][]byte
-					sealer := &layerTestSealer{Sealer: s, open: func(k seal.Kind, name seal.Name, body []byte) ([]byte, error) {
-						opened = append(opened, body)
-						return s.Open(k, name, body)
-					}}
-					h := layerTestNew(t, sealer, func(h *layerTest, o *Options) {
-						if fromTier {
-							o.Tier = h.tier
+// L12, and property 22 of ADR 0073 §16. The layer copies no body, whatever its length: Open
+// gets each reply itself, and returns new memory.
+func TestLayerOpenGetsTheReplyItself(t *testing.T) {
+	const what = "§6, ADR 0073 §16 property 22"
+	layerTestEach(t, func(t *testing.T, s seal.Sealer) {
+		for _, k := range allKinds {
+			b := layerTestMake(t, s, k.kind, 1, layerTestLimit(k.kind))
+			for _, tooLong := range []bool{false, true} {
+				for _, fromTier := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/tooLong=%v/tier=%v", k.name, tooLong, fromTier), func(t *testing.T) {
+						// The flight's goroutine writes opened, and the test reads it after Fetch.
+						var opened [][]byte
+						sealer := &layerTestSealer{Sealer: s, open: func(k seal.Kind, name seal.Name, body []byte) ([]byte, error) {
+							opened = append(opened, body)
+							return s.Open(k, name, body)
+						}}
+						h := layerTestNew(t, sealer, layerTestWithTier)
+						body := b.body
+						if tooLong {
+							body = layerTestLonger(body)
 						}
-					})
-					body := b.body
-					if tooLong {
-						body = layerTestLonger(body)
-					}
-					if fromTier {
-						h.tier.set(b.ref, layerTestReply{body: body})
-						h.store.serve(b)
-					} else {
-						h.store.set(b.ref.Key(), layerTestReply{body: body, noLimit: true})
-					}
+						if fromTier {
+							h.tier.set(b.ref, layerTestReply{body: body})
+							h.store.serve(b)
+						} else {
+							h.store.set(b.ref.Key(), layerTestReply{body: body, noLimit: true})
+						}
 
-					data, err := h.fetch(what, b.ref)
-					if tooLong && !fromTier {
-						h.wantError(what, b.ref, data, err, ErrDamaged, seal.ErrCorrupt)
-					} else {
-						h.wantBlock(what, data, err, b)
-					}
-					// The first call of a fake and the first Open belong to the body under test.
-					calls := h.calls.since(0)
-					if len(calls) == 0 || len(opened) == 0 || len(calls[0].body) != len(body) || len(opened[0]) != len(body) {
-						t.Fatalf("ADR 0063 %s: %d calls and %d calls of Open, want the body of %d bytes in the first of each", what, len(calls), len(opened), len(body))
-					}
-					if same := &opened[0][0] == &calls[0].body[0]; same != tooLong {
-						t.Errorf("ADR 0063 %s: Open got the array of the reply: %v, want %v", what, same, tooLong)
-					}
-				})
+						data, err := h.fetch(what, b.ref)
+						good := !tooLong || fromTier
+						if good {
+							h.wantBlock(what, data, err, b)
+						} else {
+							h.wantError(what, b.ref, data, err, ErrDamaged, seal.ErrCorrupt)
+						}
+
+						// Each reply that has a body was opened, in the same order.
+						var replies, others [][]byte
+						for _, call := range h.calls.since(0) {
+							switch {
+							case call.method == layerTestTierPut:
+								others = append(others, call.body)
+							case call.ok:
+								replies = append(replies, call.body)
+							}
+						}
+						if len(replies) == 0 || len(replies) != len(opened) || len(replies[0]) != len(body) {
+							t.Fatalf("ADR 0063 %s: %d replies and %d calls of Open, want as many, and the body of %d bytes first", what, len(replies), len(opened), len(body))
+						}
+						for i, reply := range replies {
+							if len(opened[i]) != len(reply) || &opened[i][0] != &reply[0] {
+								t.Errorf("ADR 0063 %s: Open number %d got %d bytes in another array than the reply of %d bytes", what, i+1, len(opened[i]), len(reply))
+							}
+						}
+						if !good {
+							return
+						}
+
+						// A change of what Fetch returned shows in no reply, and in nothing that the
+						// tier was offered. No call runs any more, so the cached entry harms nobody.
+						all := append(replies, others...)
+						var before [][]byte
+						for _, body := range all {
+							before = append(before, bytes.Clone(body))
+						}
+						layerTestOverwrite(data)
+						for i, body := range all {
+							if !bytes.Equal(body, before[i]) {
+								t.Errorf("ADR 0063 %s: a change of what Fetch returned changed a body of the store or of the tier", what)
+							}
+						}
+						layerTestOverwrite(data)
+						// The other way round. The tier can have been offered the array of a reply, and a
+						// second change would undo the first.
+						for _, body := range all {
+							clear(body[:cap(body)])
+						}
+						h.wantBlock(what+", every body was changed after Fetch returned", data, nil, b)
+					})
+				}
 			}
 		}
-	}
+	})
 }
 
 // L13.
@@ -258,9 +294,9 @@ func TestLayerTheLimitsOfFetches(t *testing.T) {
 				g := h.hold(b)
 				h.goFetch(h.ctx, b.ref)
 				h.entered(g, what)
-				want := int64(8192)
+				want := int64(8194)
 				if k.kind != seal.KindData {
-					want = 131072
+					want = 131074
 				}
 				if s.Config().Encrypted {
 					want += 32

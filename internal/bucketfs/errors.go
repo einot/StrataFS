@@ -3,7 +3,8 @@ package bucketfs
 // What a call gets for an error of a view, a fetch or a judgement, and what of it goes to the
 // log.
 //
-// Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §5
+// Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §5;
+// docs/adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md §5
 
 import (
 	"context"
@@ -72,15 +73,16 @@ func reasonOf(err error) string {
 // since that of a store can be in it.
 func (f *FS) logLost(n inode.Number, err error) {
 	var (
-		failed    *block.Error
-		record    *inode.RecordError
-		newer     *inode.VersionError
-		badTree   *tree.MalformedError
-		badDir    *dir.MalformedError
-		ref       block.Ref
-		rule      string
-		version   uint8
-		isVersion bool
+		failed     *block.Error
+		record     *inode.RecordError
+		newer      *inode.VersionError
+		newerBlock *seal.BlockVersionError
+		badTree    *tree.MalformedError
+		badDir     *dir.MalformedError
+		ref        block.Ref
+		rule       string
+		version    uint8
+		isVersion  bool
 	)
 	// The order is from the inside to the outside: a later one replaces what an earlier one
 	// said.
@@ -125,6 +127,9 @@ func (f *FS) logLost(n inode.Number, err error) {
 	}
 	if isVersion {
 		attrs = append(attrs, "version", version)
+	}
+	if errors.As(err, &newerBlock) {
+		attrs = append(attrs, "block_version", newerBlock.Version)
 	}
 	f.log.Error("an object of the filesystem cannot be read", attrs...)
 }

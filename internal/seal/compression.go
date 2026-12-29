@@ -1,9 +1,20 @@
 package seal
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 )
+
+// The block versions. Every stored body of a block begins with one byte that says how
+// the rest holds the plaintext (ADR 0073 §3).
+const (
+	versionRegular   = 0 // the plaintext as it is, in a filesystem that is not encrypted
+	versionEncrypted = 1 // the ciphertext of the plaintext, and the tag
+)
+
+// versionLen is the length in bytes of the block version at the front of a body.
+const versionLen = 1
 
 // The two words of the compression line. They say whether a filesystem compresses,
 // and not by which method: a later method comes with a new level of the filesystem,
@@ -51,6 +62,44 @@ func checkCompression(c Compression) error {
 		return fmt.Errorf("seal: %s is not a compression", c)
 	}
 	return nil
+}
+
+// openBody judges the block version of body, which is within MaxBody of the valid kind
+// k, and returns the plaintext if the version is own. That is the one version that this
+// filesystem can hold: versionRegular or versionEncrypted. open opens what follows the
+// version byte as own (ADR 0073 §5, §18).
+//
+// The configuration object gives own, and never the body: no key protects the byte, so
+// whoever can write the bucket could otherwise put a regular block into an encrypted
+// filesystem. The other known version is refused before anything after the byte is
+// read, even if its name would be right.
+//
+// A version that is not known may be only a wrong first byte. No later version may have
+// a rest that is sound as an earlier one, so a rest that open accepts shows damage. Its
+// plaintext is dropped all the same: a damaged body gives nothing. Any other rest is
+// called newer.
+func openBody(k Kind, own byte, body []byte, open func(rest []byte) ([]byte, error)) ([]byte, error) {
+	if len(body) < versionLen {
+		return nil, fmt.Errorf("a block of kind %s is too short: %w", k, ErrCorrupt)
+	}
+	version, rest := body[0], body[versionLen:]
+	switch version {
+	case own:
+		return open(rest)
+	case versionRegular:
+		return nil, fmt.Errorf("a block of kind %s is not encrypted, and this filesystem is: %w", k, ErrCorrupt)
+	case versionEncrypted:
+		return nil, fmt.Errorf("a block of kind %s is encrypted, and this filesystem is not: %w", k, ErrCorrupt)
+	}
+	_, err := open(rest)
+	if err == nil {
+		return nil, fmt.Errorf("a block of kind %s has a wrong first byte: %w", k, ErrCorrupt)
+	}
+	if errors.Is(err, ErrCorrupt) {
+		return nil, &BlockVersionError{Kind: k, Version: version}
+	}
+	// Go refused to derive a key or to make a cipher, which says nothing of the body.
+	return nil, err
 }
 
 // parseCompression reads the word of the compression line. No correct release writes

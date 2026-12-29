@@ -8,9 +8,9 @@ import (
 	"sync"
 )
 
-// The coders of form 1: raw deflate, as RFC 1951 defines it. In a plain filesystem
-// the decoder is reached by bytes that somebody else chose, so it is bounded by what
-// the caller expects, and never by what the stream says (ADR 0073 §5).
+// The coders of a compressed body: raw deflate, as RFC 1951 defines it. In a plain
+// filesystem the decoder is reached by bytes that somebody else chose, so it is bounded
+// by what the caller expects, and never by what the stream says (ADR 0073 §5).
 
 // deflateFunc writes to w a raw deflate stream that gives p.
 type deflateFunc func(w io.Writer, p []byte) error
@@ -109,13 +109,13 @@ func (in *inflater) gives(p []byte) bool {
 	return true
 }
 
-// formLimit is the largest body of form 1 for a plaintext of n bytes: n - ceil(n/8). A
-// block that saves less is stored as it is (ADR 0073 §8).
-func formLimit(n int) int {
+// compressedLimit is the largest compressed body for a plaintext of n bytes: n -
+// ceil(n/8). A block that saves less is stored without compression (ADR 0073 §8).
+func compressedLimit(n int) int {
 	return n - n/8 - min(n%8, 1)
 }
 
-// compresses reports whether Seal tries form 1 for kind k (ADR 0073 §8).
+// compresses reports whether Seal tries a compressed body for kind k (ADR 0073 §8).
 func compresses(k Kind, encrypted bool) bool {
 	switch k {
 	case KindData:

@@ -27,6 +27,10 @@ const tagLen = 16
 
 const keyedFsinfoLeast = 120
 
+// keyedExtra is what a body of version 1 has beside its ciphertext: the version byte and the
+// tag (ADR 0062 §3, ADR 0073 §3).
+const keyedExtra = 1 + tagLen
+
 // kindWords are the words that the labels use (ADR 0062 §3).
 var kindWords = map[seal.Kind]string{
 	seal.KindData:      "data",
@@ -108,14 +112,15 @@ func (d derived) blockKey(k seal.Kind, name seal.Name) []byte {
 	return expand(d.body, string(d.ad(k, name)))
 }
 
-// sealAs seals plaintext under any name, which strata must never do.
+// sealAs seals plaintext under any name, which strata must never do. The body has block
+// version 1, so the byte 1 stands in front of the ciphertext (ADR 0073 §3).
 func (d derived) sealAs(k seal.Kind, name seal.Name, plaintext []byte) []byte {
-	return gcmOf(d.blockKey(k, name)).Seal(nil, zeroNonce, plaintext, d.ad(k, name))
+	return gcmOf(d.blockKey(k, name)).Seal([]byte{1}, zeroNonce, plaintext, d.ad(k, name))
 }
 
-// openAs checks only the tag, and not the name.
+// openAs checks only the tag, and neither the block version nor the name.
 func (d derived) openAs(k seal.Kind, name seal.Name, body []byte) ([]byte, error) {
-	return gcmOf(d.blockKey(k, name)).Open(nil, zeroNonce, body, d.ad(k, name))
+	return gcmOf(d.blockKey(k, name)).Open(nil, zeroNonce, body[1:], d.ad(k, name))
 }
 
 func (d derived) bodyOf(k seal.Kind, plaintext []byte) []byte {

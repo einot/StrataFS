@@ -114,7 +114,26 @@ func TestErrors_Table(t *testing.T) {
 	}
 }
 
-// TestErrors_LogOfLostData covers the line of ADR 0069 §5 for each kind of lost data.
+// testErrorsBlockVersion gives an object the first byte version, and changes one more byte if isMore is set.
+func testErrorsBlockVersion(version byte, isMore bool) func(b *testBucket, key string) (repair func()) {
+	return func(b *testBucket, key string) func() {
+		b.t.Helper()
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		p := slices.Clone(b.objects[key])
+		if len(p) > 0 {
+			p[0] = version
+			if isMore {
+				p[len(p)/2] ^= 0x40
+			}
+		}
+		return b.swap(key, p)
+	}
+}
+
+// TestErrors_LogOfLostData covers the line of ADR 0069 §5 for each kind of lost data. It also covers property 28 of
+// ADR 0073 §16: the line has the block_version of a block if this release does not know it, and no other line has a
+// block_version. The filesystem is plain, so it cannot hold version 1, and that is damage (ADR 0073 §5).
 func TestErrors_LogOfLostData(t *testing.T) {
 	wrongMode := func(raw []byte) { raw[10], raw[11] = 0xff, 0xff }
 	newer := func(raw []byte) { raw[60] |= 0x10 }
@@ -132,6 +151,9 @@ func TestErrors_LogOfLostData(t *testing.T) {
 		{"damaged", nil, (*testBucket).damage, map[string]string{"reason": "damaged"}},
 		{"a wrong mode", wrongMode, nil, map[string]string{"reason": "record", "rule": "Mode"}},
 		{"a newer record", newer, nil, map[string]string{"reason": "newer", "version": "1"}},
+		{"a block version that is not known", nil, testErrorsBlockVersion(9, true), map[string]string{"reason": "newer", "block_version": "9"}},
+		{"a block of which only the block version is wrong", nil, testErrorsBlockVersion(9, false), map[string]string{"reason": "damaged"}},
+		{"the block version of an encrypted block", nil, testErrorsBlockVersion(1, true), map[string]string{"reason": "damaged"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fs := testErrorsOpen(t, tc.patch, nil)

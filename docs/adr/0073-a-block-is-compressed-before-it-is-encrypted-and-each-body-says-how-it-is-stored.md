@@ -2,10 +2,10 @@
 
 **Status:** Accepted, for the owner's three choices of 2026-12-24 and five decisions of 2026-12-25
 (*Context*). The encryption of compressed blocks (§4) still waits for a security review of its own.
-The owner's decision to keep §4 does not replace that review. No code of form 1 is written before it.
+The owner's decision to keep §4 does not replace that review. No code that compresses a block is written before it.
 This ADR is on `main` since 2026-12-25 (#289), before that review, by the owner's decision of that day
-(*Context*). By the owner's decision of 2026-12-29 the form byte comes before the review, with nothing
-compressed, and the review comes before the tag of v0.3 (*Context*, §18).
+(*Context*). By the owner's decisions of 2026-12-29 the first byte of a body is its block version. It comes before
+the review, with nothing compressed, and the review comes before the tag of v0.3 (*Context*, §18).
 **Date:** 2026-12-24
 **Revised:** 2026-12-25 — for the owner's decisions of that day, and for ADRs 0066 and 0067, which came
 after the first text. §7 is new: another method comes with a new level, and not with a new word. §5
@@ -23,6 +23,16 @@ nothing compressed, and C2b, form 1. C2a comes before the security review of §4
 with a form that strata does not know, which was in C3. §18 says what C2a holds, what a filesystem from that time is, and
 what must hold before the tag of v0.3. §3 says what the byte can still convey. No layout and no byte of a finished format 3
 changed.
+**Revised:** 2026-12-29 — with the review of part C2a. The error for a form that strata does not know has a type, `*seal.FormError`, and
+the log of a mount names the form in an attribute of its own (§5, §14). Property 28 and Assumption 30 are new. No status changed, and
+no text of an error.
+**Revised:** 2026-12-29 — for a second decision of the owner on that day (*Context*). The first byte of a body is the **block version**,
+and no longer a form byte. One number describes the whole layout: 0 is a regular block and 1 is an encrypted block. Compressed blocks take
+2 and 3 (§3). The byte of an encrypted block changes from 0 to 1. The length of a body, each key, label, nonce and associated data of an
+encrypted block stay as they are. The error is now `*seal.BlockVersionError`, and the attribute is `block_version`. The notes above say
+*form*, since they describe the text of their time. Form 0 was what versions 0 and 1 are now, and form 1 was what versions 2 and 3 are.
+After a review of the same day: the question of §4 to the security review no longer offers a version byte in the associated data alone, which
+is not safe. §14 says which text of damage applies when two are true, and §18 names one more file.
 **Issue:** #278; with #15
 
 ## Context
@@ -67,14 +77,25 @@ On the same day the session asked the owner: "May I merge the compression design
 not yet reviewed?" The answer: "Merge the design". It covers the merge of this text and nothing more. The review of §4 is
 still open.
 
-On 2026-12-29 the new backend was ready to be put behind the commands, and no body had a form byte yet. That byte was in
+On 2026-12-29 the new backend was ready to be put behind the commands, and no body had its first byte yet. That byte was in
 part C2, which waited for the review of §4. The session asked the owner how to go on. It recommended the first way, A:
-the form byte now, with nothing compressed, and the review of §4, form 1 and the rest before the tag of v0.3. The answer:
+the byte now, with nothing compressed, and the review of §4, the compressed blocks and the rest before the tag of v0.3. The answer:
 "Byte is plenty, I guess. It can also convey other things if needed. A."
 
 - **"A."** decides the order. §18 cuts C2 into C2a and C2b for it.
-- **"It can also convey other things if needed"** agrees with §3. The values 2 to 255 are free, and a release refuses each
-  one that it does not know.
+- **"It can also convey other things if needed"** agrees with §3. The free values can say anything about how a body holds its
+  plaintext, and a release refuses each one that it does not know.
+
+Later on 2026-12-29 the owner wrote about this byte: "I'm thinking about the first byte. That could simply be "block version". At the
+start there would only be two versions, regular and encrypted block. In the future it would be trivial to introduce new block types without
+breaking the old data if needed." The session proposed these four points, and the owner answered "Yes, change it":
+
+1. 0 is a regular block, and 1 is an encrypted block. One number describes the whole layout of a block.
+2. Compressed blocks, compressed and encrypted blocks, and a new method of encryption take the next numbers. At the start only 0 and 1
+   exist.
+3. `strata-config` decides which versions are allowed, and never the byte itself. An encrypted filesystem refuses a regular block. No key
+   protects the byte, so whoever can write the bucket can change it.
+4. Older releases do not know new block versions. The level of the filesystem covers that.
 
 The owner expects that most users encrypt, and that they store large files, such as videos and
 other big data files. The owner's decision R8 of ADR 0062 stands: nothing is padded.
@@ -116,8 +137,12 @@ ADR 0045 does not change. The normative text is in `docs/DESIGN.md` §3. Nothing
 
 **Terms.** `P` is the plaintext of a block, as ADRs 0064 to 0066 encode it. `Z` is the raw deflate
 stream of RFC 1951 that gives `P`, with no zlib or gzip header. A *body* is what the bucket stores.
-A *form* says how a body holds `P`. `‖` joins byte strings, and `len(x)` is a length in bytes. All
-integers are big-endian.
+The *block version* is the first byte of a body. It says how the body holds `P`. `‖` joins byte strings, and
+`len(x)` is a length in bytes. All integers are big-endian.
+
+**The block version is not the version of a record or of a node.** ADRs 0064 to 0066 give an inode record and a node a version, which says
+how to read `P`. The block version says how to get `P` out of the body. The two count apart: a block of version 1 can hold a node of
+version 1. This ADR always says *block version*, or *a block of version 1*.
 
 ## Decision
 
@@ -150,40 +175,54 @@ It is a line of `strata-config` (§6). §7 says what the word means at a later l
 
 ### 3. The body of a block
 
-**Every body begins with one byte, its form.** That holds for each kind, in both modes, and also
-with `compression none`:
+**Every body begins with one byte, its block version.** That holds for each kind, in both modes, and also
+with `compression none`. One number says the whole layout, so no second fact is needed to read a body:
 
-| Form | Meaning |
-|---|---|
-| 0 | `P` as it is |
-| 1 | `P` compressed with deflate |
+| Block version | Name | What the body holds | Exists |
+|---|---|---|---|
+| 0 | regular | `P` as it is | from part C2a (§18) |
+| 1 | encrypted | `P`, encrypted | from part C2a |
+| 2 | compressed | `P`, compressed with deflate | from part C2b |
+| 3 | compressed and encrypted | `P`, compressed with deflate and then encrypted | from part C2b, after the review of §4 |
 
 ```
-plain, form 0:
-0      1    form        0
+version 0, regular:
+0      1    version     0
 1      n    P
 
-plain, form 1:
-0      1    form        1
-1      4    length      len(P)
-5      z    Z
-
-encrypted, form 0:
-0      1    form        0
+version 1, encrypted:
+0      1    version     1
 1      n    ciphertext  of P
 1+n    16   tag
 
-encrypted, form 1:
-0      1    form        1
+version 2, compressed:
+0      1    version     2
+1      4    length      len(P)
+5      z    Z
+
+version 3, compressed and encrypted:
+0      1    version     3
 1      32   s           §4
 33     4+z  ciphertext  of length ‖ Z, where length is len(P) in 4 bytes
 37+z   16   tag
 ```
 
-- **The least body** has 1 byte in a plain filesystem, and 17 bytes in an encrypted one. Both
-  are form 0 of an empty block. So a body of 0 bytes is damage.
+**`strata-config` says which versions a filesystem can hold.** The byte itself never does:
+
+| The filesystem | The versions that it can hold |
+|---|---|
+| Plain, `compression none` | 0 |
+| Plain, `compression deflate` | 0 and 2 |
+| Encrypted, `compression none` | 1 |
+| Encrypted, `compression deflate` | 1 and 3 |
+
+- **Why not the byte.** No key protects it, and whoever can write the bucket can change it. If the byte decided, that person could put a
+  regular block into an encrypted filesystem. In an encrypted filesystem a key protects the `encryption` line and the `compression` line
+  (ADR 0062 §6). §5 says what a reader answers for a version that the filesystem cannot hold.
+- **The least body** has 1 byte in a plain filesystem, and 17 bytes in an encrypted one. They are
+  an empty block of version 0 and one of version 1. So a body of 0 bytes is damage.
 - **`MaxBody`** is the largest plaintext of the kind and 1 byte in a plain filesystem, and 17
-  bytes in an encrypted one. No body of either form may be longer:
+  bytes in an encrypted one. No body of any version may be longer:
 
   | | Plaintext, at most | Body, plain | Body, encrypted |
   |---|---|---|---|
@@ -194,63 +233,66 @@ encrypted, form 1:
   and to review than two. It costs 1 byte for each block: 1 GiB on 1 PiB of data.
 - **Why a length.** The reader knows before it expands anything how much memory it needs, and
   when to stop (§5). 4 bytes hold every `max-chunk` of ADR 0062 §6.
-- **A new form always comes with a new level** (§7). It obeys the three rules of ADR 0067 §3:
-  - It keeps the form byte in its place.
+- **Level 1 defines versions 0 to 3.** They are all in the first release of format 3. A newer block version always comes with a new
+  level (§7), and takes the next number. It obeys the three rules of ADR 0067 §3:
+  - It keeps the version byte in its place.
   - Its body is never longer than the `MaxBody` that level 1 has for the kind, since an older release
     checks the length first.
-  - The bytes after its form byte are never what follows the form byte in a sound body of an earlier form
+  - The bytes after its version byte are never what follows that byte in a sound body of an earlier version
     for the same name. Otherwise the test of §5 calls it damage, and v0.3's test cannot change after the
-    release. A plain form that holds the length and then a deflate stream of regrouped bytes breaks this
-    rule. For a chunk of one repeated byte, the rest is a sound form 1. How a form meets the rule is for
-    the ADR of its level.
-- **The values 2 to 255 are free**, and a release refuses each one that it does not know (§5). So the byte can say more than
-  the method of a compression. A later form can say anything about how a body holds `P`, if it obeys the three rules above. It
-  cannot say anything that changes `P`, since the name is that of `P`.
-- **Two later forms are likely:** zstd, and the bytes of numbers regrouped by position before compression.
-  This ADR decides neither.
-- **`fsinfo` and `strata-config` are not blocks.** They have no form byte and are never
+    release. A plain version that holds the length and then a deflate stream of regrouped bytes breaks this
+    rule. For a chunk of one repeated byte, the rest is that of a sound block of version 2. How a version meets the rule is
+    for the ADR of its level.
+- **The values 4 to 255 are free**, and a release refuses each one that it does not know (§5). A later version can say anything about how
+  a body holds `P`, if it obeys the three rules above. It cannot say anything that changes `P`, since the name is that of `P`.
+- **Three later versions are possible:** zstd, the bytes of numbers regrouped by position before compression, and another method of
+  encryption. This ADR decides none of them.
+- **`fsinfo` and `strata-config` are not blocks.** They have no block version and are never
   compressed. The limits of ADR 0067 §4 for `fsinfo` stay as they are.
 
 ### 4. The encryption of a compressed block
 
-> This section waits for its security review.
+> This section waits for its security review. The block versions of 2026-12-29 did not change the encryption that it describes, but for
+> two labels of version 3.
 
 **The invariant of ADR 0062 §4 stays, in these words.** One `blockKey` only ever encrypts one text
-with one associated data. In form 0 the text is `P`. In form 1 it is `length ‖ Z`.
+with one associated data. In version 1 the text is `P`. In version 3 it is `length ‖ Z`. Versions 0 and 2 encrypt nothing.
 
 **The problem.** The name fixes `P`. It does not fix `Z`, since two builds can compress one `P`
 differently. If the key came from the name alone, two builds would encrypt two texts under one key
 and one nonce. That is the failure that ADR 0062 §4 describes.
 
-**Form 0 is encrypted as ADR 0062 §3 says, with nothing changed.** Its key and its associated data
+**Version 1 is encrypted as ADR 0062 §3 says, with nothing changed.** Its key and its associated data
 come from the kind and the name. The name fixes the text, so the argument of ADR 0062 §4 holds as
-it stands. The form byte is not in the associated data. A changed form byte leads to another key,
-as shown below.
+it stands. The version byte is in neither the associated data nor the label. The review must say if that may stay, as shown below.
 
-**Form 1 has a key that also depends on the exact text:**
+**Version 3 has a key that also depends on the exact text:**
 
 ```
-A1       = "strata/3/block-1/" ‖ kind ‖ "/" ‖ name        name is its 32 raw bytes
+A3       = "strata/3/block-3/" ‖ kind ‖ "/" ‖ name        name is its 32 raw bytes
 T        = length ‖ Z                                     the exact text that is encrypted
-s        = HMAC-SHA-256(formKey, A1 ‖ T)                  32 bytes, stored in the body
-blockKey = HKDF-Expand(bodyKey, info = A1 ‖ s, L = 32)
+s        = HMAC-SHA-256(textKey, A3 ‖ T)                  32 bytes, stored in the body
+blockKey = HKDF-Expand(bodyKey, info = A3 ‖ s, L = 32)
 nonce    = 12 zero bytes
-AD       = A1 ‖ s
+AD       = A3 ‖ s
 ```
 
-`formKey` is a new key of ADR 0062 §2, with the label `strata/3/form`. Its one use is this HMAC. The
-`1` in `block-1` is the form. A later form with another text takes its own number there.
+`textKey` is a new key of ADR 0062 §2, with the label `strata/3/text`. Its one use is this HMAC.
+
+**The number in a label is the block version.** The `3` in `block-3` is that of version 3. A later version *n* that encrypts
+uses `block-n`, with *n* in decimal digits. The `/` after the number ends it, so `block-3/` and `block-30/` differ. The labels
+`block-0/`, `block-1/` and `block-2/` stay unused. Version 1 keeps `block/`, which has no number.
 
 **Why the invariant holds:**
 
-- **Within form 1.** `blockKey` and `AD` are functions of `A1` and `s`, and `s` is a keyed hash of
-  `A1` and `T`. Two different texts give two different values of `s`, but for a collision of
+- **Within version 3.** `blockKey` and `AD` are functions of `A3` and `s`, and `s` is a keyed hash of
+  `A3` and `T`. Two different texts give two different values of `s`, but for a collision of
   HMAC-SHA-256. Equal texts give equal bodies.
 - **The hash input is unambiguous.** No kind holds a `/`, the name has 32 bytes, and everything
-  after it is `T`. So `A1 ‖ T` can be split in one way only. `T` begins with the length, so the
+  after it is `T`. So `A3 ‖ T` can be split in one way only. `T` begins with the length, so the
   length is hashed and encrypted too.
-- **Between the forms.** Both keys come from `bodyKey`, with different infos. The info of form 0
-  begins with `strata/3/block/`, and that of form 1 with `strata/3/block-1/`. They differ in
+- **Between the versions.** Both keys come from `bodyKey`, with different infos. The info of version 1
+  begins with `strata/3/block/`, and that of version 3 with `strata/3/block-3/`. They differ in
   their 15th byte, whatever the kind, the name and `s` are. So no key is shared.
 - **No code takes `s` or a key as an argument with a text.** `Seal` computes `s` from the bytes in
   its own buffer, and encrypts those bytes in place. So a caller that changes its buffer cannot
@@ -269,73 +311,107 @@ wrong `s` can come only from a fault in the writer. Golden vectors pin the write
 
 | What they do | What happens |
 |---|---|
-| Change the form byte from 0 to 1, or from 1 to 0 | The key is another, so the tag fails |
+| Change the version byte from 1 to 3, or from 3 to 1 | With `deflate`, the key is another, so the tag fails. With `none`, version 3 is refused before any key is derived (§5) |
+| Change the version byte to 0 or 2 | An encrypted filesystem cannot hold these versions, so the body is refused and nothing of it is read (§5) |
+| Change the version byte to a number that strata does not know | An error, and never a plaintext (§5) |
+| Put a regular block of their own under some name | Version 0 is refused, whatever the block holds |
 | Change `s`, the ciphertext or the tag | The tag fails |
 | Move a body to another name or kind | Name and kind are in the info and in the associated data, so the tag fails |
 | Put back an earlier body of the same name, from another build | It opens to the same plaintext. Nothing is lost |
 
-**What `s` shows.** It is the output of a keyed hash. Without `formKey` it looks random. Two objects
+**What `s` shows.** It is the output of a keyed hash. Without `textKey` it looks random. Two objects
 never have equal inputs, so equal values of `s` do not appear in two objects.
 
-**The cost** is 53 bytes for a body of form 1: the form, `s`, the length and the tag. That is 36
-more than form 0. *Alternatives considered* compares it with a nonce in place of `s`.
+**The cost** is 53 bytes for a body of version 3: the block version, `s`, the length and the tag. That is 36
+more than version 1. *Alternatives considered* compares it with a nonce in place of `s`.
+
+**A question for the security review: may the version byte of version 1 stay outside the encryption?** No key covers it today. The label of
+version 3 holds its number already, and version 0 has no encryption. So the question is about version 1 alone:
+
+| The answer | What it changes | Before the tag of v0.3 | After the tag |
+|---|---|---|---|
+| It may stay outside | Nothing | Nothing | Nothing |
+| It goes into the encryption | The label of version 1 becomes `strata/3/block-1/`. So its key, its associated data and its whole ciphertext change together | The bytes of each encrypted block change. Each encrypted filesystem of a build from `main` is lost. The values G4, G5 and G10 of ADR 0062 §14 are computed again. No body gets longer | Only as a new block version *n*, with a label `block-n/` of its own and a new level. Existing blocks stay as they are, and v0.3 cannot read the new ones |
+
+**The associated data may never change without the key.** The label is in both of them, so it changes both. If the version byte went into the
+associated data alone, the key and the nonce would stay the same. Then two builds could encrypt one block under one `blockKey` with two
+associated data. That breaks the invariant of this section, and shows GCM's authentication key for that block to whoever has both bodies (ADR
+0062 §4, case 2). It holds before the tag too, if a later build from `main` writes into a filesystem of an earlier one. So it is no option.
+
+My reading is that it may stay outside. A changed byte gives an error and never a plaintext, whatever its new value is. Whoever can change
+it can also delete the object. But the answer belongs to the review.
 
 ### 5. What a reader accepts
 
 **`Open` accepts these**, whatever `Seal` would have chosen:
 
-| The filesystem says | Form 0 | Form 1 | Forms 2 to 255 |
-|---|---|---|---|
-| `compression none` | yes, for every kind | damage | newer, or damage if only this byte is wrong |
-| `compression deflate` | yes, for every kind | yes, for every kind | the same |
+| The filesystem | Version 0 | Version 1 | Version 2 | Version 3 | Versions 4 to 255 |
+|---|---|---|---|---|---|
+| Plain, `none` | accepted | damage | damage | damage | newer, or damage if only this byte is wrong |
+| Plain, `deflate` | accepted | damage | accepted | damage | the same |
+| Encrypted, `none` | damage | accepted | damage | damage | the same |
+| Encrypted, `deflate` | damage | accepted | damage | accepted | the same |
 
-- **Form 1 is damage under `compression none`**, because no correct release writes it there, at any level
-  (§7).
-- **Only `Seal` chooses by kind.** `Open` accepts form 1 for a `dirent` or an `indirect` block too.
+"Accepted" holds for every kind, and only if the checks below pass. §18 has the table for part C2a, which knows only versions 0 and 1.
+
+- **A known version that the filesystem cannot hold is damage.** This release knows the version, and no correct release writes it there, at
+  any level (§7). So it is not newer. `Open` reads nothing of the body after the first byte, and gives `ErrCorrupt`.
+- **Version 0 in an encrypted filesystem** is a block that no key protected. Somebody who can write the bucket, but has no key, could have
+  put it there. So `Open` never looks at it, also if its name would be right.
+- **Version 1 in a plain filesystem** cannot be opened, since there is no key. A correct release never writes it there. So it is damage, and
+  most likely the first byte of a regular block changed.
+- **Only `Seal` chooses by kind.** `Open` accepts a compressed version for a `dirent` or an `indirect` block too.
   In a plain filesystem the kind is not in the name, so `Open` cannot know which kind stored a
   block (ADR 0063 §15, property 9). It also leaves the choice free for later releases (§17).
-- **`Open` does not judge the saving.** A body of form 1 that saves nothing is accepted, if it
+- **`Open` does not judge the saving.** A compressed body that saves nothing is accepted, if it
   is within `MaxBody`.
 
 **`Open` works in this order**, and stops at the first check that fails:
 
 1. Refuse an invalid kind and the name of 32 zero bytes, as faults of the caller.
 2. Check the length of the body: at most `MaxBody` of the kind, and at least 1 byte.
-3. Read the form, and check it against the table above. For a form from 2 to 255, make the test
-   below and stop. Else check the least length of the form: 17 bytes for form 0 encrypted, 5 for form
-   1 plain and 53 for form 1 encrypted.
+3. Read the block version, and check it against the table above. A known version that the filesystem cannot hold is refused here.
+   For a version that strata does not know, make the test below and stop. Else check the least length of the version: 17 bytes for
+   version 1, 5 for version 2 and 53 for version 3.
 4. In an encrypted filesystem, derive the key and check the tag. Nothing is expanded before that.
-5. In form 1, check that `length` is at most the largest plaintext of the kind. Then allocate
+5. In a compressed version, check that `length` is at most the largest plaintext of the kind. Then allocate
    exactly `length` bytes, and expand into them.
 6. Compute the name of the plaintext, and compare it with the name that was asked for.
 
-A failure in steps 2 to 6 is damage, and gives `ErrCorrupt`. Two cases are not damage. One is a form
-that strata does not know, below. In the other, Go refuses to derive a key or to make a cipher (ADR 0062
+A failure in steps 2 to 6 is damage, and gives `ErrCorrupt`. Two cases are not damage. One is a block
+version that strata does not know, below. In the other, Go refuses to derive a key or to make a cipher (ADR 0062
 §13, invariant 16).
 
-**The test of a form that strata does not know.** The name is that of `P`, and only a reader of the form
-gets `P`. The key and the place of the tag belong to the form too. So neither the name nor the tag can be
-checked. But strata can see if a known form has only a wrong first byte:
+**The test of a block version that strata does not know.** The name is that of `P`, and only a reader of the version
+gets `P`. The key and the place of the tag belong to the version too. So neither the name nor the tag can be
+checked. But strata can see if a version that this filesystem can hold has only a wrong first byte:
 
-1. Take the rest of the body as form 0, with the checks of steps 3 to 6.
-2. If that fails and the filesystem says `deflate`, take it as form 1, with the same checks.
+1. Take the rest of the body as version 0 in a plain filesystem, or as version 1 in an encrypted one, with the checks of steps 3 to 6.
+2. If that fails and the filesystem says `deflate`, take it as version 2 or as version 3, by the same rule.
 3. If one of the two passes, only the first byte is wrong. That is damage: `ErrCorrupt`. `Open` never
    returns the plaintext.
-4. If neither passes, the body is newer. The error matches `ErrNewer`, and neither `ErrCorrupt` nor
+4. If neither passes, the block is newer. The error matches `ErrNewer`, and neither `ErrCorrupt` nor
    `block.ErrDamaged` (ADR 0067 §3).
 5. If Go refuses to derive a key or to make a cipher in one of these attempts, that error is returned. It says
    nothing about the block.
 
-The text of that error names the kind and the form, here `data` and 2:
+The rest is never taken as a version that the filesystem cannot hold. So an encrypted filesystem never compares a rest with the name of a
+regular block.
+
+The text of that error names the kind and the block version, here `data` and 4:
 
 ```text
-a block of kind data has form 2: a version that this release of strata does not know
+a block of kind data has block version 4: a version that this release of strata does not know
 ```
 
-- **No later form passes the test.** The third rule of ADR 0067 §3 forbids it. So a body that passes is damaged.
+**The error is a `*seal.BlockVersionError`** (§14), which holds the kind and the block version. The log of a mount never repeats the text
+of an error (ADR 0069 §5), so a text alone would not reach the operator. The block layer passes the error on inside its own
+`*block.Error`, and `errors.As` finds it there.
+
+- **No later version passes the test.** The third rule of ADR 0067 §3 forbids it. So a body that passes is damaged.
 - **What cannot be told apart.** If the first byte and another byte are wrong, strata says newer. An
-  object that was overwritten with random bytes has such a first byte in 254 of 256 cases. ADR 0067 §3 says
-  what a newer form means at a level that strata knows. `verify` reports it apart.
+  object that was overwritten with random bytes has such a first byte in 252 of 256 cases. ADR 0067 §3 says
+  what a newer block version means at a level that strata knows. `verify` reports it apart.
 - **So the block layer marks the block `Suspect` in both cases** (ADR 0063 §2). A later `Store` of the
   same content then uploads it again, and does not trust the object that is there.
 - **Who can write the bucket** can make any block look newer. They can also delete it. No wrong byte is
@@ -348,9 +424,9 @@ a block of kind data has form 2: a version that this release of strata does not 
 | What it meets | What it says |
 |---|---|
 | A higher level, for a writable mount | It refuses at the level, before it reads a block |
-| A new form in the block of record 1, for a read-only mount | `B: the root directory cannot be read: `, and the error above with the key of the block. It matches `ErrNewer` |
-| A new form in another block | `vfs.ErrIO`, and a record that names the form (ADR 0069) |
-| A new form in a block that `strata create` judges | Text 4 of ADR 0067 §6 |
+| A new block version in the block of record 1, for a read-only mount | `B: the root directory cannot be read: `, and the error above with the key of the block. It matches `ErrNewer` |
+| A new block version in another block | `vfs.ErrIO`, and the record `an object of the filesystem cannot be read` of ADR 0069 §5. Its `reason` is `newer`, and its attribute `block_version` has the number |
+| A new block version in a block that `strata create` judges | Text 4 of ADR 0067 §6 |
 | An unknown word in `strata-config` | `strata-config` is damaged (§7). No correct release writes one |
 
 **The rules of the expansion:**
@@ -450,21 +526,23 @@ part P7 of its §14 builds it. ADR 0069 writes the README. ADR 0067 §6 says the
 
 ### 7. Another method comes with a new level
 
-**A later method is a new form of a body, and it comes with a new level** (ADR 0067 §1 to §3). The owner
+**A later method is a new block version, and it comes with a new level** (ADR 0067 §1 to §3). The owner
 decided it on 2026-12-25: "Raise the level". It is no new word in `strata-config`, and no new format
 number:
 
 - **An existing filesystem can take it up**, if it was created with `deflate`. The operator raises the level.
-  Blocks that are written after that can have the new form. Every newer release reads the old forms too.
-- **An older release can then at most read.** It reads the blocks in the forms that it knows. For the
+  Blocks that are written after that can have the new version. Every newer release reads the old versions too.
+- **An older release can then at most read.** It reads the blocks of the versions that it knows. For the
   others it gives an error that matches `ErrNewer` (§5).
-- **A block keeps its form until equal content is stored again.** It has one key in every form, since its name is
-  that of `P`. A mount that does not know the block uploads it again (ADR 0063 §8), and a body in the new form can
+- **A block keeps its version until equal content is stored again.** It has one key in every version, since its name is
+  that of `P`. A mount that does not know the block uploads it again (ADR 0063 §8), and a body of the new version can
   then replace the old one. The block can also belong to a file, a retained root or a snapshot that nobody touched.
   An older release can then no longer read it there. Whether a writer avoids that is open, and the ADR of that
   level must answer it (ADR 0067 §1).
-- **If inode-file blocks get the new form too**, an older release can lose the read-only mount. The ADR
+- **If inode-file blocks get the new version too**, an older release can lose the read-only mount. The ADR
   of that level must put this to the owner (ADR 0067 §1).
+- **Another method of encryption is a new block version in the same way.** What `strata-config` must then say is for the ADR of that
+  level.
 - **ADR 0045 needs no exception.** ADR 0067's text stands there.
 
 **What the word in `strata-config` means.** It says whether the filesystem compresses. It does not say with
@@ -472,12 +550,12 @@ which method. The owner confirmed this on 2026-12-25 (*Context*). The word never
 
 | The word | At level 1 | At a later level |
 |---|---|---|
-| `none` | Every body has form 0 | No body is ever compressed |
-| `deflate` | Forms 0 and 1 | Also each compressed form that the level defines |
+| `none` | Version 0, or 1 if encrypted | No block is ever compressed |
+| `deflate` | Versions 0 and 2, or 1 and 3 if encrypted | Also each compressed version that the level defines |
 
 - **`deflate` keeps its name**, also if a writer at a later level uses only another method. No reader needs
-  the word to expand a body, because the form says how it is stored.
-- **Which form a writer then uses** is for the ADR of that level. If the operator can choose, the choice is
+  the word to expand a body, because the block version says how it is stored.
+- **Which version a writer then uses** is for the ADR of that level. If the operator can choose, the choice is
   in the bytes that the level adds to `fsinfo` (ADR 0067 §1, rule 4).
 - **A filesystem that was created with `none` stays without compression.** That is one rule for both modes. In
   an encrypted filesystem the warning would come too late.
@@ -521,26 +599,26 @@ considered*).
 - **`dirent` in a plain filesystem.** ADR 0066 §10 says no. The gain is not known, since no such block was
   measured. 8 of the 18 fixed bytes of an entry are a cookie, which holds a hash and does not shrink. All
   entries together are small: 3.8 GB for 10^8 names of 20 bytes, against 25.6 GB of inode records (derived). A
-  change of a directory does store a leaf again, so a gain is possible. `Open` accepts form 1 for this kind
+  change of a directory does store a leaf again, so a gain is possible. `Open` accepts version 2 for this kind
   already (§5). So a later release can begin to compress it with no new level, once somebody has measured it.
 
-**A block is stored in form 1 only if that saves at least 1/8.** The whole body of form 1 may have at
-most `len(P) − ⌈len(P) / 8⌉` bytes, its form, `s`, length and tag included:
+**A block is stored compressed only if that saves at least 1/8.** The whole compressed body may have at
+most `len(P) − ⌈len(P) / 8⌉` bytes, its block version, `s`, length and tag included:
 
 - For 1 MiB, that is 917,504 bytes.
-- A very small block is never stored in form 1, since the 5 or 53 extra bytes cost too much.
-- Form 1 is then always shorter than form 0, so it is within `MaxBody`.
+- A very small block is never stored compressed, since the 5 or 53 extra bytes cost too much.
+- A compressed body is then always shorter than one of version 0 or 1, so it is within `MaxBody`.
 - In what was measured at level 1, either all chunks of a set saved 1/8 or none did. The limits
   1/16 and 1/4 gave the same split, except for one set of regrouped numbers.
 
 **The compressor stops at that limit.** Its output goes into a buffer of exactly that size. When the
-buffer is full, `Seal` gives up and uses form 0. That is no fault.
+buffer is full, `Seal` gives up and stores the block without compression, as version 0 or 1. That is no fault.
 
 **The level is 1**, `flate.BestSpeed`. *Context* shows what a higher level would gain and cost.
 
 ### 9. The check before an upload
 
-**`Seal` expands `Z` again, and compares it with `P`, before it uses form 1.** A fault in the
+**`Seal` expands `Z` again, and compares it with `P`, before it stores a compressed body.** A fault in the
 compressor would otherwise lose the block. The name check would find it, but only at the next
 fetch, when `P` may exist nowhere else.
 
@@ -548,7 +626,7 @@ fetch, when `P` may exist nowhere else.
 - It uses the same decoder and the same rules as `Open` (§5).
 
 **A failure is never an error of `Seal`.** `Store` would return it, and every later consistency
-point with that block would fail too. So `Seal` stores the block in form 0. These are failures, and
+point with that block would fail too. So `Seal` stores the block without compression. These are failures, and
 each is one *compression fault*:
 
 - the compressor returned an error that is not the full buffer of §8;
@@ -570,15 +648,15 @@ If the buffer was full at any time, that is no fault, whatever the compressor re
   and two `Store`s of one key never run at once (ADR 0063 §8). So the first one that meets it is the
   one whose `Seal` had the fault. That holds for a sealer with one `Layer`, as each mount has.
 
-That `Store` uploads the block in form 0. The plaintext can be read back, to reproduce the fault, whatever
-form the block has. A later upload can replace the body with one of form 1.
+That `Store` uploads the block without compression. The plaintext can be read back, to reproduce the fault, whatever
+version the block has. A later upload can replace the body with a compressed one.
 
 **A panic in the compressor** is not caught. It reaches the caller of `Store`, as any panic in
 `Seal` does (ADR 0063 §8).
 
 ### 10. Memory
 
-**`Open` always returns new memory, in both modes.** In a plain filesystem, form 0 is copied out of
+**`Open` always returns new memory, in both modes.** In a plain filesystem, version 0 is copied out of
 the body, and the copy is what gets checked. So the block layer no longer copies a plain body before
 `Open`, and the bytes that were checked are still the bytes that are cached (ADR 0063 §6).
 
@@ -586,17 +664,17 @@ the body, and the copy is what gets checked. So the block layer no longer copies
 
 | | The buffers | Count |
 |---|---|---|
-| Fetch, plain, either form | the store's reply; the plaintext | 2 |
-| Fetch, encrypted, form 0 | the store's reply; the plaintext | 2 |
-| Fetch, encrypted, form 1 | the store's reply; the decrypted `length ‖ Z`; the plaintext | 3 |
+| Fetch, version 0 or 2 | the store's reply; the plaintext | 2 |
+| Fetch, version 1 | the store's reply; the plaintext | 2 |
+| Fetch, version 3 | the store's reply; the decrypted `length ‖ Z`; the plaintext | 3 |
 | Upload, `compression none` | the layer's copy of `P`; the body, which is `Seal`'s own copy | 2 |
-| Upload, `compression deflate`, either mode | the layer's copy of `P`; `Seal`'s own copy; the body of form 1 | 3 |
+| Upload, `compression deflate`, either mode | the layer's copy of `P`; `Seal`'s own copy; the compressed body | 3 |
 
 - The reply cannot go earlier, because it is offered to the tier after the check (ADR 0063 §4).
 - `Seal`'s own copy cannot go, because `Seal` names it and compares the expansion with it.
-- The compressor writes into the buffer that becomes the body of form 1. The encryption is in
+- The compressor writes into the buffer that becomes the compressed body. The encryption is in
   place there. So neither needs a fourth buffer. This buffer has at most 7/8 of `len(P)`.
-- **The body of form 1 is a slice of that buffer**, so its capacity can be far more than its length. While
+- **The compressed body is a slice of that buffer**, so its capacity can be far more than its length. While
   the `Store` runs, the reservation covers the whole buffer. A tier can keep the body for longer. The
   contract of `Tier.Put` in ADR 0063 §10 therefore says what a kept body costs: the tier copies it, or
   charges its capacity. `Seal` makes no exact copy, since without a tier nobody keeps the body.
@@ -638,7 +716,7 @@ the body, and the copy is what gets checked. So the block layer no longer copies
   MiB, 68 MiB in a plain filesystem with `deflate`, and 100 MiB in an encrypted one. 32 uploads
   reserve 64 MiB, or 138 MiB with `deflate`.
 - **At 16 MiB, a plain filesystem fetches 7 chunks at once, and not 8.** Eight reservations were
-  exactly 256 MiB, and the form byte is one byte too many.
+  exactly 256 MiB, and the version byte is one byte too many.
 - **The cap of 16 MiB on a plain `max-chunk` stands** (ADR 0064 §9). It was a choice, for a bounded
   memory and for several cold reads side by side. Both still hold with 7. `FetchBytes` is not
   raised for one more fetch at a chunk size that few use.
@@ -651,15 +729,15 @@ block two bodies. Within one build, `Seal` still gives equal bodies unless a fau
 but nothing relies on that.
 
 **The new basis.** Every body that a `Seal` of format 3 makes for a kind and a name opens to the same
-plaintext, in each release that knows its form. So it is safe to replace one of these bodies with another, as
-long as every reader knows both forms. At level 1 every release does:
+plaintext, in each release that knows its block version. So it is safe to replace one of these bodies with another, as
+long as every reader knows both versions. At level 1 every release does:
 
 - An upload that is tried again, or a `PUT` that lands late, leaves one valid body or the other.
 - A store replaces an object as a whole. So a fetch gets one valid body or the other.
 - A copy in the flash cache can differ from the one in the bucket. Both are valid.
 - In an encrypted filesystem each of the bodies has its own key (§4).
 
-**At a later level** a body in a new form can replace one that an older release could read. That release then gets
+**At a later level** a body of a new version can replace one that an older release could read. That release then gets
 an error for the block, and never wrong data (§7).
 
 **With `HEAD` on**, `Store` skips an upload only if the stored length is exactly the length of its own
@@ -675,7 +753,7 @@ on blocks that the same build stored, or use `HeadsFound`, which does not look a
 In an encrypted filesystem with `compression deflate`, somebody who can read the bucket and has no
 key sees this beside the list of ADR 0062 §11:
 
-- the form of each block, and so whether it saved 1/8;
+- the block version of each block, and so whether it saved 1/8;
 - the length of each compressed block, and so how well that part of a file shrinks;
 - a block that is written again with another length or another `s`, which shows that the build
   changed.
@@ -747,10 +825,20 @@ type CompressFault struct {
 	Name Name
 }
 
+// BlockVersionError is the error of Open for a body with a block version that this release does
+// not know. It is returned as a pointer. It wraps ErrNewer, and does not match ErrCorrupt (§5).
+type BlockVersionError struct {
+	Kind    Kind
+	Version byte // the first byte of the body, and never a version that this release knows
+}
+
+func (e *BlockVersionError) Error() string // the text of §5
+func (e *BlockVersionError) Unwrap() error // ErrNewer
+
 type Sealer interface {
 	// ... as before, and:
 
-	// CompressFaults returns how many times Seal stored a block as it is because
+	// CompressFaults returns how many times Seal stored a block uncompressed because
 	// the compressor failed, and the first block of them. If n is 0, first is the
 	// zero CompressFault. In a filesystem that does not compress, n is always 0.
 	CompressFaults() (n int64, first CompressFault)
@@ -761,7 +849,22 @@ type Sealer interface {
   is (ADR 0062 §13, invariant 11). `NewKeyedConfig` still judges the key first, then `maxChunk`,
   then the compression. The error for the zero value is `seal: compression(0) is not a compression`.
 - **An unknown word** gives `ErrConfigDamaged` with the part `the compression line`, in each function that
-  decodes the object. No new error value is needed. `ErrNewer` exists since ADR 0067.
+  decodes the object. No new error value is needed for it.
+- **`BlockVersionError`** wraps `ErrNewer`, which exists since ADR 0067. It is the only new error type. It holds the kind and the block
+  version, and no other byte of the body. `inode.VersionError` is another type: it is about the version of an inode record.
+- **A known version that the filesystem cannot hold** has no type of its own. It is damage, so the error matches `ErrCorrupt`. Its text is
+  one of these, here for `data`, and the text of `ErrCorrupt` follows after a colon and a space. C2b adds the third, for a version that
+  the word `none` rules out:
+
+  ```text
+  a block of kind data is not encrypted, and this filesystem is
+  a block of kind data is encrypted, and this filesystem is not
+  a block of kind data is compressed, and this filesystem does not compress
+  ```
+
+  **The encryption is judged first.** So version 2 in an encrypted filesystem gives the first text, and version 3 in a plain one gives the
+  second, whatever the word is. The third text is only for a version whose encryption is that of the filesystem. With `none`, that is version 2
+  in a plain filesystem and version 3 in an encrypted one.
 - **`Open`** returns memory that shares nothing with `body`, in both modes.
 - **`Seal`** keeps its signature. The capacity of the body can be far larger than its length. Whoever
   keeps the body keeps all of it (§10).
@@ -773,7 +876,7 @@ type Sealer interface {
 ```go
 type Stats struct {
 	// ... as before, and:
-	CompressFaults int64 // blocks stored as they are because the compressor failed
+	CompressFaults int64 // blocks stored uncompressed because the compressor failed
 }
 ```
 
@@ -803,10 +906,12 @@ type CreateOptions struct {
 package can reach them:
 
 ```go
-// The forms of §3.
+// The block versions of §3. C2a has the first two, and C2b adds the others.
 const (
-	formAsIs    = 0
-	formDeflate = 1
+	versionRegular             = 0
+	versionEncrypted           = 1
+	versionCompressed          = 2
+	versionCompressedEncrypted = 3
 )
 
 // deflateFunc writes to w a raw deflate stream that gives p.
@@ -823,10 +928,10 @@ func inflate(z, out []byte) bool
 // buffer of that size.
 func inflatesTo(z, p []byte) bool
 
-// formLimit is the largest body of form 1 for a plaintext of n bytes (§8).
-func formLimit(n int) int
+// compressedLimit is the largest compressed body for a plaintext of n bytes (§8).
+func compressedLimit(n int) int
 
-// compresses reports whether Seal tries form 1 for kind k (§8).
+// compresses reports whether Seal tries to compress a block of kind k (§8).
 func compresses(k Kind, encrypted bool) bool
 
 // compressor is what a sealer of a filesystem with CompressionDeflate has. Only
@@ -875,10 +980,10 @@ func newKeyedSealer(c Config, digest [32]byte, keys *sealerKeys) *keyedSealer
 
 ### 16. How it is verified
 
-**The golden vectors** are in ADR 0062 §14, with those of the rest of the format. Form 1 is pinned
+**The golden vectors** are in ADR 0062 §14, with those of the rest of the format. A compressed body is pinned
 through `Open`, and not through `Seal`, since the output of the compressor is free. The vectors hold
 two different streams for one plaintext, and a stream that another program than Go made. All values are
-computed, by two programs that share no code (ADR 0062 §14).
+computed, by two programs that share no code (ADR 0062 §14). The values of compressed and encrypted bodies are computed for C2b.
 
 **The properties that tests show.** Unless a row says otherwise, each holds in both modes, with both
 words. §18 says which part brings each one:
@@ -893,31 +998,33 @@ words. §18 says which part brings each one:
 | 5 | The constructors refuse the zero `Compression` and 3. A nil and a spent key are still named first | a filesystem with a compression that nobody chose |
 | **The body** | | |
 | 6 | Round trip of each kind, at lengths 0, 1, 15, 16, 17 and the limit, with data that shrinks and with data that does not. One byte above the limit is refused | an edge length that is not handled |
-| 7 | `Seal` uses form 0 for each kind and mode where §8 says no, and with `compression none`, also for data that shrinks | metadata that leaks by its length |
-| 8 | `Seal` uses form 1 exactly if the whole body has at most `formLimit` bytes. A test compressor gives streams of the limit and of one byte more | a body that is larger than form 0 |
-| 9 | `Open` accepts form 0 and a hand-made form 1 for each of the four kinds under `deflate`. Under `none` it accepts form 0 only | a block that a later release wrote and this one refuses |
-| 10 | `Open` refuses a body of 0 bytes, a body one byte below each least length, and form 1 under `none`, with `ErrCorrupt`. For each form from 2 to 255: a sound body of a form that the filesystem has, with only the first byte changed to it, gives `ErrCorrupt` and no plaintext. With another byte changed too, or with random bytes after it, or with nothing after it and the name of a plaintext that is not empty, the error matches `ErrNewer` and not `ErrCorrupt`, and has the text of §5. Above `MaxBody` it is `ErrCorrupt` | a read past the end, damage that is called newer, or a newer block that is called damaged |
+| 7 | `Seal` writes version 0 in a plain filesystem and version 1 in an encrypted one, for each kind where §8 says no, and with `compression none`, also for data that shrinks | metadata that leaks by its length, or an encrypted block that says it is regular |
+| 8 | `Seal` stores a compressed body exactly if the whole body has at most `compressedLimit` bytes. A test compressor gives streams of the limit and of one byte more | a body that is larger than without compression |
+| 9 | `Open` accepts each version that the filesystem can hold (§3), for each of the four kinds. A compressed body is made by hand | a block that a later release wrote and this one refuses |
+| 10 | `Open` refuses with `ErrCorrupt`: a body of 0 bytes, a body one byte below each least length, and each known version that the filesystem cannot hold. That includes a sound body of version 0 under its right name in an encrypted filesystem, and a sound body of version 1 in a plain one. For each version that strata does not know: a sound body of a version that the filesystem can hold, with only the first byte changed to it, gives `ErrCorrupt` and no plaintext. With another byte changed too, or with random bytes after it, or with nothing after it and the name of a plaintext that is not empty, the error matches `ErrNewer` and not `ErrCorrupt`, has the text of §5, and holds a `*BlockVersionError` with exactly this kind and this version. The same holds in an encrypted filesystem with the plaintext of the name after the byte. Above `MaxBody` it is `ErrCorrupt` | a read past the end, a block without a key that an encrypted filesystem serves, damage that is called newer, or a newer block that is called damaged |
 | 11 | `Open` refuses a length above the kind's limit, a stream that gives one byte more or fewer, a stream that is cut, and a byte after the stream | a reader without a bound |
 | 12 | A stream that would expand to far more than its length allocates no more than the length and a constant. Encrypted: and the length of the body | a bomb |
-| 13 | Encrypted: a change of any one bit of a small body of form 1 is refused. Plain: it is refused, or gives the same plaintext. No other plaintext is ever returned | altered data that is served |
+| 13 | Encrypted: a change of any one bit of a small compressed body is refused. Plain: it is refused, or gives the same plaintext. No other plaintext is ever returned | altered data that is served |
 | 14 | Encrypted: a body whose tag passes and whose stream gives another plaintext is refused by the name | a fetch that trusts the tag alone |
 | 15 | Fuzzing `Open` in a plain filesystem with `deflate`: no panic, and every success has its name | the one path that hostile bytes reach |
 | **The encryption** | | |
 | 16 | Two different streams of one plaintext give two values of `s`, two keys and two bodies. Both open | one key for two texts |
-| 17 | The body that `Seal` makes equals the one that the test derives itself from the stream in it, with `formKey`, `A1` and `s` | a hash over other bytes than those that are encrypted |
-| 18 | Over many blocks, both forms and two compressors, no key is used with two texts or two associated data | the invariant of §4 |
+| 17 | The body that `Seal` makes equals the one that the test derives itself from the stream in it, with `textKey`, `A3` and `s` | a hash over other bytes than those that are encrypted |
+| 18 | Over many blocks, versions 1 and 3 and two compressors, no key is used with two texts or two associated data | the invariant of §4 |
 | **The check before an upload** | | |
-| 19 | A compressor that returns wrong bytes, an error, a stream that is cut, and a stream with a byte after it: `Seal` gives form 0 without an error, the body opens, and the count rises by one each time | a block that is lost, or a consistency point that can never finish |
+| 19 | A compressor that returns wrong bytes, an error, a stream that is cut, and a stream with a byte after it: `Seal` gives version 0 or 1 without an error, the body opens, and the count rises by one each time | a block that is lost, or a consistency point that can never finish |
 | 20 | A stream that does not fit is not counted. The first fault stays the first, also with many calls at once | a count that means nothing |
 | **The block layer** | | |
 | 21 | The reservation of a fetch and of an upload is that of §10's table, for each mode and word | memory without a bound |
 | 22 | A plain `Fetch` returns memory that neither the store's reply nor the tier shares, and `Open` gets the reply itself | a cache entry that somebody else can change |
 | 23 | A block that is stored with one compressor and stored again with another is read back equal, by a `Layer` that saw either `PUT` last | a repeated upload that does harm |
 | 24 | After a fault, `Stats` shows the count, and the log holds one record with the key and the kind of the first block. Other blocks with a fault log nothing. After `Forget`, the first block is stored again, once with a fault and once without. Neither logs a second record | a compressor that fails in silence, and a record that is false |
-| 25 | A body from the store with a form that strata does not know: the error matches `ErrNewer` and none of the five of ADR 0063 §2. The block becomes `Suspect`, nothing is logged, cached or offered, `Damaged` does not count it, and the next `Store` uploads. From the tier: the entry is dropped and logged, `TierDamaged` counts it, and the store decides | a newer block that is called damaged, or a foreign object that is trusted |
+| 25 | A body from the store with a block version that strata does not know: the error matches `ErrNewer` and none of the five of ADR 0063 §2. The block becomes `Suspect`, nothing is logged, cached or offered, `Damaged` does not count it, and the next `Store` uploads. From the tier: the entry is dropped and logged, `TierDamaged` counts it, and the store decides | a newer block that is called damaged, or a foreign object that is trusted |
 | **Creation**, in `internal/volume` | | |
 | 26 | The default, and each given value, with and without `Resume`: the rows from C1 of ADR 0067 §13 | a filesystem that compresses although nobody asked |
-| 27 | A start block in a form that strata does not know gives text 4. One whose body holds another stream is accepted: the row from C2a and C2b of ADR 0067 §13 | a creation that nobody can finish after an upgrade |
+| 27 | A start block with a block version that strata does not know gives text 4. One whose body holds another stream is accepted: the row from C2a and C2b of ADR 0067 §13 | a creation that nobody can finish after an upgrade |
+| **The mount**, in `internal/bucketfs` | | |
+| 28 | A call that needs a block of an unknown block version gives `vfs.ErrIO`, and one record of ADR 0069 §5 with exactly `inode`, `reason` `newer`, `block`, `kind` and `block_version`. A newer inode record gives `version` and no `block_version` | an operator who cannot tell which release a block needs |
 
 **What only review can show:** that `s` is computed over the buffer that is then encrypted; that the
 decoder is not reached before the tag has passed; and that no text of the decoder reaches an error.
@@ -926,13 +1033,15 @@ decoder is not reached before the tag has passed; and that no text of the decode
 
 | Fixed for format 3 | Free in any release |
 |---|---|
-| The form byte, and the layouts of §3 | The level |
+| Block versions 0 to 3, and their layouts of §3 | The level |
 | Raw deflate as RFC 1951 defines it | The compressor, and its exact output |
-| `formKey`, `A1`, `s` and the key of §4 | The limit of 1/8 |
+| `textKey`, `A3`, `s` and the key of §4 | The limit of 1/8 |
 | The `compression` line, its two words and its place | Which kinds a plain filesystem compresses |
 | What `Open` accepts and refuses (§5) | The memory constants and the pools |
 
-**Another method is not free.** It needs a new level (§7).
+**The table is about the first release of format 3.** Until then only the owner's decisions bind, and §18 says what can still change.
+
+**Another method is not free.** It needs a new block version and a new level (§7).
 
 **Which kinds an encrypted filesystem compresses is not free.** The warning was given for `data`
 alone, and the owner decided that only `data` is compressed (§8). To compress another kind, the owner
@@ -943,34 +1052,36 @@ must decide again.
 | PR | What it holds | Waits for |
 |---|---|---|
 | C1 | The `compression` line, `Compression`, the coders with the compressor of §14, and the choice at creation in `internal/volume`. No body changes yet | nothing. It is on `main` since 2026-12-25 (#306) |
-| C2a | The form byte in both sealers, always 0. The refusal of every other form, with the test of an unknown form. In the block layer: what follows from `ErrNewer`, and no copy before `Open` | C1 |
-| C2b | Form 1 in both sealers, `formKey`, the choice of §8, and the count of faults | C2a, and the security review of §4 |
+| C2a | The version byte in both sealers: 0 in the plain one and 1 in the keyed one. The refusal of every other version, with the test of an unknown one. In the block layer: what follows from `ErrNewer`, and no copy before `Open`. `BlockVersionError`, and its attribute in the log of `internal/bucketfs` | C1 |
+| C2b | Version 2 in the plain sealer and version 3 in the keyed one, `textKey`, the choice of §8, and the count of faults | C2a, and the security review of §4 |
 | C3 | `CompressFaults` in the interface `Sealer`, and the rest of the block layer: the reservations for `deflate`, the count in `Stats` and the record | C2b |
 
-**C1 did not wait for the security review of §4.** It holds nothing of §4: no `formKey`, no `s`, and no
-body of form 1. The new line is under the `check` of ADR 0062 §6, as every line is. If the review
+**C1 did not wait for the security review of §4.** It holds nothing of §4: no `textKey`, no `s`, and no
+compressed body. The new line is under the `check` of ADR 0062 §6, as every line is. If the review
 changes §4, C1 stays as it is.
 
-**C2a does not wait for that review, and C2b does** (*Context*, 2026-12-29). C2a holds no `formKey`, no `s` and no body of
-form 1. It encrypts form 0 as ADR 0062 §3 says, with the key, the nonce and the associated data that the code has today. Only
+**C2a does not wait for that review, and C2b does** (*Context*, 2026-12-29). C2a holds no `textKey`, no `s` and no compressed
+body. It encrypts as ADR 0062 §3 says, with the key, the nonce and the associated data that the code had before it. Only
 the place of the ciphertext in the body moves by one byte.
 
-**What C2a does with each form.** It cannot read form 1 yet:
+**What C2a does with each version.** It knows only versions 0 and 1:
 
-| The filesystem says | Form 0 | Form 1 | Forms 2 to 255 |
+| The filesystem | Version 0 | Version 1 | Versions 2 to 255 |
 |---|---|---|---|
-| `compression none` | yes, for every kind | `ErrCorrupt` | the test of §5 |
-| `compression deflate` | yes, for every kind | the test of §5 | the test of §5 |
+| Plain | accepted, for every kind | `ErrCorrupt` | the test of §5 |
+| Encrypted | `ErrCorrupt` | accepted, for every kind | the test of §5 |
 
-- **The test of §5 has no step 2 yet**, since that step takes the rest as form 1. A rest that is sound as form 0 gives
-  `ErrCorrupt`, and any other rest gives `ErrNewer`.
-- **Form 1 under `deflate` is therefore called newer**, unless only its first byte is wrong. To this code it is newer. The error
-  has the text of §5, with the number 1. C2b replaces the row.
-- **The other rules of §5 hold.** A body of 0 bytes, a body above `MaxBody`, and an encrypted body of form 0 below 17 bytes
+- **The word of the compression changes nothing in C2a.** The table is the same for `none` and `deflate`.
+- **The test of §5 has no step 2 yet**, since that step takes the rest as a compressed body. A rest that is sound as version 0 in a plain
+  filesystem, or as version 1 in an encrypted one, gives `ErrCorrupt`. Any other rest gives `ErrNewer`.
+- **Versions 2 and 3 are therefore called newer**, unless only the first byte is wrong. To this code they are newer. The error
+  has the text of §5, with the number 2 or 3. C2b knows them, and §5 has its table.
+- **The other rules of §5 hold.** A body of 0 bytes, a body above `MaxBody`, and a body of version 1 below 17 bytes
   give `ErrCorrupt`. An error of Go for a key or a cipher is returned as it is.
 
-**What `Seal` does in C2a.** It writes form 0 for every kind, in both modes and with both words. So a filesystem that says
-`compression deflate` compresses nothing until C2b. Nothing reports that: §9 counts only a compressor that failed.
+**What `Seal` does in C2a.** It writes version 0 in a plain filesystem and version 1 in an encrypted one, for every kind and with both
+words. So a filesystem that says `compression deflate` compresses nothing until C2b. Nothing reports that: §9 counts only a compressor
+that failed.
 
 **Why two things of C3 come with C2a.** Until C2a, the sealers never give `ErrNewer`. With C2a they do, and the block layer of
 today would do too little with it:
@@ -979,12 +1090,12 @@ today would do too little with it:
   and caches nothing. It fires no event, so the block keeps its state. Nothing calls a sound newer block damaged, nothing
   uploads over it because of the error, and nothing deletes it.
 - **Where that is too little.** An object that was overwritten with random bytes has a first byte from 2 to 255 in 254 of 256
-  cases. Before the form byte, that body was damage and the block became `Suspect`, so the next `Store` of the content repaired it
-  (ADR 0040). With the form byte and without the event, a mount that has the block as `Known` would never upload it again. That
+  cases. Before the version byte, that body was damage and the block became `Suspect`, so the next `Store` of the content repaired it
+  (ADR 0040). With the version byte and without the event, a mount that has the block as `Known` would never upload it again. That
   would be a step back. So property 25 comes with C2a.
-- **An upload over a newer block is then possible**, when equal content is stored. It puts form 0 there. Every release reads form 0,
-  and the content is the same (§11). A writable mount refuses a level that it does not know, so on a sound filesystem it
-  meets no newer form at all (ADR 0063 §2).
+- **An upload over a newer block is then possible**, when equal content is stored. It puts version 0 or 1 there. Every release reads
+  these, and the content is the same (§11). A writable mount refuses a level that it does not know, so on a sound filesystem it
+  meets no newer block version at all (ADR 0063 §2).
 - **From the flash cache**, the entry is dropped and logged, and the store decides.
 - **The copy.** `Open` now copies a plain body itself (§10). A second copy in the block layer would break the reservation of
   twice `MaxBody`, since three buffers would live at once. So property 22 comes with C2a too.
@@ -994,21 +1105,21 @@ count.
 
 **A filesystem that a build between C2a and C2b makes** is a sound filesystem of format 3 at level 1:
 
-- **All its blocks have form 0**, whatever its word says.
-- **A later build reads it.** If the word is `deflate`, that build compresses what it stores from then on. An earlier block stays in
-  form 0, until equal content is stored by a mount that does not know the block (§7).
-- **It is lost if the review changes form 0**, as the next part says.
+- **All its blocks have version 0**, or version 1 if it is encrypted, whatever its word says.
+- **A later build reads it.** If the word is `deflate`, that build compresses what it stores from then on. An earlier block keeps its
+  version, until equal content is stored by a mount that does not know the block (§7).
+- **It is lost if the review changes version 1 and it is encrypted**, as the next part says.
 - **A filesystem from before C2a cannot be read after it.** No command could make one: `strata create` joins the commands
   after C2a (ADR 0069).
 
 **What must hold before the tag of v0.3.** No release may write format 3 before all four hold:
 
 1. The security review of §4 is done, and its findings are answered.
-2. The same review says whether form 0 may stay without the form byte in its associated data (§4, Assumption 5).
+2. The same review says whether the version byte of version 1 may stay outside the encryption (§4, Assumption 5).
 3. C2b has merged.
 4. C3 has merged.
 
-> **Caution:** if the review changes form 0 or its encryption, the bytes of format 3 change once more. Every filesystem that a
+> **Caution:** if the review changes the encryption of version 1, the bytes of format 3 change once more. Every encrypted filesystem that a
 > build from `main` made before that is then lost. Its number would still be 3, and each block would look damaged. Copy the
 > files out with the old build first. No release has made such a filesystem.
 
@@ -1016,8 +1127,8 @@ count.
 
 | Part | Properties |
 |---|---|
-| C2a | 6. 7, and also that data under `deflate` has form 0, which C2b changes. 9 for form 0. 10, but for what needs a sound body of form 1. 22. 25. The first sentence of 27 |
-| C2b | 8. 9 for form 1. The rest of 10. 11 to 20 through the sealers. The second sentence of 27 |
+| C2a | 6. 7, and also that data under `deflate` has version 0 or 1, which C2b changes. 9 and 10 for versions 0 and 1, by the table of C2a above. 22. 25. The first sentence of 27. 28 |
+| C2b | 8. 9 for versions 2 and 3. The rest of 10. 11 to 20 through the sealers. The second sentence of 27 |
 | C3 | 21, 23 and 24 |
 
 **The files of each part:**
@@ -1025,8 +1136,8 @@ count.
 | | Code | Tests that change | New tests |
 |---|---|---|---|
 | C1 | `internal/seal`: `config.go`, `seal.go` for comments, and the new `compression.go` and `deflate.go`. `internal/volume`: `create.go` and `judge.go` | `internal/seal`: `helpers_test.go`, `config_test.go`, `derive_test.go`, `golden_test.go`, `dirhash_test.go`, `key_test.go`, `key_concurrent_test.go`, `fips_test.go`, `encrypted_test.go`, `plain_test.go`, `fsinfo_vectors_test.go`. `internal/block`: `layer_fake_test.go`, `layer_test.go`. `internal/dir`: `helpers_test.go`. `internal/volume`: `helpers_test.go`, `helpers_create_test.go`, `helpers_run_test.go`, `create_test.go`, `judge_test.go` | Properties 1 to 5 and 26. For the coders alone: 8, 11, 12, 19 and 20 of §16, in `internal/seal/deflate_internal_test.go` |
-| C2a | `internal/seal`: `seal.go`, `plain.go`, `keyed.go` and `compression.go`. `internal/block`: `fetch.go`; `layer.go`, `store.go` and `knowledge.go` for comments | `internal/seal`: `helpers_test.go`, `derive_test.go`, `golden_test.go`, `encrypted_test.go`, `plain_test.go`, and `config_test.go`, `key_test.go`, `key_material_test.go`, `key_concurrent_test.go` where they hold a body or a `MaxBody`. `internal/block`: `layer_fake_test.go`, `layer_test.go`, `layer_flight_test.go`, and `layer_store_test.go`, `layer_stats_test.go` where they count bytes. `internal/point/bucket_test.go`. `internal/volume`: `helpers_create_test.go`, `judge_test.go` | The row of C2a above. New: `internal/seal/form_test.go` |
-| C2b | `internal/seal`: `seal.go`, `plain.go`, `keyed.go`, `compression.go` and `deflate.go` | `internal/seal`: `form_test.go`, `helpers_test.go`, `derive_test.go`, `golden_test.go`, and `key_material_test.go` for `formKey`. `internal/volume`: `judge_test.go` | The row of C2b above |
+| C2a | `internal/seal`: `seal.go`, `plain.go`, `keyed.go`, `compression.go`, and `deflate.go` for one name. `internal/block`: `fetch.go`; `layer.go`, `store.go` and `knowledge.go` for comments. `internal/bucketfs`: `errors.go`. `internal/inode`: `edit.go` for one comment | `internal/bucketfs`: `errors_test.go`. `internal/seal`: `helpers_test.go`, `derive_test.go`, `golden_test.go`, `encrypted_test.go`, `plain_test.go`, and `config_test.go`, `key_test.go`, `key_material_test.go`, `key_concurrent_test.go` where they hold a body or a `MaxBody`; `deflate_internal_test.go` for the name `compressedLimit`. `internal/block`: `layer_fake_test.go`, `layer_test.go`, `layer_flight_test.go`, and `layer_store_test.go`, `layer_stats_test.go` where they count bytes. `internal/point/bucket_test.go`. `internal/volume`: `helpers_create_test.go`, `judge_test.go`. `internal/dir`: `splice_lost_test.go` for one comment | The row of C2a above. New: `block_version_test.go` and `block_version_internal_test.go` in `internal/seal` |
+| C2b | `internal/seal`: `seal.go`, `plain.go`, `keyed.go`, `compression.go` and `deflate.go` | `internal/seal`: `block_version_test.go`, `block_version_internal_test.go`, `helpers_test.go`, `derive_test.go`, `golden_test.go`, and `key_material_test.go` for `textKey`. `internal/volume`: `judge_test.go` | The row of C2b above |
 | C3 | `internal/seal/seal.go`. `internal/block`: `layer.go`, `fetch.go`, `store.go`, `stats.go`, `knowledge.go` for comments | `internal/block`: the `layer_*_test.go` files that count a reservation | The row of C3 above |
 
 **Why the existing tests change:**
@@ -1039,12 +1150,14 @@ count.
   change. In `internal/volume`, the limit in the recorded fetch of a start block changes from 65,536 and 65,552 to
   65,537 and 65,553. A test that compares a stored plain body with its plaintext must skip the byte. A plain fetch copies in
   `Open`, and one flight reserves 2 bytes more.
-- **C2b.** `Seal` gives form 1 for data that shrinks under `deflate`, where the tests of C2a want form 0.
+- **C2b.** `Seal` gives version 2 or 3 for data that shrinks under `deflate`, where the tests of C2a want version 0 or 1. `Open` knows
+  versions 2 and 3, which the tests of C2a take as unknown.
 - **C3.** The reservations of §10 replace twice `MaxBody` with `compression deflate`.
 - **`internal/fsinfo`, `internal/tree`, `internal/inode`, `internal/dir` and `internal/change` have nothing to change**, neither
-  code nor tests.
+  code nor tests. The two exceptions are one comment in `internal/inode/edit.go` and one in `internal/dir/splice_lost_test.go`. Both say *form*
+  for the first byte of a body, and C2a changes them.
 
-**The golden values.** All values of ADR 0062 §14 stand, and so does K1 of ADR 0066 §12: the key and the id did not
+**The golden values.** C1 changed no value of ADR 0062 §14, and not K1 of ADR 0066 §12: the key and the id did not
 change. Four values of ADR 0067 §13 did change, because the header of `fsinfo` holds the digest of the configuration object.
 The session computed them again on 2026-12-25, and ADR 0067 §13 has them and says how. Since C1, the tests on `main` pin the new
 values, in `internal/seal/fsinfo_vectors_test.go`. These are the inputs:
@@ -1054,19 +1167,19 @@ values, in `internal/seal/fsinfo_vectors_test.go`. These are the inputs:
 | V3, the SHA-256 of 1,036 bytes, and its last 16 bytes | The payload V1; `K` = `seq(0x00, 32)`; `id` = `seq(0xa0, 32)`; `r` = `seq(0xc0, 32)`; the SHA-256 of the present G2 object, `f86551227f06b3434b7046f472e8b7208bbf603130370daf5f28df89b1151d5c` |
 | V4, the SHA-256 of 1,020 bytes, and its last 32 bytes | The payload V1; the same `id`; the SHA-256 of the present G3 object, `c115fa7c11a5df691520efed07846e204f6abeeac2e63d4b7c29017db2941c7e` |
 
-**C2a needs no new computation.** ADR 0062 §14 has had every value with the form byte since 2026-12-24. These are the ones that the
-tests on `main` still hold without it, and that C2a takes from there. `K` is `seq(0x00, 32)`, and `id` is `seq(0xa0, 32)`:
+**C2a needs no new computation.** ADR 0062 §14 has every value. These are the ones with a block version, and all are of encrypted blocks.
+So their first byte is 1. The bytes after it are those of 2026-12-21. `K` is `seq(0x00, 32)`, and `id` is `seq(0xa0, 32)`:
 
 | Value | Inputs |
 |---|---|
 | `G4.P0.*.body` and `G4.P1.*.body`, for the four kinds: 8 values | `K`, `id`; `P0` is empty, and `P1` is the 6 bytes `strata` |
-| `G5.P2.indirect.body-sha256`, over 65,553 bytes | `K`, `id`; `P2` = `pat(65536)` as `indirect` |
-| `G5.P3.data.body-sha256`, over 1,048,593 bytes | `K`, `id`; `P3` = `pat(1048576)` as `data` |
+| `G5.P2.indirect.rest-sha256`, over the 65,552 bytes after the version byte | `K`, `id`; `P2` = `pat(65536)` as `indirect` |
+| `G5.P3.data.rest-sha256`, over the 1,048,592 bytes after the version byte | `K`, `id`; `P3` = `pat(1048576)` as `data` |
 | `G10.body` | `K`, `id`; `P0`, sealed with the key and the associated data of `P1`'s name as `data` |
 
-G13 to G15 are of form 1, so they wait for C2b. If the review changes §4, they are computed again.
+G13 to G15 are of compressed blocks, so they wait for C2b. Those of version 3 are computed after the review of §4.
 
-**Part P7 of ADR 0067 waited only for C1.** Between C1 and C2a a creation stores a block without a form byte. No user can reach
+**Part P7 of ADR 0067 waited only for C1.** Between C1 and C2a a creation stores a block without a version byte. No user can reach
 that code: `create` joins the list of commands with ADR 0069, after C2a.
 
 No part changes what a user of a release sees, so `CHANGES` gains no line (ADR 0061 §12).
@@ -1074,19 +1187,21 @@ No part changes what a user of a release sees, so `CHANGES` gains no line (ADR 0
 ## Assumptions
 
 Each is my judgement, unless it says otherwise. The owner's choices and decisions are in *Context*. Numbers 6 and
-7 were about the first text of §7, and are replaced. 18 to 25 are of 2026-12-25, and 26 to 29 of 2026-12-29.
+7 were about the first text of §7, and are replaced. 18 to 25 are of 2026-12-25, and 26 to 39 of 2026-12-29. 31 to 39 came with the block
+version.
 
 1. **The name is that of the bytes before compression** (§1). ADR 0062 §12 asked for the bytes after
    it. It wanted one key for one text, and §4 gives that in another way.
-2. **One form byte in every body** (§3), also with `compression none`, and the values 0 and 1.
+2. **One byte in front of every body** (§3), also with `compression none`. That it is the block version, with 0 for a regular block and 1 for
+   an encrypted one, is the owner's decision of 2026-12-29.
 3. **The length has 4 bytes, and is encrypted** (§3, §4). It could stay in the clear. Then R would see
    the exact length of the last chunk of each file.
 4. **The construction of §4.** That the key of a compressed block also depends on its stored bytes is the
    owner's decision of 2026-12-25. The second reader of the plan proposed the construction, in place of my
    nonce from an HMAC. The label texts, the 32 bytes of `s`, and that the reader does not compute `s` again
    are mine. The security review of §4 is still open.
-5. **Form 0 keeps its key and its associated data** (§4). The form byte could be in both. But the
-   vectors and the review of ADR 0062 §3 and §4 hold as they are, and nothing is gained.
+5. **Version 1 keeps the key and the associated data of ADR 0062** (§4). The version byte could be in the label, and so in both. But the
+   vectors and the review of ADR 0062 §3 and §4 hold as they are, and I see no gain. The security review decides it.
 6. **What the word means at a later level** (§7). This is no assumption any more. The owner confirmed it on 2026-12-25
    (*Context*).
 7. **An unknown word is damage** (§7). The owner confirmed this on the same day. That it has no error value of its own
@@ -1095,7 +1210,7 @@ Each is my judgement, unless it says otherwise. The owner's choices and decision
    owner's decision of 2026-12-25.
 9. **1/8, and that it counts the whole body** (§8). The measurements would allow 1/16 or 1/4 too.
 10. **Level 1** (§8).
-11. **A fault leads to form 0, and one block is logged, once for each `Layer`** (§9). The name of the
+11. **A fault leads to a block without compression, and one block is logged, once for each `Layer`** (§9). The name of the
     first fault is kept in the sealer, because the caller of `Seal` cannot tell a fault from a block that
     does not shrink. The limit to one record is a flag, with an exemption (§15).
 12. **131,072 and 1,376,256 bytes for the state of the coders** (§10). They are the measured sizes, rounded
@@ -1105,36 +1220,67 @@ Each is my judgement, unless it says otherwise. The owner's choices and decision
 15. **The zero `Compression` is not valid** (§14).
 16. **A panic in the compressor is not caught** (§9). To go on after one could hide a fault in memory.
 17. **The parts, and their order** (§18).
-18. **The test of an unknown form** (§5): that strata tries the known forms on the rest of the body, and calls a
-    sound rest damage. ADR 0067 §3 asked only that damage is not called newer where the two can be told apart.
-19. **The error for an unknown form names the kind and the number of the form** (§5). The number is one byte that
+18. **The test of an unknown block version** (§5): that strata tries the versions that the filesystem can hold on the rest of the body, and
+    calls a sound rest damage. ADR 0067 §3 asked only that damage is not called newer where the two can be told apart.
+19. **The error for an unknown block version names the kind and the number** (§5). The number is one byte that
     strata parsed, so ADR 0062 §13, invariant 12, allows it.
-20. **A block in an unknown form becomes `Suspect`, with no record and no count as damage** (§5, §16, property 25). From
+20. **A block of an unknown block version becomes `Suspect`, with no record and no count as damage** (§5, §16, property 25). From
     the flash cache it is dropped, as damage is.
 21. **`dirent` is not compressed in a plain filesystem** (§8). ADR 0066 §10 had said it. The reasons are mine.
 22. **The zero `Compression` in `CreateOptions` means "not given"** (§14), as 0 does for `MaxChunk`. The default is in
     `internal/volume`.
 23. **With `--resume`, the compression is judged last, after the chunk size** (ADR 0067 §6), and the wording of text 23.
 24. **When the warning is due** (§6), and the text for another word after `--compression` (ADR 0067 §6).
-25. **The third rule for a later form** (§3, ADR 0067 §3). It is the session's ruling, after a review.
-26. **Where C2 is cut** (§18). The owner decided that the form byte comes first, with nothing compressed. That properties 22 and
+25. **The third rule for a later block version** (§3, ADR 0067 §3). It is the session's ruling, after a review.
+26. **Where C2 is cut** (§18). The owner decided that the byte comes first, with nothing compressed. That properties 22 and
     25 move from C3 to C2a is mine.
-27. **Form 1 under `deflate` is judged as an unknown form in C2a** (§18). To call it damage would be wrong for a body that C2b
-    makes. No release has this state.
+27. **Versions 2 and 3 are judged as unknown in C2a** (§18), also where the word says `none`. To call them damage could be wrong for a body
+    that C2b makes. No release has this state.
 28. **Nothing tells the user that a filesystem with `deflate` compresses nothing until C2b** (§18). Only builds from `main` have
     this state.
-29. **The review also judges form 0** (§18). The owner asked for the review of §4. Form 0 is part of §4, and after the tag it can
+29. **The review also judges version 1** (§4, §18). The owner asked for the review of §4. Version 1 is part of §4, and after the tag it can
     never change.
+30. **`BlockVersionError`, its two fields, and the attribute `block_version`** (§5, §14). The other way was a record without the number. But
+    the number says which release can read the block, and nothing else in the log has it: the block layer writes no record for a newer block
+    (§16, property 25). `block_version` is not `version`, because the numbers of the two count different things. A block can have block
+    version 4 and hold a node of version 1. The record of `internal/point` for a block that a creation goes on without stays without the
+    number, since no call fails there.
+31. **2 is a compressed block, and 3 is a compressed and encrypted one** (§3). The owner decided that they take the next numbers. The order of
+    the two is mine.
+32. **Each combination has its own number** (§3). It follows from the owner's "one number describes the whole layout". There are no bits
+    with a meaning of their own.
+33. **A known version that the filesystem cannot hold is damage, and nothing after the byte is read** (§5). The owner decided that it is
+    refused. The other way was to look if the rest is sound. It would change no answer, since both give damage.
+34. **An unknown version is tried only as the versions that the filesystem can hold** (§5). So the rest of a regular block behind an unknown
+    byte is called newer in an encrypted filesystem, and not damaged. It is refused in both cases.
+35. **The names** (§14): *block version* in all texts, `BlockVersionError` with the field `Version`, and `compressedLimit`. In Go and in the
+    log the short word *version* alone stays with records and nodes.
+36. **`textKey`, the label `strata/3/text`, and `block-3/`** (§4). The old names were `formKey`, `strata/3/form` and `block-1/`. No code had
+    them. A label with the word *form* would keep a word that nothing else uses. The security review judges them with the rest of §4.
+37. **G5 pins the digest of the bytes after the version byte** (§18, ADR 0062 §14), and the byte itself apart. So its values are those that
+    two programs computed on 2026-12-21, and nobody has to compute them again if a number changes.
+38. **The levels do not change** (§3). Level 1 has block versions 0 to 3 at the tag. No release has a level without 2 and 3.
+39. **The encryption is judged before the compression** where two texts of damage are true (§14). The other order would do as well, but a pinned
+    text needs one.
 
 ## Alternatives considered
 
+- **A byte that says only how the plaintext is compressed**, with the encryption read from `strata-config` alone. That was the *form* of
+  the first text: 0 as it is, and 1 deflate. A reader then needed two facts to know the layout. A new method of encryption would have
+  needed another place. The owner chose the block version on 2026-12-29.
+- **A regular block accepted in an encrypted filesystem**, since the byte says how to read it. The name is a keyed hash there, so a false
+  plaintext would still be refused. But the name alone would then guard the block, and strata would hash bytes that no key protected. The
+  owner decided that such a block is refused.
+- **The version byte in the label of version 1 now** (§4), and so in its key and its associated data. It would change what the review of ADR
+  0062 saw, and before the new review. §4 has the costs.
+- **The version byte in the associated data of version 1 alone.** One key would get two associated data, which is not safe (§4).
 - **Name and encrypt the bytes after compression**, as ADR 0062 §12 proposed. One key would again have
   one text, with no `s`. But a name would then depend on the compressor. After an upgrade of Go,
   equal content would get new names, and everything that is written again would be stored again. Each
   consistency point would also have to compress before it could name.
 - **Pin the compressor's output**, by keeping a copy of one version in the repository. The owner asked if this
   is possible on 2026-12-25, and then decided to keep §4 (*Context*). The name would then fix the stored bytes, and
-  §4 would need no `s`. A changed compressor could still come, as a new form with its own keys. These are the
+  §4 would need no `s`. A changed compressor could still come, as a new block version with its own keys. These are the
   reasons against it:
   - It saves only 32 bytes for each compressed block: 4 extra bytes for the length, against 36 with `s`.
   - The repository would need a copy of Go's compressor. The package `compress/flate` of Go 1.27.4 has 4,576 lines
@@ -1142,13 +1288,13 @@ Each is my judgement, unless it says otherwise. The owner's choices and decision
   - The safety of the encryption would rest on output that never changes. A small edit, or a difference between
     processors, could change it without a sign. Then one key would encrypt two texts.
   - Deduplication gains nothing, since the name is that of the plaintext in both ways.
-- **A nonce from an HMAC, in place of `s`.** The key would come from the kind, the name and the form,
+- **A nonce from an HMAC, in place of `s`.** The key would come from the kind, the name and the block version,
   and the nonce would be the first 12 bytes of an HMAC over the text. It was my first proposal, and no
   break was found in it:
 
   | | A nonce from an HMAC | `s` in the key (chosen) |
   |---|---|---|
-  | Extra bytes for each body of form 1 | 33 | 53 |
+  | Extra bytes for each body of version 3 | 33 | 53 |
   | Two texts of one block | one key, two nonces | two keys |
   | What a collision needs | 96 bits, within one block | 256 bits |
   | The rule for the reader of the code | two ways to be safe | one way: one key, one text |
@@ -1160,9 +1306,9 @@ Each is my judgement, unless it says otherwise. The owner's choices and decision
   would then have other bytes each time, and nothing is gained for it.
 - **AES-GCM-SIV.** It does what §4 does, in a standard form. Go's standard library does not have it (ADR
   0062, *Alternatives considered*).
-- **The form in the reference, and not in the body.** The reader would know the form before the fetch. But
+- **The block version in the reference, and not in the body.** The reader would know it before the fetch. But
   a reference is part of a parent block. So the parent's name would depend on the compressor.
-- **Object metadata for the form.** Some stores lose it in a copy (ADR 0062 §6).
+- **Object metadata for the block version.** Some stores lose it in a copy (ADR 0062 §6).
 - **zstd now.** It compresses better at the same speed. The standard library of Go 1.27 does not have it. A
   proposal to add it is accepted, and is not built (*Sources*). A module outside the standard library
   is the owner's decision, and the owner chose deflate.
@@ -1172,13 +1318,13 @@ Each is my judgement, unless it says otherwise. The owner's choices and decision
   release would need both formats in its code. The level does it with less (§7).
 - **A new word in `strata-config` for each algorithm.** The first text of this ADR said this. The word never changes, so
   an existing filesystem could never take up a new method. An older release would refuse the whole filesystem, although
-  it can read each block that is in a form that it knows. The owner chose the level on 2026-12-25.
+  it can read each block of a version that it knows. The owner chose the level on 2026-12-25.
 - **An error of its own for an unknown word**, `ErrUnknownCompression`. It would say that a newer release is needed. It
   has a use only if a later release breaks the rule of §7 and writes a third word. Then the text for damage gives the wrong
   advice, and v0.3 cannot be corrected. But a change that needs a third word has a clear way already: a new format number,
   which every release reports by its number. An unknown `encryption` value has no error of its own either.
-- **Call every unknown form newer**, with no look at the rest. One changed bit in the first byte would then be reported
-  as a newer release, and `verify` alone could tell. The look costs at most one more attempt for each known form.
+- **Call every unknown block version newer**, with no look at the rest. One changed bit in the first byte would then be reported
+  as a newer release, and `verify` alone could tell. The look costs at most one attempt for each version that the filesystem can hold.
 - **Compress a filesystem that was created with `none`, after a level is raised.** The operator chose no compression. In an
   encrypted filesystem they did not see the warning, since `none` shows none.
 - **Return an error when the check before an upload fails.** §9.
@@ -1186,7 +1332,7 @@ Each is my judgement, unless it says otherwise. The owner's choices and decision
   well tested. But a fault would lose data, and nobody would see it until the next read.
 - **Reserve by the true sizes.** An upload could give back memory once it knows that a block does not
   shrink. The scheduler has no such step, and at the default chunk size the slots bind first.
-- **`compression none` without the form byte.** §3.
+- **`compression none` without the version byte.** §3.
 
 ## Consequences
 
@@ -1221,12 +1367,13 @@ Each is my judgement, unless it says otherwise. The owner's choices and decision
 - **Whether the flash cache copies a body that it keeps, or charges its capacity** (§10). ADR 0072.
 - **What `info` and `verify` say about compression.** ADR 0070. Neither needs the key to read the line.
 - **Regrouping the bytes of numbers before compression.** In the measurement, float32 went from 99.8% to
-  53.8%, and float64 to 75.3%. It needs a new form and a new level, and a way to tell which data holds
+  53.8%, and float64 to 75.3%. It needs a new block version and a new level, and a way to tell which data holds
   numbers.
-- **zstd.** It needs a new form, a new level, and either Go's own package or the owner's decision on a
+- **zstd.** It needs a new block version, a new level, and either Go's own package or the owner's decision on a
   module.
-- **Which form a writer uses at a later level**, and whether the operator can choose. The ADR of that level (§7).
-- **Whether a writer at a later level avoids replacing a body of an old form** with one of a new form. The ADR of that
+- **Another method of encryption.** It needs a new block version and a new level, and an answer for `strata-config`.
+- **Which block version a writer uses at a later level**, and whether the operator can choose. The ADR of that level (§7).
+- **Whether a writer at a later level avoids replacing a body of an old version** with one of a new version. The ADR of that
   level must answer it (§7, §11).
 - **Whether the byte count of a bucket is shown to users.** ADR 0070.
 

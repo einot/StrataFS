@@ -395,8 +395,8 @@ func TestSpliceLostOnlyLeaf(t *testing.T) {
 }
 
 // TestSpliceLostNewerBody has a Fetch that fails with an error that matches seal.ErrNewer
-// and is no *MalformedError, as for a body in a form that strata does not know. ADR 0067
-// §3 and §12: such a block is lost too, and the rest gets through.
+// and is no *MalformedError, as for a body with a block version that strata does not know. ADR
+// 0067 §3 and §12: such a block is lost too, and the rest gets through.
 func TestSpliceLostNewerBody(t *testing.T) {
 	cases := []struct {
 		name  string

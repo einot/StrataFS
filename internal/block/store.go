@@ -4,7 +4,8 @@ package block
 // only code that calls Put. A nil from Store lets a caller reference the block,
 // so whatever is in doubt here leads to an upload or to an error.
 //
-// Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §2, §7, §8, §9, §10, §12, §21
+// Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §2, §7, §8, §9, §10, §12, §21;
+// docs/adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md §5
 
 import (
 	"context"
@@ -333,9 +334,10 @@ func uploadEnded(uploadCtx context.Context, want Ref) error {
 }
 
 // Forget makes a block that is known to be stored unknown again, so that the
-// next Store of it does not skip. A block that a fetch found damaged or missing
-// stays as it is. Forget ignores an invalid Ref, leaves the cache alone, and
-// works on a closed layer. It does not stop a Store that already runs.
+// next Store of it does not skip. A block that a fetch found damaged, missing or with
+// a block version that this release does not know stays as it is. Forget ignores an
+// invalid Ref, leaves the cache alone, and works on a closed layer. It does not stop
+// a Store that already runs.
 func (l *Layer) Forget(r Ref) {
 	if !validRef(r) {
 		return

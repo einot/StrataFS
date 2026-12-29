@@ -302,6 +302,21 @@ func TestJudgeBlocksThatAreNoStartBlock(t *testing.T) {
 			{"no bytes", stored(func([]byte) []byte { return []byte{} })},
 			{"a changed bit", stored(lastBitChanged)},
 			{"a byte too many", stored(func(body []byte) []byte { return append(body, 0) })},
+			// With only the first byte changed, the block is damaged. With another one too, it is
+			// newer (ADR 0073 §5).
+			{"a block version that strata does not know, and a sound rest", stored(func(body []byte) []byte {
+				body[0] = 4
+				return body
+			})},
+			{"a block version that strata does not know", stored(func(body []byte) []byte {
+				body[0] = 4
+				return lastBitChanged(body)
+			})},
+			// 1 in a plain filesystem, and 0 in an encrypted one. Neither can hold it (ADR 0073 §5).
+			{"the block version of the other mode", stored(func(body []byte) []byte {
+				body[0] ^= 1
+				return body
+			})},
 			{"the content of a directory", dirent(content)},
 		} {
 			f := newFilesystem(t, encrypted)

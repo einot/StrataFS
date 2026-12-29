@@ -4,7 +4,8 @@ package block
 // and how it names a block. fetch.go has the fetches, store.go the stores, and
 // stats.go the counters.
 //
-// Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §2, §8, §10, §12, §13, §20
+// Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §2, §8, §10, §12, §13, §20;
+// docs/adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md §3
 
 import (
 	"context"
@@ -199,7 +200,8 @@ func New(o Options) (*Layer, error) {
 }
 
 // maxPlaintext is the largest plaintext of the valid kind k, in bytes. It is not
-// the sealer's MaxBody, which also counts the tag of an encrypted body.
+// the sealer's MaxBody, which also counts the block version of a body and the tag of
+// an encrypted one (ADR 0073 §3).
 func (l *Layer) maxPlaintext(k seal.Kind) int64 {
 	if k == seal.KindData {
 		return int64(l.config.MaxChunk)
