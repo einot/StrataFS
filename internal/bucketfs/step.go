@@ -23,6 +23,7 @@ type stepRun struct {
 	hasMoveLock bool
 	now         int64        // the one reading of the clock in this run, as a record has it
 	about       inode.Number // the object of the last look-up, for the log
+	changes     inode.Number // the object that the call changes, for the log if the judgement after the run lacks a block
 }
 
 // Object is that of change.Step, and notes n.

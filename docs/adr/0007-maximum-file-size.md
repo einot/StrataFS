@@ -30,6 +30,11 @@ format 3, which is 2^31 chunks and at most 2^62 bytes. The limit of 2^20 chunks 
 that of `internal/blobfs`. The rules on what each call does at the limit hold for both.
 *Alternatives considered* names rules 4 to 6 of `docs/DESIGN.md` §4. ADR 0064 §2 replaced
 those rules, and a hole of any length still costs no block.
+**Revised:** 2026-12-29 — cross-reference only: ADR 0077 replaces what this ADR says of a
+size that `Create` accepts. `Create` applies it itself, with `excl` true or false, and
+`internal/nfs` sends no `SetAttr` after it. Assumption 9 and the bullet `CREATE` under
+*What this does not decide* each gain a sentence saying so. *Context* and §5 describe the
+code before that ADR. The limit, its checks and their order are unchanged.
 **Issue:** #55, #66
 
 ## Context
@@ -589,7 +594,7 @@ required, except where it says otherwise.
    `Create` a create asking for a size above the limit would make the file and
    answer success. Checking in `Create` refuses it before anything exists,
    whichever layer applies the size. Directories and symlinks have no chunk
-   list.
+   list. Since ADR 0077 §1, `Create` applies the size too, and the check stays.
 10. **No check inside the fills.** Admission bounds them (§4). A check there
     could only catch a hole in admission, and failing a flush there would fail
     every later flush of the file.
@@ -720,7 +725,8 @@ required, except where it says otherwise.
 - **`bufferWrite`'s copy of a file's whole chunk list** on every `Write`: 24 MiB
   a call for a file at the limit.
 - **`CREATE`.** The NFS server ignores the error of the `SetAttr` that applies
-  an `UNCHECKED` create's size, and drops a `GUARDED` create's size.
+  an `UNCHECKED` create's size, and drops a `GUARDED` create's size. ADR 0077 §1
+  decides both.
 - **`SETATTR` with a size, and `WRITE`, on a symlink's handle.** Both check
   only that the handle is not a directory. This ADR bounds them as it bounds a
   regular file. ADR 0029 decides it: both are refused with `vfs.ErrInval`, as

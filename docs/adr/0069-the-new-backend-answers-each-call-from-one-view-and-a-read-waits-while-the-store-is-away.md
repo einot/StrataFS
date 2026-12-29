@@ -18,6 +18,10 @@ record through a mounted client moves from test 7 to the cutover (§15). Test 7 
 limit changed.
 **Revised:** 2026-12-29 — with part P7g, the tests over the whole. §12 says more exactly what tests 9, 11, 12, 14 and 16 can show, and that no
 test there runs in parallel. *Status* and §13 say that P7g is written. No rule and no limit changed.
+**Revised:** 2026-12-29 — for ADR 0077 (#162), the first piece of the cutover half that is decided. **The answer of `Create` with `excl` false for
+a name that exists changes:** the mode of the file decides, the directory needs only search permission, and a symbolic link gives
+`vfs.ErrExist`. The size is in the same step. §3 loses its exception, and §8, §12, §15 and Assumption 12 follow. If such a
+size meets a lost chunk, the log names the file (§5, §6). The code is written, as part K4 of the cutover.
 **Issue:** #250 and #151. #286 has the README of the cutover.
 
 ## Context
@@ -230,8 +234,8 @@ it. The procedure `GETATTR` itself has no time-out.
   a `RENAME` it is 124 s, since it has two directories and no look (derived).
 - **A `COMMIT` takes at most about 152 s too:** 1 s, 30 s for its look, the 2 minutes of `Flush`, and 1 s (derived). The 2 minutes of ADR 0068 §9
   are those of `Flush` alone. In a read-only mount it is 32 s. A `COMMIT` that a client sends twice does no harm.
-- **One exception is left:** an `UNCHECKED` `CREATE` with a size. `internal/nfs` sends a `SetAttr` after it, which has a clock of its own. So its
-  answer can take about 242 s (derived). The cutover makes it one step (§15), and no command line reaches this backend before.
+- **There is no exception.** An `UNCHECKED` `CREATE` with a size was one, since `internal/nfs` sent a `SetAttr` after it, which had a clock of its
+  own. Its answer could take about 242 s (derived). ADR 0077 §1 makes it one step.
 - **What it costs.** On a slow store a client gets fewer attributes, and asks for them with a `GETATTR` of its own.
 
 ### 4. The permits of a read
@@ -343,7 +347,8 @@ fill the log. The limit of ADR 0055 alone would let one line pass each 5 s, whic
     block. If a `REMOVE` cannot read the record of the file, the line has the file, as that of a `LOOKUP` does.
   - A step can also lose a block after its function has returned without an error: a chunk of the file, or a block that a smaller directory must
     join. Then the line has the object that the call changes. For a `RENAME` that is the source directory, since only a directory that
-    loses a name joins its blocks.
+    loses a name joins its blocks. For a `CREATE` that gives a size to a file that is there, it is the file, and not the directory that the call
+    named (ADR 0077 §1).
   - If the block belongs to a directory above the new parent of a `RENAME`, the line has the new parent. `block` has the key in each case.
 - **A step writes the first two lines after it has ended**, and never in one of its runs. A run holds a lock, and there can be many of them.
 - `reason` is `missing`, `damaged`, `newer`, `malformed`, `layout` or `record` in the first line, and `free`, `type` or `parent` in the second.
@@ -366,6 +371,8 @@ Every change goes through one helper, and that through `internal/point`:
 **Why the helper tells it:** `internal/change` does not say whether the call has the lock. A note of an earlier run would be wrong. `Step` can run
 the function many times, and a run that lacked a block does not come back to the helper. If the function asks for the lock again although it has
 it, the call gets `vfs.ErrIO`, and §5 has the line.
+- It also notes which object the call changes, for a block that is lost after the function has returned. That is the object that the call named,
+  unless the function gives a size to another one.
 
 **What the steps share is in one type, `stepRun`**, in `internal/bucketfs/step.go`. The helper makes a new one for each run of the function:
 
@@ -467,20 +474,22 @@ any client could cause a `vfs.ErrIO` and an Error line about a fault of strata.
 **A new object** is made by one function for `Create`, `CreateExclusive`, `Mkdir` and `Symlink`, `(*FS).newObject`. In the step:
 
 1. Resolve the directory. If it is the root directory and the name is `.snapshot`, give `vfs.ErrInval` (ADR 0066 §7).
-2. Ask `OpAddEntry`.
+2. Ask `OpAddEntry`. **`Create` with `excl` false asks `OpLookup` here**, and `OpAddEntry` only after step 3, if the name is not there (ADR 0077 §3,
+   §4).
 3. Look up the name. If it is there, the table below decides.
 4. Ask `OpChown` and `OpChgrp`, each only if its id was asked for. A refusal leaves the id of the caller (ADR 0028).
 5. `inode.Relink` sets the counts of the new object and of the directory.
-6. `Step.Create`, `Step.Link`, `Step.SetRecord` for the directory, and for a symlink `Step.Write` with its target.
+6. `Step.Create`, `Step.Link`, `Step.SetRecord` for the directory, for a symlink `Step.Write` with its target, and for a file with a size
+   `Step.Resize`.
 
 The record has a new `Generation` from `inode.NewGeneration`, and its `BTime` is its `CTime`. `CreateExclusive` sets `Exclusive` and
 `Verifier` in it, which is the one place that does so (E18).
 
 | The name is there, and its object is | `Create`, `excl` false | `CreateExclusive` | `Create`, `excl` true, `Mkdir`, `Symlink` |
 |---|---|---|---|
-| a regular file | its handle and attributes | the same if it holds that verifier, else `vfs.ErrExist` | `vfs.ErrExist` |
+| a regular file | `OpOpenByCreate` decides. Then its handle and attributes, with the size of the call if that has one (ADR 0077 §1, §2) | its handle and attributes if it holds that verifier, else `vfs.ErrExist` | `vfs.ErrExist` |
 | a directory | `vfs.ErrExist` | `vfs.ErrExist` | `vfs.ErrExist` |
-| a symlink | its handle and attributes, as `blobfs` gives | `vfs.ErrExist` | `vfs.ErrExist` |
+| a symlink | `vfs.ErrExist` (ADR 0077 §5) | `vfs.ErrExist` | `vfs.ErrExist` |
 | lost, or does not match the entry | `vfs.ErrIO` | `vfs.ErrIO` | `vfs.ErrExist` |
 
 **`Remove` and `Rmdir`**, in the step: resolve the directory, look up the name and its object, ask `OpRemoveEntry` with the object as `Entry`,
@@ -667,7 +676,8 @@ short.
     other entries. If the store is away, the call gives `vfs.ErrJukebox`. `Lookup` of `..` gives `vfs.ErrIO` in the first three cases.
 18. **The object in the line of a lost block** (§5). The record of an entry's object is in a block of the inode file that is missing. `Remove`,
     `Rename` from and onto that name, and `Create` without `excl` name the object, and not the directory. A lost chunk under a `Write` names the
-    file. Each gives one line, also if the step ran several times.
+    file. So does a lost chunk under a `Create` that gives a size to a file that is there. Each gives one line, also if the step ran several times.
+19. **`Create` with a size, and of a name that exists:** the tests of ADR 0077 §9.
 
 ### 13. The parts
 
@@ -722,8 +732,8 @@ It comes as a revision of this ADR, after P7g:
 - **The README must also say that the keys need `s3:ListBucket`**, and quote the refusal that a mount without it gets (§5). The cutover can add
   the name of the permission to the text of that refusal, which is a change of ADR 0067 §7.
 - The removal of `internal/blobfs`, its exemptions E1, E3 to E5, E10, E11, E13 and E15, and the notes in the ADRs that were written for it.
-- **`CREATE` with a size as one step.** Today `internal/nfs` sends a second call and ignores its error. The two clocks can also last longer than a
-  client waits (§3), so this must be done before a command line reaches the backend.
+- **`CREATE` with a size as one step.** ADR 0077 decides it, with the permission that a `CREATE` of an existing name needs (#162). Its code is
+  written, as part K4. The cutover adds the two lines of its §10 to `CHANGES`.
 - Test 14 of ADR 0068 §14, by hand, with a Linux and a macOS client. Beside it, the rest of test 7 (§12): such a client lists and removes a name
   whose record is free (ADR 0066 §9, §14).
 - **The first parts of the test suite through the mount** (#326), which the owner wants for v0.3: an ADR of its own, a harness, random operations
@@ -774,7 +784,8 @@ Each is my judgement. The owner has accepted 2, 3 and 4 (O9).
     of the look off those 2 minutes. That would leave `Flush` less time on a slow link, where it needs it most.
 11. `Write` is all or nothing, and gives `vfs.ErrStale` for a file that was removed meanwhile. The contract allows both. A short count after a
     failed fetch would need a second step.
-12. A `CREATE` without `excl` of a name that is a symlink gives the symlink, as `blobfs` does. The contract leaves it open.
+12. A `CREATE` without `excl` of a name that is a symlink gave the symlink, as `blobfs` does, while the contract left it open. Replaced by ADR 0077
+    §5: it gives `vfs.ErrExist`.
 13. The totals for `FSSTAT` can be wrong for one set (§9). An exact sum would need the old `used` of each changed object in the set, and still an
     estimate for changed data.
 14. The fixed room of 1 PiB and 2^30 files, from `blobfs`.

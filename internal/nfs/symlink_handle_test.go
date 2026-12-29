@@ -158,8 +158,9 @@ func nrLinkProblems(t *testing.T, c *rpcClient, fh []byte, when string) string {
 // returns the target. Then the owner sends an UNCHECKED CREATE of ln that
 // carries size 0. Whatever it answers, GETATTR of the symlink's handle still
 // reports type 5 and size 14, and READLINK the target. The status is not
-// pinned, since the handler drops the refusal (ADR 0007, Assumption 9; ADR
-// 0029 section 2, "The three ways in").
+// pinned, since Create of blobfs applies the size in a second step of its own,
+// and drops the refusal of it (ADR 0007, Assumption 9; ADR 0029 section 2, "The
+// three ways in"; ADR 0077 section 7).
 func TestNFSASymlinksHandleIsRefusedWithNFS3ERRINVAL(t *testing.T) {
 	const why = "a WRITE, a READ and a SETATTR that sets a size are for a regular file, and of a symlink are " +
 		"answered NFS3ERR_INVAL, 22, for every caller (ADR 0029 sections 1 and 2)"
@@ -231,8 +232,8 @@ func TestNFSASymlinksHandleIsRefusedWithNFS3ERRINVAL(t *testing.T) {
 	what = "the owner's UNCHECKED CREATE of ln with size 0"
 	rep := nmfsCreate(t, owner, root, "ln", nmfsUnchecked, 0)
 	if p := nrLinkProblems(t, owner, ln, "after "+what); p != "" {
-		t.Errorf("after %s, which answered status %d, %s: Create returns the symlink's handle and the size that "+
-			"follows is refused, so the symlink is as it was; the status is not pinned (ADR 0029 section 2, \"The "+
-			"three ways in\")", what, rep.status, p)
+		t.Errorf("after %s, which answered status %d, %s: Create of blobfs finds the symlink, and the size that it "+
+			"applies in a second step of its own is refused, so the symlink is as it was; the status is not pinned "+
+			"(ADR 0029 section 2, \"The three ways in\"; ADR 0077 section 7)", what, rep.status, p)
 	}
 }

@@ -1,7 +1,7 @@
 package bucketfs
 
-// Tests of Create, CreateExclusive, Mkdir and Symlink: ADR 0069 §5, §6 and §8, ADR 0066 §7 and §9, and the comments
-// of internal/vfs/vfs.go.
+// Tests of Create, CreateExclusive, Mkdir and Symlink: ADR 0069 §5, §6 and §8, ADR 0066 §7 and §9, ADR 0077, and the
+// comments of internal/vfs/vfs.go. create_open_test.go has more on a Create of a file that is there.
 
 import (
 	"bytes"
@@ -57,8 +57,8 @@ type testMakingKind struct {
 	made     vfs.FileType
 	mode     uint32 // if the call asks for none
 	hasAttrs bool   // it takes a SetAttr
-	hasSize  bool   // it refuses a size that is too large
-	isGiving bool   // it gives a file that is there
+	hasSize  bool   // it gives a new file the size of the call, and refuses one that is too large
+	isGiving bool   // it gives a regular file that is there
 	call     func(fs *testFS, c vfs.Caller, d vfs.Handle, name string, sa vfs.SetAttr) (vfs.Handle, vfs.Attr, error)
 }
 
@@ -256,7 +256,8 @@ func TestMakingNames(t *testing.T) {
 	}
 }
 
-// ADR 0069 §8, *A new object*, and vfs.FS: the attributes of what a creation makes, and what it does to the directory.
+// ADR 0069 §8, *A new object*, ADR 0077 §1, and vfs.FS: the attributes of what a creation makes, and what it does to the
+// directory. Each call asks for the size 10, which only Create applies.
 func TestMakingNew(t *testing.T) {
 	now := testStart.Add(time.Minute)
 	other := vfs.SetTime{How: vfs.SetToClientTime, Time: testStart.Add(-time.Hour)}
@@ -292,6 +293,10 @@ func TestMakingNew(t *testing.T) {
 					wantDirLinks++
 				case vfs.TypeLnk:
 					size = uint64(len(testMakingTarget))
+				case vfs.TypeReg:
+					if k.hasSize {
+						size = 10
+					}
 				}
 				if a.attr.Type != k.made || a.attr.Mode != try.mode || a.attr.NLink != links || a.attr.Size != size {
 					t.Errorf("%s made the type %d, the mode %#o, %d links and the size %d, want %d, %#o, %d and %d (ADR 0069 §8)",
@@ -405,8 +410,8 @@ func TestMakingOwner(t *testing.T) {
 	}
 }
 
-// ADR 0069 §8, the table: the name is there, and its object is a file, a symlink or a directory. No call changes
-// anything.
+// ADR 0069 §8, the table, and ADR 0077 §5: the name is there, and its object is a file, a symlink or a directory. Only a
+// file is given, and by Create without excl alone. No call has a size, so none changes anything.
 func TestMakingExists(t *testing.T) {
 	b := testMake(t, testChunk)
 	testStocked(t, b, func(s *testStock) {
@@ -428,7 +433,7 @@ func TestMakingExists(t *testing.T) {
 	}{
 		{"file", 300, true},
 		{"dir", 301, false},
-		{"link", 302, true},
+		{"link", 302, false},
 	} {
 		h := fs.handle(test.n)
 		before := testMakingAttr(fs, h)
@@ -612,13 +617,24 @@ func TestMakingSnapshot(t *testing.T) {
 	}
 }
 
-// ADR 0069 §8, steps 1 and 2: the permission comes before the look-up of the name. A handle of a file is no directory.
+// ADR 0069 §8, steps 1 and 2, and ADR 0077 §3 and §4: somebody else may search the root directory, and may not write in
+// it. Create without excl asks for write permission only if the name is not there, so it gives the file, which everybody
+// may read. In each other call the permission to add a name comes before the look-up of the name. A handle of a file is
+// no directory.
 func TestMakingPermission(t *testing.T) {
 	fs := testOpen(t, testMake(t, testChunk), nil)
 	file := fs.handle(fs.add(inode.Root, "there", testRecord(vfs.TypeReg, 0)))
+	before := testMakingAttr(fs, file)
 	for _, k := range testMakingKinds {
 		for _, name := range []string{"there", "nothing"} {
 			a := k.do(fs, testOther, fs.Root(), name, vfs.SetAttr{})
+			if k.isGiving && name == "there" {
+				if a.err != nil || !bytes.Equal(a.h, file) || !testMakingSame(a.attr, before) {
+					t.Errorf("%s of %q by somebody else = %x, %+v, %v, want the file that is there: %x, %+v (ADR 0077 §4)",
+						k.name, name, a.h, a.attr, a.err, file, before)
+				}
+				continue
+			}
 			testMutateWant(t, fmt.Sprintf("%s of %q by somebody else", k.name, name), a.err, vfs.ErrAcces, "§8")
 		}
 		a := k.do(fs, testOwner, file, "new", vfs.SetAttr{})

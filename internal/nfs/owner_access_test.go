@@ -11,11 +11,12 @@ package nfs
 //
 // The path: a client that takes a name to be absent opens it by sending an
 // UNCHECKED CREATE, and asks no ACCESS first. If the name is the caller's own
-// regular file, the server returns it and then applies the CREATE's size as a
-// size change by the caller, ignoring a refusal of it and answering NFS3_OK
-// either way (ADR 0007 §5 and Assumption 9). Since ADR 0025 §1 a regular
-// file's owner may truncate and write it whatever its mode, so that size
-// truncates the owner's read-only file and the owner's WRITE then lands; a
+// regular file, the handler makes one call of Create. Create of blobfs finds
+// the file and then applies the CREATE's size in a second step of its own, as a
+// size change by the caller. It drops a refusal of it, so the answer is NFS3_OK
+// either way (ADR 0007 §5 and Assumption 9; ADR 0077 §7). Since ADR 0025 §1 a
+// regular file's owner may truncate and write it whatever its mode, so that
+// size truncates the owner's read-only file and the owner's WRITE then lands; a
 // caller the mode denies gains nothing.
 //
 // It drives the server over a real TCP socket with startServer, as
@@ -92,10 +93,10 @@ func oaGetAttr(t *testing.T, c *rpcClient, fh []byte, what string) (mode uint32,
 // another caller may add a name in the root. Then:
 //
 //   - a client sending uid 502 and gid 30 sends an UNCHECKED CREATE of ro.bin
-//     with size 0. Its status is not pinned, since the handler answers NFS3_OK
-//     and drops a refused size (ADR 0007, Assumption 9); GETATTR still reports
-//     size 100 and mode 0o444, since the size is refused to a caller the mode
-//     denies;
+//     with size 0. Its status is not pinned, since Create of blobfs applies the
+//     size in a second step of its own, and drops a refusal of it (ADR 0007,
+//     Assumption 9; ADR 0077 §7); GETATTR still reports size 100 and mode
+//     0o444, since the size is refused to a caller the mode denies;
 //   - the owner sends the same CREATE. It answers NFS3_OK with attributes whose
 //     size is 0, and GETATTR of the handle the first CREATE returned reports
 //     size 0 and mode 0o444;

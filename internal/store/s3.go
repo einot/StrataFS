@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
@@ -76,6 +77,7 @@ type S3Config struct {
 // Spec: docs/adr/0053-the-s3-client-follows-no-redirect-and-quotes-no-url.md §1
 // Spec: docs/adr/0054-an-s3-request-fails-after-30-s-without-progress.md §1
 // Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §9
+// Spec: docs/adr/0076-a-flag-for-the-store-needs-an-s3-bucket-and-an-endpoint-names-only-a-server.md §2
 func NewS3(cfg S3Config) (*S3, error) {
 	if cfg.Bucket == "" {
 		return nil, fmt.Errorf("store: bucket is required")
@@ -83,21 +85,38 @@ func NewS3(cfg S3Config) (*S3, error) {
 	if cfg.Region == "" {
 		cfg.Region = "us-east-1"
 	}
-	if cfg.Endpoint == "" {
-		cfg.Endpoint = "https://s3." + cfg.Region + ".amazonaws.com"
-	}
-	u, err := url.Parse(cfg.Endpoint)
-	if err != nil {
-		return nil, fmt.Errorf("store: bad endpoint %q: %w", cfg.Endpoint, err)
+	var u *url.URL
+	var err error
+	if cfg.Endpoint != "" {
+		if u, err = ParseEndpoint(cfg.Endpoint); err != nil {
+			return nil, fmt.Errorf("store: the endpoint %w", err)
+		}
+	} else if u, err = ParseEndpoint("https://s3." + cfg.Region + ".amazonaws.com"); err != nil {
+		return nil, fmt.Errorf("store: region %q gives an endpoint that %w", cfg.Region, err)
 	}
 	if cfg.Timeout == 0 {
 		cfg.Timeout = defaultNoProgress
 	}
-	// A clone keeps the default's proxy, dial and TLS handshake limits,
-	// HTTP/2 and idle timeout. Only the number of idle connections is raised.
+	// A clone keeps the default's proxy, dial and TLS handshake limits, and
+	// idle timeout. The number of idle connections is raised, and HTTP/2 is
+	// off: its requests share a connection, so one that dies would stall them
+	// all.
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.MaxIdleConns = maxIdleConns
 	t.MaxIdleConnsPerHost = maxIdleConns
+	t.Protocols = new(http.Protocols)
+	t.Protocols.SetHTTP1(true)
+	t.ForceAttemptHTTP2 = false
+	// Protocols alone is not enough. Clone first prepares the default transport
+	// for HTTP/2, which writes h2 into NextProtos, and the clone keeps that
+	// list. The client would still offer h2, the server would choose it, and
+	// the client would then speak HTTP/1.1 to it. The slice is a new one, since
+	// the default transport may share the old one.
+	if t.TLSClientConfig == nil {
+		// Clone prepares nothing with GODEBUG=http2client=0.
+		t.TLSClientConfig = new(tls.Config)
+	}
+	t.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	return &S3{
 		transport:  t,
 		endpoint:   u,
@@ -199,9 +218,9 @@ func (s *S3) do(ctx context.Context, method string, u *url.URL, body []byte, hea
 				return nil, nil, ctx.Err()
 			}
 			if broken {
-				// After the wait and not before it: on HTTP/2 the transport may
-				// still count the failed request as active when RoundTrip
-				// returns, and would keep the connection.
+				// After the wait and not before it: a connection that dies or
+				// becomes idle during the wait is closed too, and a caller that
+				// gives up during the wait closes nothing.
 				s.transport.CloseIdleConnections()
 			}
 		}

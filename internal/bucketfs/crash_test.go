@@ -1,8 +1,9 @@
 package bucketfs
 
-// A crash at each write of a point, through vfs.FS, part P7g of ADR 0069: the test 12 of its §12.
+// A crash at each write of a point, through vfs.FS, part P7g of ADR 0069: the test 12 of its §12, and ADR 0077 §9, item 7.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -233,6 +234,23 @@ func testCrashScript() []testCrashCall {
 			func(tree testCrashTree) { delete(tree, "/a/b") }},
 		{"Remove of the symlink", true, func(r *testCrashRun) error { return r.fs.Remove(r.ctx, testOwner, r.handles["a"], link) },
 			func(tree testCrashTree) { delete(tree, "/a/"+link) }},
+		// The next two calls each have a size, which comes with the file or not at all (ADR 0077 §1).
+		testCrashMake("Create of h with a size", "h", "/a/h", testCrashNode{vfs.TypeReg, 0o644, string(make([]byte, 5000))},
+			func(r *testCrashRun) (vfs.Handle, vfs.Attr, error) {
+				return r.fs.Create(r.ctx, testOwner, r.handles["a"], "h", vfs.SetAttr{Size: testCrashPointer(uint64(5000))}, false)
+			}),
+		{"Create that cuts g", true, func(r *testCrashRun) error {
+			// The name g is that of the file f since the last Rename.
+			h, attr, err := r.fs.Create(r.ctx, testOwner, r.handles["a"], "g", vfs.SetAttr{Size: testCrashPointer(uint64(1000))}, false)
+			if err == nil && (!bytes.Equal(h, r.handles["f"]) || attr.Size != 1000) {
+				return fmt.Errorf("it gives %x with %d bytes, want the file that is there, %x, with 1000", h, attr.Size, r.handles["f"])
+			}
+			return err
+		}, func(tree testCrashTree) {
+			n := tree["/a/g"]
+			n.content = n.content[:1000]
+			tree["/a/g"] = n
+		}},
 		testCrashWrite("f", "/a/g", 100, testBytes(4, 50), vfs.Unstable),
 		testCrashCommit("f"),
 	}

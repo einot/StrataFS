@@ -158,3 +158,4 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0073](0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) | A block is compressed before it is encrypted, and each body says how it is stored | Accepted |
 | [0074](0074-a-write-cache-on-a-local-disk-is-reserved-in-fsinfo-and-only-its-holder-writes.md) | A write cache on a local disk is reserved in `fsinfo`, and only its holder writes | Accepted |
 | [0076](0076-a-flag-for-the-store-needs-an-s3-bucket-and-an-endpoint-names-only-a-server.md) | A flag for the store needs an S3 bucket, and an endpoint names only a server | Accepted |
+| [0077](0077-a-create-that-opens-an-existing-file-is-judged-as-that-open.md) | A create that opens an existing file is judged as that open | Accepted |

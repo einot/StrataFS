@@ -839,14 +839,15 @@ never serves it without its access rules.
 **The create verifier lives in `inline` while the file is empty.** An
 EXCLUSIVE `CREATE` stores the client's eight-byte verifier with the regular
 file it makes, and the file holds it until the first `SETATTR` that sets
-something or `WRITE` of at least one byte
+something, `WRITE` of at least one byte or `CREATE` that gives it a size
 ([ADR 0041](adr/0041-an-exclusive-create-stores-its-verifier-with-the-file.md)).
 A file that holds one has never been written or given a size, so its `size`
 is 0 and its `inline` area holds no data, and the record gives the verifier
 no field of its own: while a regular file's `size` is 0, `inline` bytes 0–7
 hold its verifier in wire order and byte 8 is 1; with no verifier, byte 8 is
-0. Every change that makes `size` non-zero is a `WRITE` or a `SETATTR`,
-which clears the verifier in the same step, so the two uses of `inline`
+0. Every change that makes `size` non-zero is a `WRITE`, a `SETATTR` or a `CREATE` that
+carries a size ([ADR 0077](adr/0077-a-create-that-opens-an-existing-file-is-judged-as-that-open.md)).
+Each clears the verifier in the same step, so the two uses of `inline`
 never overlap, and the verifier takes nothing from the inline threshold. The presence
 byte keeps the all-zero verifier distinct from none.
 
@@ -1780,3 +1781,4 @@ section 14 names are the exception.
 | [0069](adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md) | `internal/bucketfs` is the first `vfs.FS` on format 3; each call answers from one view of the changes and the stored root under it; a read that cannot reach the store waits, by `vfs.ErrJukebox`, and only a missing or damaged block gives `vfs.ErrIO`; only a read that misses the cache takes a permit, and gives it back at its end; a listing keeps `max` exactly; the totals for FSSTAT follow each change in memory. The cutover is its second half and is open | 4, 5 — and 14 and 16 through the cutover |
 | [0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) | A block is named, then compressed with deflate, then encrypted; each stored body begins with a byte that says its form, so that another algorithm can come later; a compressed block's key also depends on a keyed hash of the exact bytes that are encrypted; `compression none` or `deflate` in `strata-config` is fixed at creation, `deflate` by default without encryption and `none` with it, with a warning before `deflate` in an encrypted filesystem; another method comes with a new level, and a form that a release does not know is newer, and not damage; an encrypted filesystem compresses only `data`; a block is compressed only if it saves an eighth, and is expanded and compared before it is stored; sizes that a user sees count bytes before compression | 3, 4, 13 — ADRs 0067, 0069, 0070 and 0072 build on it |
 | [0074](adr/0074-a-write-cache-on-a-local-disk-is-reserved-in-fsinfo-and-only-its-holder-writes.md) | An optional write cache on a local disk comes right after v0.3, and its full design is still to come: a consistency point is stored on the disk first and uploaded behind the answer, so an answered call survives a crash of the machine if the disk survives; the client reserves the filesystem in `fsinfo` with a random id, and no other client writes while the reservation stands; it goes only when everything is in the bucket, or when an administrator removes it by a command and gives up what was not uploaded, after which the first client never writes its cached data; level 1 of format 3 has the reservation from the start, and v0.3 only refuses to write past one | 3, 9 |
+| [0077](adr/0077-a-create-that-opens-an-existing-file-is-judged-as-that-open.md) | A `CREATE` that is not exclusive and finds a regular file is judged by the mode of that file, as the open it stands for; its owner passes unless the call changes the size; the size is applied in the same step; search permission on the directory is enough, and any other object gives `EEXIST` | 4 |

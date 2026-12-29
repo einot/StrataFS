@@ -61,7 +61,8 @@ func (f *FS) checkSize(size *uint64) error {
 }
 
 // apply makes one change, and waits until it is durable if c says so. n is the object that the
-// call asked about, for the log. The error is a bare vfs.Status.
+// call asked about, for the log. A step that gives a size to another object says so in
+// s.changes. The error is a bare vfs.Status.
 //
 // step can run many times, in the hold of a lock. These are its duties, and nothing checks
 // them:
@@ -125,8 +126,9 @@ func (f *FS) logBrokenStep(fault string) {
 // after a panic of step: a wait for a point must not keep room from other calls.
 //
 // about is the object that the log names if a block is lost: that of the last look-up of the
-// last run. It is n if that run returned nil, since then only the judgement after it needs the
-// block. All runs are in the goroutine of the caller, so about needs no lock.
+// last run. If that run returned nil, only the judgement after it needs the block. Then about
+// is the object that the call changes: n, unless the step has named another one in changes.
+// All runs are in the goroutine of the caller, so about needs no lock.
 func (f *FS) enterAndStep(ctx context.Context, n inode.Number, c point.Call, step func(s *stepRun) error) (ticket point.Ticket, about inode.Number, err error) {
 	about = n
 	pass, err := f.points.Enter(ctx, c)
@@ -138,9 +140,9 @@ func (f *FS) enterAndStep(ctx context.Context, n inode.Number, c point.Call, ste
 	// block does not come back here.
 	run := func(hasMoveLock bool) func(*change.Step) error {
 		return func(s *change.Step) error {
-			r := &stepRun{Step: s, fs: f, hasMoveLock: hasMoveLock, now: inode.NanosOf(f.clock.Now()), about: n}
+			r := &stepRun{Step: s, fs: f, hasMoveLock: hasMoveLock, now: inode.NanosOf(f.clock.Now()), about: n, changes: n}
 			err := step(r)
-			about = n
+			about = r.changes
 			if err != nil {
 				about = r.about
 			}

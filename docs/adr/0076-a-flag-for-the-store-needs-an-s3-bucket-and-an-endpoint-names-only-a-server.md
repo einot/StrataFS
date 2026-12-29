@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 **Date:** 2026-12-29
+**Revised:** 2026-12-29 — with the review of the code. §2 says that the error for an endpoint made from the region matches
+`ErrEndpointForm` too, and that a colon without a port is accepted. No rule changed. Assumption 10 is new.
 **Issue:** #323, #258
 
 ## Context
@@ -87,6 +89,8 @@ Rules:
 - **No text repeats the value**, or a part of it. The error of `url.Parse` is not wrapped, because it holds the value.
 - **A path of exactly `/` is accepted.** `https://HOST/` and `https://HOST` name the same server, and a copied address often ends
   in `/`. A path with anything more is refused, because strata would drop it.
+- **A colon without a port is accepted**, as in `https://HOST:`. It means the default port. Go trims the empty port before it signs
+  and before it sends, so the signature and the request name the same host.
 
 **The function is in `internal/store`**, in a new file `endpoint.go`, so that `NewS3` and the command line use the same rule:
 
@@ -107,7 +111,7 @@ func ParseEndpoint(endpoint string) (*url.URL, error)
   value with `errors.Is`.
 - **`NewS3` without an endpoint** makes one from the region, and judges that too. A region such as `a/b` gives
   `store: region "a/b" gives an endpoint that is not of the form http://HOST[:PORT] or https://HOST[:PORT]`. The region is quoted by
-  `%q`. This has status 1, since `NewS3` finds it.
+  `%q`. The error matches `ErrEndpointForm` with `errors.Is` too. This has status 1, since `NewS3` finds it.
 
 ### 3. When the refusals come
 
@@ -195,6 +199,8 @@ value.
 8. **The place in the order** (§3).
 9. **`BREAKING:` for both lines** (§6). A script that works today can stop. That is so for `--region` with a local directory, and
    for an endpoint with a path that strata dropped.
+10. **A colon without a port stays accepted** (§2). It does no harm, and names no other server. That Go trims the empty port was read in
+    `net/http` of Go 1.24.0: `http.NewRequestWithContext` has `u.Host = removeEmptyPort(u.Host)`, and strata signs the request that it gives.
 
 ## Alternatives considered
 

@@ -18,7 +18,8 @@
 // docs/adr/0029-only-a-regular-file-is-read-written-or-given-a-size.md §1, §3;
 // docs/adr/0031-only-the-owner-or-root-sets-a-time-the-client-chooses.md §2;
 // docs/adr/0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md §1, §2;
-// docs/adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md §10
+// docs/adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md §10;
+// docs/adr/0077-a-create-that-opens-an-existing-file-is-judged-as-that-open.md §2
 package policy
 
 import (
@@ -146,6 +147,20 @@ const (
 	// makes it, since a client executes a file by reading it; only ACCESS
 	// asks it, for its EXECUTE bit (ADR 0027 §1, §2).
 	OpExecute
+
+	// OpOpenByCreate asks whether a caller may have the file that its CREATE
+	// has found under the name (ADR 0077 §2). Object is that file, and Size
+	// says what the call asks of its size.
+	OpOpenByCreate
+)
+
+// SizeAsk is what a CREATE asks of the size of the file that it finds.
+type SizeAsk uint8
+
+const (
+	SizeNotAsked SizeAsk = iota // the call has no size
+	SizeSame                    // the size that the file has
+	SizeOther                   // another size
 )
 
 // Request is one question to a Policy. A field added later must mean, when
@@ -195,6 +210,10 @@ type Request struct {
 	// gives, and one that sets only one time. Only the OpSetTimes row reads it
 	// (ADR 0031 §2).
 	Touch bool
+
+	// Size is what the call asks of the size of Object. Only the
+	// OpOpenByCreate row reads it (ADR 0077 §2).
+	Size SizeAsk
 }
 
 // Policy decides a Request: nil allows it, and any other error refuses it.
@@ -287,6 +306,9 @@ func Unix() Policy {
 // vfs.ErrAcces for a touch of an object that is neither a regular file nor a
 // directory, whose write permission nothing else honours; nil for a touch
 // with write permission by Permits; and vfs.ErrAcces otherwise.
+//
+// The OpOpenByCreate row is ADR 0077 §2's, and openByCreate has its lines. It
+// answers an advisory request as any other, and ACCESS never asks it.
 func (unixRules) Check(r Request) error {
 	c, o := r.Caller, r.Object
 	switch r.Op {
@@ -351,6 +373,8 @@ func (unixRules) Check(r Request) error {
 			return vfs.ErrAcces
 		}
 		return nil
+	case OpOpenByCreate:
+		return openByCreate(c, o, r.Size)
 	}
 	return vfs.ErrServerFault
 }
@@ -457,6 +481,46 @@ func setTimes(c vfs.Caller, o Object, touch bool) error {
 		return vfs.ErrAcces
 	}
 	if Permits(c, o, PermWrite) {
+		return nil
+	}
+	return vfs.ErrAcces
+}
+
+// openByCreate is the OpOpenByCreate row (ADR 0077 §2). The first line that
+// holds decides:
+//
+//  1. vfs.ErrIsDir, if o is a directory;
+//  2. vfs.ErrInval, if o is not a regular file;
+//  3. vfs.ErrServerFault, if size is none of the three values, for every
+//     caller, root included, since it is a fault in the code that built the
+//     request;
+//  4. nil, if size is not SizeOther and c is o's owner, c.UID == o.UID. The
+//     call can be the one that made the file, sent again, and the file can
+//     have a mode that gives its owner nothing;
+//  5. nil, if Permits(c, o, PermWrite);
+//  6. nil, if size is SizeNotAsked and Permits(c, o, PermRead);
+//  7. vfs.ErrAcces otherwise. Every open asks for reading or writing, so a
+//     caller who may only execute the file has no open that could succeed.
+//
+// Line 4 is for the owner alone, since a creation gives the file to its caller:
+// nobody else but root can have made it, and root passes at line 5.
+func openByCreate(c vfs.Caller, o Object, size SizeAsk) error {
+	if o.Type == vfs.TypeDir {
+		return vfs.ErrIsDir
+	}
+	if o.Type != vfs.TypeReg {
+		return vfs.ErrInval
+	}
+	if size > SizeOther {
+		return vfs.ErrServerFault
+	}
+	if size != SizeOther && c.UID == o.UID {
+		return nil
+	}
+	if Permits(c, o, PermWrite) {
+		return nil
+	}
+	if size == SizeNotAsked && Permits(c, o, PermRead) {
 		return nil
 	}
 	return vfs.ErrAcces

@@ -66,6 +66,12 @@ state no permission rule, and is corrected. The other questions listed there
 stay open, whether a `CREATE` of a name that exists should be judged as an open
 among them, and the contract still does not say which permission such a call
 needs. The text of Assumption 13 stays as the record, and nothing else changes.
+**Revised:** 2026-12-29 — cross-reference only: ADR 0077 decides which permission
+a `CREATE` of a name that exists needs, on the directory and on the file, and that
+`Create` applies a size itself, also for GUARDED. The contract says so now. The
+item on times and a size in *What this does not decide* gains a sentence. §4's
+bullet on the size describes the code before that ADR. What a creation does with
+a group is unchanged.
 **Issue:** #98
 
 ## Context
@@ -1683,7 +1689,9 @@ Each is mine unless it says otherwise.
 - **Times asked for at creation**, and a size on a GUARDED create.
   `createEntry` applies neither, for any caller, and `internal/nfs` applies
   a size only after an UNCHECKED create. RFC 1813 calls the `sattr3` the
-  object's initial attributes. An issue is proposed for it.
+  object's initial attributes. An issue is proposed for it. ADR 0077 §1 has
+  since decided the size: `Create` applies it. The times stay unapplied (ADR
+  0031).
 - **A set-ID bit set by `SETATTR`** on a file whose owner is outside its
   group, which ADR 0025 put to #155.
 - **What `vfs.FS` says of an owner or group a creation's caller may not

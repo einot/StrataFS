@@ -901,11 +901,11 @@ func (f *FS) createEntry(ctx context.Context, c vfs.Caller, dir vfs.Handle, name
 	if err := validNewName(name); err != nil {
 		return nil, vfs.Attr{}, err
 	}
-	// Create does not apply sa.Size, but the NFS server applies it with a
-	// SetAttr afterwards and ignores that call's error, so the file would be
-	// made and the create answered success. Refusing here, before any lock or
-	// lookup, creates nothing whether or not name exists. Directories and
-	// symlinks have no chunk list (ADR 0007 §3, §4, Assumption 9).
+	// createEntry does not apply sa.Size, but Create applies it with a SetAttr
+	// afterwards and ignores that call's error, so the file would be made and
+	// the create answered success. Refusing here, before any lock or lookup,
+	// creates nothing whether or not name exists. Directories and symlinks
+	// have no chunk list (ADR 0007 §3, §4, Assumption 9; ADR 0077 §7).
 	if t == vfs.TypeReg && sa.Size != nil && *sa.Size > f.maxFileSize {
 		return nil, vfs.Attr{}, vfs.ErrFBig
 	}
@@ -1005,7 +1005,15 @@ func (f *FS) createEntry(ctx context.Context, c vfs.Caller, dir vfs.Handle, name
 }
 
 func (f *FS) Create(ctx context.Context, c vfs.Caller, dir vfs.Handle, name string, sa vfs.SetAttr, excl bool) (vfs.Handle, vfs.Attr, error) {
-	return f.createEntry(ctx, c, dir, name, vfs.TypeReg, sa, "", excl, nil)
+	h, a, err := f.createEntry(ctx, c, dir, name, vfs.TypeReg, sa, "", excl, nil)
+	if err != nil || sa.Size == nil {
+		return h, a, err
+	}
+	// blobfs keeps the two steps, and a refused size is no error (ADR 0077 §7).
+	if sized, err := f.SetAttr(ctx, c, h, vfs.SetAttr{Size: sa.Size}); err == nil {
+		a = sized
+	}
+	return h, a, nil
 }
 
 // CreateExclusive is vfs.FS.CreateExclusive (ADR 0041 §1, §2).

@@ -376,13 +376,6 @@ func (s *Server) create(ctx context.Context, c vfs.Caller, r *xdr.Reader, w *xdr
 		putWccData(w, before, s.attrOf(ctx, args.dir))
 		return nil
 	}
-	// An UNCHECKED create on an existing file carries a size in its attributes
-	// to truncate it; apply it now that the file exists.
-	if mode == createUnchecked && sa.Size != nil {
-		if na, serr := s.fs.SetAttr(ctx, c, h, vfs.SetAttr{Size: sa.Size}); serr == nil {
-			a = na
-		}
-	}
 	w.Uint32(uint32(vfs.OK))
 	putPostOpHandle(w, h)
 	putPostOpAttr(w, &a)

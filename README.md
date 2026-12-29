@@ -235,6 +235,14 @@ strata refuses a value that begins like a URL, such as `S3://b`, `s3:/b` or
 `gs://b`, unless it begins with exactly `s3://` or `file://`. For a local
 directory with such a name, write `./` before the name, as in `./S3://b`.
 
+A `--bucket` value without `s3://` names a local directory. `--endpoint`,
+`--region` and `--path-style` are only for an S3 bucket, so strata refuses them
+with a local directory. If you see that error, write `s3://` before the name of
+the bucket.
+
+`--endpoint` names the server alone, as `https://HOST` or `https://HOST:PORT`, or
+the same with `http://`. strata refuses a path, a query and a user name in it.
+
 ### Flags
 
 `strata --help` lists every flag. A long flag takes two dashes. Give its value as
