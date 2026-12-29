@@ -40,7 +40,7 @@ func decodeHandle(h vfs.Handle) (handle, error) {
 // object is an object at the moment of one view.
 type object struct {
 	number     inode.Number
-	record     inode.Record // the newest attributes. Tree and Dir are the stored ones, and zero for a new object
+	record     inode.Record // the newest attributes. Tree and Dir are the stored ones. They are zero for a new object, and in a step
 	size, used uint64
 	count      uint32 // the names in a directory
 }

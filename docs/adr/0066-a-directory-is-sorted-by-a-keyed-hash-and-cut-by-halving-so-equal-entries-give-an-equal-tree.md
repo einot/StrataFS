@@ -26,6 +26,8 @@ the package as it is and no decision of the owner changes.
 **Revised:** 2026-12-28 — for ADR 0069, O9. After a failure of the store, a call that only reads gets `vfs.ErrJukebox` too (§9, §11). A
 listing with attributes then fails as a whole, and does not leave them out (§5, §9). For a damaged parent, `..` is listed without them (§5).
 No byte of the format changes.
+**Revised:** 2026-12-29 — with the code of ADR 0069, part P7d. The memory of a listing in §5 is about twice what it said. §9 says which call gives
+the entries before a bad block. §14 says that one of its tests cannot count what it asks for. No limit and no byte of the format changes.
 **Issue:** #15 (phase 3)
 
 ## Context
@@ -383,10 +385,13 @@ appear under both names, or under neither. POSIX allows both.
   return.
 
 **The memory of all listings.** One call holds at most 8 blocks, which are 512 KiB, one leaf of 64 KiB and its
-entries, which are about 200 KiB (§9). The records that it copied are at most 862 KiB, for a page of 3,448 entries, and
-its reply is at most 1 MiB. Together that is less than 3 MiB. The server answers up to 4,096 calls at once. If all of
-them were listings and held their most at the same moment, that would be less than 12 GiB (*D*). About 3 GiB of it are
-blocks and pages, and the rest is records and replies. If each call held 128 blocks, the blocks alone would be 32 GiB.
+entries, which are about 200 KiB (§9). For each entry it holds about 1.2 KiB until the answer is made: the view of the
+object, the copied record, the attributes and the handle. ADR 0069 §3 has the sizes, which the compiler gave. For a page
+of 3,448 entries that is about 4 MiB. Its reply is at most 1 MiB. Together that is less than 6 MiB. The server answers up
+to 4,096 calls at once. If all of them were such listings and held their most at the same moment, that would be less than
+24 GiB (*D*, from these sizes). About 3 GiB of it are blocks and pages, and the rest is entries and replies. The 1,024
+changed names that ADR 0069 §3 lets a call add are not in this sum, and are about 1.2 MiB more for each call. If each
+call held 128 blocks, the blocks alone would be 32 GiB.
 Blocks that are still on their way are in the 64 MiB that the block layer allows for fetches.
 
 **A mount of format 2 does not change.** `blobfs` keeps its order, its cookies and its verifier.
@@ -653,7 +658,7 @@ root breaks a rule above. It stays the last rule. It judges `used` first, and `R
 | `LOOKUP` | `vfs.ErrIO`, if the bad block is on the way to the hash of that name. All other names are found |
 | `CREATE`, and a `RENAME` onto a name | The same, since strata cannot know if the name exists. All other names can be created and replaced |
 | `REMOVE`, `RMDIR`, and a `RENAME` from a name | The same. Another name can be removed, unless the directory must then join the bad block. In that case the change is not stored (§8): the call gets `vfs.ErrIO` and changes nothing (ADR 0068 §3) |
-| `READDIR` | The entries before the bad block, and then `vfs.ErrIO` |
+| `READDIR` | The entries before the bad block, and then `vfs.ErrIO`. The call that needs the block gives no entries (ADR 0069 §3) |
 | `RMDIR` of the directory itself | `vfs.ErrNotEmpty`, since the count is in the record |
 | `GETATTR` | As for any directory |
 
@@ -1327,7 +1332,8 @@ step in memory. So ADR 0068 must answer all of this first:
 - the same row for a free record through a mounted client: what `ls`, `rm` and `rm -rf` of the directory above do. §9 says that `rm -rf` stops;
 - a listing with attributes of a leaf whose entries are in more than 128 inode-file blocks. Each call asks for at most 128, holds at most 8 at once, and
   returns at least one entry. The calls together give each entry once;
-- 64 such listings at the same moment, with a fake store that counts the blocks that were not let go of: never more than 512.
+- 64 such listings at the same moment, with a fake store that counts the blocks that were not let go of: never more than 512. A store cannot
+  count that. ADR 0069 §12, test 7, says what the tests show in its place, and what review checks.
 
 ## Assumptions
 
