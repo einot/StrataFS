@@ -1,16 +1,20 @@
 # 0069. The new backend answers each call from one view, and a read waits while the store is away
 
-**Status:** Proposed on 2026-12-28, for the backend half: the package `internal/bucketfs`, which is the first `vfs.FS` on format 3. The merge
-of the pull request that brings this text accepts that half (ADR 0061 §9). The owner decided O9 on 2026-12-28. No code of it is written yet.
+**Status:** Accepted for the backend half, with the merge of #328 that brought it (ADR 0061 §9): the package `internal/bucketfs`, which is the
+first `vfs.FS` on format 3. The owner decided O9 on 2026-12-28, and accepted the three readings of it on 2026-12-29. Of §13, P7a and P7b are
+written, and of P7c the first piece: `Open`, `Close`, `GetAttr`, `Access`, `FSStat`, and the 1 s of `attrOf`.
 **The cutover half is open** and comes as a revision of this ADR (§15). Until then, no command line reaches the new backend.
 **Date:** 2026-12-28
+**Revised:** 2026-12-29 — with the owner's answer on the three readings of O9, and with what the briefs of P7c and their review found. §1 says
+more of the errors of `Open` and of the attributes of the counters. The largest file of §3 is 2^62 bytes, as ADR 0064 §9 says. Both lines of an
+outage are written under a lock (§5). The helper of §6 tells a step whether it has the move lock. Assumptions 23 and 24 are new.
 **Issue:** #250 and #151. #286 has the README of the cutover.
 
 ## Context
 
 **What exists.** ADRs 0062 to 0068 and 0073 decided format 3, and its packages are written. `internal/volume` opens a filesystem.
 `internal/block` fetches and stores blocks. `internal/tree`, `internal/dir` and `internal/inode` read files, directories and records.
-`internal/change` holds the changes in memory, and `internal/point` stores them. Nothing uses `internal/point` yet.
+`internal/change` holds the changes in memory, and `internal/point` stores them. Nothing used `internal/point` when this ADR was written.
 
 **What is missing.** The NFS server talks to a `vfs.FS`, and only `internal/blobfs` is one. ADR 0068 left the methods of `vfs.FS`, the
 listing and the totals for `FSSTAT` to this ADR. It also left the permits of the calls that change nothing.
@@ -75,18 +79,22 @@ func (f *FS) Stats() block.Stats
 
 **`Open`, in this order:**
 
-1. It refuses nil `Objects`, a nil `Log`, and one of `TakePermit` and `ReturnPermit` without the other.
+1. It refuses nil `Objects`, a nil `Log`, and one of `TakePermit` and `ReturnPermit` without the other. The error has a fixed text, and no
+   exported value.
 2. `volume.Open`. Its errors come back unchanged, since their texts are for the operator (ADR 0067 §7).
 3. If `MaxDirty` is below `budget.LeastMaxDirty` of the largest chunk, the error is a `*MaxDirtyError`. That holds for a read-only mount too.
 4. `block.New`. In a read-only mount, `Objects` goes through `block.ReadOnly`.
-5. `volume.RootDirectory`, which is step 9 of ADR 0067 §7. It fetches straight from the block layer, without §4 and §5.
+5. `volume.RootDirectory`, which is step 9 of ADR 0067 §7. It fetches straight from the block layer, without §4 and §5. `Open` puts the name of
+   the bucket before its error, since `RootDirectory` does not name it.
 6. `point.NewBucket` and `point.New`. `Config.Blocks` is the fetcher of §4 for `internal/point`.
 
 If a step after 4 fails, `Open` closes the block layer. `Attr.FSID` is `seal.Config.FilesystemID`. The handle of the root directory comes from
 step 5, and `Root` gives it from memory.
 
 **The record `block layer counters`** (ADR 0063 §10): `Open` starts one goroutine for it, and `Close` ends that. Every 5 minutes on the
-`Clock` it logs the record at Debug, if a count has changed. `Close` logs it at Info after `Stop` has returned.
+`Clock` it logs the record at Debug, if a count has changed. `Close` logs it at Info after `Stop` has returned. Its attributes are the fields
+of `block.Stats` in snake_case, those of each prefix in a group `data` or `meta`. The part of ADR 0073 that adds `CompressFaults` adds it here
+too.
 
 ### 2. A view, and what a call makes of it
 
@@ -104,6 +112,8 @@ by `Codec.Judge`:
 | `Used` of a file or symlink | The stored `Used` and `v.Added`, and at most the size, as in `change.Object` |
 | `Size` and `Used` of a directory | The stored `Dir.Size` and `v.Bytes`, and at least 0 |
 | Names in a directory | The stored `Dir.Count` and `v.Count`, and at least 0 |
+
+One function puts a view over a record that was read already, and fetches nothing. `GetAttr` and a listing both use it, so they cannot differ.
 
 **A handle** is judged by the table of ADR 0065 §5. A number that no record can have is judged before a view is taken. O9 changes one row of
 that table: a block that cannot be fetched because the store is away gives `vfs.ErrJukebox`.
@@ -127,7 +137,7 @@ Each asks `policy.Unix()`, in the last turn, about the attributes of that turn. 
 
 | Method | What it does |
 |---|---|
-| `Root`, `MaxFileSize` | From memory. `MaxFileSize` is `tree.Layout.MaxSize` of the data layout: 2^31 chunks, and at most 2^63 − 1 bytes (ADR 0064) |
+| `Root`, `MaxFileSize` | From memory. `MaxFileSize` is `tree.Layout.MaxSize` of the data layout: 2^31 chunks, and at most 2^62 bytes (ADR 0064 §9) |
 | `GetAttr` | `ViewObject`, then §2 |
 | `Access` | The same, then `policy.AccessBits` with `point.Points.Mutable` |
 | `Lookup` | The turns of §2, with `ViewName` and `dir.Dirs.Group`. `OpLookup` on the directory |
@@ -138,7 +148,8 @@ Each asks `policy.Unix()`, in the last turn, about the attributes of that turn. 
 
 **`Lookup` of `.`** gives the directory itself. **Of `..`** it gives the parent that the newest record of the directory names, and for the
 root directory the root directory. ADR 0065 §9 says what a parent that is no used directory means. The turns of §2 meet its rule: the child is
-looked up again in the hold that shows the parent.
+looked up again in the hold that shows the parent. A parent that is lost is logged as in §5. For one that is free or no directory, the line is
+`a name does not match its object`, with the child as `directory`. `Avoid` is not called for it.
 
 **The entry and its record** are compared by the table of ADR 0066 §9. If the record is free, `Lookup` calls `change.Sets.Avoid` with the
 number.
@@ -257,7 +268,7 @@ would count as an answer in §5, and the log would say during an outage that the
   The text of the refusal does not name `s3:ListBucket`. §15 asks the README to do it.
 - **Why a bucket that is gone counts as lost.** The store answered that it does not have the data. To wait for that would hide it.
 - **One function decides for reads and changes.** `internal/point` has this table already. It exports `StatusOf` and `Fault` (§9), and this
-  package uses them. A second table could differ from the first.
+  package uses them. A second table could differ from the first. The word for `reason` is this package's own, since `internal/point` logs others.
 - **`ctx` is judged before the error**, by `ctx` itself. A time-out of the store matches the same error as an ended context.
 
 **Who logs that the store is away, and how often.** Clients repeat a waiting call for as long as the store is away. One line for each would
@@ -284,6 +295,8 @@ fill the log. The limit of ADR 0055 alone would let one line pass each 5 s, whic
   and goes.
 - **The Info:** `the store answers reads again`, with `failures` and `after`. It comes with `FetchDone`, if a Warn came since the store went
   away.
+- **Both lines are written in the hold of the lock** that guards `failures` and the time of the last Warn. Else a Warn could come after the Info
+  that ends its outage. Only a fetch that fails, and the answer that ends an outage, take this lock.
 - **`err` is the text of the store**, which ADRs 0037 and 0053 keep free of keys. `internal/point` logs the same text for a failed point.
 - **The machine decides nothing.** It opens and closes no gate, so its transitions are not security-relevant, and no policy guards them
   (ADR 0018 §5). `docs/vocabulary.md` V20 has its names.
@@ -308,9 +321,13 @@ fill the log. The limit of ADR 0055 alone would let one line pass each 5 s, whic
 Every change goes through one helper, and that through `internal/point`:
 
 1. `Enter`, with a `Call`.
-2. `Step`, with one function that looks everything up and changes it.
+2. `Step`, with one function that looks everything up and changes it. The helper tells the function whether the call has the move lock. If the
+   function answers that it needs the lock, the helper calls `LockMoves`, and `Step` once again.
 3. `End`, also after an error.
 4. `Wait` with the `Ticket`, if the call waits.
+
+**Why the helper tells it:** `internal/change` does not say whether the call has the lock. A note of an earlier run would be wrong. `Step` can run
+the function many times, and a run that lacked a block does not come back to the helper.
 
 | Call | `Room` | `Bulk` | `Waits` | `Repeatable` |
 |---|---|---|---|---|
@@ -433,9 +450,9 @@ owner of the directory. So in a directory with the sticky bit only that owner an
 2. Look up both names and their objects.
 3. Ask `OpRename`. `Entry` and `Replaced` are set as ADR 0026 §2 says, so neither for a rename onto itself.
 4. `vfs.ErrNoEnt` if the source name is not there. If the two names are one entry, end here and change nothing.
-5. **A directory that gets another parent** needs the move lock. If `LockMoves` was not called, the step gives an error of this package. The
-   call then calls `LockMoves`, and `Step` again. With the lock, `IsBelow` of the new parent and the directory must be false, else
-   `vfs.ErrInval`.
+5. **A directory that gets another parent** needs the move lock. If the call does not have it, which the helper of §6 says, the step gives an
+   error of this package. The helper then calls `LockMoves`, and `Step` again. With the lock, `IsBelow` of the new parent and the directory must
+   be false, else `vfs.ErrInval`.
 6. The replaced object: `vfs.ErrIsDir` for a directory under another object, `vfs.ErrNotDir` for another object under a directory, and
    `vfs.ErrNotEmpty`.
 7. `Relink` and `Free` for the replaced object. `Unlink` of the old name, and `Link` of the new one. `Relink` for the moved object, its new
@@ -446,7 +463,7 @@ a record is damaged, and nothing else of it.
 
 ### 9. What `internal/change`, `internal/point` and `internal/block` get
 
-Part P7b adds these. No signature that exists changes.
+Part P7b added these. No signature that existed changed.
 
 ```go
 // ViewNames is ViewDir of d, and ViewObject of each of numbers in their order, in one shared hold of the gate.
@@ -527,6 +544,8 @@ is the first row of ADR 0061 §10, which holds until the cutover. The other diff
 ### 11. The state and policy rules
 
 - **One new machine:** `"reads"` (§5), on an `internal/fsm` table.
+- **The permit of a fetcher (§4) needs no table and no exemption.** It is the one result of one request, which the fetches of a call share. It
+  has no named states, and the permit itself is E23's.
 - **No new policy.** Every permission is a request to `policy.Unix()`, in the last turn of a read and in each run of a step.
 - **What is no policy,** since it judges the request and not the caller: a handle and its generation, a verifier, a guard, a name, `.snapshot`,
   and an entry against its record (ADR 0018 §2, ADR 0030 §8, ADR 0041 §8, ADR 0065 §11, ADR 0066 §7).
@@ -598,6 +617,12 @@ The tests of `internal/bucketfs` run on a bucket in memory, with a clock that th
 `test-author` writes the tests of each part beside it, from this ADR. P7d, P7e and P7f have separate files and can run at the same time, each in a
 worktree of its own. Until all three are done, `FS` lacks methods. So P7c does not have the line `var _ vfs.FS`, and P7g adds it.
 
+**P7c is written in three pieces.** The second and the third need the first, and can be written at the same time:
+
+1. `Open`, `Close`, `GetAttr`, `Access`, `FSStat`, the 1 s of `attrOf`, and all that the other pieces share;
+2. `Lookup`, `Read` and `ReadLink`;
+3. the look before `Enter`, and the helper of §6.
+
 ### 14. Issues
 
 - **#250** is done with P7d and P7g. `blobfs` keeps the defect until it is removed.
@@ -642,15 +667,16 @@ The numbers go on from ADR 0074, which has O8.
 
 **What follows:** §5. A read gets `vfs.ErrJukebox` after the tries of strata itself, and never an error for a store that is away. `vfs.ErrIO` stays
 for data that is really missing or damaged. This replaces the row "a store's failure" of ADR 0064 §12, and Assumption 2 of ADR 0068. The classes in
-§5 are my reading of the answer. The question did not name three points. Each is a reading of mine, and the owner has not confirmed it:
+§5 are my reading of the answer. The question did not name three points. The owner accepted my reading of each on 2026-12-29, with "Accept all
+three":
 
 - a missing bucket gives an error, and does not wait (§5, Assumption 2);
 - a listing with attributes waits as a whole (§3, Assumption 3);
-- the log has one line in 5 minutes at most (§5, Assumption 4).
+- the log says it at the start, then at most every 5 minutes, and once at the end (§5, Assumption 4).
 
 ## Assumptions
 
-Each is my judgement.
+Each is my judgement. The owner has accepted 2, 3 and 4 (O9).
 
 1. The name `internal/bucketfs`, and the names and signatures of §1, §5 and §9.
 2. A missing bucket is lost and not away (§5). The other way was to wait, which hides that somebody deleted the bucket.
@@ -686,6 +712,11 @@ Each is my judgement.
     directory below it impossible to list with attributes.
 22. A copy of `wideSum` in `internal/change` (§9). To export it from `internal/inode` would put arithmetic into a package about records. A package of
     its own would change code that is merged and tested, for about 20 lines.
+23. The texts of the errors of `Open` and of `MaxDirtyError`, and the names of the attributes of the counters (§1). The line for a bad parent of
+    `..`, and that no `Avoid` follows it (§3). The order in which the words for `reason` are tried (§5): `record` comes before `malformed`, since a
+    `*inode.RecordError` can hold an error of a tree.
+24. Both lines of an outage are written under a lock (§5). The other way was to write them after it, and then a Warn can come too late. The price
+    is that a slow log delays the fetches that fail.
 
 ## Alternatives considered
 
@@ -728,7 +759,7 @@ same request can lose its permit a moment too early. On a slow store, some repli
 
 ## Sources
 
-- The question and the owner's answer of 2026-12-28 (O9), as the session relayed them.
+- The question and the owner's answers of 2026-12-28 and 2026-12-29 (O9), as the session relayed them.
 - The code at `b4195b1`: `internal/change`, `internal/point`, `internal/block`, `internal/volume/open.go`, `internal/store/s3.go`,
   `internal/policy/policy.go`, `internal/sunrpc/permit.go`, `internal/nfs/nfs3.go` and `internal/blobfs/fs.go`.
 - AWS, `HeadObject`, <https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html>, read on 2026-12-28, on an object that does not exist:

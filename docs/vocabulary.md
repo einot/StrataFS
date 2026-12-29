@@ -1533,10 +1533,9 @@ definitions too, and V15 has `Land`, in modules of their own.
 
 ## V20. Reads and the store
 
-Whether the store answers the fetches of a mount (ADR 0069 §5). It is a machine in `internal/bucketfs`, which part P7c of ADR
-0069 §13 brings. Every entry is reserved, ADR 0069, until that code exists. Its Go types are `readHealth` and `readEvent`. Its
-table is `readHealths`, named `"reads"`, after the field `reads` of what all fetchers of a mount share. It decides only what is
-logged, and no gate reads it.
+Whether the store answers the fetches of a mount (ADR 0069 §5). It is a machine in `internal/bucketfs/reads.go`. Every entry
+exists since 2026-12-29. Its Go types are `readHealth` and `readEvent`. Its table is `readHealths`, named `"reads"`, after the
+field `reads` of what all fetchers of a mount share. It decides only what is logged, and no gate reads it.
 
 | Name | Kind | Go | Meaning |
 |---|---|---|---|

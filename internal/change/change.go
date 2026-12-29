@@ -3,8 +3,8 @@
 // point is storing. It also holds the old blocks that the points will need, the
 // stored root, and what gives out inode numbers. A step can change the records of
 // objects, the data of files and symlinks, and the names in directories, and can ask
-// whether one directory lies below another. Only internal/point uses the package, and
-// nothing uses that one yet.
+// whether one directory lies below another. internal/point makes the changes, and
+// internal/bucketfs reads through the views.
 //
 // A step is a function that runs several times. Look runs it to find out what it
 // needs. The caller fetches that, and Apply runs it one last time and makes the
