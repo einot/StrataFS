@@ -19,6 +19,9 @@ constrain the top-level session.
 - `internal/blobfs/` — the filesystem: inodes, chunking, commits
 - `internal/nfs/`, `internal/sunrpc/`, `internal/xdr/` — the wire protocols
 - `internal/store/` — object store: S3 client with a hand-rolled SigV4 signer
+- `mounttest/` — the test suite that uses strata only through a mount point
+  (ADR 0075). A Go module of its own, `stratafs.test/mounttest`, in no
+  release. `go vet ./...` and `go test ./...` in the main module skip it.
 - `docs/DESIGN.md` — the WAFL-derived redesign
 
 Tests are Go-standard: `*_test.go` beside the package they exercise, with no
@@ -278,6 +281,8 @@ follow-up disappears from its workflow file.
 
 Nothing else is switched off. `ci.yml`'s `lint` job fails if the line
 that runs the Linux mount smoke is removed from every workflow (ADR 0034 §8).
+It fails too if the line that runs the suite in `mounttest/` is gone
+(ADR 0075 §12).
 It does not notice a job or step that is kept but switched off by a condition,
 or whose failure is ignored: that needs an entry here, made by hand.
 
@@ -294,6 +299,12 @@ Run the bar on a Mac with an arm64 processor: `go env GOOS GOARCH` must print
 request, and again if the code changes. For a pull request of another person,
 run it before the merge, and only after `reviewer` has reported on that
 commit: a test runs with the owner's rights on the owner's machine.
+
+For the suite in `mounttest/`, also run `go vet -C mounttest ./...`,
+`GOOS=linux GOARCH=amd64 go vet -C mounttest ./...` and
+`go test -C mounttest -race ./...`. Never set `MOUNTTEST_MACHINE` on the
+owner's Mac or on any person's own machine: with it the suite mounts, and a
+mount that hangs can block the machine.
 
 Before a fix lands, run its new tests against the code without the fix
 and record which fail; re-run if a test changes. A test that passes

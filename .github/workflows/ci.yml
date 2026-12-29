@@ -1,8 +1,9 @@
 # CI for StrataFS (issue #11; ADR 0034): the merge bar's Go commands
 # (CLAUDE.md, "Merge bar") on linux/amd64, a build with the Go version go.mod
 # declares, the live S3 suites against a MinIO built from source, the smoke
-# test on a mount by the Linux kernel's NFS client, and the tripwires of ADR
-# 0034 §8. The same Go commands run on darwin/arm64 in macos.yml.
+# test on a mount by the Linux kernel's NFS client, the test suite of ADR 0075
+# that uses strata only through a mount, and the tripwires of ADR 0034 §8. The
+# same Go commands run on darwin/arm64 in macos.yml.
 name: ci
 
 on:
@@ -76,6 +77,18 @@ jobs:
           want macos.yml '^ *runs-on: macos-'
           want macos.yml '^ *run: go test -race \./\.\.\.$'
           want macos-followup.yml '^ *workflows: \[macos\]$'
+      - name: The suite through a mount is still run, and depends on nothing (ADR 0075)
+        shell: bash
+        run: |
+          if ! grep -Eq '^ *go test -race -count=1 -v -timeout 14m [.] ' .github/workflows/ci.yml; then
+            echo "ci.yml no longer runs the suite in mounttest/: restore the job, or record in CLAUDE.md's Disabled CI coverage why it is off and remove this step"
+            exit 1
+          fi
+          mods=$(go list -C mounttest -m all)
+          if [ "$mods" != "stratafs.test/mounttest" ]; then
+            printf 'go list -m all in mounttest/ lists more than its own module:\n%s\n' "$mods"
+            exit 1
+          fi
 
   test:
     name: test (linux/amd64)
@@ -126,6 +139,8 @@ jobs:
         run: go build ./...
       - name: go vet ./... (compiles the tests too)
         run: go vet ./...
+      - name: go vet ./... in mounttest
+        run: go vet -C mounttest ./...
 
   s3:
     name: s3 (minio)
@@ -312,3 +327,84 @@ jobs:
         run: |
           cat "$RUNNER_TEMP"/strata-*.log || true
           sudo dmesg | tail -n 50 || true
+
+  mounttest:
+    name: mounttest (linux/amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      MOUNTTEST_MACHINE: throwaway
+      MOUNTTEST_KIND: blobfs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: Install the NFS client
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nfs-common netbase
+          uname -srm
+          dpkg-query -W nfs-common
+      - name: go build ./cmd/strata
+        run: go build -o "$RUNNER_TEMP/strata" ./cmd/strata
+      - name: go vet ./... in mounttest
+        working-directory: mounttest
+        run: go vet ./...
+      - name: The harness (must run, not skip)
+        working-directory: mounttest
+        # Above the 14 minutes of go test, so that the tests themselves report.
+        timeout-minutes: 16
+        shell: bash
+        env:
+          MOUNTTEST_STRATA: ${{ runner.temp }}/strata
+          MOUNTTEST_DIR: ${{ runner.temp }}
+        run: |
+          go test -race -count=1 -v -timeout 14m ./harness | tee "$RUNNER_TEMP/harness.out"
+          for t in TestCleanAfterKill TestHangUnderMount TestEndedUnderMount; do
+            if ! grep -Eq "^--- PASS: $t \(" "$RUNNER_TEMP/harness.out"; then
+              echo "$t did not report PASS"
+              exit 1
+            fi
+          done
+          if grep -q -- '--- SKIP' "$RUNNER_TEMP/harness.out"; then
+            echo "a test of the harness skipped"
+            exit 1
+          fi
+      - name: The suite through a mount (must run, not skip)
+        working-directory: mounttest
+        # Above the 14 minutes of go test, so that the suite itself reports.
+        timeout-minutes: 16
+        shell: bash
+        env:
+          MOUNTTEST_STRATA: ${{ runner.temp }}/strata
+          MOUNTTEST_DIR: ${{ runner.temp }}
+        run: |
+          go test -race -count=1 -v -timeout 14m . | tee "$RUNNER_TEMP/mounttest.out"
+          for t in TestLocalDirectory TestMount; do
+            if ! grep -Eq "^--- PASS: $t \(" "$RUNNER_TEMP/mounttest.out"; then
+              echo "$t did not report PASS"
+              exit 1
+            fi
+          done
+          if grep -q -- '--- SKIP' "$RUNNER_TEMP/mounttest.out"; then
+            echo "a test of the suite skipped"
+            exit 1
+          fi
+      - name: Force the unmount if a mount is left
+        if: always()
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          awk -v d="$RUNNER_TEMP/" '$3 == "nfs" && index($2, d) == 1 { print $2 }' /proc/mounts |
+            while read -r m; do sudo timeout -k 10 60 umount -f -l "$m"; done
+      - name: Kernel log on failure
+        if: failure()
+        timeout-minutes: 2
+        shell: bash
+        run: sudo dmesg | tail -n 50 || true
