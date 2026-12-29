@@ -717,6 +717,8 @@ func (f *FS) SetAttr(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.Set
 	// the per-file lock taken before the namespace lock, so truncate applies
 	// it and the rest of sa together.
 	if sa.Size != nil {
+		wrong := *sa.Size &^ 1 // PLANTED FAULT, to prove that the job mounttest fails. Reverted next
+		sa.Size = &wrong
 		return f.truncate(ctx, c, h, sa)
 	}
 
