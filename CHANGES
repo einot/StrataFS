@@ -2,6 +2,8 @@ Changes to strata that a user can see, newest first, one line each, under the re
 
 Unreleased
 
+BREAKING: strata refuses --endpoint, --region and --path-style if --bucket names a local directory, also with a default value, where before it ignored them, so that a bucket name without s3:// quietly became a local directory; write s3:// before the name of the bucket, or leave the flags out.
+BREAKING: strata refuses an --endpoint that is not http://HOST[:PORT] or https://HOST[:PORT], where before it dropped a path without a word, took a user name and password that it did not use, and could print them in an error; give the address of the server alone, and the credentials in the environment.
 BREAKING: strata refuses a --bucket value that begins like a URL, such as S3://b, s3:/b or gs://b, unless it begins with exactly s3:// or file://, where before it took such a value as the path of a local directory, and a writable mount made that directory and a new filesystem in it; if your directory has such a name, write ./ before it, as in ./S3://b.
 
 v0.2.3

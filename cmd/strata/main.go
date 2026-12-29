@@ -78,7 +78,8 @@ const drainTimeout = 10 * time.Second
 // docs/adr/0036-bucket-names-a-whole-bucket-and-read-only-creates-nothing.md §4;
 // docs/adr/0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md;
 // docs/adr/0055-each-log-message-is-limited-to-a-burst-of-10-then-one-every-5-s.md §1, §5;
-// docs/adr/0059-a-line-from-gos-standard-logger-becomes-a-warning-that-shows-none-of-its-text.md §3
+// docs/adr/0059-a-line-from-gos-standard-logger-becomes-a-warning-that-shows-none-of-its-text.md §3;
+// docs/adr/0076-a-flag-for-the-store-needs-an-s3-bucket-and-an-endpoint-names-only-a-server.md §3
 //
 // TLA+: docs/tla/NfsDurability.tla Init
 func run(args []string, stdout, stderr io.Writer) (err error) {
@@ -141,14 +142,18 @@ func run(args []string, stdout, stderr io.Writer) (err error) {
 		return errBucketRequired
 	}
 
-	// Judged before the store is opened, so that a refused --bucket, a refused
+	// Judged before the store is opened, so that a refused --bucket, a flag for
+	// the store with a local directory, a refused --endpoint, a refused
 	// --read-only with --check, or a refused --chunk-size, --commit-interval,
 	// --uid or --gid creates and contacts nothing, --check and --read-only
 	// included, even for a bucket whose filesystem the owner flags would never
-	// touch (ADR 0008 §5, ADR 0009 §3, ADR 0010 §5, ADR 0036 §4).
+	// touch (ADR 0008 §5, ADR 0009 §3, ADR 0010 §5, ADR 0036 §4, ADR 0076 §3).
 	ref, err := parseBucketSpec(*source.bucket)
 	if err != nil {
 		return usageError{err}
+	}
+	if err = judgeStoreFlags(ref, source); err != nil {
+		return err
 	}
 	if err = modeConflict(*readOnly, *check); err != nil {
 		return usageError{err}
@@ -442,6 +447,10 @@ type bucketFlags struct {
 	endpoint  *string
 	region    *string
 	pathStyle *bool
+
+	// set is where the flags are defined. It knows which of them were given,
+	// also with a default value (ADR 0076 §1).
+	set *flag.FlagSet
 }
 
 // registerBucketFlags defines those flags in fs. The mount and the commands
@@ -452,6 +461,7 @@ func registerBucketFlags(fs *flag.FlagSet) bucketFlags {
 		endpoint:  fs.String("endpoint", "", "S3 endpoint `URL` (default: AWS for the given region)"),
 		region:    fs.String("region", "us-east-1", "S3 `REGION`"),
 		pathStyle: fs.Bool("path-style", false, "use path-style S3 addressing (required by MinIO and most S3-compatible servers)"),
+		set:       fs,
 	}
 }
 
@@ -517,6 +527,64 @@ func beginsLikeURL(spec string) bool {
 		}
 	}
 	return false
+}
+
+// judgeStoreFlags refuses a flag for the store that was given with a local
+// directory, and an --endpoint that names more than a server. ref is what
+// parseBucketSpec made of source.bucket. The error is a usageError, and never
+// repeats the endpoint.
+//
+// Spec: docs/adr/0076-a-flag-for-the-store-needs-an-s3-bucket-and-an-endpoint-names-only-a-server.md §1, §2, §3
+func judgeStoreFlags(ref bucketRef, source bucketFlags) error {
+	isGiven := make(map[string]bool)
+	source.set.Visit(func(f *flag.Flag) { isGiven[f.Name] = true })
+
+	if ref.localDir == "" {
+		if !isGiven["endpoint"] {
+			return nil
+		}
+		if _, err := store.ParseEndpoint(*source.endpoint); err != nil {
+			return usageErrorf("--endpoint %w", err)
+		}
+		return nil
+	}
+
+	var given []string
+	for _, name := range []string{"endpoint", "region", "path-style"} {
+		if isGiven[name] {
+			given = append(given, "--"+name)
+		}
+	}
+	if len(given) == 0 {
+		return nil
+	}
+	last := len(given) - 1
+	names, verb, leaveOut := given[last], "is", "leave out "+given[last]
+	if last > 0 {
+		names, verb, leaveOut = strings.Join(given[:last], ", ")+" and "+given[last], "are", "leave them out"
+	}
+	advice := leaveOut
+	if bucket := *source.bucket; canBeBucketName(bucket) {
+		advice = "give --bucket s3://" + bucket + ", or " + leaveOut
+	}
+	return usageErrorf("--bucket %q is a local directory, but %s %s only for an S3 bucket: %s", *source.bucket, names, verb, advice)
+}
+
+// canBeBucketName says whether spec, a --bucket that names a local directory,
+// can be advised as s3://spec. The advice has no quotes, so spec must be safe to
+// print and to type. It is wider than the rules of AWS, since an old bucket or
+// another store can have an upper-case letter or a "_" (ADR 0076 §1). A spec
+// that begins with file:// fails by its ":".
+func canBeBucketName(spec string) bool {
+	for i := 0; i < len(spec); i++ {
+		switch c := spec[i]; {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		case i > 0 && (c == '.' || c == '-' || c == '_'):
+		default:
+			return false
+		}
+	}
+	return spec != ""
 }
 
 // modeConflict refuses --read-only together with --check: the probe is made of

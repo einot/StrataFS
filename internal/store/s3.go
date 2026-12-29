@@ -76,6 +76,7 @@ type S3Config struct {
 // Spec: docs/adr/0053-the-s3-client-follows-no-redirect-and-quotes-no-url.md §1
 // Spec: docs/adr/0054-an-s3-request-fails-after-30-s-without-progress.md §1
 // Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §9
+// Spec: docs/adr/0076-a-flag-for-the-store-needs-an-s3-bucket-and-an-endpoint-names-only-a-server.md §2
 func NewS3(cfg S3Config) (*S3, error) {
 	if cfg.Bucket == "" {
 		return nil, fmt.Errorf("store: bucket is required")
@@ -83,12 +84,14 @@ func NewS3(cfg S3Config) (*S3, error) {
 	if cfg.Region == "" {
 		cfg.Region = "us-east-1"
 	}
-	if cfg.Endpoint == "" {
-		cfg.Endpoint = "https://s3." + cfg.Region + ".amazonaws.com"
-	}
-	u, err := url.Parse(cfg.Endpoint)
-	if err != nil {
-		return nil, fmt.Errorf("store: bad endpoint %q: %w", cfg.Endpoint, err)
+	var u *url.URL
+	var err error
+	if cfg.Endpoint != "" {
+		if u, err = ParseEndpoint(cfg.Endpoint); err != nil {
+			return nil, fmt.Errorf("store: the endpoint %w", err)
+		}
+	} else if u, err = ParseEndpoint("https://s3." + cfg.Region + ".amazonaws.com"); err != nil {
+		return nil, fmt.Errorf("store: region %q gives an endpoint that %w", cfg.Region, err)
 	}
 	if cfg.Timeout == 0 {
 		cfg.Timeout = defaultNoProgress
