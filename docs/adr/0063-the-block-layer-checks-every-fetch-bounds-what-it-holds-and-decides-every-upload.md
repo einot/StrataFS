@@ -90,6 +90,9 @@ exception for it (ADR 0053 §1). The behaviour of the layer, its tests, the tabl
 **Revised:** 2026-12-29 — for the block version of ADR 0073, by the owner's decision of that day. The first byte of a body is its block
 version. The notes above say *form* for what this text now calls the block version. A block version that the filesystem cannot hold is damage
 (§4). The states, the events, the sizes and the defaults did not change.
+**Revised:** 2026-12-29 — for the owner's decision of that day that compression, prefetch and the flash cache leave v0.3 (ADR 0061, *Context*). The layer
+does not change. In v0.3 nobody calls `Prefetch`, no mount gives it a `Tier`, and every block is stored as it is or encrypted. §16 says which parts are for
+the next release.
 **Issue:** #15; with #106, #111, #201, #228 and #278
 
 ## Context
@@ -113,7 +116,7 @@ its scope, and ADR 0062 §13 gives it the sealer, which names, seals and opens a
 
 - There are four kinds of block under two prefixes, and two modes.
 - Metadata is read in blocks, so the cache and the fetch path now serve it too.
-- Prefetch is on by default (ADR 0071), so some fetches matter less than others.
+- Prefetch will be on by default (ADR 0071), so some fetches matter less than others. Since 2026-12-29 it is not in v0.3, but in the next release.
 - v0.3 deletes no block (ADR 0061 §3).
 
 **The owner's decisions that bind this ADR:**
@@ -436,6 +439,9 @@ and stops at the first that fails:
 | Tag | none | AES-256-GCM, over the kind and the name |
 | Expansion, if the body is compressed | exactly the length that it names, within the limit of the kind | the same |
 | Name | SHA-256 of the plaintext | HMAC-SHA-256 of the plaintext, under the kind's name key |
+
+**v0.3 knows only versions 0 and 1**, whatever the word in `strata-config` is. It judges versions 2 and 3 as any other that it does not know, and expands
+nothing (ADR 0073 §18, §19).
 
 The sealer's `Open` makes every check itself, the upper limit of the length included (ADR
 0062 §3). `store.WithMaxBytes` applies the same limit earlier, so that a longer body is not
@@ -1746,7 +1752,7 @@ With P7 the block layer is complete, but for compression, and so is phase 1 but 
 measures. Every property of §15 is then shown by a test. Compression comes with the parts C1, C2a, C2b and C3 of
 ADR 0073 §18, which also change some of P6's and P7's tests. What §2 and §4 say of a block version that this release does
 not know, and what §6 says of the copy, is built with C2a. The reservations of §9 for `deflate` and the record of §10
-are built with C3. These stay open:
+are built with C3. C1 and C2a are in v0.3. C2b and C3 come with the next release. These stay open:
 
 - what only review can show (§15);
 - the record `block layer counters` and its times (§10), which ADR 0069 wires;

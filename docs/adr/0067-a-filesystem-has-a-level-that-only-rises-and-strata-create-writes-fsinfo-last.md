@@ -69,6 +69,11 @@ the record.
 say so, and §13 has the tests. After a second review of the same day: such a key is named before every other foreign key, so that a `.DS_Store` of the
 Finder does not hide it. For that, the last listing of §7 asks for at most 18 keys and no longer for 2. The number of requests, the order of the checks
 and every other text did not change.
+**Revised:** 2026-12-29 — for the owner's decision of that day that compression leaves v0.3 (ADR 0073, *Context*). Level 1 has the block versions 0 and 1,
+and no longer 0 to 3 (§3). In v0.3 a new filesystem always has `compression none`. `--compression deflate` is refused, text 29 is new, and texts 23 and 27,
+the warning and step 3 of §6 wait for the release that compresses (§6). `CreateOptions` has no `Compression` (§12). Part K8 of ADR 0070 brings this into the
+code. §2, §13 and §14 follow. The review of ADR 0073 §4, C2b and C3 no longer come before the tag of v0.3. This replaces what the first note of this day
+says of them. No byte of `fsinfo` changed. After a review of the same day, §13 also names test 16 among those that part K8 changes.
 
 ## Context
 
@@ -99,7 +104,7 @@ is what v0.3 must write and refuse, so that later releases can go on without a c
 - Rollback is in v0.4, and is a new commit at a higher epoch.
 - A replica in another bucket holds its own snapshot table, with the same id and key.
 - Compression uses deflate. It is on by default only in a plain filesystem. The text of the warning at
-  creation is decided too.
+  creation is decided too. Since 2026-12-29 all of this is for the next release. v0.3 creates every filesystem without compression.
 - The rules on levels in §1, and the answers under *The owner's decisions*.
 
 **What this ADR takes from ADR 0073.** Compression is a line of `strata-config`, which §6 needs for
@@ -288,7 +293,7 @@ read-only:
 | ACLs and other attributes, `attrs` and `flags` (ADR 0065 §13) | Zeros | A new version of the inode record | Reads the objects whose record was not written since the raise. The others give an error. Once record 1 was written, it cannot mount the filesystem (§1) |
 | A new layout of the inode record (ADR 0066 §13, O4) | Version 0 (§3) | A new version of the inode record | The same |
 | Content-defined chunks (#18, ADR 0064 §3) | Nothing | A level, whose writer cuts so. No new version, since every reader follows spans | Reads everything |
-| Another compression method (ADR 0073 §7) | Nothing | A new block version, only in a filesystem that was created with `deflate` | Reads the chunks that still have an old block version. A chunk of an old file can lose it, when equal content is stored again (§1). If inode-file or indirect blocks get the new one too, it can lose the mount (§1) |
+| Compression itself, and another method after it (ADR 0073 §7, §19) | Nothing. Every new filesystem has `compression none` | A new block version for each. The next release decides if a filesystem that v0.3 made can compress too | Reads the chunks that still have an old block version. A chunk of an old file can lose it, when equal content is stored again (§1). If inode-file or indirect blocks get the new one too, it can lose the mount (§1) |
 | Another method of encryption (ADR 0073 §3) | Nothing | A new block version, and what the ADR of that level says of `strata-config` | Reads the blocks that still have an old block version. A block of an old file can lose it, when equal content is stored again (§1). If inode-file or indirect blocks get the new one too, it can lose the mount (§1) |
 | Folded names (ADR 0066 §7) | Nothing | A level at creation, a field with the version of the folding table, and a new version of each directory's record | Cannot mount it |
 | The security style | Nothing. A filesystem without the field is Unix | A level at creation, a field, and a new version of every record in a Windows filesystem | Cannot mount a Windows one |
@@ -311,7 +316,7 @@ read-only:
 - **A creation at a higher level** can be cut short, and v0.3 must not finish it at level 1. v0.3 refuses to
   resume if the bucket holds any object that is no start block (§6). So the later release stores such an
   object directly after `strata-config`. A first block whose record 1 is newer is one. A cut between the two leaves
-  `strata-config` alone. v0.3 can finish that as a filesystem of its own.
+  `strata-config` alone. v0.3 can finish that as a filesystem of its own, unless it says `compression deflate` (§6, text 29).
 
 **What is lost against a list of features.** The earlier text of this ADR had a list in which each
 entry said who must know it. With one level, every older release loses its write access at each raise. That is also so for a function
@@ -390,7 +395,8 @@ For the inode file's own record it says `the record of the inode file has versio
 - **A writer treats such a block as a lost one** (ADR 0066 §8): `Splice` of a directory gives a `*LostError`. A
   writer meets one only after a fault, since a raised level stops an older writer.
 
-**The block version.** Level 1 has the block versions 0 to 3 (ADR 0073 §3). Every later one obeys three rules:
+**The block version.** Level 1 has the block versions 0 and 1 (ADR 0073 §3). So a compressed block, which has version 2 or 3, is stored only in a filesystem
+of a higher level, whatever its `strata-config` says (ADR 0073 §19). Every later block version obeys three rules:
 
 1. It keeps the version byte in its place, the first of the body.
 2. Its stored body is never longer than the `MaxBody` that level 1 has for that kind. An older release checks the
@@ -401,8 +407,8 @@ For the inode file's own record it says `the record of the inode file has versio
    change after the release.
 
 **An example that breaks rule 3** is a plain block version that holds the length, and then the deflate stream of the regrouped bytes. If a
-chunk is one repeated byte, regrouping changes nothing. The rest of the body is then that of a sound block of version 2, and v0.3 would say
-damage. How a block version meets the rule is for the ADR of its level.
+chunk is one repeated byte, regrouping changes nothing. The rest of the body is then that of a sound block of version 2, and a release that knows version
+2 would say damage. How a block version meets the rule is for the ADR of its level. ADR 0073 §19 shows that versions 2 and 3 meet it.
 
 **At a level that the release knows**, nothing newer can be there after a correct raise. If v0.3 finds
 such a thing at level 1, it is one of these:
@@ -434,7 +440,7 @@ The error is the same, and `verify` reports it apart from damage.
 - **Content-defined chunks.** v0.3 reads them by their spans, and correctly. They need no new version, as long as each
   chunk is at most `max-chunk` and each span but the last at least 4,096 bytes (ADR 0064 §3). v0.3 cannot change
   such a tree, and the level keeps it from trying.
-- **A new compression method.** If only chunks get the new block version, only those are unreadable. A `READ` that needs one gives
+- **Compression, or a new method for it.** If only chunks get the new block version, only those are unreadable. A `READ` that needs one gives
   `vfs.ErrIO`. The rest of the file can be read. An older file can be read too, but for each chunk whose content was
   stored again with the new block version (§1). A block is named from its plaintext, before compression. So v0.3 cannot check
   the name or the tag of a block version that it does not know. It first makes sure that the body is not one that the
@@ -595,6 +601,9 @@ cannot read the table whole, it deletes nothing.
 
 ### 6. `strata create`
 
+**Compression is not in v0.3** (ADR 0073 §19). What this section says of the default `deflate`, of the warning, of step 3 and of texts 23 and 27 is for the
+release that compresses. *What v0.3 does about compression*, at the end of this section, holds in its place. The part K8 of ADR 0070 changes the code.
+
 **The flags:**
 
 | Flag | Default | Meaning |
@@ -605,7 +614,7 @@ cannot read the table whole, it deletes nothing.
 | `--generate-key` | off | Make the key file first (ADR 0062 §8) |
 | `--no-encryption` | off | Make a plain filesystem |
 | `--chunk-size KIB` | 1024; 0 means the default | `max-chunk` |
-| `--compression none\|deflate` | `deflate` for a plain filesystem, `none` for an encrypted one. With `--resume`, what `strata-config` says | ADR 0073 §6 |
+| `--compression none\|deflate` | `deflate` for a plain filesystem, `none` for an encrypted one. With `--resume`, what `strata-config` says. In v0.3 only `none`, which is the default | ADR 0073 §6, §19 |
 | `--uid`, `--gid` | −1, the id that strata runs as | The owner of the root directory (ADR 0010) |
 | `--resume` | off | Finish a creation that was interrupted |
 | `--allow-unconditional-root` | off | As below |
@@ -1086,6 +1095,39 @@ refused, unless it begins with exactly `s3://` or `file://`. It is an error of t
 ```text
 --bucket "S3://b" begins like a URL, and strata knows only s3:// and file://; for a directory with such a name, give ./S3://b
 ```
+
+**What v0.3 does about compression** (ADR 0073 §19). Every new filesystem has `compression none`, plain or encrypted. All texts here are pinned:
+
+- **`--compression none`** is the same as no flag.
+- **`--compression deflate`** is an error of the command line in place 7 of the table above, also with `--resume`:
+
+  ```text
+  --compression deflate is not possible: this release of strata does not compress; leave out --compression, or give none
+  ```
+
+- **Another word** stands in the same place. *V* is quoted by `strconv.QuoteToASCII`:
+
+  ```text
+  --compression "V" is not known; give none
+  ```
+
+- **`--resume` with a `strata-config` that says `deflate`** is refused, whether `--compression none` is given or not. This text has the place of text 23. It
+  comes last, after text 9, only where `--resume` would otherwise finish the creation, and matches no exported error:
+
+  | # | Text |
+  |---|---|
+  | 29 | `B: strata-config has compression deflate, and this release of strata does not compress; finish this creation with the release that began it` |
+
+- **Texts 23 and 27 are not in the code**, and neither is step 3. No creation has a warning. So step 4 follows step 2, and the look at the context before
+  step 4, with text 24, stays.
+- **The help** ends its first part with the line of exit status 2. The part `With --key-file and --compression deflate:` and the three paragraphs of the
+  warning are not in it. The flag has this description:
+
+  ```text
+  `METHOD` to compress the data with; this release has only none, which is the default
+  ```
+
+- **The result** still prints `compression=none`.
 
 ### 7. Mount and load
 
@@ -1925,7 +1967,7 @@ type CreateOptions struct {
 	Encrypted          bool
 	Resume             bool
 	MaxChunk           uint32 // bytes. 0 is the default of 1 MiB, or what strata-config says with Resume
-	Compression        seal.Compression // 0 is the default: deflate, or none if Encrypted; with Resume, what strata-config says
+	Compression        seal.Compression // not in v0.3 (below). 0 is the default: deflate, or none if Encrypted; with Resume, what strata-config says
 	UID, GID           uint32
 	AllowUnconditional bool
 	Label              string           // any string. fsinfo.First cuts and cleans it
@@ -1953,6 +1995,9 @@ func (c *Creation) Run(ctx context.Context, key *seal.Key) (seal.Config, error)
   anything. `ErrNotStored` and `ErrInDoubt` of `Run` are about the step that §6 names, and their own words are not in the text.
 - **No request outlives the call**, that of a fetch included. A fetch goes through the block layer, which gives it a
   context of its own (ADR 0063 §9). Every other request has the context of the call, or one made from it.
+- **In v0.3 `CreateOptions` has no field `Compression`** (ADR 0073 §19). `Run` gives `seal.CompressionNone` to the constructor. With `Resume`,
+  `JudgeCreation` refuses a `strata-config` with another word by text 29 of §6. The next bullet is for the release that compresses, with which the field comes
+  back.
 - **`Compression` is treated as `MaxChunk` is.** `JudgeCreation` does not judge its value without `Resume`. An invalid one that is
   not 0 makes `Run` fail before any request, with `B: ` and the error of the constructor (ADR 0073 §14). With `Resume`, a value
   that is not 0 and differs from `strata-config` gives text 23. The default is in this package, as that of `MaxChunk` is.
@@ -2111,6 +2156,10 @@ code of strata. It is a whole `store.Store`, obeys `store.WithMaxBytes`, and rec
 | 53 | Somebody else takes a reservation while a writable mount runs. Its next `Swap` gives `ErrDiverged`, and so do an idle read and a settling read. No later call writes. The error holds no `*fsinfo.ReservedError` | A mount that stays in doubt for good, since its reads refuse the reservation |
 | 54 | The caller ends the context during an idle read, on a store that hangs until then: `Refresh` returns false and an error that matches `context.Canceled` and none of §8. No line is logged, `Info` is the same, the next `Refresh` reads at once, and the next `Swap` sends no read first. The same store that fails with the context alive: the Warn of §9. In doubt, a read that is cut off: `ErrInDoubt`, and the line for doubt. On a read-only mount, a read that is cut off in the same way: false, an error that matches `context.Canceled`, no line, and the same `Info`. The same store that fails there with the context alive: the Error of row 4 | A warning in the log for normal work, or a failure of the store that nobody sees |
 
+**From part K8 of ADR 0070 on, properties 29 to 32 of ADR 0073 §19 replace what the tests here say of compression:** text 23 in test 16, in whose place
+text 29 comes (property 30), the two rows from C1 below, what test 31 says of the warning, text 27 in test 46, and the warning in test 48. The tests come
+back with the release that compresses.
+
 **Cases that tests 16 to 20 must have.** Each comes from a review of the plan of P6, and names the wrong implementation that
 it catches:
 
@@ -2127,7 +2176,7 @@ it catches:
 | 16 | `--resume` with another `--chunk-size`, and a bucket that is refused for another reason too: that reason, and not text 9. Alone, text 9 with both numbers in KiB | One that compares the chunk size first, or prints bytes |
 | 16 | From part C1 of ADR 0073 §18. `--resume` with another `--compression`, in both modes and in both directions: text 23. With another `--chunk-size` too: text 9. In a bucket that is refused for another reason: that reason. With the word of `strata-config`, and with 0: accepted, also if that word is not the default | One that compares with the default, or takes the filesystem and ignores the flag |
 | 16, 17 | From part C1. A creation with `Compression` 0, `none` and `deflate`, in both modes: `Run` gives the word that §6 says, and so does the `strata-config` that is stored. An invalid value that is not 0: the error of the constructor after `B: `, and no request | One with the wrong default |
-| 18 | From part C2a of ADR 0073 §18: a start block with a block version that strata does not know: text 4, with and without `--resume`. From part C2b: in a plain filesystem with `deflate`, a start block whose body holds another deflate stream than the one that `Seal` makes: it is a start block | One that calls it unreadable, or compares stored bytes |
+| 18 | From part C2a of ADR 0073 §18: a start block with a block version that strata does not know: text 4, with and without `--resume`. From part C2b, which is not in v0.3: in a plain filesystem with `deflate`, a start block whose body holds another deflate stream than the one that `Seal` makes: it is a start block | One that calls it unreadable, or compares stored bytes |
 | 16, 18 | A key that the listing gives at every run, and that no read finds: text 11 each time. The same for a start block that is gone before its fetch | One that says that the bucket changed, or that goes on without the object |
 | 16, 18 | A foreign key before and after 2 start blocks: 0 and 2 fetches. A foreign key before a `b/` block, and after it: the first is named | One that names another key than the first |
 | 16, 18 | `strata-config` is removed between request 1 and the listing, alone and beside a start block, with and without `--resume`: text 11 with `strata-config` | One that stores `fsinfo` in a bucket without `strata-config` |
@@ -2274,8 +2323,10 @@ SHA-256 of the table.
 - **P7 needs only C1**, which has the line, the default and text 23. It does not wait for the later parts, which change the bodies.
   `create` joins the list of commands only with ADR 0069, and that is after C2a. So no user can make a filesystem without the
   version byte.
-- **The other parts come before the release.** No release may write format 3 before the security review of ADR 0073 §4, C2b and C3
-  (ADR 0073 §18). A filesystem that a build from `main` makes before that can be lost, if the review changes the bytes.
+- **The other parts of ADR 0073, C2b and C3, come with the next release**, by the owner's decision of 2026-12-29. Before that day they came before the tag
+  of v0.3.
+- **What must hold before the tag** is in ADR 0073 §18: the audit has judged the first byte of an encrypted block, and creation gives `compression none`
+  alone. An encrypted filesystem that a build from `main` makes before that audit can be lost, if the audit changes the bytes.
 - **P7 has the texts about the key file** (§6). The help of `--allow-unconditional-root` says that a write that got no reply can
   still land, that it can replace a later `strata-config` or `fsinfo`, and that a saved copy of `strata-config` repairs the first.
 - **P1 changes tests that exist:**
@@ -2427,7 +2478,7 @@ and did not name them. Both stay:
 | 0068 | Call `Swap` only after every `Store` has returned nil. Run `Swap`, `Settle` and `Refresh` one at a time, under the lock that orders points. Call `Refresh` every `RefreshEvery` on both kinds of mount, also in doubt (§9). In doubt, call `Settle` before the next point is made. When a doubt ends by any of the three, `Info().Active` says if the point in doubt is stored (§8), and only then are its calls answered. Diverge on `ErrDiverged`. `Volume` has then logged why, the level included (§9). After `Earlier`, make the next tree from a root whose blocks are stored, with every change since that root. After a `Refresh` of a read-only mount that reports a new root, call `RootDirectory` on it before the read view moves. If that fails, keep the old view, log at `Error`, and try again at the next refresh, also if `Refresh` then reports no new root. Test that with a record 1 that is newer, one that is damaged and one that is missing (§9). Judge a freed number (ADR 0065 §6) against every `fsinfo` that can be in the bucket, a late attempt included. `ConsistencyPoint.tla` takes the swap as §11 says |
 | 0069 | Add `create` to the list of commands. Remove the flags that move to it from the mount: `--chunk-size`, `--uid`, `--gid`. `BREAKING:` lines. The README: creation, `--resume`, the copy from format 2 which §7's text points to, and the promise of ADR 0045 with levels. Map every error that matches `seal.ErrNewer` to `vfs.ErrIO`, and log one record that names the version, under the limit of ADR 0055. Never fall back to a part of a newer record, its mode bits included. A test that serves a filesystem with a newer file, a newer directory and a newer leaf |
 | 0070 | `info` shows the level, W, K and the retained roots, and says of a newer root that it cannot be read. Both commands show the warning of §1. `verify` follows §9. It names what is newer as not checked, and never as damage, and the snapshot table too. Its exit status must not say that all is well then. Its rewind, if it gets one, keeps `change`, the level and the epoch rule. Both commands show a reservation, with the warning of §9. A rewind refuses a filesystem that has one, as a writable mount does (§7) |
-| 0073 | *Settled* in its §3, §5 to §7 and §14, and built with its parts C1, C2a, C2b and C3. The compression line, `CreateOptions`, `seal.Config`, and the warning. An unknown block version gives an error that matches `seal.ErrNewer`, and neither `seal.ErrCorrupt` nor `block.ErrDamaged`, unless only the first byte is wrong. A later method is a new block version with a new level, and no new value in `strata-config`, by the owner's decision of 2026-12-25. A later block version obeys the three rules of §3: the place of the version byte, the longest body, and a rest that is not that of a sound earlier one |
+| 0073 | *Settled* in its §3, §5 to §7, §14 and §19. Parts C1 and C2a are built. C2b and C3 come with the next release. The compression line, `CreateOptions`, `seal.Config`, and the warning. An unknown block version gives an error that matches `seal.ErrNewer`, and neither `seal.ErrCorrupt` nor `block.ErrDamaged`, unless only the first byte is wrong. A later method is a new block version with a new level, and no new value in `strata-config`, by the owner's decision of 2026-12-25. A later block version obeys the three rules of §3: the place of the version byte, the longest body, and a rest that is not that of a sound earlier one |
 | v0.4 | The format of the snapshot table, and whether snapshots need a new level (§5). Mark the active root, each retained root and the table (§5). Decide if a sweep needs a new level (#111). There is one known reason: a running v0.3 writer does not upload a block that it knows (ADR 0061 §4), also if a sweep has deleted it since. So without another fence, the level must be raised before the first delete. A sweep that meets anything newer deletes nothing |
 | The first release that knows level 2 | The command that raises the level, by §1, with the state rule and the policy rule of ADR 0018. The ADR of that level, by the rules of §1. If the level changes anything that leads to record 1 (§1, *What follows for an older release*), that ADR puts to the owner that an older release then loses the read-only mount too (§1). If the level has a new block version, that ADR says how it meets the three rules of §3, and whether a writer avoids replacing a body of an old block version (§1). Tests with a filesystem that holds data of both levels |
 
@@ -2624,6 +2675,9 @@ Each is my judgement, unless it says that it is the session's. The owner's decis
     replaced. The assumptions J15 to J17 of the module have the reasons.
 50. **A cut read is known by the context of the caller** (§9), and not by an error or an argument of its own. That such a read logs
     nothing is the session's ruling of 2026-12-27, also for a read-only mount.
+51. **The texts on compression in v0.3** (§6), that text 29 has the place of text 23, and that `CreateOptions` loses its field until the next release (§12). That
+    v0.3 creates without compression, and refuses `--compression deflate` with a clear message, is what the owner was told before their decision of
+    2026-12-29.
 
 ## Alternatives considered
 

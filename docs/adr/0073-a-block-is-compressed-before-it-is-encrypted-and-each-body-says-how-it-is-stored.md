@@ -5,7 +5,10 @@
 The owner's decision to keep §4 does not replace that review. No code that compresses a block is written before it.
 This ADR is on `main` since 2026-12-25 (#289), before that review, by the owner's decision of that day
 (*Context*). By the owner's decisions of 2026-12-29 the first byte of a body is its block version. It comes before
-the review, with nothing compressed, and the review comes before the tag of v0.3 (*Context*, §18).
+the review, with nothing compressed (*Context*, §18).
+**v0.3 compresses nothing.** The owner decided on 2026-12-29 that compression moves to the next release (*Context*). §19 says what v0.3 does, and what
+it keeps open. v0.3 has the block versions 0 and 1 of §3. All that this ADR says of versions 2 and 3 is for the next release. So are the defaults and
+the warning of §6, and §8, §9 and §12.
 **Date:** 2026-12-24
 **Revised:** 2026-12-25 — for the owner's decisions of that day, and for ADRs 0066 and 0067, which came
 after the first text. §7 is new: another method comes with a new level, and not with a new word. §5
@@ -33,6 +36,10 @@ encrypted block stay as they are. The error is now `*seal.BlockVersionError`, an
 *form*, since they describe the text of their time. Form 0 was what versions 0 and 1 are now, and form 1 was what versions 2 and 3 are.
 After a review of the same day: the question of §4 to the security review no longer offers a version byte in the associated data alone, which
 is not safe. §14 says which text of damage applies when two are true, and §18 names one more file.
+**Revised:** 2026-12-29 — for the owner's decision of that day that compression leaves v0.3 (*Context*). §19 is new. Level 1 defines the block
+versions 0 and 1, and no longer 0 to 3 (§3). The review of §4, C2b and C3 come with the next release, and no longer before the tag of v0.3 (§18). The
+audit before the release answers a smaller question, on the first byte alone (§4). Assumptions 40 to 47 are new, and 38 is replaced. No byte that the
+code writes changed.
 **Issue:** #278; with #15
 
 ## Context
@@ -96,6 +103,17 @@ breaking the old data if needed." The session proposed these four points, and th
 3. `strata-config` decides which versions are allowed, and never the byte itself. An encrypted filesystem refuses a regular block. No key
    protects the byte, so whoever can write the bucket can change it.
 4. Older releases do not know new block versions. The level of the filesystem covers that.
+
+**Later on 2026-12-29 the scope of v0.3 was cut.** The session asked: "Move compression, reading ahead and the flash cache to the next release?" The
+owner answered: "Yes, move them". Before that, the owner had been told three things:
+
+1. v0.3 creates every new filesystem without compression, and refuses `--compression deflate` with a clear message.
+2. Whether a filesystem that v0.3 made can switch compression on later is decided in the next release.
+3. The question whether the block version may stay outside the encryption is answered in the audit before the release.
+
+This replaces the decision of 2026-12-23 that v0.3 compresses, and the part of "A." by which the review of §4 and the compressed blocks come before the
+tag of v0.3. The owner's other decisions above are about compression as it will be. They stand, but for one: point 2 opens again what was confirmed
+on 2026-12-25, that a filesystem without compression stays so. The next release settles it (§19).
 
 The owner expects that most users encrypt, and that they store large files, such as videos and
 other big data files. The owner's decision R8 of ADR 0062 stands: nothing is padded.
@@ -182,8 +200,8 @@ with `compression none`. One number says the whole layout, so no second fact is 
 |---|---|---|---|
 | 0 | regular | `P` as it is | from part C2a (§18) |
 | 1 | encrypted | `P`, encrypted | from part C2a |
-| 2 | compressed | `P`, compressed with deflate | from part C2b |
-| 3 | compressed and encrypted | `P`, compressed with deflate and then encrypted | from part C2b, after the review of §4 |
+| 2 | compressed | `P`, compressed with deflate | not in v0.3. From part C2b, in the next release |
+| 3 | compressed and encrypted | `P`, compressed with deflate and then encrypted | not in v0.3. From part C2b, after the review of §4 |
 
 ```
 version 0, regular:
@@ -216,6 +234,9 @@ version 3, compressed and encrypted:
 | Encrypted, `compression none` | 1 |
 | Encrypted, `compression deflate` | 1 and 3 |
 
+**At level 1 the two rows with `deflate` do not hold.** There a plain filesystem holds only version 0, and an encrypted one only version 1, whatever its
+word is (§19).
+
 - **Why not the byte.** No key protects it, and whoever can write the bucket can change it. If the byte decided, that person could put a
   regular block into an encrypted filesystem. In an encrypted filesystem a key protects the `encryption` line and the `compression` line
   (ADR 0062 §6). §5 says what a reader answers for a version that the filesystem cannot hold.
@@ -233,16 +254,18 @@ version 3, compressed and encrypted:
   and to review than two. It costs 1 byte for each block: 1 GiB on 1 PiB of data.
 - **Why a length.** The reader knows before it expands anything how much memory it needs, and
   when to stop (§5). 4 bytes hold every `max-chunk` of ADR 0062 §6.
-- **Level 1 defines versions 0 to 3.** They are all in the first release of format 3. A newer block version always comes with a new
-  level (§7), and takes the next number. It obeys the three rules of ADR 0067 §3:
+- **Level 1 defines versions 0 and 1, for good.** They are the two in the first release of format 3. Versions 2 and 3 come with a later level. So does each
+  newer block version (§7), which takes the next number. Each obeys the three rules of ADR 0067 §3:
   - It keeps the version byte in its place.
   - Its body is never longer than the `MaxBody` that level 1 has for the kind, since an older release
     checks the length first.
   - The bytes after its version byte are never what follows that byte in a sound body of an earlier version
     for the same name. Otherwise the test of §5 calls it damage, and v0.3's test cannot change after the
-    release. A plain version that holds the length and then a deflate stream of regrouped bytes breaks this
-    rule. For a chunk of one repeated byte, the rest is that of a sound block of version 2. How a version meets the rule is
-    for the ADR of its level.
+    release. Versions 2 and 3 obey it (§19). After them, a plain version that holds the length and then a deflate stream of regrouped
+    bytes breaks this rule. For a chunk of one repeated byte, the rest is that of a sound block of version 2. How a version meets the
+    rule is for the ADR of its level.
+- **The numbers 2 and 3 are kept for the two compressed blocks.** To v0.3 they are numbers like any other above 1: it does not know them. So their
+  layouts can still change before the release that brings them.
 - **The values 4 to 255 are free**, and a release refuses each one that it does not know (§5). A later version can say anything about how
   a body holds `P`, if it obeys the three rules above. It cannot say anything that changes `P`, since the name is that of `P`.
 - **Three later versions are possible:** zstd, the bytes of numbers regrouped by position before compression, and another method of
@@ -252,8 +275,9 @@ version 3, compressed and encrypted:
 
 ### 4. The encryption of a compressed block
 
-> This section waits for its security review. The block versions of 2026-12-29 did not change the encryption that it describes, but for
-> two labels of version 3.
+> What this section says of version 3 waits for a security review of its own, which comes with the next release. No code of v0.3 has version 3. The block
+> versions of 2026-12-29 did not change the encryption that it describes, but for two labels of version 3. The question at the end, on version 1, is for
+> the audit before v0.3.
 
 **The invariant of ADR 0062 §4 stays, in these words.** One `blockKey` only ever encrypts one text
 with one associated data. In version 1 the text is `P`. In version 3 it is `length ‖ Z`. Versions 0 and 2 encrypt nothing.
@@ -264,7 +288,7 @@ and one nonce. That is the failure that ADR 0062 §4 describes.
 
 **Version 1 is encrypted as ADR 0062 §3 says, with nothing changed.** Its key and its associated data
 come from the kind and the name. The name fixes the text, so the argument of ADR 0062 §4 holds as
-it stands. The version byte is in neither the associated data nor the label. The review must say if that may stay, as shown below.
+it stands. The version byte is in neither the associated data nor the label. The audit before v0.3 must say if that may stay, as shown below.
 
 **Version 3 has a key that also depends on the exact text:**
 
@@ -325,8 +349,22 @@ never have equal inputs, so equal values of `s` do not appear in two objects.
 **The cost** is 53 bytes for a body of version 3: the block version, `s`, the length and the tag. That is 36
 more than version 1. *Alternatives considered* compares it with a nonce in place of `s`.
 
-**A question for the security review: may the version byte of version 1 stay outside the encryption?** No key covers it today. The label of
-version 3 holds its number already, and version 0 has no encryption. So the question is about version 1 alone:
+**A question for the audit before v0.3: may the version byte of version 1 stay outside the encryption?** No key covers it today. The label of
+version 3 holds its number already, and version 0 has no encryption. So the question is about version 1 alone. It is a question on its own, and
+no part of the review of version 3. This paragraph is for the brief of `security-auditor`:
+
+> The first byte of every block body is its block version. v0.3 knows two: 0 is a regular block, and 1 is an encrypted one. In an encrypted block the byte
+> is neither in the associated data nor in the label of the key, so no key protects it. Take a person who can read, replace and delete every object of the
+> bucket, and who has no key. What can this person reach by changing that byte in an encrypted filesystem, beyond what deleting the object or
+> overwriting it with random bytes already gives them? The design claims that there is nothing. `strata-config` says which versions a filesystem can hold,
+> and a key protects its `encryption` line. So `openBody` in `internal/seal` refuses version 0 there as damage, and reads nothing more of the body. For a
+> number that it does not know, it opens the rest as version 1 only to tell damage from a newer block, and returns an error in both cases. Check this
+> against the code of `internal/seal` and `internal/block` and their callers: that no plaintext is returned, cached or served after a changed byte; that no
+> path takes an encrypted filesystem for a plain one; that nobody gains by making a damaged block look newer, or a sound one damaged, in a mount, in
+> `strata admin check` and in a creation that is resumed; and that the byte cannot lead one key to encrypt two texts. Then answer: may version 1 stay as it
+> is for good, or must its label hold its number before the tag of v0.3?
+
+What each answer means:
 
 | The answer | What it changes | Before the tag of v0.3 | After the tag |
 |---|---|---|---|
@@ -339,7 +377,7 @@ associated data. That breaks the invariant of this section, and shows GCM's auth
 0062 §4, case 2). It holds before the tag too, if a later build from `main` writes into a filesystem of an earlier one. So it is no option.
 
 My reading is that it may stay outside. A changed byte gives an error and never a plaintext, whatever its new value is. Whoever can change
-it can also delete the object. But the answer belongs to the review.
+it can also delete the object. But the answer belongs to the audit.
 
 ### 5. What a reader accepts
 
@@ -352,7 +390,8 @@ it can also delete the object. But the answer belongs to the review.
 | Encrypted, `none` | damage | accepted | damage | damage | the same |
 | Encrypted, `deflate` | damage | accepted | damage | accepted | the same |
 
-"Accepted" holds for every kind, and only if the checks below pass. §18 has the table for part C2a, which knows only versions 0 and 1.
+"Accepted" holds for every kind, and only if the checks below pass. **This is the table of the release that compresses.** §18 has the table for part C2a,
+which knows only versions 0 and 1. That one is the table of v0.3.
 
 - **A known version that the filesystem cannot hold is damage.** This release knows the version, and no correct release writes it there, at
   any level (§7). So it is not newer. `Open` reads nothing of the body after the first byte, and gives `ErrCorrupt`.
@@ -494,6 +533,8 @@ it never changes. Those are the two conditions of ADR 0062 §6.
 **Why it never changes.** The owner decided that it is chosen at creation. A switch in an
 encrypted filesystem would also let the warning below come too late.
 
+**The rest of this section is for the release that compresses.** In v0.3 every new filesystem gets `compression none`, and there is no warning (§19).
+
 **The defaults** belong to the code that creates a filesystem, which is `internal/volume`. `internal/seal`
 has no default, and its two constructors take the word (§14):
 
@@ -550,8 +591,12 @@ which method. The owner confirmed this on 2026-12-25 (*Context*). The word never
 
 | The word | At level 1 | At a later level |
 |---|---|---|
-| `none` | Version 0, or 1 if encrypted | No block is ever compressed |
-| `deflate` | Versions 0 and 2, or 1 and 3 if encrypted | Also each compressed version that the level defines |
+| `none` | Version 0, or 1 if encrypted | No block is ever compressed. The next release can change this (below) |
+| `deflate` | The same: nothing is compressed at level 1 (§19) | Also each compressed version that the level defines |
+
+**What is open since 2026-12-29.** v0.3 gives `none` to every filesystem, also to one whose operator would have wanted compression. So `none` no longer
+says that somebody chose against it. The next release decides whether such a filesystem can switch compression on (*Context*). If it can, two rules
+below change with it: that a filesystem with `none` stays without compression, and that a compressed block is damage there (§5).
 
 - **`deflate` keeps its name**, also if a writer at a later level uses only another method. No reader needs
   the word to expand a body, because the block version says how it is stored.
@@ -730,7 +775,7 @@ but nothing relies on that.
 
 **The new basis.** Every body that a `Seal` of format 3 makes for a kind and a name opens to the same
 plaintext, in each release that knows its block version. So it is safe to replace one of these bodies with another, as
-long as every reader knows both versions. At level 1 every release does:
+long as every reader knows both versions. At one level every writer and every full reader does:
 
 - An upload that is tried again, or a `PUT` that lands late, leaves one valid body or the other.
 - A store replaces an object as a whole. So a fetch gets one valid body or the other.
@@ -885,7 +930,8 @@ type Stats struct {
   atomic.Bool`, which says whether it was written.
 - The doc comment of `Tier.Put` is the one in ADR 0063 §10.
 
-**In `internal/volume`**, one exported field is new. ADR 0067 §6 and §12 have it, with text 23:
+**In `internal/volume`**, one exported field is new. ADR 0067 §6 and §12 have it, with text 23. **Part C1 brought the field, and v0.3 does not have it:**
+part K8 of ADR 0070 takes it out, since only one value is left (§19). It comes back with C2b:
 
 ```go
 type CreateOptions struct {
@@ -1026,20 +1072,31 @@ words. §18 says which part brings each one:
 | **The mount**, in `internal/bucketfs` | | |
 | 28 | A call that needs a block of an unknown block version gives `vfs.ErrIO`, and one record of ADR 0069 §5 with exactly `inode`, `reason` `newer`, `block`, `kind` and `block_version`. A newer inode record gives `version` and no `block_version` | an operator who cannot tell which release a block needs |
 
+**In v0.3**, properties 8, 11 to 21, 23, 24 and 26 do not apply to a stored body or a command, since nothing is compressed. The tests of the coders alone stay (§18). §19 has
+the properties of v0.3.
+
 **What only review can show:** that `s` is computed over the buffer that is then encrypted; that the
 decoder is not reached before the tag has passed; and that no text of the decoder reaches an error.
 
 ### 17. What is fixed, and what may change in a release
 
+**With the tag of v0.3** these are fixed for format 3:
+
+- block versions 0 and 1, and their layouts of §3;
+- the `compression` line, its two words and its place;
+- what `Open` of v0.3 accepts and refuses: the table of C2a in §18, and the test of §5.
+
+**With the first release that compresses** the rest follows:
+
 | Fixed for format 3 | Free in any release |
 |---|---|
-| Block versions 0 to 3, and their layouts of §3 | The level |
+| Block versions 2 and 3, and their layouts of §3 | The level of the compressor |
 | Raw deflate as RFC 1951 defines it | The compressor, and its exact output |
 | `textKey`, `A3`, `s` and the key of §4 | The limit of 1/8 |
-| The `compression` line, its two words and its place | Which kinds a plain filesystem compresses |
+| | Which kinds a plain filesystem compresses |
 | What `Open` accepts and refuses (§5) | The memory constants and the pools |
 
-**The table is about the first release of format 3.** Until then only the owner's decisions bind, and §18 says what can still change.
+**Until each release only the owner's decisions bind**, and §18 says what can still change.
 
 **Another method is not free.** It needs a new block version and a new level (§7).
 
@@ -1049,11 +1106,14 @@ must decide again.
 
 ### 18. The pull requests
 
+**C1 and C2a are on `main` and are part of v0.3. C2b and C3 come with the next release**, after the review of §4 (*Context*, 2026-12-29). What
+C1 brought and v0.3 does not need is said in §19.
+
 | PR | What it holds | Waits for |
 |---|---|---|
 | C1 | The `compression` line, `Compression`, the coders with the compressor of §14, and the choice at creation in `internal/volume`. No body changes yet | nothing. It is on `main` since 2026-12-25 (#306) |
-| C2a | The version byte in both sealers: 0 in the plain one and 1 in the keyed one. The refusal of every other version, with the test of an unknown one. In the block layer: what follows from `ErrNewer`, and no copy before `Open`. `BlockVersionError`, and its attribute in the log of `internal/bucketfs` | C1 |
-| C2b | Version 2 in the plain sealer and version 3 in the keyed one, `textKey`, the choice of §8, and the count of faults | C2a, and the security review of §4 |
+| C2a | The version byte in both sealers: 0 in the plain one and 1 in the keyed one. The refusal of every other version, with the test of an unknown one. In the block layer: what follows from `ErrNewer`, and no copy before `Open`. `BlockVersionError`, and its attribute in the log of `internal/bucketfs` | C1. It is on `main` |
+| C2b | Version 2 in the plain sealer and version 3 in the keyed one, `textKey`, the choice of §8, and the count of faults. Also the level that brings them, and the choice at creation again | C2a, the security review of §4, and the ADR of the level (§19) |
 | C3 | `CompressFaults` in the interface `Sealer`, and the rest of the block layer: the reservations for `deflate`, the count in `Stats` and the record | C2b |
 
 **C1 did not wait for the security review of §4.** It holds nothing of §4: no `textKey`, no `s`, and no
@@ -1080,8 +1140,8 @@ the place of the ciphertext in the body moves by one byte.
   give `ErrCorrupt`. An error of Go for a key or a cipher is returned as it is.
 
 **What `Seal` does in C2a.** It writes version 0 in a plain filesystem and version 1 in an encrypted one, for every kind and with both
-words. So a filesystem that says `compression deflate` compresses nothing until C2b. Nothing reports that: §9 counts only a compressor
-that failed.
+words. So a filesystem that says `compression deflate` compresses nothing in v0.3. Nothing reports that: §9 counts only a compressor
+that failed. No command makes such a filesystem (§19).
 
 **Why two things of C3 come with C2a.** Until C2a, the sealers never give `ErrNewer`. With C2a they do, and the block layer of
 today would do too little with it:
@@ -1103,23 +1163,23 @@ today would do too little with it:
 **The rest of C3 waits.** Until C2b nothing is compressed, so twice `MaxBody` is right for both words. There is no fault to
 count.
 
-**A filesystem that a build between C2a and C2b makes** is a sound filesystem of format 3 at level 1:
+**A filesystem that a build after C2a makes, v0.3 included,** is a sound filesystem of format 3 at level 1:
 
 - **All its blocks have version 0**, or version 1 if it is encrypted, whatever its word says.
-- **A later build reads it.** If the word is `deflate`, that build compresses what it stores from then on. An earlier block keeps its
-  version, until equal content is stored by a mount that does not know the block (§7).
-- **It is lost if the review changes version 1 and it is encrypted**, as the next part says.
+- **Every later release reads it.** None compresses in it while it stays at level 1 (§19).
+- **It is lost if the audit changes version 1 and it is encrypted**, as the next part says. That can happen only before the tag of v0.3.
 - **A filesystem from before C2a cannot be read after it.** No command could make one: `strata create` joins the commands
   after C2a (ADR 0069).
 
-**What must hold before the tag of v0.3.** No release may write format 3 before all four hold:
+**What must hold before the tag of v0.3.** No release may write format 3 before both hold:
 
-1. The security review of §4 is done, and its findings are answered.
-2. The same review says whether the version byte of version 1 may stay outside the encryption (§4, Assumption 5).
-3. C2b has merged.
-4. C3 has merged.
+1. The audit before the release has answered the question of §4 for the block versions 0 and 1, and its findings are answered.
+2. `strata admin create` makes only filesystems with `compression none` (§19). Part K8 of ADR 0070 brings that.
 
-> **Caution:** if the review changes the encryption of version 1, the bytes of format 3 change once more. Every encrypted filesystem that a
+This replaces the list of 2026-12-29 with four points, which also had the review of all of §4, C2b and C3 (*Context*). **These three must hold before the
+tag of the release that compresses**, with the ADR of its level.
+
+> **Caution:** if the audit changes the encryption of version 1, the bytes of format 3 change once more. Every encrypted filesystem that a
 > build from `main` made before that is then lost. Its number would still be 3, and each block would look damaged. Copy the
 > files out with the old build first. No release has made such a filesystem.
 
@@ -1182,13 +1242,100 @@ G13 to G15 are of compressed blocks, so they wait for C2b. Those of version 3 ar
 **Part P7 of ADR 0067 waited only for C1.** Between C1 and C2a a creation stores a block without a version byte. No user can reach
 that code: `create` joins the list of commands with ADR 0069, after C2a.
 
-No part changes what a user of a release sees, so `CHANGES` gains no line (ADR 0061 §12).
+C1 and C2a change nothing that a user of a release sees, so `CHANGES` gains no line (ADR 0061 §12).
+
+### 19. What v0.3 does, and what it keeps open
+
+**v0.3 has no compression.** `Seal` makes versions 0 and 1 alone, and `Open` expands nothing. §18 has the table of what its `Open` accepts.
+
+**`strata admin create` gives every new filesystem `compression none`:**
+
+- **`--compression none`** is accepted, and changes nothing. The flag stays, because the next release only gives it another value. A script can already say
+  what it wants.
+- **`--compression deflate`** is an error of the command line, with status 2, also with `--resume`. No bucket is opened and no key file is read or made.
+  ADR 0067 §6 has the text.
+- **The warning of §6 and its place in the help are not in v0.3.** A text about what compression shows would only confuse. §6 keeps it for the next
+  release, exactly.
+- **`--resume` refuses a `strata-config` that says `deflate`**, with text 29 of ADR 0067 §6. Only a later release can have left one. v0.3 would finish the
+  creation as a filesystem that says `deflate` and compresses nothing.
+
+**A filesystem whose `strata-config` says `deflate`** can come from a later release. No release up to v0.3 makes one, and neither does any command on `main`
+today. **The level decides what v0.3 does with it, and never the word:**
+
+| The level | A writable mount | A read-only mount | `info` | `check` |
+|---|---|---|---|---|
+| Above 1 | Refused, with the text of ADR 0067 §1 for the level | Works, with the warning of ADR 0067 §1. A compressed block gives `vfs.ErrIO`, and the log names its version | Works, with the same warning. It prints the word | Works, with the same warning. A compressed block is `newer`, and not damage. The run never ends as intact |
+| 1 | Works | Works | Works | Works |
+
+- **Why v0.3 may write at level 1 beside the word `deflate`.** At level 1 no block is compressed, whatever the word says. So v0.3 can read every block, and
+  every release can read what v0.3 writes. Nothing there is newer than v0.3.
+- **This keeps the owner's rule** that an older release only reads, and that it is clear that some data may be unreadable to it (ADR 0067 §1). The refusal
+  and the warning come from the level, and v0.3 has both already.
+- **If the block of the root directory is compressed**, v0.3 cannot mount the filesystem, not even read-only. The text is `B: the root directory cannot be
+  read: ` and the error of §5. ADR 0067 §1 has this consequence. `info` and `check` are the exception to their column then, since they refuse what a
+  read-only mount refuses (ADR 0070 §4). `info` prints its lines, then this error, with status 1. `check` prints only this error, with status 1: no line
+  `newer` and no result.
+- **The word `deflate` stays known.** If v0.3 took it for damage, it would tell the owner of a sound filesystem of a later release to restore
+  `strata-config` from a copy.
+
+**The rule that carries all of this, for every later release: a compressed block is stored only in a filesystem of a level above 1**, whatever the word
+says. A release that compresses creates such a filesystem at that level, or raises the level first (ADR 0067 §1, rule 2). v0.3 cannot enforce it.
+
+**What the next release can choose**, in the ADR of its level:
+
+1. **Compression only in new filesystems.** They have the word `deflate`, and the new level from their creation.
+2. **Compression in existing filesystems too.** The operator raises the level by a command, and says there if the filesystem compresses. That answer is
+   in the bytes that the level adds to `fsinfo` (ADR 0067 §1, rule 4). The word cannot carry it: `strata-config` never changes, and `fsinfo` holds its
+   digest. The command can also show the warning of §6 before the first block is compressed.
+
+**What v0.3 must bring for both, and has.** After the tag nothing can be added to it:
+
+| What the next release needs of v0.3 | Where v0.3 has it |
+|---|---|
+| Every block says how it is stored | The version byte, in each block that v0.3 writes (§3) |
+| v0.3 calls a block of version 2 or 3 newer, and never damaged, also if the word is `none` | The test of §5 in C2a, which does not look at the word |
+| That test is never wrong for a sound block of version 2 or 3 | Below |
+| The length of such a block is no damage | It is at most `MaxBody` for the kind, since it saves an eighth (§8) |
+| A writable v0.3 stays away, also one that runs while the level rises | The level (ADR 0067 §1, §8) |
+| A read-only v0.3 goes on, and says that data may be unreadable | The warning, once at `Warn` (ADR 0067 §1, §9) |
+| A place for a setting that v0.3 passes over | The bytes after the retained roots, up to 47,340 of them (ADR 0067 §4) |
+| Both words are sound in `strata-config` | §6 |
+| A creation of the next release that was cut short is not finished by v0.3 | Text 29 if the word is `deflate`. Else an object that v0.3 refuses, directly after `strata-config` (ADR 0067 §2) |
+
+**Why the test of §5 is right for versions 2 and 3.** v0.3 takes the rest of the body as version 0 in a plain filesystem, and as version 1 in an encrypted one:
+
+- **Version 2.** The rest is `length ‖ Z`, which is shorter than `P`. It could pass only if it had the same SHA-256 as `P`.
+- **Version 3.** The rest is `s`, a ciphertext and a tag. v0.3 opens it with the key of version 1 and other associated data, so the tag fails, but for a
+  chance of 1 in 2^128.
+
+**Nothing is missing.** Two things follow that no byte in v0.3 can change, and the ADR of the level must weigh them:
+
+- **A plain filesystem that compresses its inode-file blocks** soon loses the read-only mount by v0.3, since the root directory's record is in such a
+  block. If only `data` is compressed, v0.3 keeps every directory and every small inline file. The ADR must put this to the owner (ADR 0067 §1).
+- **Equal content that is stored again** can replace a regular block with a compressed one, also under an old file (§7). v0.3 can then no longer read it.
+
+**One raise can bring several things.** A user can go back to no older release after it. So the next release should put all that needs a level into one.
+
+**The code that v0.3 has and does not use.** C1 brought the coders in `internal/seal/deflate.go`, with their tests. They stay, since C2b needs them as they
+are, and removing them would lose a review. No body that anybody stored reaches them. `CreateOptions.Compression` goes instead (§14): it is an interface,
+and a field with one allowed value only invites a wrong one.
+
+**The properties of v0.3:**
+
+| # | Property | The defect it catches |
+|---|---|---|
+| 29 | Each creation, plain and encrypted, gives `compression none`, and so does the `strata-config` that is stored | a filesystem that promises what v0.3 cannot do |
+| 30 | `--resume` with a `strata-config` that says `deflate`, in both modes: text 29 of ADR 0067 §6, and nothing is written. With another chunk size too: text 9. In a bucket that is refused for another reason: that reason | a filesystem that says `deflate` and compresses nothing |
+| 31 | `Open` of `internal/volume` with `deflate` at level 1, plain and encrypted: it succeeds, also writable, and no record speaks of the word. At level 2: the refusal and the warning of the level | a second gate, or a word that is called damage |
+| 32 | `--compression deflate`, with and without `--resume` and `--key-file`: status 2, the text of ADR 0067 §6, and no bucket and no key file is touched. `--compression none`: as without the flag. The help has no word of the warning | a late refusal, or a promise in the help |
+
+Part K8 of ADR 0070 builds it, with the tests 29 to 32.
 
 ## Assumptions
 
 Each is my judgement, unless it says otherwise. The owner's choices and decisions are in *Context*. Numbers 6 and
-7 were about the first text of §7, and are replaced. 18 to 25 are of 2026-12-25, and 26 to 39 of 2026-12-29. 31 to 39 came with the block
-version.
+7 were about the first text of §7, and are replaced. 18 to 25 are of 2026-12-25, and 26 to 47 of 2026-12-29. 31 to 39 came with the block
+version, and 40 to 47 with the smaller scope of v0.3.
 
 1. **The name is that of the bytes before compression** (§1). ADR 0062 §12 asked for the bytes after
    it. It wanted one key for one text, and §4 gives that in another way.
@@ -1201,9 +1348,9 @@ version.
    nonce from an HMAC. The label texts, the 32 bytes of `s`, and that the reader does not compute `s` again
    are mine. The security review of §4 is still open.
 5. **Version 1 keeps the key and the associated data of ADR 0062** (§4). The version byte could be in the label, and so in both. But the
-   vectors and the review of ADR 0062 §3 and §4 hold as they are, and I see no gain. The security review decides it.
+   vectors and the review of ADR 0062 §3 and §4 hold as they are, and I see no gain. The audit before v0.3 decides it.
 6. **What the word means at a later level** (§7). This is no assumption any more. The owner confirmed it on 2026-12-25
-   (*Context*).
+   (*Context*). For the word `none` the next release settles it anew (§19).
 7. **An unknown word is damage** (§7). The owner confirmed this on the same day. That it has no error value of its own
    in Go is mine.
 8. **Which kinds a plain filesystem compresses** (§8). That an encrypted filesystem compresses `data` alone is the
@@ -1235,11 +1382,11 @@ version.
 26. **Where C2 is cut** (§18). The owner decided that the byte comes first, with nothing compressed. That properties 22 and
     25 move from C3 to C2a is mine.
 27. **Versions 2 and 3 are judged as unknown in C2a** (§18), also where the word says `none`. To call them damage could be wrong for a body
-    that C2b makes. No release has this state.
-28. **Nothing tells the user that a filesystem with `deflate` compresses nothing until C2b** (§18). Only builds from `main` have
-    this state.
-29. **The review also judges version 1** (§4, §18). The owner asked for the review of §4. Version 1 is part of §4, and after the tag it can
-    never change.
+    that C2b makes. v0.3 has this state, and needs it (§19).
+28. **Nothing tells the user that a filesystem with `deflate` compresses nothing at level 1** (§18). No command makes such a filesystem
+    (§19).
+29. **Version 1 is judged before the tag of v0.3** (§4, §18), since it can never change after it. Until the scope was cut, that was part of the review of
+    all of §4. The owner was told that the audit before the release answers it (*Context*).
 30. **`BlockVersionError`, its two fields, and the attribute `block_version`** (§5, §14). The other way was a record without the number. But
     the number says which release can read the block, and nothing else in the log has it: the block layer writes no record for a newer block
     (§16, property 25). `block_version` is not `version`, because the numbers of the two count different things. A block can have block
@@ -1259,9 +1406,19 @@ version.
     them. A label with the word *form* would keep a word that nothing else uses. The security review judges them with the rest of §4.
 37. **G5 pins the digest of the bytes after the version byte** (§18, ADR 0062 §14), and the byte itself apart. So its values are those that
     two programs computed on 2026-12-21, and nobody has to compute them again if a number changes.
-38. **The levels do not change** (§3). Level 1 has block versions 0 to 3 at the tag. No release has a level without 2 and 3.
+38. **Level 1 has the block versions 0 and 1** (§3). Until the scope was cut it had 0 to 3. If it kept 2 and 3, a filesystem of level 1 could hold blocks
+    that v0.3 cannot read, and v0.3 would mount it for writing.
 39. **The encryption is judged before the compression** where two texts of damage are true (§14). The other order would do as well, but a pinned
     text needs one.
+40. **The flag `--compression` stays in v0.3, with one value** (§19). The other way was to leave it out. `--compression deflate` would then be an unknown
+    flag, and the owner was told of a clear message.
+41. **The word `deflate` is no gate** (§19). The level alone decides. *Alternatives considered* has the other way.
+42. **`--resume` refuses a `strata-config` with `deflate`** (§19), and that this comes last, after the chunk size.
+43. **A compressed block needs a level above 1** (§19). It binds every later release, and only review can hold it.
+44. **The field `CreateOptions.Compression` goes, and the coders of C1 stay** (§19).
+45. **The version bytes 2 and 3 stay kept for the two compressed blocks** (§3), although their layouts can still change.
+46. **The words of the question for `security-auditor`** (§4), and that it is asked in the audit of the whole release and not in a review of its own.
+47. **"The next release" is v0.4** where a plan names it. The owner said "the next release".
 
 ## Alternatives considered
 
@@ -1326,7 +1483,14 @@ version.
 - **Call every unknown block version newer**, with no look at the rest. One changed bit in the first byte would then be reported
   as a newer release, and `verify` alone could tell. The look costs at most one attempt for each version that the filesystem can hold.
 - **Compress a filesystem that was created with `none`, after a level is raised.** The operator chose no compression. In an
-  encrypted filesystem they did not see the warning, since `none` shows none.
+  encrypted filesystem they did not see the warning, since `none` shows none. Since 2026-12-29 the first reason is gone for a filesystem of v0.3, and a
+  command could show the warning. So the next release decides this again (§19).
+- **A gate of v0.3 on the word `deflate`**: read-only, with a warning of its own. It would refuse to write to a filesystem of level 1 that v0.3 can read
+  whole. At a higher level it would say again what the level says. And it would not help a filesystem with `none` that switches compression on later.
+- **Versions 2 and 3 in level 1, and the promise that v0.3 only reads a filesystem with `deflate`.** Then the word would be a second level, and could not
+  cover option 2 of §19.
+- **Code in v0.3 that expands compressed blocks, and none that makes them.** Every later filesystem could then be read by v0.3. But the layout of version
+  3 would be fixed before the review of §4, and that review is what the owner moved.
 - **Return an error when the check before an upload fails.** §9.
 - **No check before an upload.** It would double the speed for data that shrinks. The compressor of Go is
   well tested. But a fault would lose data, and nobody would see it until the next read.
@@ -1336,10 +1500,13 @@ version.
 
 ## Consequences
 
+**Of the smaller scope of v0.3:** a filesystem of v0.3 stores text and tables at their full size. If the next release lets it compress, old data stays as it
+is until it is stored again. v0.3 can then only read that filesystem, and not all of it. The rest of this section is about the release that compresses.
+
 **Better:**
 
 - Text, tables and program output take a fifth to a half of their size, on the wire and in the
-  bucket. In v0.3 that also holds for every superseded block of data.
+  bucket. As long as no block is deleted, that also holds for every superseded block of data.
 - In a plain filesystem, inode-file blocks take about a third.
 - A better compressor for deflate can come in any release. zstd can come with a new level, also to a filesystem that
   exists and was created with `deflate`.
@@ -1359,10 +1526,12 @@ version.
 
 **No gain:** videos, pictures and most floating-point numbers. The owner expects many of these.
 
-**Now hard to change:** everything in the left column of §17.
+**Now hard to change:** what §17 calls fixed, with the release that it names.
 
 ## What this does not decide
 
+- **Whether a filesystem that v0.3 made can switch compression on**, and how (§19). The ADR of the level that brings compression.
+- **What that level is**, and what else it brings. The same ADR.
 - **The text of the README.** ADR 0069. Its promise in *Compatibility* needs no exception for compression (§7).
 - **Whether the flash cache copies a body that it keeps, or charges its capacity** (§10). ADR 0072.
 - **What `info` and `verify` say about compression.** ADR 0070. Neither needs the key to read the line.

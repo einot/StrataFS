@@ -54,13 +54,16 @@ and on `--max-dirty`. §11 names a third way in which phases 1 to 4 are worse. N
 The table of §10 has five new rows. No decision moved.
 **Revised:** 2026-12-29 — for ADR 0077. The table of §10 has two more rows, on a `Create` of a name that exists and on the times of a new file with a
 size. No decision moved.
+**Revised:** 2026-12-29 — the scope of v0.3 is smaller, by the owner's decision of that day (*Context*). Compression, prefetch and the local flash cache
+move to the next release. §1, §9 and *Context* follow. The numbers 0071 and 0072 stay kept for prefetch and the flash cache. D16 and D20 to D24 stand
+for the release that brings them.
 **Issue:** #15; with #9, #14, #16, #17, #18, #54, #106, #111 and #153
 
 ## Context
 
 **What forced a decision now.** v0.3 begins the redesign of `docs/DESIGN.md`
-(#15). Thirteen ADRs, 0061 to 0073, settle it, and about twenty pull requests
-build it. Each later ADR needs one base to cite: what v0.3 holds and leaves
+(#15). Thirteen ADRs, 0061 to 0073, were planned to settle it, and about twenty pull requests
+build it. Two of them, 0071 and 0072, now belong to the next release (below). Each later ADR needs one base to cite: what v0.3 holds and leaves
 out, what bucket it writes, what it does with an old bucket, and what it keeps
 for v0.4. This ADR is that base.
 
@@ -102,6 +105,11 @@ one here. Those that this ADR rests on:
   The cache is never evidence that a block is in the bucket, and `verify` never
   reads it.
 
+**The scope was cut on 2026-12-29.** The session asked: "Move compression, reading ahead and the flash cache to the next release?" The owner answered: "Yes,
+move them". This replaces D16 to D24 as far as they say that v0.3 has prefetch or the flash cache. What they decide about both stands for the release
+that brings them. What remains of D16 to D19 for v0.3 is that latency and parallelism are measured, and that the README gives client mount options. ADR 0073,
+*Context*, has what the owner was told of compression.
+
 The owner's nine decisions of 2026-11-05 are older. No document on `main`
 records them except ADR 0042 §4, which records the fifth. §2 records all nine.
 
@@ -141,7 +149,7 @@ and §16 now. §3, §4, §5, §7, §9 and §13 later, through the ADRs §9 names
 |---|---|---|
 | Phase 1, the block layer | Typed blocks, prefix routing, verify on fetch, the memory cache, block knowledge (ADRs 0040 and 0048), a bounded known set (#106, #201), the upload policy (§4), read bounds, the fetch scheduler with single-flight, counters, and throughput probes in `cmd/strata-measure`, outside the releases | 0063 |
 | Encryption and the config object | #17 and #54, designed into phase 1 | 0062 |
-| Compression | #278: deflate, chosen at creation, on by default without encryption and off with it | 0073 |
+| The block version | The first byte of each block says how the block is stored. So compression can come later without a new format. v0.3 compresses nothing | 0073 |
 | Phase 2, file trees | The codec of `docs/DESIGN.md` §4, the chunker interface with fixed 1 MiB chunks, a new `MaxFileSize`, the leaf iterator | 0064 |
 | Phase 3a, the inode file and handles | Allocation, generation, handle encoding, link counts, the create verifier | 0065 |
 | Phase 3b, directories | Keyed-hash order, hash cookies, the reserved name `.snapshot` | 0066 |
@@ -149,12 +157,13 @@ and §16 now. §3, §4, §5, §7, §9 and §13 later, through the ADRs §9 names
 | Phase 4, the consistency point | The two sets of changes, group commit, `--async-namespace`, the flip of `NfsDurability` | 0068 |
 | The cutover | `cmd/strata` on the new backend, `internal/blobfs` deleted, the flags D13 removes | 0069 |
 | Admin commands | `info` and `verify` on format 3 | 0070 |
-| Prefetch | On by default (D16) | 0071 |
-| The local flash cache | Off by default (D20 to D24) | 0072 |
 | Documents | The README's migration procedure, client mount options (D19), the statement that every block is kept, the release documents | at the cutover and the release |
 
 **Out of v0.3:**
 
+- compression (#278, ADR 0073), which was in it until 2026-12-29. The next release has it;
+- prefetch, which will be on by default (D16, ADR 0071). It was in v0.3 until the same day, and comes with the next release too;
+- the local flash cache, which will be off by default (D20 to D24, ADR 0072). The same holds for it;
 - phase 5, snapshots (#16);
 - phase 6, the sweeper (#9, #111, #153);
 - hard links (#14, D15);
@@ -174,7 +183,7 @@ and §16 now. §3, §4, §5, §7, §9 and §13 later, through the ADRs §9 names
 | `--max-dirty` of 0 or less | no limit | Refused, `BREAKING:`. There is a least value (ADR 0068 §8) |
 | `--snapshot-retention` | the snapshots a prune pass keeps | Removed, `BREAKING:` |
 | `--verify-chunks` | `=false` turns verification off | Removed, `BREAKING:`. Every fetch is verified |
-| `--flash-cache-policy`, `--flash-cache-path`, `--flash-cache-size` | none | New (ADR 0072) |
+| `--flash-cache-policy`, `--flash-cache-path`, `--flash-cache-size` | none | None. They come with the flash cache, in the next release (ADR 0072) |
 | `strata create` with `--key-file F` or `--no-encryption` | none | New. The only way to make a filesystem (ADR 0062, ADR 0067) |
 | A writable mount of an empty bucket | creates a filesystem (ADR 0039) | Refused with a hint to run `strata create`, `BREAKING:` |
 | Every other flag | | The same name. What it means on format 3 is the ADR of its phase |
@@ -525,6 +534,9 @@ accepted.
 Each ADR is accepted before the code it governs is written. A later ADR may move
 an item to another ADR of this table by saying so.
 
+**Since 2026-12-29, ADRs 0071 and 0072 are not ADRs of v0.3** (*Context*). Neither is written. Their numbers stay kept for them. Of ADR 0073, v0.3 has
+the block version, and the next release the compression.
+
 | ADR | What it settles | What it revises in `docs/DESIGN.md` |
 |---|---|---|
 | 0061 | This ADR: scope, the decisions of 2026-11-05, no deletion, format 3 and the refusal of format 2, migration, the reservations for v0.4, the reclaim draft, the conformance suite | §11, §14, §15, §16 |
@@ -537,8 +549,8 @@ an item to another ADR of this table by saying so.
 | 0068 | The consistency point and group commit: dirty state, a write during a point, truncate atomicity (ADR 0012), the read view (ADR 0005), a later point carrying what an earlier one missed (ADR 0023), the budget (ADR 0003), triggers, shutdown (ADR 0033), group commit and `--async-namespace` (ADR 0042), the re-chunk rule, the state machines, the specs `ConsistencyPoint.tla` and `TreeData.tla`; `vfs.FS.Commit`'s promise | §5, §9 |
 | 0069 | In its first half, the first `vfs.FS` on format 3: `internal/bucketfs`, what a read gives while the store is away, the permits of a read, `ReadDir`'s `max` (#250), and the totals for FSSTAT. In its second half, retiring the proof of concept: the cutover, deleting `internal/blobfs`, retiring `CommitProtocol`'s trace (an ADR 0013 revision), the `NfsDurability` trace again, exemptions E1, E3 to E5, E10, E11, E13 and E15 revoked, scope notes on the ADRs written for `blobfs`, the flags removed | §14, §16 |
 | 0070 | Admin commands on format 3 (the successor to ADR 0046): `info`; `verify` with and without the key, which never reads the flash cache; `snapshots` retired or showing the retained roots; `BREAKING:` output | none |
-| 0071 | Read-ahead and prefetch | §7 |
-| 0072 | The local flash cache and its three flags | §7 |
+| 0071 | Read-ahead and prefetch. In the next release | §7 |
+| 0072 | The local flash cache and its three flags. In the next release | §7 |
 | 0073 | Compression (#278), which lands after 0066 and 0067: the block version of a stored body, the key of a compressed block, the `compression` line of the configuration object, the defaults and the warning, the reader's bounds, and memory | §3, §4, §13 |
 
 The ADR for content-defined chunking (#18) takes the next free number after its

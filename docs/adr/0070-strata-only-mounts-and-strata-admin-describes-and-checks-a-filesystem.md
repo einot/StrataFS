@@ -2,6 +2,15 @@
 
 **Status:** Accepted, on the owner's layout of 2026-12-28 (*Context*). Parts K5, K8 and K9 bring the code (§13)
 **Date:** 2026-12-29
+**Revised:** 2026-12-29 — for the owner's decision of that day that compression leaves v0.3 (ADR 0073, *Context*). Part K8 also takes compression out of the
+creation (§13). §7 says what `info` and `check` show of a filesystem that compresses. The package of §3 and its rules did not change.
+**Revised:** 2026-12-29 — after `internal/inspect` was written, tested and reviewed. Changed: the inode file is judged by byte offsets, as a mount reads it
+(§5); an entry gives the path of its directory (§7); the pages of a listing fit into `Memory` (§8); and the 64 blocks in a row are different ones (§6). Now
+said: `twice` and `parent`, the epoch of each line, what a path is, the texts for the snapshot table, and what memory a check takes. The types and
+signatures of §3 are the same, and some of their comments are not. Assumptions 16 to 25 are new.
+**Revised:** 2026-12-29 — after a review of these documents. No name with `twice` is to be removed through a mount (§5, §10). A second limit ends a run
+whose store is gone (§6), so the text of `ErrNoAnswer` has no number any more (§3). A path goes only by names that a mount follows, for files too (§7). The
+first look of a listing always asks for 10,000 keys (§8).
 **Issue:** #123 has one of its findings. #10 asked for the first commands
 
 ## Context
@@ -179,8 +188,8 @@ type Step string
 const (
 	StepRecords Step = "read objects"   // objects
 	StepNames   Step = "read names"     // names in directories, against the number of objects
-	StepFiles   Step = "read files"     // bytes of files, without holes
-	StepLook    Step = "look at chunks" // bytes of files, without holes
+	StepFiles   Step = "read files"     // bytes in use, as the record counts them (§5)
+	StepLook    Step = "look at chunks" // the same
 	StepList    Step = "list chunks"    // parts of the listing
 	StepPaths   Step = "find paths"     // names in directories, against the number of objects
 )
@@ -210,7 +219,7 @@ const (
 // Finding is one line of the report. A field that its kind does not have is zero (§7).
 type Finding struct {
 	Kind      Kind
-	Epoch     uint64       // of the state that was looked at
+	Epoch     uint64       // of the state that was looked at (§6); 0 for a path
 	Inode     inode.Number // 0 for the inode file
 	Ref       block.Ref
 	Offset    uint64       // of the place, in bytes of the object; 0 for a directory
@@ -218,7 +227,7 @@ type Finding struct {
 	Directory inode.Number // of an entry
 	Name      string       // of an entry, or the path; empty if no name leads to the object
 	Reason    string       // of an entry: free, type, parent or twice
-	Want, Got uint64       // of links: the count in the record, and the names found
+	Want, Got uint64       // of links: the count in the record, and the one that was found (§5)
 	Totals    [2][2]uint64 // of totals: objects and bytes in the record, and as counted
 	Err       error        // for malformed, record, newer and unchecked
 }
@@ -232,7 +241,8 @@ type Result struct {
 	IsCounted bool            // links, loop and totals were judged, and Unreached is known
 	Unreached uint64          // objects without a name (#123)
 
-	// HasAllPaths says that each object with a finding of damage has a KindPath.
+	// HasAllPaths says that each object with a finding of damage has a KindPath. For a KindEntry, that
+	// object is the directory that holds the entry.
 	HasAllPaths bool
 }
 
@@ -242,7 +252,11 @@ func (r Result) Damaged() bool
 // Check checks the state that Open found. It calls report for each finding, never twice at once. A
 // nil error says that everything that o asks for was looked at, and not that it is sound: Damaged
 // says that. An error of report is returned as it is, and so is ctx.Err(). A panic of report or of
-// Progress is passed on. When Check has ended, no goroutine and no request of it runs.
+// Progress is passed on. When Check has ended, no goroutine and no request of it runs. A nil report
+// is allowed.
+//
+// Check can be called again after it has returned, and checks the same state then. Two calls at once
+// for one Filesystem are not allowed.
 func (f *Filesystem) Check(ctx context.Context, o CheckOptions, report func(Finding) error) (Result, error)
 
 var (
@@ -252,7 +266,7 @@ var (
 	// ErrIncomplete is returned if the run got to its end and a part was not checked.
 	ErrIncomplete = errors.New("a part of the filesystem could not be checked; the report says which")
 	// ErrNoAnswer is beside the last error of the store.
-	ErrNoAnswer = errors.New("the store failed for 64 blocks in a row, so the check stopped")
+	ErrNoAnswer = errors.New("the store failed for too many blocks in a row, so the check stopped")
 	// ErrReplaced: fsinfo is of an older state than at the start.
 	ErrReplaced = errors.New("fsinfo is older than when the check began, so somebody has replaced it")
 )
@@ -295,6 +309,12 @@ cannot hold is damage, such as a regular block in an encrypted filesystem. Forma
   be read: …` (ADR 0067 §7). The name is that of §3. An error of `volume.Open` has it already.
 - **If the error is damage, it does all of it once more**, and the second result counts. A creation that runs at that moment, or one wrong answer of
   the store, is so never called damage.
+- **`Open` reads `strata-config` twice**: once for the `Description`, and once in `volume.Open`. If only the first read fails, and `volume.Open` succeeds,
+  `Open` succeeds with a whole `Description`. That hides nothing, since the second read has judged the object.
+- **`IsVerified` of a plain filesystem** is true whenever its digest fits, also if a key was given. The key says nothing about the digest. The error that
+  refuses the key follows. For an encrypted one without its key, or with another one, `IsVerified` is false, and `Config` is there.
+- **A retained root with a newer record** is refused at a level that strata knows, by a mount and by `Open`. The error is no damage, so `IsDamage` is
+  false. At a level above, that root is skipped, and only the level gives a finding (§5).
 - `volume.Open` logs a level or a reservation as a warning. Lines of `internal/volume` at Error are dropped, since they speak of a mount, and the
   same fault comes back as an error.
 
@@ -330,7 +350,21 @@ walks of its files. A listing is the cheaper of the two: one page has 1,000 name
   `contents=no`. All metadata is fetched in both cases.
 - **Each block of metadata is judged** by the code that a mount uses: `Walk` of `internal/tree` and of `internal/dir`, and `Codec.Judge`.
 - **A fetched chunk whose length is not its span** is `malformed`, with `tree.RuleLeaf`. So is a block of the inode file. A chunk that was found sound
-  is not fetched again at another place, but its length is compared with the span there. Its name alone is not enough (ADR 0064 §11).
+  is not fetched again at another place, but its length is compared with the span there. Its name alone is not enough (ADR 0064 §11). The same holds for a
+  chunk that is found sound only when it is settled (§6).
+- **Progress of `StepFiles` and `StepLook`** counts the bytes in use. The total is that of the record of the inode file, which is also what `info` shows as
+  `used-bytes`. So it has inline files and directories too, and no holes (ADR 0065 §3). In a sound filesystem the last `Done` is the `Total`. Whoever
+  shows the progress needs that: a pass that is done says so.
+
+**The inode file is judged by byte offsets**, since a mount finds a record at 256 times its number. A tree can be sound by ADR 0064 and still have a hole
+whose span is no multiple of 65,536. Every leaf behind it then begins in the middle of a block of records.
+
+- **A leaf or a hole of the inode file whose offset or span is no multiple of 65,536 is `malformed`**, with a `*tree.MalformedError` for `tree.RuleSpan`.
+  It is not fetched, and its records are not read. The finding has the offset, the length and the `Ref` of the item. A hole has a zero `Ref`.
+- **What is lost is rounded outward** to whole blocks of 256 records, so that no entry that leads there is judged. This holds for every part of the inode
+  file that was not read.
+- Each such item gives its line, so the report says what was not checked. The run is incomplete, and nothing is counted.
+- strata never writes such a tree. In a plain filesystem, whoever can write the bucket can.
 
 **What makes a run incomplete.** `Check` returns nil only if none of these happened:
 
@@ -352,15 +386,35 @@ the run is not hidden.
 |---|---|
 | The record is free, or past the end of the inode file | `free`. It is urgent, since the number can be used again |
 | The record has another type | `type` |
-| Both are directories, and the parent of the record is another one | `parent` |
-| A second name for a directory, or any name for the root directory | `twice` |
+| Both are directories, the parent of the record is another one, and this is the first name of the directory | `parent` |
+| A further name of a directory, or any name for the root directory | `twice` |
 
-The first row that fits is the reason, but `twice` comes before `parent`. One name twice in a directory is `malformed`, with `dir.RuleDuplicate`.
-An entry whose record is damaged, newer or not read gives no line of its own.
+The first row that fits is the reason. One name twice in a directory is `malformed`, with `dir.RuleDuplicate`. An entry whose record is damaged, newer or
+not read gives no line of its own.
 
-**The counts.** A file or a symlink needs as many names as its `nlink`. A directory needs an `nlink` of 2 and one for each directory in it. An object
-without a name is not `links`, but is counted in `Unreached`: it costs space, and no user can miss it. The root directory needs no name. A directory
-with a name that does not lead up to the root directory is a `loop`.
+**`twice` and `parent` tell the operator something different.** With `twice`, another name of the directory is known. `parent` is the one name by which
+the directory can still be found. Neither says that the name can go, and §10 says why. Which name gets which word is fixed:
+
+- **A name in the parent of the record is the right one**, and gives no line. If the parent has a second name for the same directory, the later one in the
+  order of the listing is `twice`.
+- **Every name in another directory is at fault.** If the directory also has its right name, all of these are `twice`. If not, the first one is `parent`,
+  and the others are `twice`. The first is the one in the directory with the lowest number, and there by the order of the listing.
+- **These names are judged at the end of `StepNames`**, since the workers read the directories in any order. At most 65,536 of them wait. Each later one is
+  judged at once: `twice` if a name of the directory was already read, and `parent` if not. So `twice` is never said of an only name.
+- **They are reported also if `StepNames` ends early**, by an error of the store, by `fsinfo`, or because the table of §8 is full. Each is damage, whatever
+  comes later. They are then judged by the names that were read. Only an end by `ctx` or by `report` drops them.
+
+**A bad entry gives one line and no second one.** So a name counts for its object also if the entry is at fault:
+
+- A name of a file or a symlink counts for `links`, whatever type the entry has.
+- An object with any name, right or wrong, is not in `Unreached`.
+- An entry of the type directory counts for the `nlink` of the directory that holds it, also if the entry is at fault. That is the count that a mount
+  keeps, since it adds and takes 1 with such an entry.
+
+**The counts.** A file or a symlink needs as many names as its `nlink`. A directory needs an `nlink` of 2 and one for each entry of the type directory in
+it. `Got` of its `links` has the same unit, so it is 2 and the number of these entries. An object without a name is not `links`, but is counted in
+`Unreached`: it costs space, and no user can miss it. The root directory needs no name. A directory with a name in its parent, whose chain of parents does
+not lead up to the root directory, is a `loop`. One that has only a name in another directory has the line of that entry, and no `loop`.
 
 **When nothing is counted.** `links`, `loop`, `totals` and `Unreached` are not judged if one of these happened in the first two steps, since each would
 be a guess. `IsCounted` is then false.
@@ -374,10 +428,15 @@ The run judges the counts only after every suspected place of the two steps is s
 
 **`totals` is no damage**, because a mount permits nothing and refuses nothing by them (ADR 0065 §3). It does not change the exit status.
 
-**What is newer** gives one line for each place. The snapshot table, if its reference is not zero, and a level above the known one give one line each.
+**What is newer** gives one line for each place. The snapshot table, if its reference is not zero, and a level above the known one give one line each. The
+`Err` of the level is a `*fsinfo.LevelError`. That of the snapshot table has this text, which is pinned:
+`the filesystem has snapshots, which this release of strata does not know`.
 
-**What is sound and not reported:** a stored chunk of zeros, and a tree that is not on the grid (ADR 0064 §3). No release writes either. ADR 0064
-asked this ADR how to report them, and the answer is: not in v0.3.
+**A block of records that `StepRecords` could not read, and a later step can**, is judged by that step. Its damaged records then give their lines, and its
+objects count in `Objects`.
+
+**What is sound and not reported:** a stored chunk of zeros, and a tree that is not on the grid (ADR 0064 §3). No release writes either. ADR 0064 asked
+this ADR how to report them, and the answer is: not in v0.3. The one exception is a leaf or a hole of the inode file that is not on a block, as above.
 
 **Damage in a shared tree is reported for each file**, because an operator repairs files.
 
@@ -396,8 +455,19 @@ asked this ADR how to report them, and the answer is: not in v0.3.
 
 A malformed block is not fetched again: its bytes have its name. It is reported at once, since no change of a mount can make it so.
 
-**A store that stops answering (S2).** After 64 blocks in a row that are `unchecked` for an error of the store, the run ends with `ErrNoAnswer`. Any
-answer of the store starts the count anew, "not found" too. The number counts over all workers.
+**A store that stops answering (S2).** A row is a sequence of blocks that are `unchecked` for an error of the store. Any answer of the store ends the row,
+"not found" too. The row counts over all workers. The run ends with `ErrNoAnswer` at the first of two limits:
+
+| Limit | In the code | Why |
+|---|---|---|
+| 64 different blocks in the row | `maxFailures` | The normal case. A block that is already in the row does not count again, since the store may be unable to give just this one |
+| 2,048 fetches in the row, whatever they fetch | `maxSilent` | A file can name one chunk at any number of places. Without this limit, a store that is gone would not end the run while only such places are left |
+
+- A fetch is one line of the table above, so one place with its second try.
+- **Why 2,048.** One node names at most 1,638 chunks, and the nodes of one file are read one after another. So in one file, one object that the store
+  cannot give does not end a run in which everything else is answered. Several such files at once can still end it. That is an error and no false verdict.
+- The fetches while places are settled have a row of their own, with the same limits. So what was collected is still tried after the store has stopped
+  answering.
 
 **A listing that fails** ends the run with its error. Here and with `ErrNoAnswer`, the run first settles what it has collected, as below. So damage that
 was found before the failure is still reported, if `fsinfo` can be read.
@@ -420,6 +490,9 @@ are 1,024, and at the end of each step:
 5. If the newest state names another block there, or nothing, the place is `unchecked`. The text is
    `the block is gone, and the filesystem has changed here since the check began; run it again`. For a block that was damaged, it begins with
    `the block is damaged` in place of `the block is gone`. If the way to the place cannot be read, the place is `unchecked` with that error.
+
+**The epoch of a line** is E, with one exception. If step 4 fetched the block for the newest state, the line has the epoch of that state, whether it is
+`missing`, `damaged`, `malformed` or `unchecked`. The operator looks for the block there. A line of step 5 has E, since only E names the block at that place.
 
 **Why step 5 is not passed over.** v0.3 deletes no block, so a block that is gone there was lost, and another file can still name it. The ADR of the
 sweeper can relax this for a chunk.
@@ -451,6 +524,9 @@ store does not end a run of many hours. If the second call gives no error, the b
 
 For another result of this last `Refresh`, the table above holds. An error of its last row is then the error of the run.
 
+- **A block is there** only if the key has the exact form of §3. An object such as `b/photo.jpg` is none.
+- **The last look runs also after an error that ended the run.** That error is still the one that is returned, as the next paragraph says.
+
 **Which error is returned.** The first of these that holds: that of `ctx`; that of `report`; the one that ended the run; that of the last look;
 `ErrIncomplete`, by the list in §5; nil. There is one exception. If a missing `fsinfo` ended the run, the error of the last look goes first.
 
@@ -466,7 +542,7 @@ change that a script notices.
 
 ```text
 bucket="s3://my-filesystem" format=3 id=9f2c… fsid=8121408871920731341
-encryption=none max-chunk=1048576 compression=deflate verified=digest
+encryption=none max-chunk=1048576 compression=none verified=digest
 level=1 epoch=4182 stored=2026-12-29T09:14:02Z writer="alder/5120"
 inodes=11085 used-bytes=48318382080
 window=86400 keep=16 retained=2 snapshots=none reservation=none
@@ -481,6 +557,10 @@ retained epoch=4180 stored=2026-12-29T09:13:52Z unreadable=yes version=1
 - **The other lines need `fsinfo`.** They are printed also if the root directory then turns out to be damaged. The error follows, with status 3.
 - `encryption` is `none` or `aes-256-gcm`. `snapshots` is `none` or `present`. `reservation` is `none`, or the time since when it is held, as
   `reservation=2026-12-25T10:00:00Z`. Its warning is on stderr.
+- **`compression` is the word of `strata-config`**, `none` or `deflate`. v0.3 makes only filesystems with `none`. One that holds compressed blocks has a level
+  above 1 (ADR 0073 §19). So `info` gives the warning on the level for it, and `check` a `newer` finding for each compressed block that it reads. Neither has
+  a rule of its own for the word. If the root directory itself is in such a block, `Open` fails as a read-only mount does (§4). `info` then prints its
+  lines, the error follows, and the status is 1. `check` prints only the error, with status 1.
 - **`used-bytes` counts bytes before compression.** How many bytes the bucket holds is not shown: that needs a listing of the whole bucket.
 - It makes at most eight requests for a sound filesystem.
 
@@ -493,11 +573,12 @@ malformed epoch=4182 kind=dirent block=m/77b0… inode=12 error="…"
 missing epoch=4182 kind=inode-file block=m/e5d3… first-inode=256 last-inode=511
 record epoch=4182 inode=9 error="…"
 entry epoch=4182 directory=12 name="a.txt" inode=300 reason=free urgent=yes
-links epoch=4182 inode=81 record=2 names=1
+links epoch=4182 inode=81 record=2 counted=1
 loop epoch=4182 inode=90
 newer epoch=4182 kind=data block=b/aa01… inode=82 offset=0 length=4096 error="…"
 unchecked epoch=4182 kind=data block=b/bb02… inode=83 offset=0 length=4096 error="…"
 totals epoch=4182 inodes=11085 counted-inodes=11084 used-bytes=100 counted-bytes=96
+path inode=12 file="/photos"
 path inode=77 file="/photos/2025/IMG_0412.jpg"
 path inode=90 file=none
 result=damaged complete=no epoch=4182 contents=no objects=11085 chunks=29702 missing=2 damaged=1 malformed=1 record=1 entry=1 links=1 loop=1 newer=1 unchecked=1 totals=1 unreached=0 paths=all
@@ -506,17 +587,29 @@ result=damaged complete=no epoch=4182 contents=no objects=11085 chunks=29702 mis
 The example has one line of each kind. No single run gives them all.
 
 - **The pairs of a place** are `kind`, `block`, and then `inode`, `offset` and `length`. A block of the inode file has `first-inode` and `last-inode`
-  in place of these three. A block of a directory has no `offset` and no `length`, because its place is a range of hashes. If what is wrong is in
-  the record itself, as with `tree.RuleRootUsed` and an inline directory, the line has `inode` and no `kind` and no `block`. A finding without a
-  place, as that on the snapshot table, has only its `epoch` and its `error`.
+  in place of these three. A hole of the inode file that is `malformed` (§5) has them too, and no `block`. A block of a directory has no `offset` and no
+  `length`, because its place is a range of hashes. If what is wrong is in the record itself, as with `tree.RuleRootUsed` and an inline directory, the
+  line has `inode` and no `kind` and no `block`. A finding without a place, as that on the snapshot table, has only its `epoch` and its `error`.
 - **`urgent=yes`** is only on an entry with the reason `free`.
 - **Paths come last.** A finding has an inode number, since the names are not known yet when it is made. `path` lines follow for the first 10,000
   inodes that had a line of damage. `file=none` says that no name leads to the inode. Then every directory was read. A path in quotes always begins
-  with `/`.
+  with `/`. That of the root directory is `/`. A `path` has no epoch: it is from the state of the last line, and `Epoch` of the finding is 0.
+- **For an entry, the path is that of its directory**, so the path, a `/` and the name of the entry are the place that the operator needs. The inode that
+  the entry names gets a path only if another line of damage is about it. Two entries can name one inode, and one path could then show only one of them. A
+  free inode number is no object, and gets none.
+- **Record 0 and the inode file get no path**, because no name can lead to them. They do not make `paths=some`.
+- **Only a name that a mount follows leads to an inode.** Its entry has the type of the record. For a directory it is also in the parent of the record. For
+  every other name a mount gives an I/O error (ADR 0066 §9). If an object has several names, one that leads to it is given if the run knows one.
+- **If the record cannot be read**, its type and its parent are not known, so each of its names counts. A mount cannot read the object by any of them, but
+  the operator learns which one it is.
 - **A directory in a loop, and everything below it, has `file=none`.** Its chain of parents comes back to a directory that is already on it, so no name
   leads there from the root directory. The limit on the length of a path does not apply to it.
 - **`paths=all`** on the last line says that each such inode has its `path` line. **`paths=some`** says that there were more than 10,000, that a path has
-  more than 65,536 bytes, or that a directory or the memory did not permit all. An inode without a line is then not one without a name.
+  more than 65,536 bytes, or that a directory or the memory did not permit all. An inode without a line is then not one without a name. There are two more
+  reasons:
+  - The damage showed only while the paths were read.
+  - The run keeps one name of each inode. If a directory above that name has no name itself, another name can still lead to the inode, and the run cannot
+    tell. Then it gives no line rather than a false `file=none`.
 - **`complete=yes`** says that `Check` returned no error, so everything was looked at. It does not say that all is sound: `result=` does.
 - **`unreached=unknown`** says that the names were not counted (§5). A number above 0 gives one Warn on stderr:
   `objects without a name use space in this filesystem`, with `count`.
@@ -547,15 +640,22 @@ bucket, and a chunk above 32 MiB. The shares:
 | What | When | Share | With 1 GiB |
 |---|---|---|---|
 | The first 8 bytes of the names of chunks, and one bit for each | `StepFiles`, `StepList` | 1/2 | 2^26 names, so 64 TiB in chunks of 1 MiB |
-| What is known of objects | `StepRecords`, `StepNames`, and again in `StepPaths` | 1/2 | 10^8 objects and 1.7 × 10^7 directories |
+| What is known of objects | `StepRecords`, `StepNames`, and again in `StepPaths` | 1/2 | 10^8 objects and about 10^7 directories |
 | Suspects | from `StepList` to `StepLook` | 1/64 | 2^21 names |
 | Trees of files that were sound, so that a copy is not walked again | `StepFiles` | 1/16 | about 5 × 10^5 trees |
 | With `Contents`, names and lengths of chunks that were sound | `StepFiles`, in place of the first row | 1/8 | about 10^6 chunks |
-| Blocks that are fetched, by `FetchBytes` of the block layer | always | up to 1/4 | 256 MiB. Metadata needs about 2 MiB |
+| Blocks that are fetched, by `FetchBytes` of the block layer | in every step but `StepList` | up to 1/4 | 256 MiB. Metadata needs about 2 MiB |
+| Pages of a listing | `StepList`, in place of the row above, since no block is fetched then | up to 1/4 | 32 pages of 6,000 keys |
 
 - **The first two rows are never held at the same time.** The memory of a step is let go before the next one takes its own.
+- **The room for names of chunks can be smaller than its share.** It is made once, before `StepFiles`, for the most chunks that the records can name. That
+  is 1 for a file without nodes, and `Size` / 4,096 + 1 for every other file, and never more than `MaxNames`. If a block of records was not read, it is
+  `MaxNames`. So a small filesystem does not need 512 MiB. The `Size` counts and never the `Used`: the spans of a tree must sum to its `Size`, but a wrong
+  `Used` hides nothing (§5). With `Used`, one wrong number would cost passes, and names would stay uncompared.
 - **What is known of objects** takes about 1 byte for each record of a block that is not a hole, 24 bytes for each directory, and 16 bytes for each
-  object with more than 30 names. All three count against the share, so a hostile bucket cannot pass it with directories.
+  object with more than 30 names, or with more names than its record says. If a block of 256 records has an object with 2 to 30 names, it takes 256 bytes
+  more, so 1 byte more for each record. All of these count against the share, so a hostile bucket cannot pass it with directories.
+- **The names that wait for `twice` or `parent`** (§5) are not in the share. They take at most about 25 MB, which is in the part that is not planned for.
 - **In `StepPaths` the names of the directories above a finding** count against the same share. Directories can be nested without a limit, so these
   names can be many. A path is built only for its line, and is let go after it.
 - **How `StepPaths` finds a loop.** Before it builds a path, it gives each directory of its table one of three marks: its chain of parents leads to the
@@ -563,7 +663,7 @@ bucket, and a chunk above 32 MiB. The shares:
   directory, at a directory that has its result, at one that is on this chain, which is a loop, or at a parent that is no directory. Then it follows
   the same chain once more and writes the result. So each directory is on one such chain only, however deep the directories are, and no list of a
   chain is kept. The marks need three bits for each directory, and count against the same share.
-- **`--contents` with chunks of 32 MiB** fetches 3 of them at once, or 2 with compression (ADR 0067 §6). With `--memory 512` it fetches one at a time.
+- **`--contents` with chunks of 32 MiB** fetches 3 of them at once (ADR 0067 §6). With `--memory 512` it fetches one at a time.
   An encrypted filesystem can say that its chunks are larger still, but no command of strata makes one. Such a chunk is fetched alone, and can take
   more than `Memory`.
 - **Tables grow in pieces**, and not by a copy into a larger one. A copy would need twice the memory for a moment.
@@ -583,16 +683,22 @@ no limit itself, because it is a library.
 | The names of chunks | One pass of `StepList`, and the walk goes on |
 | `MaxLists` passes | One `unchecked` (§5) |
 | Suspects | One `unchecked` (§5) |
-| What is known of objects | No entry is judged and nothing is counted. The directories are still read and judged. One `unchecked`, with the text `the filesystem has more objects than this check can hold, so their names were not judged; with more memory it can judge them`. In `StepPaths` there are no paths, and `paths=some` |
+| What is known of objects | From then on no entry is judged, and nothing is counted. A line that an entry already has stays, and the names that wait are still reported (§5). The directories are still read and judged. One `unchecked`, with the text `the filesystem has more objects than this check can hold, so their names were not judged; with more memory it can judge them`. In `StepPaths` there are no paths, and `paths=some` |
 | The names of the directories above a finding | No more names are kept. An inode whose path needs one that is not kept has no `path` line, and `paths=some` |
 | A path of 65,536 bytes, before it is quoted | An inode with a longer one has no `path` line, and `paths=some`. In or below a loop there is no path, so the line is `file=none` (§7) |
 | Sound trees or chunks | One of them is forgotten, and is read again if it comes again |
 
 **A listing:**
 
-- It first asks for 10,000 keys under `b/`. If it gets fewer, that is the whole listing.
-- If not, it lists 256 parts, by the first two digits of the name, with up to `Workers` parts at once. Each part is read in pages of 10,000 keys. So
-  chunks that no file names cost requests, and no memory.
+- **The first look asks for 10,000 keys under `b/`**, whatever `Memory` is. Only this one page is held then, and it takes at most about 12 MB. If it gets
+  fewer keys, that is the whole listing. `Done` then goes to 256 at once.
+- If not, it lists 256 parts, by the first two digits of the name, with up to `Workers` parts at once. Each part is read page by page. So chunks that no
+  file names cost requests, and no memory.
+- **A page of a part has 1,000 to 10,000 keys**, always a multiple of 1,000. It is the largest one for which `Workers` pages fit into a quarter of
+  `Memory`, at 1,200 bytes for each key. With 32 workers that is 3,000 keys with 512 MiB, 6,000 with 1 GiB, and 10,000 from about 1.5 GiB on. A key has at
+  most 1,024 bytes, and somebody who can write the bucket can store many such keys. With 10,000 keys in each page, 32 pages of them would take about 330 MB.
+- **The size of these pages hardly changes the number of requests.** One request of the store gives at most 1,000 keys, so a page of 3,000 takes three. If
+  the last page of a part is exactly full, one request more finds the end.
 - **Only a key that is exactly that of a chunk counts** (§3). An object such as `b/<64 digits>.bad` does not stand for a chunk that is gone.
 - An object that no file names is passed over.
 - **A local bucket is listed in one call without a limit, by one reader.** Each call of `store.Local` reads the whole directory, whatever it is asked
@@ -658,6 +764,10 @@ The README of the cutover has one procedure for each finding. These facts bind i
   the chunk again. Run `check` once more after that.
 - **The same for metadata:** everything below the place cannot be read. v0.3 has no command that repairs it.
 - **`entry` with `urgent=yes`:** create nothing in this filesystem before the name is gone.
+- **`entry` with `reason=twice` or `reason=parent`:** do not remove such a name through a mount. If it is in the parent of the directory, `rmdir` of an
+  empty directory frees the directory itself. The other name then leads to a free record, which is an `entry` with `urgent=yes` (ADR 0066 §9). If the name
+  is elsewhere, the mount refuses it with an I/O error. v0.3 has no command that takes only a name away. If the directory has its right name, its content
+  can be copied out by that name.
 - **`newer`, `unchecked`, or `result=unknown`:** nothing is known to be damaged. But a block that is `unchecked` because it is gone can be lost. So
   run `check` again, at a time without changes.
 - **The memory and the time:** the table of §8, `--memory` from 512 to 65536, and that a filesystem above 64 TiB in chunks of 1 MiB is listed more than
@@ -669,23 +779,31 @@ The README of the cutover has one procedure for each finding. These facts bind i
 
 `internal/inspect` is tested over a bucket in memory with faults, on filesystems that `internal/bucketfs` and `internal/volume` make:
 
-1. **A sound filesystem** gives no finding and nil, plain and encrypted, with and without compression, with and without `Contents`. It has inline
-   files, files with nodes, holes, symlinks, large directories, a file with stored zeros, and no files at all.
+1. **A sound filesystem** gives no finding and nil, plain and encrypted, with and without `Contents`. It has inline
+   files, files with nodes, holes, symlinks, large directories, a file with stored zeros, and no files at all. A second `Check` of the same `Filesystem`
+   gives the same, also after the state has moved on.
 2. **Each kind of finding**, with exactly its fields, for each kind of block. All other findings of the same bucket come too. With `Contents`, one
-   chunk at two places with different spans gives `malformed` at the wrong one, whichever is read first.
-3. **Every rule of §5**: each `Reason`, `links`, `loop`, `Unreached`, `totals`, and record 0. With a lost block of the inode file, no `links`, no
-   `loop` and no `entry` for its records, and `IsCounted` is false.
-4. **What is newer:** a record, a node, a leaf, a block version, a level, a retained root and the snapshot table. Each gives `newer` and never
-   damage, or for a retained root nothing. The error is `ErrIncomplete`. A block version is newer only if the rest of the body is not sound as a
-   version that the filesystem can hold. If only the first byte of a sound body is changed, the finding is `damaged` (ADR 0073 §5). So it is for
-   a regular block in an encrypted filesystem, and for an encrypted block in a plain one.
+   chunk at two places with different spans gives `malformed` at the wrong one, whichever is read first. A file whose record says a `Used` that is far too
+   small, with more than 128 different chunks and the last of them missing, gives the `malformed` of the record and that `missing`, and nil.
+3. **Every rule of §5**: each `Reason`, `links` of a file and of a directory, `loop`, `Unreached`, `totals`, and record 0. Each name of a directory gets the
+   right one of `twice` and `parent`, in each order of the directories. A bad entry gives no `links` beside it. If `StepNames` ends early, a directory name
+   outside its parent still has its line. With a lost block of the inode file, no `links`, no `loop` and no `entry` for its records, and `IsCounted` is
+   false. An inode file with a hole of 65,792 bytes, and directories that fit what the check would read by blocks, gives `malformed` for the hole and for each
+   leaf behind it, and `ErrIncomplete`.
+4. **What is newer:** a record, a node, a leaf, a block version, a level and the snapshot table. Each gives `newer` and never damage. A newer retained root
+   at level 2 gives nothing beside the one `newer` of the level. At level 1, `Open` refuses it as a mount does, and `IsDamage` is false. The error of
+   `Check` is `ErrIncomplete`. A block version is newer only if the rest of the body is not sound as a version that the filesystem can hold. If only the
+   first byte of a sound body is changed, the finding is `damaged` (ADR 0073 §5). So it is for a regular block in an encrypted filesystem, and for an
+   encrypted block in a plain one.
 5. **S1, beside a mount:** a `bucketfs` mount writes and removes while checks run one after another. Each gives nil and no finding.
 6. **S1, a block that is gone:** between two steps the state moves on by more than 16 points. Each row of the table in §6, step 4, and step 5, for a
    chunk and for metadata. One case is a chunk that a copy of the file still names. With E still retained, a block at fault is reported. A state with
    the epoch E and another root does not count as retained.
 7. **S2:** each row of the table of fetches, and each row of the table on `Refresh`, for a batch and for the last look. An error at each read of
-   `Open`, and at each later one. One fault that ends changes nothing, and neither does one single "not found" of `fsinfo` at a batch. After 64 failures
-   in a row the run ends, and with a success between them it does not. Damage before such an end is in `Result`. A leaf of a directory that gives only
+   `Open`, and at each later one. If the first read of `strata-config` alone fails, `Open` gives nil and a whole `Description` (§4). One fault that ends
+   changes nothing, and neither does one single "not found" of `fsinfo` at a batch. After 64 failures of different blocks in a row the run ends, and with a
+   success between them it does not. One object that always fails, at 1,500 places of one file, does not end it. If the store answers nothing any more, and
+   more than 2,048 places are left that all name one block, the run ends too. Damage before such an end is in `Result`. A leaf of a directory that gives only
    errors of the store has one of the two names of a file, or the name of a directory. Then there is no `links` and no `loop`, `IsCounted` is false,
    and `Damaged` too. The same results if that leaf is gone when `StepNames` reads it, and sound again when its place is settled: one `unchecked`, with
    the text of §6 for a sound block, and no `missing`. An inode-file block that gives only errors in `StepRecords`, and is gone from `StepNames` on,
@@ -708,11 +826,14 @@ The README of the cutover has one procedure for each finding. These facts bind i
     has the bytes of its name, so it is malformed from the first step that reads it. A missing chunk alone gives nil and `Damaged`.
 15. **A key that is not that of a chunk** does not hide a chunk that is gone: a longer key, a shorter one, and one with an upper-case digit.
 16. **Progress:** each pass begins with `Done` 0, and `Pass` counts from 1. In a filesystem of one large file, `Done` of `StepFiles` moves between its
-    first and its last value, with and without `Contents`. The file has at least two nodes that name chunks.
+    first and its last value, with and without `Contents`. The file has at least two nodes that name chunks. The `Total` is `Info.Active.Bytes`, and so is
+    the last `Done`.
 17. **Paths:** for a file, a file in a directory below others, an object without a name, and with 10,001 inodes. A path of 65,536 bytes is given, and a
-    longer one is not. Two directories that are each the parent of the other, and a damaged file in a directory below them, each have a `path` finding
-    with an empty name, and `HasAllPaths` is true. If that file has a second name that leads to the root directory, its path is by that name.
-    `HasAllPaths` is right in each case.
+    longer one is not. The `Epoch` of each is 0. A bad entry gives the path of its directory, which for the root directory is `/`, and record 0 gives none. A
+    damaged directory whose only name is outside its parent has an empty path. So has a damaged file in it, and a damaged file whose only name has the type
+    of a symlink. If that file has a right name too, its path is by that one. A damaged record still gets the path of its name. Two directories that are each the parent of the
+    other, and a damaged file in a directory below them, each have a `path` finding with an empty name, and `HasAllPaths` is true. If that file has a
+    second name that leads to the root directory, its path is by that name. `HasAllPaths` is right in each case.
 
 `cmd/strata` tests each row of §1, each line of §7, each status, and that a refused command line opens nothing. Test 47 of ADR 0067 §13 belongs to the
 cutover.
@@ -733,12 +854,14 @@ cutover.
 | Part | What | Waits for |
 |---|---|---|
 | K5 | `internal/inspect`, and `ErrLost` in `internal/volume`. No command reaches it | this ADR, and part C2a of ADR 0073 §18, which brings the block version and `seal.BlockVersionError` |
-| K8 | `strata admin` with `info`, `check` and `test-store` on the code of format 2, the old forms, and the texts of `internal/volume`. `create` stays hidden | K2, and K5, which changes the same files of `internal/volume` |
+| K8 | `strata admin` with `info`, `check` and `test-store` on the code of format 2, the old forms, and the texts of `internal/volume`. `create` stays hidden, and no longer makes a filesystem with `deflate` (ADR 0067 §6, ADR 0073 §19) | K2, and K5, which changes the same files of `internal/volume` |
 | K9 | The cutover: `info` and `check` on `internal/inspect`, `create` in the list, `--key-file`, `--memory` with `debug.SetMemoryLimit`, the end of `--all`, and the flags that leave the mount | K5, K8 |
 
 - **No release is cut from `main` between K8 and K9.** In that time `strata snapshots` is gone, and `strata admin info` does not list the older roots
   yet. The README's procedure for a damaged root pointer needs that list. Until K9, whoever needs it uses v0.2.3.
 
+- **Why the end of compression belongs to K8**, and is no part of its own. K8 changes the same functions of `cmd/strata/create.go`, and `create.go` and
+  `judge.go` of `internal/volume`. A second part would have to wait for K8 or hold it up. No command line reaches `create` before K9, so nothing is urgent.
 - **Until K9, no text names `create`**: `strata create` and `strata admin create` give the texts for an unknown command, the lists of commands leave it
   out, and `strata --bucket B create` gives the text for a stray argument of ADR 0049. `info` and `check` keep the lines and flags of ADR 0046 until then.
 - **The `CHANGES` line of K8**, pinned:
@@ -755,21 +878,36 @@ Each is my judgement and not a stated requirement.
 4. `totals` and `Unreached` do not change the exit status, and `links` does. A wrong count of names can free a file that still has one.
 5. An entry of a level above the known one always makes the check incomplete, also if nothing newer was met. This release cannot know what that level
    adds.
-6. The numbers: 1 GiB of memory, at least 512 MiB and at most 64 GiB, and the shares of §8; 64 blocks in a row, 1,024 places, 65,536 places without a
-   second line, 32 workers, 64 passes, 10,000 keys in a page, 256 parts, 10,000 paths, 65,536 bytes in a path, and two looks. None is measured. A
+6. The numbers: 1 GiB of memory, at least 512 MiB and at most 64 GiB, and the shares of §8; 64 blocks and 2,048 fetches in a row, 1,024 places, 65,536 places without a
+   second line, 32 workers, 64 passes, at most 10,000 keys in a page, 256 parts, 10,000 paths, 65,536 bytes in a path, and two looks. None is measured. A
    flag sets only the memory.
 7. A block that is gone and replaced makes the run incomplete, and does not start a check of the new state. In v0.3 only a lost block gives this, since
    nothing is deleted. The ADR of the sweeper must look at it again, because its deletions would make long runs end as incomplete.
-8. A tree that is not on the grid is not reported. A mount reads it, and refuses to change it (`tree.ErrLayout`).
+8. A tree that is not on the grid is not reported. A mount reads it, and refuses to change it (`tree.ErrLayout`). Assumption 16 has the one exception.
 9. `test-store` refuses a missing directory. An admin command that leaves an empty directory behind helps nobody.
 10. `strata info --help` gives the text of the old form, and no help.
 11. The figures of §8 are calculated. Behind the time are two rates of one store that were measured, and one for listings that was not. The number of
     directories in the table is mine.
 12. The first 8 bytes of a name are enough, with the chance that §8 gives.
 13. A command may set the soft memory limit of its own process, and `GOMEMLIMIT` goes before it.
-14. The table of what is known of objects needs 1, 24 and 16 bytes for its three kinds of entry. A local listing needs about 300 bytes for each
-    object. Both are plans, and not measured.
+14. The table of what is known of objects needs the bytes that §8 names. Each directory can take up to twice its 24, because lists grow by doubling. A
+    local listing needs about 300 bytes for each object. Both are plans, and not measured.
 15. `test-store` keeps its status if it cannot remove an object. The probe of `delete` already fails if the store does not permit one.
+16. A leaf of the inode file that is not on a block is `malformed` for a check, although a mount reads it (§5). A mount that wants to store a point there
+    gets `tree.ErrLayout`, so such a filesystem cannot be written. To judge its records by their byte offsets would also be right, but it needs records
+    that lie across two blocks of the table, for a tree that strata never writes.
+17. The rule is `tree.RuleSpan`, since the span of an entry is what is wrong.
+18. The words `twice` and `parent` as §5 fixes them, and the 65,536 names that wait for them. By the count of the format, such a name takes at most about 380
+    bytes.
+19. An entry asks for the path of its directory (§7).
+20. The word `counted=` in the line `links`. It is the word of the line `totals`, and for a directory the number is no count of names.
+21. A path goes only by a name that a mount follows, for every type of object. If the record cannot be read, each name counts (§7).
+22. A line has the epoch of the state in which the block was looked at last (§6).
+23. 1,200 bytes for each key of a page, which is a key of 1,024 bytes and its entry. The answer of the store that is being read is not in it. With such keys
+    it has a few MB for each worker, and counts as garbage. More than 111 workers would pass the share with 512 MiB, but no flag sets their number.
+24. 64 different blocks in a row, and not 64 fetches, and beside it 2,048 fetches (§6). If each try of a request hangs for 30 s, a place takes about 240 s,
+    so 32 workers reach the second limit after about 4 hours. If the connection is refused, it takes minutes. Both are calculated.
+25. One pass of a hostile listing can take any time, since the bucket can hold any number of objects. Only its memory is bounded.
 
 ## Alternatives considered
 
@@ -805,6 +943,8 @@ Each is my judgement and not a stated requirement.
 
 - **`repair` and `upgrade`** (v0.4 and later), and what a rewind keeps.
 - **How the retained roots and the snapshots are checked.** The ADR of the snapshots.
+- **Whether a mount refuses an inode file whose leaves are not on blocks** (§5). A rule in the decoder of ADR 0064 §8 for the layout of the inode file would
+  do it, and would then also give the check its finding. No byte of the format changes with it. It is a follow-up, and v0.3 does not need it.
 - **A check that goes on after it was stopped**, and a check of a part of a filesystem.
 
 ## Sources
