@@ -8,7 +8,9 @@ package store
 // The rule, from its paragraph "Connections": Go's HTTP transport keeps two
 // idle connections for each host by default, so with many requests at once most
 // connections would be closed and opened again. The S3 client keeps up to 128
-// idle connections instead. Everything else stays as in http.DefaultTransport.
+// idle connections instead. Everything else stays as in http.DefaultTransport,
+// except the protocol: ADR 0053 §1 changes that to HTTP/1.1 only, and
+// s3_http1_test.go tests it.
 //
 // The burst test drives an *S3 made by NewS3 over an httptest.Server on
 // 127.0.0.1, with keep-alives on. There is no sleep: a barrier in the handler
@@ -104,6 +106,8 @@ func (b *icBarrier) count() int {
 // TestNewS3KeepsIdleConnections is ADR 0063 §9, "Connections": the transport of
 // an *S3 made by NewS3 keeps up to 128 idle connections, in all and for one
 // host, and its other connection settings are those of http.DefaultTransport.
+// The settings of the protocol, which ADR 0053 §1 changes, are not compared
+// here.
 //
 // Without the change it FAILS: MaxIdleConns is 100 and MaxIdleConnsPerHost is
 // 0, which net/http reads as 2.
@@ -125,12 +129,10 @@ func TestNewS3KeepsIdleConnections(t *testing.T) {
 			tr.MaxIdleConnsPerHost, icWant)
 	}
 
-	const same = "want http.DefaultTransport's: ADR 0063 §9 changes only the idle connections"
+	const same = "want http.DefaultTransport's: ADR 0063 §9 changes only the idle connections, and ADR 0053 §1 only the " +
+		"protocol"
 	if tr.IdleConnTimeout != def.IdleConnTimeout {
 		t.Errorf("IdleConnTimeout = %v, not %v; %s", tr.IdleConnTimeout, def.IdleConnTimeout, same)
-	}
-	if tr.ForceAttemptHTTP2 != def.ForceAttemptHTTP2 {
-		t.Errorf("ForceAttemptHTTP2 = %v, not %v; %s", tr.ForceAttemptHTTP2, def.ForceAttemptHTTP2, same)
 	}
 	if tr.MaxConnsPerHost != def.MaxConnsPerHost {
 		t.Errorf("MaxConnsPerHost = %d, not %d; %s", tr.MaxConnsPerHost, def.MaxConnsPerHost, same)
