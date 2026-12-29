@@ -45,6 +45,11 @@ var (
 	// ErrClosed is the result of every call that the closed layer refuses, and of
 	// every call that waited when it closed.
 	ErrClosed = errors.New("the block layer is closed")
+
+	// ErrFault is wrapped, beside the cause, by the error for a Fetch that failed
+	// inside strata: its code did not return, or the sealer failed for a reason that
+	// is not in the bytes. It says nothing about the store or the block.
+	ErrFault = errors.New("a fetch failed inside strata")
 )
 
 // Error is how a block operation fails, except when the caller's own context

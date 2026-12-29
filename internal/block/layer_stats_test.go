@@ -317,7 +317,7 @@ func TestStatsOfAGet(t *testing.T) {
 			h := layerTestNew(t, sealer, layerTestWithTier)
 			h.tier.set(b.ref, layerTestReply{body: b.body})
 			data, err := h.fetch(what, b.ref)
-			h.wantError(what, b.ref, data, err, own)
+			h.wantError(what, b.ref, data, err, own, ErrFault)
 			h.wantStats(what, b.ref, PrefixStats{CacheMisses: 1})
 		})
 

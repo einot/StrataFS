@@ -41,6 +41,16 @@ func (s *Sets) ViewObject(n inode.Number) ObjectView {
 	return s.viewObject(n)
 }
 
+// viewObjects is viewObject of each of numbers, in their order.
+func (s *Sets) viewObjects(numbers []inode.Number) []ObjectView {
+	views := make([]ObjectView, len(numbers))
+	for i, n := range numbers {
+		views[i] = s.viewObject(n)
+	}
+	return views
+}
+
+// viewObject is ViewObject for a holder of the gate.
 func (s *Sets) viewObject(n inode.Number) ObjectView {
 	v := ObjectView{Root: s.root}
 	live, sealed := s.entriesOf(n)

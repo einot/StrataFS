@@ -1135,7 +1135,7 @@ func (h *layerTest) wantBare(what string, data []byte, err, want error) {
 // layerTestSentinels are the errors that say what happened. An error may match only those
 // that its row of ADR 0063 §2 names.
 var layerTestSentinels = []error{
-	ErrMissing, ErrDamaged, ErrInvalid, ErrChanged, ErrClosed,
+	ErrMissing, ErrDamaged, ErrInvalid, ErrChanged, ErrClosed, ErrFault,
 	seal.ErrCorrupt, seal.ErrNameMismatch, store.ErrNotFound, store.ErrUnsupported,
 }
 

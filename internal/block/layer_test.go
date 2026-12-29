@@ -902,7 +902,7 @@ func TestLayerAnOpenThatFailsForAnotherReasonIsNoDamage(t *testing.T) {
 						want = want[:1]
 					}
 					data, err := h.fetch(what, b.ref)
-					h.wantError(what, b.ref, data, err, own)
+					h.wantError(what, b.ref, data, err, own, ErrFault)
 					h.wantCalls(what, 0, b.ref, want...)
 					h.wantState(what+", no event", b.ref, from)
 					h.wantRecords(what + ", no record")
@@ -910,5 +910,24 @@ func TestLayerAnOpenThatFailsForAnotherReasonIsNoDamage(t *testing.T) {
 				})
 			}
 		}
+	})
+}
+
+// L23, the other half: a body from the store in a form that this release does not know is no fault
+// of strata, and no damage. The event VerifyFailed for such a body comes with part C3 of ADR 0073, and
+// is tested there (its test 25). So this test does not check the state.
+func TestLayerANewerBodyIsNoFaultOfStrata(t *testing.T) {
+	const what = "§2, §4, a form that this release does not know"
+	newer := fmt.Errorf("the form 9: %w", seal.ErrNewer)
+	layerTestEach(t, func(t *testing.T, s seal.Sealer) {
+		failing := &layerTestSealer{Sealer: s, open: func(seal.Kind, seal.Name, []byte) ([]byte, error) { return nil, newer }}
+		b := layerTestMake(t, s, seal.KindDirent, 1, 100)
+		h := layerTestNew(t, failing, layerTestWithTier)
+		h.store.serve(b)
+		data, err := h.fetch(what, b.ref)
+		h.wantError(what, b.ref, data, err, newer, seal.ErrNewer)
+		h.wantCalls(what, 0, b.ref, layerTestTierGet, layerTestGet)
+		h.wantRecords(what + ", no record")
+		h.wantNotCached(what, b.ref)
 	})
 }

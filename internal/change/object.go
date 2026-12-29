@@ -455,6 +455,11 @@ func (s *Step) Free(n, d inode.Number) error {
 // changeObject makes the change of one object in the live set.
 func (r *run) changeObject(o *stepObject) {
 	t := r.sets.live
+	// This comes first: the change can write in the data that the set has.
+	before, after := uint64(0), uint64(0)
+	if !o.isMade {
+		before = r.sets.usedNow(o)
+	}
 	to := o.entry
 	if to != nil {
 		t.uncount(to, o.slot)
@@ -481,6 +486,11 @@ func (r *run) changeObject(o *stepObject) {
 		}
 	}
 	t.count(to, o.slot)
+	if !o.isFreed {
+		// Not o.used(), which can count a chunk with the length that it had before.
+		after = r.sets.usedNow(o)
+	}
+	t.tally.note(o, before, after)
 }
 
 // teach tells the placer which numbers of a block of the inode file are free. The run

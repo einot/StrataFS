@@ -12,11 +12,11 @@
 // for a store that fails. All its waits end with its clock, and with the mount.
 //
 // The package logs a creation that goes on without a block, a call that broke a contract
-// inside strata, a block that a point fetches although its set should hold it, a point
-// that fails, is in doubt, is late or is stored again, a new root directory that a
-// read-only mount cannot read, and the end of a mount. No line has the name of a file.
-// Only those of a point that fails or is in doubt, of that directory and of the end can
-// have the text of a store.
+// inside strata, a fetch for a call that failed inside strata, a block that a point
+// fetches although its set should hold it, a point that fails, is in doubt, is late or is
+// stored again, a new root directory that a read-only mount cannot read, and the end of a
+// mount. No line has the name of a file. Only those of a point that fails or is in doubt,
+// of that directory and of the end can have the text of a store.
 //
 // Spec: docs/adr/0068-a-call-that-must-be-durable-waits-for-a-consistency-point-that-it-shares.md §2, §3, §4, §5, §6, §8, §9, §10, §13, §15
 package point
@@ -169,7 +169,8 @@ func newPoints(c Config, wake func()) (*Points, error) {
 	}, nil
 }
 
-// Sets is for views. Nobody else calls its other methods.
+// Sets is for views, for Totals, and for Avoid when a read finds a name whose record is free. Nobody else calls
+// its other methods.
 func (p *Points) Sets() *change.Sets {
 	return p.sets
 }

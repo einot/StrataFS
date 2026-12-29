@@ -90,6 +90,10 @@ type set struct {
 	heldCharge    int64 // what this set is charged for held blocks, by Sets.heldCharges
 	chunks        int   // the changed chunks of all files
 	names         int   // the changed names of all directories
+
+	// tally is what the steps add to Totals. count and uncount leave it alone, since they
+	// run in GiveBack too, where no step makes a change.
+	tally tally
 }
 
 func newSet(number uint64) *set {
@@ -327,6 +331,7 @@ func (s *Sets) GiveBack(z *Sealed) {
 	}
 	t.nodes.join(&old.nodes)
 	t.madeEnd = max(t.madeEnd, old.madeEnd)
+	t.tally.join(&old.tally)
 
 	// A block that the live set holds was asked for by one of its steps, so it is
 	// needed. The judging begins anew, since the set has other changes now. It goes on
