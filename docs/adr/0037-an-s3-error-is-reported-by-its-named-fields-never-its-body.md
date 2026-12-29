@@ -57,6 +57,10 @@ transport error is now `store: <METHOD> <path>: ` and the cause, with no
 `*url.Error`, and a cause that spells a credential or the SigV4 marker is
 replaced by `[redacted]`. The bullets *Redirects* and *`net/http`'s errors*
 each gain a sentence saying so. No decision of this ADR moved.
+**Revised:** 2026-12-29 — cross-reference only: with part K9d of ADR 0069 §25,
+an error with a text of §3 for status 403 also matches `store.ErrForbidden`
+(ADR 0069 §20). It matches by an `Is` method, and still wraps nothing. The
+order of the cases in §2, the sentinels there and every text stay as they are.
 **Issue:** #21
 
 ## Context

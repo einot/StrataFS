@@ -4,6 +4,7 @@ package volume
 // refusal says.
 //
 // Spec: docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md §1, §3, §7, §12;
+// docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §20;
 // docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §3, §12
 
 import (
@@ -25,6 +26,9 @@ import (
 // formatTwoKey is the key of the root pointer of format 2. No filesystem of format 3 has
 // such an object.
 const formatTwoKey = "root"
+
+// formatTwoPrefixes are what every other key of format 2 begins with.
+var formatTwoPrefixes = [...]string{"chunks/", "snapshots/"}
 
 // Open does steps 2 to 8 of ADR 0067 §7. The mode comes from Encrypted, and never from a
 // nil key (ADR 0062 §10). If Encrypted is true, it calls seal.UnlockKeyed, and a nil Key
@@ -136,7 +140,18 @@ func nameObjects(o Objects) namedObjects {
 
 // errUnread is the error for a read of key that failed.
 func (b namedObjects) errUnread(key string, err error) error {
-	return fmt.Errorf("%s: %s cannot be read: %w", b.name, key, err)
+	return fmt.Errorf("%s: %s cannot be read: %w%s", b.name, key, err, forbiddenHint(err))
+}
+
+// forbiddenHint is the ending of a text about err. It is empty unless the store denied
+// access. strata cannot tell a wrong key from a missing permission, so the text says "may".
+//
+// Spec: ADR 0069 §20
+func forbiddenHint(err error) string {
+	if !errors.Is(err, store.ErrForbidden) {
+		return ""
+	}
+	return "; the keys may be wrong or lack a permission: strata needs s3:GetObject and s3:ListBucket, and s3:PutObject to write"
 }
 
 // readConfig reads strata-config, and judges only its length. The error matches
@@ -194,15 +209,31 @@ func (b namedObjects) errNoConfig() error {
 	return fmt.Errorf("%s holds strata data but no strata-config; restore strata-config from your copy", b.name)
 }
 
-// errOnlyForeign is the refusal of a bucket that holds nothing of strata. key is the
-// first object in it.
+// errLostRoot is the refusal of a bucket that holds key, a key of format 2, and no root
+// pointer. It has no cause.
+//
+// Spec: ADR 0069 §20
+func (b namedObjects) errLostRoot(key string) error {
+	return fmt.Errorf("%s holds %s, a key that strata used in bucket format 2, but no root; "+
+		"do not empty this bucket: it can be a filesystem that lost its object root; "+
+		"restore root from a backup or an older version", b.name, quoteKey(key))
+}
+
+// errOnlyForeign is the refusal of a bucket that holds no object of format 3, and the
+// foreign object key, which firstForeign chose.
 func (b namedObjects) errOnlyForeign(key string) error {
+	if isFormatTwo(key) {
+		return b.errLostRoot(key)
+	}
 	return fmt.Errorf("%s holds no strata filesystem, but it holds %s, which strata did not write", b.name, quoteKey(key))
 }
 
 // errForeign is the refusal of a bucket that holds strata-config, no fsinfo, and the
-// foreign object key.
+// foreign object key, which firstForeign chose.
 func (b namedObjects) errForeign(key string) error {
+	if isFormatTwo(key) {
+		return b.errLostRoot(key)
+	}
 	return fmt.Errorf("%s holds strata-config but no fsinfo, and it holds %s, which strata did not write", b.name, quoteKey(key))
 }
 
@@ -379,24 +410,48 @@ func isBlockKey(key string) bool {
 	return false
 }
 
-// foreignKey returns the first key of the bucket that strata does not use. It looks at
-// two keys, since one of them can be strata-config.
+// foreignKey returns the foreign key that a refusal names, of the first maxListedKeys of
+// the bucket. One key would do to find any, but others can sort before a key of format 2.
 func (b namedObjects) foreignKey(ctx context.Context) (key string, found bool, err error) {
-	objects, err := b.list(ctx, "", 2)
+	keys, err := b.listKeys(ctx, maxListedKeys)
 	if err != nil {
 		return "", false, err
 	}
-	for _, o := range objects {
-		if isForeign(o.Key) {
-			return o.Key, true, nil
+	key, found = firstForeign(keys)
+	return key, found, nil
+}
+
+// firstForeign chooses the foreign key that a refusal names: the first key of format 2, or
+// else the first foreign key. A file such as .DS_Store sorts before chunks/, and must not
+// hide a filesystem that lost its root pointer.
+//
+// Spec: ADR 0069 §20
+func firstForeign(keys []string) (key string, found bool) {
+	for _, k := range keys {
+		if isFormatTwo(k) {
+			return k, true
+		}
+		if !found && isForeign(k) {
+			key, found = k, true
 		}
 	}
-	return "", false, nil
+	return key, found
+}
+
+// isFormatTwo reports whether key is one of format 2 other than its root pointer.
+func isFormatTwo(key string) bool {
+	for _, prefix := range formatTwoPrefixes {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // isForeign reports whether strata has no object of this key, in format 3 or as the root
-// pointer of format 2. Another creation can store one between two requests, and it must
-// not be said that strata did not write it.
+// pointer of format 2. The other keys of format 2 are foreign too. An object of format 3 is
+// not foreign even where none is expected: another creation can store one between two
+// requests, and it must not be said that strata did not write it.
 func isForeign(key string) bool {
 	switch key {
 	case seal.ConfigObjectKey, seal.FsinfoObjectKey, formatTwoKey:
@@ -423,7 +478,7 @@ func (b namedObjects) list(ctx context.Context, prefix string, limit int) ([]sto
 			cause: err,
 		}
 	}
-	return nil, fmt.Errorf("%s: the objects cannot be listed: %w", b.name, err)
+	return nil, fmt.Errorf("%s: the objects cannot be listed: %w%s", b.name, err, forbiddenHint(err))
 }
 
 // maxQuotedKey is how many bytes of a key a text shows. S3 permits no longer key, so only

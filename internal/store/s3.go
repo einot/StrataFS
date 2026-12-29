@@ -499,6 +499,25 @@ func errorFor(method, key string, resp *http.Response, withhold []string) error 
 	return describeError(method, key, resp, body, e, uerr == nil && e.XMLName.Local == "Error", withhold)
 }
 
+// forbiddenError is the error for an answer with status 403. It matches
+// ErrForbidden, but it has no Unwrap: ADR 0037 §3 says that the error wraps
+// nothing.
+//
+// Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §20
+type forbiddenError struct{ text string }
+
+func (e *forbiddenError) Error() string        { return e.text }
+func (e *forbiddenError) Is(target error) bool { return target == ErrForbidden }
+
+// answerError returns the error with this text for an answer with this status.
+// Only the status decides what it matches, never a code that the server sent.
+func answerError(status int, text string) error {
+	if status == http.StatusForbidden {
+		return &forbiddenError{text: text}
+	}
+	return errors.New(text)
+}
+
 // describeError builds the text of an answer errorFor does not classify,
 // from the named fields of an S3 error document and two response headers
 // alone. The body itself never reaches the text: it is where a server echoes
@@ -568,9 +587,9 @@ func describeError(method, key string, resp *http.Response, body []byte, e s3Err
 		if st := http.StatusText(resp.StatusCode); st != "" {
 			text += " " + st
 		}
-		return errors.New(text + ": " + errRedacted)
+		return answerError(resp.StatusCode, text+": "+errRedacted)
 	}
-	return errors.New(b.String())
+	return answerError(resp.StatusCode, b.String())
 }
 
 // spellsSecret reports whether v holds a non-empty string of withhold or the
