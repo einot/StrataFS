@@ -117,8 +117,8 @@ func TestEncryptedAboveTheLimit(t *testing.T) {
 	}
 }
 
-// The least body of form 0 has 17 bytes: the form byte and a tag (ADR 0073 §3). Each one
-// here begins with the byte 0, but for those of 0 bytes.
+// The least body of version 1 has 17 bytes: the version byte and a tag (ADR 0073 §3). Each
+// one here begins with the byte 1, but for those of 0 bytes.
 func TestEncryptedBodyShorterThanATag(t *testing.T) {
 	d := goldenKeys()
 	s := g2Sealer(t)
@@ -131,8 +131,9 @@ func TestEncryptedBodyShorterThanATag(t *testing.T) {
 	}
 }
 
-// A changed bit of byte 0 gives form 1 or one that strata does not know. Both are damage
-// here, since the rest is a sound body (ADR 0073 §5). form_test.go has the other cases.
+// A changed bit of byte 0 gives version 0, which this filesystem cannot hold, or a version that
+// strata does not know. The second is damage too, since the rest is that of a sound body (ADR
+// 0073 §5). block_version_test.go has the other cases.
 func TestEncryptedOpenRefusals(t *testing.T) {
 	d := goldenKeys()
 	s := g2Sealer(t)
@@ -321,9 +322,9 @@ func TestEncryptedSealerKeepsNoReferenceToItsObject(t *testing.T) {
 }
 
 // Invariants 8 and 12 of ADR 0062 §13. K is the plaintext too, so that an error
-// that repeats its input shows it. As a body, K begins with the byte 0, so it is damaged.
-// The marker begins with M, which is a form that strata does not know (ADR 0073 §5). So
-// each text is opened behind the byte 0 too, and the longer two then reach the tag.
+// that repeats its input shows it. As a body, K begins with the byte 0, a regular block, so it
+// is damaged. The marker begins with M, which is a block version that strata does not know (ADR
+// 0073 §5). So each text is opened behind the byte 1 too, and the longer two then reach the tag.
 func TestEncryptedErrorsRepeatNothing(t *testing.T) {
 	s := g2Sealer(t)
 	d := goldenKeys()
@@ -337,9 +338,9 @@ func TestEncryptedErrorsRepeatNothing(t *testing.T) {
 			_, err := s.Open(k, other, text)
 			checkRepeatsNothing(t, "Open of bytes that nobody sealed", err)
 			checkMatch(t, "Open of bytes that nobody sealed", err, want)
-			_, err = s.Open(k, other, append([]byte{0}, text...))
-			checkRepeatsNothing(t, "Open of form 0 that nobody sealed", err)
-			checkMatch(t, "Open of form 0 that nobody sealed", err, mCorrupt)
+			_, err = s.Open(k, other, append([]byte{1}, text...))
+			checkRepeatsNothing(t, "Open of version 1 that nobody sealed", err)
+			checkMatch(t, "Open of version 1 that nobody sealed", err, mCorrupt)
 			_, err = s.Open(k, other, d.sealAs(k, other, text))
 			checkRepeatsNothing(t, "Open of another plaintext with a right tag", err)
 			checkMatch(t, "Open of another plaintext with a right tag", err, mCorrupt)

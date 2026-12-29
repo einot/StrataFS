@@ -334,10 +334,10 @@ func uploadEnded(uploadCtx context.Context, want Ref) error {
 }
 
 // Forget makes a block that is known to be stored unknown again, so that the
-// next Store of it does not skip. A block that a fetch found damaged, missing or in
-// a form that this release does not know stays as it is. Forget ignores an invalid
-// Ref, leaves the cache alone, and works on a closed layer. It does not stop a Store
-// that already runs.
+// next Store of it does not skip. A block that a fetch found damaged, missing or with
+// a block version that this release does not know stays as it is. Forget ignores an
+// invalid Ref, leaves the cache alone, and works on a closed layer. It does not stop
+// a Store that already runs.
 func (l *Layer) Forget(r Ref) {
 	if !validRef(r) {
 		return

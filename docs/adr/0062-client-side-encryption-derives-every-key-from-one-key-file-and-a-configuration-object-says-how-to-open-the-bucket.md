@@ -59,6 +59,10 @@ Assumptions 43 to 46 record what is my judgement. No other check of §8, no byte
 the owner changed.
 **Revised:** 2026-12-25, third — for the reservation of ADR 0067 §4. In the table of §12, the largest payload of
 `fsinfo` at level 1 is 18,076 bytes in place of 18,052. Nothing else changed.
+**Revised:** 2026-12-29 — for the block version of ADR 0073, by the owner's decision of that day. The first byte of a body is its block
+version: 0 for a regular block and 1 for an encrypted one. So each encrypted body begins with `01` in place of `00` (§3, §14). The key of
+compressed blocks has a new name and a new label (§2). No code had it. §14 says which golden vectors changed and which are computed again for
+the compressed blocks. No key that the code has, no name, no nonce and no `A` changed. The note of 2026-12-25 still says *form byte*.
 **Issue:** #17 and #54; with #15 and #278
 
 ## Context
@@ -207,7 +211,7 @@ key = HKDF-Expand(PRK, info = label, L = 32)
 | `nameKey[dirent]` | `strata/3/name/dirent` | the same, for `dirent` blocks |
 | `bodyKey` | `strata/3/body` | HKDF-Expand of each block's own key (§3, ADR 0073 §4) |
 | `orderKey` | `strata/3/dir-order` | HMAC over a name, for its place in a directory (ADR 0066 §1) |
-| `formKey` | `strata/3/form` | HMAC over the exact text of a compressed block (ADR 0073 §4) |
+| `textKey` | `strata/3/text` | HMAC over the exact text of a compressed block (ADR 0073 §4) |
 
 - **The `3` is the bucket format.** A later format uses other labels, so it never
   derives a key of format 3.
@@ -245,15 +249,16 @@ object may have been copied from another filesystem (§9). An operator who gives
 | | Plain | Encrypted |
 |---|---|---|
 | Name | `SHA-256(P)` | `HMAC-SHA-256(nameKey[kind], P)` |
-| Body | the byte 0, then `P` | the byte 0, then `AES-256-GCM(blockKey, nonce, P, A)`: the ciphertext, then the 16-byte tag |
+| Body | the byte 0, then `P` | the byte 1, then `AES-256-GCM(blockKey, nonce, P, A)`: the ciphertext, then the 16-byte tag |
 | Body length | `len(P) + 1` | `len(P) + 17` |
 | Object key | `b/` or `m/`, then the name as 64 lowercase hex characters | the same |
 
 `P` is the block's plaintext, exactly as ADRs 0064 to 0066 encode it.
 
-**The first byte is the form of the body.** The table shows form 0, which holds `P` as it is. Form 1
-holds `P` compressed. ADR 0073 §3 gives its layout, and §4 there its key. A block has the same name in
-either form. In encrypted mode, form 0 has this key:
+**The first byte is the block version.** The table shows version 0, a regular block, and version 1, an encrypted one. Versions 2 and 3
+hold `P` compressed, in the same two modes. ADR 0073 §3 gives their layouts, and §4 there the key of version 3. A block has the same
+name in each version that its filesystem can hold. The configuration object says which versions those are, and never the byte. Version 1
+has this key:
 
 ```
 A        = "strata/3/block/" ‖ kind ‖ "/" ‖ name      name is its 32 raw bytes
@@ -269,21 +274,22 @@ same `A`.
 it says both. It does this, in this order:
 
 1. Refuse the name of 32 zero bytes, which is a hole. Refuse a body that is longer than
-   the limit of §12, and one that is shorter than 1 byte, in both modes. Refuse a form that
-   this filesystem does not have. A form that strata does not know is damage only if the rest
+   the limit of §12, and one that is shorter than 1 byte, in both modes. Refuse a block version
+   that this filesystem cannot hold. So an encrypted filesystem refuses a regular block before it
+   reads any of it. A version that strata does not know is damage only if the rest
    of the body is sound (ADR 0073 §5). Refuse a body that is shorter than the least length of
-   its form. For form 0 in encrypted mode that is 17 bytes.
-2. Open the rest of the body with `blockKey`, the zero nonce and `A`. A bad tag is damage. In
-   form 1, then expand it, within the bounds of ADR 0073 §5.
+   its version. For version 1 that is 17 bytes.
+2. Open the rest of the body with `blockKey`, the zero nonce and `A`. A bad tag is damage. If the
+   block is compressed, then expand it, within the bounds of ADR 0073 §5.
 3. Compute the name of the plaintext and compare it with the name asked for. A
    difference is damage.
 4. Only then give the plaintext to the caller.
 
 In plain mode the fetch does the same, without a key and a tag. There, a body of one zero byte is a
-valid empty block, and a body of 0 bytes is damage. ADR 0073 §5 has all of the steps for both forms.
+valid empty block, and a body of 0 bytes is damage. ADR 0073 §5 has all of the steps for every version.
 
 **The sealer's `Open` makes all of these checks itself** (§13), and makes the checks of
-step 1 before it hashes or decrypts anything. Only the test of a form that strata does not
+step 1 before it hashes or decrypts anything. Only the test of a block version that strata does not
 know does both within step 1. A fetch also gives the limit of step 1 to
 `store.WithMaxBytes`, so that a longer body is not read whole. That is an earlier bound,
 and does not replace the check in `Open`.
@@ -311,13 +317,15 @@ encrypt operation were identical". That case is the whole argument.
 **The invariant.** One `blockKey` only ever encrypts one plaintext with one
 associated data.
 
-In form 0 it holds because `blockKey` and `A` are functions of the kind and the name, and the
+In version 1 it holds because `blockKey` and `A` are functions of the kind and the name, and the
 name is a keyed hash of the plaintext. So a second encryption under the same key has
 the same inputs, and gives the same bytes.
 
-In form 1 the text that is encrypted is not the plaintext of the block, but its length and its
+In version 3 the text that is encrypted is not the plaintext of the block, but its length and its
 compressed bytes. The name does not fix them. So that key also depends on a keyed hash of the exact
-text, and ADR 0073 §4 shows that the invariant holds.
+text, and ADR 0073 §4 shows that the invariant holds. ADR 0073 §4 also asks the security review if the version byte
+may stay outside the label of version 1, as it does here. The label is in `A`, so it is in the key and in the
+associated data. The associated data may never change without the key (case 2 below).
 
 **What could break it, and what prevents each:**
 
@@ -327,13 +335,13 @@ text, and ADR 0073 §4 shows that the invariant holds.
 | 2 | One plaintext stored as two kinds, such as a file that holds the bytes of an `indirect` block | Each kind has its own name key, and the kind is in `A`. With one name for both, one key would make two tags over different associated data, which reveals GCM's authentication key. The name key of each kind also keeps the three kinds under `m/` apart. With one name key, and the kind only in the body's key, one plaintext stored as `indirect` and as `dirent` would give two bodies under one object key. Each upload would overwrite the other, and the other kind's fetch would fail its tag |
 | 3 | A change of format that changes the body or `A` | The format number is in every label (§2) |
 | 4 | Compression whose output differs between releases | The key of a compressed block comes from a keyed hash of the exact bytes that are encrypted, and not from the name alone. Two outputs for one plaintext give two keys (ADR 0073 §4) |
-| 5 | A buffer that changes between the HMAC and the encryption | Sealing first copies the plaintext into a buffer of its own, and names that copy. In form 0 it encrypts the copy in place. In form 1 it compresses the copy into a second buffer of its own, hashes that one, and encrypts it in place |
+| 5 | A buffer that changes between the HMAC and the encryption | Sealing first copies the plaintext into a buffer of its own, and names that copy. For version 1 it encrypts the copy in place. For version 3 it compresses the copy into a second buffer of its own, hashes that one, and encrypts it in place |
 | 6 | A caller that gives a wrong name | No function takes a name and a plaintext and seals them (§13) |
 | 7 | A copy of the bucket, mounted and written apart from the original | Both have the same keys. Equal names still mean equal plaintexts, so the invariant holds across both |
 | 8 | A second filesystem with the same key file | `id` (§2) |
-| 9 | A block that is stored in form 0 by one build and in form 1 by another | The keys of the two forms come from infos that begin with different labels, so no key serves both (ADR 0073 §4) |
+| 9 | A block that is stored as version 1 by one build and as version 3 by another | The keys of the two versions come from infos that begin with different labels, so no key serves both (ADR 0073 §4) |
 
-**The bounds** are those of form 0. ADR 0073 §4 adds those of form 1. They are derived, and treat HMAC-SHA-256 as a random function and
+**The bounds** are those of version 1. ADR 0073 §4 adds those of version 3. They are derived, and treat HMAC-SHA-256 as a random function and
 AES-256 as a random permutation. Take *N* = 2^40 blocks ever sealed. That is about a
 thousand times the 2^30 data blocks of the envelope (`docs/DESIGN.md` §15), because
 v0.3 keeps every block.
@@ -505,7 +513,7 @@ time, and no code of v0.3 deletes it (ADR 0061 §3).
 
 **What belongs in it, and what does not.** It holds what every reader needs before it
 reads a first block, and what never changes. `max-chunk` qualifies, because it bounds
-every read of a `data` block. `compression` qualifies, because it says which forms a body can have.
+every read of a `data` block. `encryption` and `compression` qualify, because they say which block versions the filesystem can hold.
 These stay elsewhere:
 
 - W and K, which ADR 0061 §7 puts in `fsinfo`;
@@ -676,7 +684,7 @@ and the AES and GCM objects inside a sealer, which hold round keys:
   or GCM object that it keeps. No other field of the two structs holds key material, or a
   pointer to it. `fmt` prints a function as an address, and never looks behind it. So a
   copy of either struct holds no byte of a key.
-- A sealer keeps the four name keys, `bodyKey`, `formKey`, `fsinfoKey` and `orderKey`. It
+- A sealer keeps the four name keys, `bodyKey`, `textKey`, `fsinfoKey` and `orderKey`. It
   does not keep `K`, `PRK` or `checkKey`.
 - The types that hold it also implement `fmt.Formatter` and `slog.LogValuer`, and print a
   fixed text. `Format` and `LogValue` have value receivers on `Key` and on the struct of
@@ -961,7 +969,7 @@ resumable creation is a machine is ADR 0067's question. Nothing is exempted here
 **What R still sees:**
 
 - **Sizes.** Nothing is padded, by the owner's decision R8, so R sees the size of every
-  object. A body of form 0 is its plaintext and 17 bytes. The last chunk of a file therefore
+  object. A body of version 1 is its plaintext and 17 bytes. The last chunk of a file therefore
   shows the file's length modulo `max-chunk`. The length of an `m/` object shows how
   many entries it holds, or the total length of a run of names. A body of 17 bytes is
   an empty block.
@@ -1051,11 +1059,11 @@ file bytes, as before.
 |---|---|---|---|
 | A `data` block | `max-chunk`, 1 MiB by default | 1,048,577 | 1,048,593 |
 | A metadata block | 65,536 | 65,537 | 65,553 |
-| `fsinfo`, payload of *n* bytes, which has no form byte | *n* is at most 18,076 at level 1, and at most 65,416 at a later one (ADR 0067 §4) | *n* + 104 | *n* + 120 |
+| `fsinfo`, payload of *n* bytes, which has no block version | *n* is at most 18,076 at level 1, and at most 65,416 at a later one (ADR 0067 §4) | *n* + 104 | *n* + 120 |
 
 The stored size at most is the read limit that a fetch passes to `store.WithMaxBytes`.
 
-A body of form 1 is within the same limit (ADR 0073 §3).
+A compressed body is within the same limit (ADR 0073 §3).
 
 **At the envelope**, 2^30 data blocks gain 17 GiB on 1 PiB, which is 0.0016%. The
 inode file of 25.6 GB gains about 7 MB. No figure of `docs/DESIGN.md` §15 changes at
@@ -1232,8 +1240,8 @@ it says bucket format 4, and this build reads only format 3; nothing in it is ve
 **The invariants:**
 
 1. Every body that `Seal` makes for a filesystem, a kind and a name opens to the one plaintext
-   that has this name, in every process and release of format 3 that knows its form. In form 0, equal inputs give equal
-   bodies. In form 1, two builds can give two bodies, each under its own key (ADR 0073 §4, §11).
+   that has this name, in every process and release of format 3 that knows its block version. In versions 0 and 1, equal inputs give
+   equal bodies. In versions 2 and 3, two builds can give two bodies. Each body of version 3 has its own key (ADR 0073 §4, §11).
 2. No function seals under a name that it was given. `Seal` takes `want` only to
    compare it with the name of its own copy.
 3. `Seal` reads `plaintext` once, to copy it. It names the copy, and encrypts the copy or what
@@ -1272,13 +1280,13 @@ it says bucket format 4, and this build reads only format 3; nothing in it is ve
 14. A function that returns an error returns the zero value beside it. So a refused
     `Unlock` gives a nil `Sealer`. An empty result without an error can be nil or not.
 15. No method panics for an invalid kind.
-16. In encrypted mode, only a bad length, a form that is refused, a failed tag, a stream that breaks
+16. In encrypted mode, only a bad length, a block version that is refused, a failed tag, a stream that breaks
     a rule of ADR 0073 §5 or a wrong name makes `Open` give `ErrCorrupt`. If Go refuses to derive a
     key, or to make an AES or GCM object, the error matches no error that this package exports. So
     no block is marked as damaged for it.
-17. In both modes, a body in a form that this release does not know gives an error that matches
+17. In both modes, a body with a block version that this release does not know gives an error that matches
     `ErrNewer` (ADR 0067 §3) and not `ErrCorrupt`, unless ADR 0073 §5 shows that only its first byte
-    is wrong.
+    is wrong. A known version that the filesystem cannot hold gives `ErrCorrupt`, and nothing after the first byte is read.
 
 **How a missing key prints.** `Format` and `LogValue` of the zero `Key` give `key`, as for
 any other. For a nil `*Key`, neither method can run. `fmt` prints its own text, `<nil>`.
@@ -1314,8 +1322,21 @@ that a later release writes the same format.
   code. One is in Go 1.27.4 with the standard library, and was also built with the `purego` tag. The
   other is in Node.js 26.13.1 over OpenSSL, with an HKDF written by hand. Their output was equal.
 - **`Z3`** was made by the zlib 1.2.12 in Node.js. Both programs expand it to `P2`.
-- **What stayed.** G1 but for `formKey`, G5 but for its digests, G6, `G7.msgKey` and G9 are the values of
-  2026-12-21. In G4 and G10, each body has the byte `00` before its old bytes, and nothing else changed.
+- **What stayed.** G1 but for the key of compressed blocks, G5 but for its digests, G6, `G7.msgKey` and G9 are the values of
+  2026-12-21. In G4 and G10, each body has one byte before its old bytes, and nothing else changed.
+
+**The revision of 2026-12-29** (the block version, ADR 0073 §3) changed these lines by hand. Nothing was computed for it:
+
+- **G4 and G10.** Each of these 9 bodies begins with `01` in place of `00`. The bytes after it are those of 2026-12-21.
+- **G5.** The digest is now that of the bytes after the version byte, and the line is called `rest-sha256`. The values are the digests of
+  2026-12-21, from before a body had a first byte. A test checks the version byte apart.
+- **The plain bodies of G13 and G15.** `G13.Z1.plain-body`, `G13.Z2.plain-body` and `G15.plain-body` begin with `02` in place of `01`. The
+  bytes after it did not change. They follow from the inputs and need no program.
+- **28 lines are gone, and 88 are left.** The session computes the missing ones with two programs, after the security review of ADR 0073 §4 and
+  before part C2b. These are gone:
+  - `G1.formKey`, and all lines of G13 to G15 about an encrypted block, but for `G14.data.name`. The key, the label and the first byte of a
+    compressed and encrypted block changed.
+  - `G14.plain-body-sha256`. It is of a plain compressed body, whose first byte changed too. A new digest needs a program.
 
 **The inputs of the golden vectors.** `seq(a, n)` is the *n* bytes `a`, `a+1`, and so
 on. `pat(n)` is *n* bytes, where byte *i* is *i* mod 251.
@@ -1339,11 +1360,11 @@ save nothing. `Open` accepts them (ADR 0073 §5).
 
 | Vector | What is computed |
 |---|---|
-| G1 | `PRK` and the keys of §2 except `orderKey`, which are eight, for `K` and `id`. The vector of `orderKey` is K1 in ADR 0066 §12 |
+| G1 | `PRK` and the keys of §2 except `orderKey`, for `K` and `id`. The vector of `orderKey` is K1 in ADR 0066 §12. That of `textKey` comes with C2b |
 | G2 | The encrypted configuration object with `compression none`, all 238 bytes, its `check` and its SHA-256 |
 | G3 | The plain configuration object with `compression none`, all 231 bytes, its `check` and its SHA-256 |
-| G4 | For `P0` and `P1` as each of the four kinds: the name, `A`, `blockKey` and the body, in form 0 |
-| G5 | For `P2` as `indirect` and `P3` as `data`, in form 0: the name, `blockKey`, the tag, and the SHA-256 of the body |
+| G4 | For `P0` and `P1` as each of the four kinds: the name, `A`, `blockKey` and the body of version 1 |
+| G5 | For `P2` as `indirect` and `P3` as `data`, as version 1: the name, `blockKey`, the tag, and the SHA-256 of what follows the version byte |
 | G6 | The plain names of `P0` to `P3` |
 | G7 | The encrypted `fsinfo` object for `F`, the `r` above and G2's object: `msgKey`, the associated data and the whole object, 420 bytes |
 | G8 | The plain `fsinfo` object for `F` and G3's object, 404 bytes |
@@ -1351,12 +1372,12 @@ save nothing. `Open` accepts them (ADR 0073 §5).
 | G10 | A body that passes the tag and holds another plaintext: `P0` sealed with the `blockKey` and `A` of `P1`'s name as `data`. `Open` with `P1`'s name must refuse it at step 3 of the fetch (§3) |
 | G11 | The encrypted configuration object with `compression deflate`, all 241 bytes, its `check` and its SHA-256 |
 | G12 | The plain configuration object with `compression deflate`, all 234 bytes, its `check` and its SHA-256 |
-| G13 | Bodies of form 1 for `P1`. From `Z1` as each of the four kinds, and from `Z2` as `data`: `A1`, `s`, `blockKey` and the encrypted body. The plain body of `Z1` and of `Z2` |
-| G14 | Bodies of form 1 for `P2` as `data`, from `Z3`: `Z3`, the encrypted name, `s`, `blockKey`, the tag, and the SHA-256 of the encrypted and of the plain body |
-| G15 | Bodies of form 1 that hold another plaintext: `Z0` with the length 0, under `P1`'s name as `data`. The encrypted one, whose tag passes, and the plain one. `Open` must refuse both by the name |
+| G13 | Compressed bodies of `P1`. From `Z1` as each of the four kinds, and from `Z2` as `data`: `A3`, `s`, `blockKey` and the body of version 3. The body of version 2 of `Z1` and of `Z2` |
+| G14 | Compressed bodies of `P2` as `data`, from `Z3`: `Z3`, the encrypted name, `s`, `blockKey`, the tag, and the SHA-256 of what follows the version byte, in version 3 and in version 2 |
+| G15 | Compressed bodies that hold another plaintext: `Z0` with the length 0, under `P1`'s name as `data`. The encrypted one, whose tag passes, and the plain one. `Open` must refuse both by the name |
 
 The keys of G13 to G15 are those of G1, since `id` and `K` are the same. The names of G13 and G15 are in G4
-and G6. G11 and G12 have the configuration objects that open them. ADR 0073 §4 defines `A1` and `s`.
+and G6. G11 and G12 have the configuration objects that open them. ADR 0073 §4 defines `A3` and `s`.
 
 **The values.** Each line holds a name, one space and a value: lower-case hexadecimal,
 except a byte count in decimal on each `.len` line and `true` or `false` on two lines
@@ -1371,7 +1392,6 @@ G1.nameKey.indirect 2305cd21ed5545b7c38ddb2d826ed519247b41d03aee33c5a792dd670510
 G1.nameKey.inode-file 547f4f6fca40e6d950cc274aabacc40ec162c22c896ffa1dd39d79660b2072a2
 G1.nameKey.dirent 12798b02bbed375ea214d70b089385cbc5e712d95a1c1dce6bab5189d37d4d99
 G1.bodyKey dd6a13f21f3264c42a6a431e88c9bc4d2bf4bb0c48347d6a44499ed7916307ba
-G1.formKey e1ae31715e0368df5bc744668a92c5e8bc7440008275bcf77e158a38ef56451e
 G2.object 7374726174612066696c6573797374656d20636f6e66696775726174696f6e0a666f726d617420330a656e6372797074696f6e206165732d3235362d67636d0a636f6d7072657373696f6e206e6f6e650a6d61782d6368756e6b20313034383537360a696420613061316132613361346135613661376138613961616162616361646165616662306231623262336234623562366237623862396261626262636264626562660a636865636b20363532346237376134376434353835613033626330633433386539653437323533623861623065636665633966306562353239663137633835636434616531300a
 G2.check 6524b77a47d4585a03bc0c438e9e47253b8ab0ecfec9f0eb529f17c85cd4ae10
 G2.sha256 f86551227f06b3434b7046f472e8b7208bbf603130370daf5f28df89b1151d5c
@@ -1383,43 +1403,43 @@ G3.len 231
 G4.P0.data.name 855d1428821aa7f391b913e9aa2a702757eec9a796d2060857de0e9a13825e75
 G4.P0.data.A 7374726174612f332f626c6f636b2f646174612f855d1428821aa7f391b913e9aa2a702757eec9a796d2060857de0e9a13825e75
 G4.P0.data.blockKey 3642d6804bd18bdba55816744da9bf70b8eae6f24799ae587e37697343c0ef18
-G4.P0.data.body 0004687e769001504480f2d4e733965caa
+G4.P0.data.body 0104687e769001504480f2d4e733965caa
 G4.P0.indirect.name 62ae79c317cdb081281ffe89007097cbeca0ecbff6e29da36bf8867a4ac32c6e
 G4.P0.indirect.A 7374726174612f332f626c6f636b2f696e6469726563742f62ae79c317cdb081281ffe89007097cbeca0ecbff6e29da36bf8867a4ac32c6e
 G4.P0.indirect.blockKey 136e30f9edf9b66e8eb0bd83d6f2980d629039d24af699b4a316460f29761e63
-G4.P0.indirect.body 00cfc616b69dc759a536a08aed87051b03
+G4.P0.indirect.body 01cfc616b69dc759a536a08aed87051b03
 G4.P0.inode-file.name 553e34861e0edc5263d173834e478ecff9e20227a180da9d622d4eb92c78efef
 G4.P0.inode-file.A 7374726174612f332f626c6f636b2f696e6f64652d66696c652f553e34861e0edc5263d173834e478ecff9e20227a180da9d622d4eb92c78efef
 G4.P0.inode-file.blockKey e9ad102f455fced40d3042e0eabdea3cb54f5772de032d58a634b29522f866c3
-G4.P0.inode-file.body 00df9b5360e2d1fe0d3003a93d8525052e
+G4.P0.inode-file.body 01df9b5360e2d1fe0d3003a93d8525052e
 G4.P0.dirent.name f07c165e05800f6ad1d30d35db602d7b662bbce8757d19ca7b8c05911d6c839d
 G4.P0.dirent.A 7374726174612f332f626c6f636b2f646972656e742ff07c165e05800f6ad1d30d35db602d7b662bbce8757d19ca7b8c05911d6c839d
 G4.P0.dirent.blockKey 4154abc011edfece00c2e66ac9bfbaecb35281334e64f9e3d5ec9944c7d0f4fb
-G4.P0.dirent.body 00d4f817a4656feb57380dc932755cf057
+G4.P0.dirent.body 01d4f817a4656feb57380dc932755cf057
 G4.P1.data.name 793816da5bfd2537f747497b8c38a150624c0ae0ed7f20b04a2b600af4fc90dd
 G4.P1.data.A 7374726174612f332f626c6f636b2f646174612f793816da5bfd2537f747497b8c38a150624c0ae0ed7f20b04a2b600af4fc90dd
 G4.P1.data.blockKey b769d2596c60bb1a74aa5f42ca8c0d1cfa35be34bc9c9588001b4259a82d18fb
-G4.P1.data.body 0083e2fa429aa4d01899b602fb2d5be8b91cc9ab6b7c7e
+G4.P1.data.body 0183e2fa429aa4d01899b602fb2d5be8b91cc9ab6b7c7e
 G4.P1.indirect.name db07249d2b12948e11992ed9750f48e9d9e79a8877ba4a18fdbd87134512e98e
 G4.P1.indirect.A 7374726174612f332f626c6f636b2f696e6469726563742fdb07249d2b12948e11992ed9750f48e9d9e79a8877ba4a18fdbd87134512e98e
 G4.P1.indirect.blockKey bd2e042d5974db5e5d51d06d695b133030d3a6261befb692254dc63ddd44a332
-G4.P1.indirect.body 00e6444cc8972c64862975ded5eaa49b75aafd4f117a05
+G4.P1.indirect.body 01e6444cc8972c64862975ded5eaa49b75aafd4f117a05
 G4.P1.inode-file.name de2be2d1cf403f6a62fa4efc97df384445071915cb10e3f424a43c233f447191
 G4.P1.inode-file.A 7374726174612f332f626c6f636b2f696e6f64652d66696c652fde2be2d1cf403f6a62fa4efc97df384445071915cb10e3f424a43c233f447191
 G4.P1.inode-file.blockKey 408f8136ebbed005dcfee27c3558cc6554ccafa8e45538aa0e070a65f72dd957
-G4.P1.inode-file.body 00ecc9e99d2cab2ef851f7b06c2e8d9a948470da380c18
+G4.P1.inode-file.body 01ecc9e99d2cab2ef851f7b06c2e8d9a948470da380c18
 G4.P1.dirent.name 302646e7de74ef90b3519f85191d9ab8f65ac1aaa5caf845c7afbfa7a20ae840
 G4.P1.dirent.A 7374726174612f332f626c6f636b2f646972656e742f302646e7de74ef90b3519f85191d9ab8f65ac1aaa5caf845c7afbfa7a20ae840
 G4.P1.dirent.blockKey f5f72a3ce311ff82fb935e3ef0db2d054f06b50db5f4e9b6284e66831d1c27e7
-G4.P1.dirent.body 00f62a569893f65882c6cc19d3f6bbb771a16403fe0a94
+G4.P1.dirent.body 01f62a569893f65882c6cc19d3f6bbb771a16403fe0a94
 G5.P2.indirect.name f34b875001bd9a9c98d9214005f702456f97763a9e30b36710b6b447377e8caa
 G5.P2.indirect.blockKey a49f72e1bbd7868273c249308899923981a1ff2d46465ce3e6b8d0fa65427087
 G5.P2.indirect.tag 96db43d71088d835bfa51e38d3ddee24
-G5.P2.indirect.body-sha256 733cb9d55d29b285498b429792d84783c6832f08380c352dc1a6de371d175674
+G5.P2.indirect.rest-sha256 daed474ab533b3fb092fa3a4008cb06bd764cc340b499b39cc9b44c59d9130db
 G5.P3.data.name 17b6b7760ca914d223bb6700b92d6bc7aa387893de00225de9eeeb51f5317860
 G5.P3.data.blockKey fb8df43178f532a64f23971f5b8b55d5ea85e8b01d0fc30882b1fd6b3d92e16f
 G5.P3.data.tag 2fb7270d16f502f3a4711302e2bedf70
-G5.P3.data.body-sha256 7261574005b8c96195d7b66291b60f991ce3420da31c6276cc81379b603056d8
+G5.P3.data.rest-sha256 29a90379633c80fa3429c44aaf8b9ace40c3e0ea78824c273703c8a07ef1c9e5
 G6.P0.name e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 G6.P1.name 82ba7e1f6f4171d3648bb4f785ca31992efe32df6e024acb5bccd297feb2f263
 G6.P2.name 4b640d85ab3ba30fd02c9fc9db4a8928f416322ad27022ea58a65aaee68a4df2
@@ -1433,7 +1453,7 @@ G8.len 404
 G9.PRK 8dcaa3c5075c39d7951948c3dfcd807f9a3b9738d263846e7443337f2e316d03
 G9.name 0c6bd4fa97fecf76e4e7f13244401a3b1fd94adb0f09871ac7404733bdf7e6c5
 G10.name 793816da5bfd2537f747497b8c38a150624c0ae0ed7f20b04a2b600af4fc90dd
-G10.body 000c2b8b99e8af24c40cc976fcd23722d4
+G10.body 010c2b8b99e8af24c40cc976fcd23722d4
 G10.tag-passes true
 G10.name-matches false
 G11.object 7374726174612066696c6573797374656d20636f6e66696775726174696f6e0a666f726d617420330a656e6372797074696f6e206165732d3235362d67636d0a636f6d7072657373696f6e206465666c6174650a6d61782d6368756e6b20313034383537360a696420613061316132613361346135613661376138613961616162616361646165616662306231623262336234623562366237623862396261626262636264626562660a636865636b20613830343864393431393466326132303835643463616166356333393133666565346535666363373263353534626634326438306638396537633635626361310a
@@ -1446,43 +1466,16 @@ G12.sha256 122034bdd108fa6d0b8e25263df7f87133133f6607ee13efcc6df9da4ae0f704
 G12.len 234
 G13.Z1 010600f9ff737472617461
 G13.Z2 000300fcff737472010300fcff617461
-G13.Z1.data.A1 7374726174612f332f626c6f636b2d312f646174612f793816da5bfd2537f747497b8c38a150624c0ae0ed7f20b04a2b600af4fc90dd
-G13.Z1.data.s 9767fd0168a2b79d39dcfc5af3e4584eef6a44295463d4a42a06786b5070e555
-G13.Z1.data.blockKey 3cec3c9441eb5e6bbe2a04033c9b0329509f840af2c681ca061ccbf4b0ce5a62
-G13.Z1.data.body 019767fd0168a2b79d39dcfc5af3e4584eef6a44295463d4a42a06786b5070e55571494c393a7331a93af49074305fb738b1cd50dfdd71281f8ccffa726d856b
-G13.Z1.indirect.A1 7374726174612f332f626c6f636b2d312f696e6469726563742fdb07249d2b12948e11992ed9750f48e9d9e79a8877ba4a18fdbd87134512e98e
-G13.Z1.indirect.s 3e2b7119ff711589daf0395db660c7c96eae565a4f89040ad263c18554e38bae
-G13.Z1.indirect.blockKey 43721ff8005e143381e708ca71f55a6bbdb37dfb6ff56d87dd40b45d7a92ee33
-G13.Z1.indirect.body 013e2b7119ff711589daf0395db660c7c96eae565a4f89040ad263c18554e38bae69e2091d44b117c17f224e2fe71c94f493a14a79dd01952af99810bbd7ad08
-G13.Z1.inode-file.A1 7374726174612f332f626c6f636b2d312f696e6f64652d66696c652fde2be2d1cf403f6a62fa4efc97df384445071915cb10e3f424a43c233f447191
-G13.Z1.inode-file.s 11febea6b7bbc36558fbcc8a5cc3576a9ca8b8ad3b1f9cc5c05913ba1b6daaa1
-G13.Z1.inode-file.blockKey 9effe9753340228932a153aedac2455eaf6f46be1a93b75952f4f5cf608021c1
-G13.Z1.inode-file.body 0111febea6b7bbc36558fbcc8a5cc3576a9ca8b8ad3b1f9cc5c05913ba1b6daaa1f06b6a9eda3900e5f16eb3a88d9be289480e2f737936b0820cbeddd8eb3d2f
-G13.Z1.dirent.A1 7374726174612f332f626c6f636b2d312f646972656e742f302646e7de74ef90b3519f85191d9ab8f65ac1aaa5caf845c7afbfa7a20ae840
-G13.Z1.dirent.s 9b377257307f0de60a5d0536cb156e620c16df357fcfec4223ed36d83c249faa
-G13.Z1.dirent.blockKey 030262a0d6b65a3c8dfc382e12b66d558c35656650a17b3eb767ceeee0e0b358
-G13.Z1.dirent.body 019b377257307f0de60a5d0536cb156e620c16df357fcfec4223ed36d83c249faac005f8d2f2fa8f635a227d8c879cecece51d67b2b872b7f63bea24c3281586
-G13.Z2.data.s bc502aa630156a25e5f157afba30f0f9a7bba8b5c4dc5a7fa2b17fca3bdd34bc
-G13.Z2.data.blockKey 68887b106dd9d5cb5c73eef963b9ff605e0f4a9b412f915e30083343ebbabe18
-G13.Z2.data.body 01bc502aa630156a25e5f157afba30f0f9a7bba8b5c4dc5a7fa2b17fca3bdd34bc313040637242c0f0b29fe6c712779cc77603a7e9bc0ecaa9df45aeaf5001120068683272
-G13.Z1.plain-body 0100000006010600f9ff737472617461
-G13.Z2.plain-body 0100000006000300fcff737472010300fcff617461
+G13.Z1.plain-body 0200000006010600f9ff737472617461
+G13.Z2.plain-body 0200000006000300fcff737472010300fcff617461
 G14.Z3 edcf438210000000c0cdb6b9d9b66ddbb66dd766dbb66ddbb66d5ba78e7d62e60713102c788890a14287091b2e7c8488912247891a2d7a8c98b162c7891b2f7e828489120726499a2c798a94a952a7499b2e7d868c993267c99a2d7b8e9cb972e7c99b2f7f8182850a17295aac788992a54a97295bae7c858a952a57a95aad7a8d9ab56ad7a95baf7e83868d1a3769daac798b96ad5ab769dbae7d878e9d3a77e9daad7b8f9ebd7af7e9dbafff808183060f193a2c68f88891a3468f193b6efc848993264f993a6dfa8c99b366cf993b6ffe82858b162f59ba6cf98a95ab56af59bb6efd868d9b366fd9ba6dfb8e9dbb76efd9bb6fff8183870e1f397aecf88993a74e9f397beefc858b972e5fb97aedfa8d9bb76edfb97beffe83878f1e3f79faecf98b97af5ebf79fbeefd878f9f3e7ff9faedfb8f9fbf7efff91ba0aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaefebffe0f
 G14.data.name f5b7ac01d983728967abcf05f337921040a06ec7bf3abf73a7fcabb1025e513a
-G14.data.s aa32c2b26c0f64538125198d8ad45a1d1db17c9eaae363e3ad833cf16f661b33
-G14.data.blockKey e28c758535b2c91ad6c47a1c350e3104f61e5210f51524c11c4aaadff2fbdcc5
-G14.data.tag a51d77512ae08f50729014c54e464d2a
-G14.data.body-sha256 d8d15dd93ae58cc7aa12da30d50b10599ce8e515eedc00174ba4e4c3254bd78c
-G14.plain-body-sha256 c474c3c91c64a09bf9385640d9b9dd4e1f8ee600ba364c5d8306083a4dee1e36
 G15.Z0 010000ffff
-G15.s 6f4886d622a3ec4e64518d6204e5e459a0fd28b7fd30ab158bf2b9336b2f8aa1
-G15.blockKey e24bbf6980ca83767a5b3d1392f8e2d6cf5048efd4f8d9d491bf6657917cca38
-G15.body 016f4886d622a3ec4e64518d6204e5e459a0fd28b7fd30ab158bf2b9336b2f8aa106400c3a514744811aec5394514285ec620b6f310c6e8ee247
-G15.plain-body 0100000000010000ffff
+G15.plain-body 0200000000010000ffff
 ```
 
 `G10.tag-passes` and `G10.name-matches` say that the body passes the tag, and that the
-name computed again does not match. In form 0, a body of the empty `P0` is the form byte and the tag.
+name computed again does not match. An encrypted body of the empty `P0` is the version byte and the tag.
 
 `SealFsinfo` draws its own `r`, so G7 is tested with `OpenFsinfo`. strata's tests of
 the golden vectors also pass in a build with the `purego` tag, which selects Go's
@@ -1504,7 +1497,7 @@ then compares strata by effect:
 | `G9.PRK` and `G9.name` | the name of `P1` as `data`, from a sealer for `id2`. The test computes the `check` of that configuration object |
 | G10 | `Open` refuses the body with `ErrCorrupt`. The test shows with its own GCM that the tag passes |
 | G11 and G12 | `UnlockKeyed` accepts `G11.object` with `K`, and `UnlockPlain` accepts `G12.object` |
-| `G1.formKey`, and each `A1`, `s` and `blockKey` of G13 and G14 | `Open` opens the bodies. That does not show `formKey` and `s`, since a reader does not compute `s` (ADR 0073 §4). So the test also takes a body of form 1 that `Seal` made, opens it with keys of its own, and computes its `s` from the text inside |
+| `G1.textKey`, and each `A3`, `s` and `blockKey` of G13 and G14, once they are computed | `Open` opens the bodies. That does not show `textKey` and `s`, since a reader does not compute `s` (ADR 0073 §4). So the test also takes a body of version 3 that `Seal` made, opens it with keys of its own, and computes its `s` from the text inside |
 | G15 | `Open` refuses both bodies with `ErrCorrupt`. The test shows with its own GCM that the tag of the encrypted one passes |
 
 Each value in the left column is an input of the result in the right column. So a wrong one
@@ -1515,14 +1508,14 @@ gives a wrong result.
 1. **Round trip.** Each kind, in both modes, at lengths 0, 1, 15, 16, 17 and the limit.
    One byte above the limit is refused.
 2. **The same bytes again.** Two sealers made from one configuration object and key
-   give equal names, and equal bodies in form 0. A body of form 1 from either opens in the other to
-   the same plaintext. No test compares two bodies of form 1 that `Seal` made.
+   give equal names, and equal bodies in versions 0 and 1. A compressed body from either opens in the other to
+   the same plaintext. No test compares two compressed bodies that `Seal` made.
 3. **Tampering.** A change of any one bit of a body, of `fsinfo` or of `strata-config`
-   is refused. So is a body that is cut or made longer. A plain body of form 1 is the one
+   is refused. So is a body that is cut or made longer. A body of version 2 is the one
    exception: deflate ignores some bits. There, a change is refused or gives the same plaintext
    (ADR 0073 §16, property 13).
 4. **The second check of a fetch.** Two bodies are refused at step 3 of §3, after their tags have
-   passed: G10 in form 0, and the encrypted body of G15 in form 1. These are the most important tests
+   passed: G10 as version 1, and the encrypted body of G15 as version 3. These are the most important tests
    of the fetch, since no other test reaches that step with a good tag.
 5. **Swaps.** A body under another name is refused. So is a body opened as another
    kind. `Open` refuses the name of 32 zero bytes.
@@ -1577,8 +1570,8 @@ gives a wrong result.
     A `Destroy` beside calls of both functions gives each a full result or `ErrKeySpent`.
 14. **The invariant, checked as it runs.** A test sealer records each `blockKey` and
     `msgKey` with the text that it encrypts and the associated data, through a whole
-    filesystem's workload. No key is used with two different pairs. The workload has blocks of both
-    forms, and blocks that two compressors store differently.
+    filesystem's workload. No key is used with two different pairs. The workload has blocks of versions 1
+    and 3, and blocks that two compressors store differently.
 15. **A changed buffer.** A buffer that is changed after `Seal` returns does not change
     the body. A test that changes it while `Seal` runs would be a data race, so only
     review shows that `Seal` reads the buffer once.

@@ -73,16 +73,16 @@ func reasonOf(err error) string {
 // since that of a store can be in it.
 func (f *FS) logLost(n inode.Number, err error) {
 	var (
-		failed    *block.Error
-		record    *inode.RecordError
-		newer     *inode.VersionError
-		badForm   *seal.FormError
-		badTree   *tree.MalformedError
-		badDir    *dir.MalformedError
-		ref       block.Ref
-		rule      string
-		version   uint8
-		isVersion bool
+		failed     *block.Error
+		record     *inode.RecordError
+		newer      *inode.VersionError
+		newerBlock *seal.BlockVersionError
+		badTree    *tree.MalformedError
+		badDir     *dir.MalformedError
+		ref        block.Ref
+		rule       string
+		version    uint8
+		isVersion  bool
 	)
 	// The order is from the inside to the outside: a later one replaces what an earlier one
 	// said.
@@ -128,8 +128,8 @@ func (f *FS) logLost(n inode.Number, err error) {
 	if isVersion {
 		attrs = append(attrs, "version", version)
 	}
-	if errors.As(err, &badForm) {
-		attrs = append(attrs, "form", badForm.Form)
+	if errors.As(err, &newerBlock) {
+		attrs = append(attrs, "block_version", newerBlock.Version)
 	}
 	f.log.Error("an object of the filesystem cannot be read", attrs...)
 }

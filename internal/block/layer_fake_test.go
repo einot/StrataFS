@@ -32,9 +32,10 @@ const (
 	layerTestMaxChunk = 4096
 	// layerTestMetaLimit is the limit of a plaintext of every kind but data.
 	layerTestMetaLimit = 65536
-	// layerTestForm is the length of the form, the first byte of each body (ADR 0073 §3).
-	layerTestForm = 1
-	// layerTestTag is what an encrypted body has beside its form and its plaintext.
+	// layerTestVersion is the length of the block version, the first byte of each body (ADR
+	// 0073 §3).
+	layerTestVersion = 1
+	// layerTestTag is what an encrypted body has beside its block version and its plaintext.
 	layerTestTag = 16
 )
 
@@ -157,7 +158,7 @@ func layerTestLimit(k seal.Kind) int {
 // layerTestMaxBody is the longest body of kind k in the filesystem of s, with a max-chunk
 // of 4096.
 func layerTestMaxBody(s seal.Sealer, k seal.Kind) int64 {
-	limit := int64(layerTestLimit(k)) + layerTestForm
+	limit := int64(layerTestLimit(k)) + layerTestVersion
 	if s.Config().Encrypted {
 		limit += layerTestTag
 	}
@@ -168,9 +169,9 @@ func layerTestMaxBody(s seal.Sealer, k seal.Kind) int64 {
 // a longer plaintext.
 func layerTestOver(s seal.Sealer) int {
 	if s.Config().Encrypted {
-		return layerTestForm + layerTestTag
+		return layerTestVersion + layerTestTag
 	}
-	return layerTestForm
+	return layerTestVersion
 }
 
 // layerTestBlock is a block that a sealer made.
@@ -210,20 +211,20 @@ func layerTestMakeAll(t *testing.T, s seal.Sealer, k seal.Kind, count, n int) []
 	return blocks
 }
 
-// layerTestFlip returns a copy of b in which byte i is another one. Of a body of form 0, a
-// change of byte 0 gives form 1. The filesystems here do not compress, so that is damage too
-// (ADR 0073 §5).
+// layerTestFlip returns a copy of b in which byte i is another one. A change of byte 0 gives the
+// other known block version: 1 in a plain filesystem, and 0 in an encrypted one. The filesystem
+// cannot hold it, so that is damage too, in both modes (ADR 0073 §5).
 func layerTestFlip(b []byte, i int) []byte {
 	c := bytes.Clone(b)
 	c[i] ^= 0x01
 	return c
 }
 
-// layerTestNewer returns a copy of a body that a real sealer calls newer: it has form 2, and
-// its last byte is another one too (ADR 0073 §5).
+// layerTestNewer returns a copy of a body that a real sealer calls newer: it has block version 4,
+// and its last byte is another one too (ADR 0073 §5).
 func layerTestNewer(b []byte) []byte {
 	c := layerTestFlip(b, len(b)-1)
-	c[0] = 2
+	c[0] = 4
 	return c
 }
 

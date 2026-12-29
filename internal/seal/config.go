@@ -228,7 +228,7 @@ func UnlockKeyed(object []byte, key *Key) (Sealer, error) {
 // Only a plain object has the lower cap (ADR 0062 §6): no key protects it, so
 // whoever can write the bucket can raise its max-chunk, and with it what one fetch
 // reads. The value is a choice (ADR 0064 §9): a read of 1 MiB touches at most 2
-// chunks, and at 16 MiB the whole mount can fetch 8 chunks at once.
+// chunks, and at 16 MiB the whole mount can fetch 7 chunks at once.
 func checkMaxChunk(encrypted bool, maxChunk uint64) error {
 	upper := maxPlainMaxChunk
 	if encrypted {

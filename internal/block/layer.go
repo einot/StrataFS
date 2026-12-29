@@ -200,8 +200,8 @@ func New(o Options) (*Layer, error) {
 }
 
 // maxPlaintext is the largest plaintext of the valid kind k, in bytes. It is not
-// the sealer's MaxBody, which also counts the form byte of a body and the tag of an
-// encrypted one (ADR 0073 §3).
+// the sealer's MaxBody, which also counts the block version of a body and the tag of
+// an encrypted one (ADR 0073 §3).
 func (l *Layer) maxPlaintext(k seal.Kind) int64 {
 	if k == seal.KindData {
 		return int64(l.config.MaxChunk)

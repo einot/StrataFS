@@ -182,11 +182,14 @@ func TestDerivedBlocksAreGolden(t *testing.T) {
 	for _, c := range goldenLarge() {
 		name := d.nameOf(c.kind, c.plaintext)
 		body := d.bodyOf(c.kind, c.plaintext)
-		sum := sha256.Sum256(body)
+		if body[0] != 1 {
+			t.Errorf("%s: the body begins with %d, want the block version 1 (ADR 0062 §14)", c.name, body[0])
+		}
+		sum := sha256.Sum256(body[1:])
 		checkHex(t, c.name+".name", name[:], golden(t, c.name+".name"))
 		checkHex(t, c.name+".blockKey", d.blockKey(c.kind, name), golden(t, c.name+".blockKey"))
 		checkHex(t, c.name+".tag", body[len(body)-tagLen:], golden(t, c.name+".tag"))
-		checkHex(t, c.name+".body-sha256", sum[:], golden(t, c.name+".body-sha256"))
+		checkHex(t, c.name+".rest-sha256", sum[:], golden(t, c.name+".rest-sha256"))
 	}
 }
 
@@ -257,9 +260,12 @@ func TestEncryptedGoldenBlocks(t *testing.T) {
 			t.Errorf("%s: Seal gave %d bytes, %v, want %d bytes (ADR 0062 §3)", c.name, len(body), err, len(c.plaintext)+keyedExtra)
 			continue
 		}
-		sum := sha256.Sum256(body)
+		if body[0] != 1 {
+			t.Errorf("%s: the body from Seal begins with %d, want the block version 1 (ADR 0062 §14)", c.name, body[0])
+		}
+		sum := sha256.Sum256(body[1:])
 		checkHex(t, c.name+".tag from Seal", body[len(body)-tagLen:], golden(t, c.name+".tag"))
-		checkHex(t, c.name+".body-sha256 from Seal", sum[:], golden(t, c.name+".body-sha256"))
+		checkHex(t, c.name+".rest-sha256 from Seal", sum[:], golden(t, c.name+".rest-sha256"))
 		checkOpens(t, c.name, s, c.kind, want, body, c.plaintext)
 	}
 }

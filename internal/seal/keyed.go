@@ -86,12 +86,12 @@ func (s *keyedSealer) Config() Config {
 	return s.config
 }
 
-// MaxBody is the limit of a plaintext, the form byte and the tag (ADR 0073 §3).
+// MaxBody is the limit of a plaintext, the block version and the tag (ADR 0073 §3).
 func (s *keyedSealer) MaxBody(k Kind) int64 {
 	if !k.Valid() {
 		return 0
 	}
-	return maxPlaintext(k, s.config) + formLen + gcmTagLen
+	return maxPlaintext(k, s.config) + versionLen + gcmTagLen
 }
 
 // Name hashes the plaintext under the name key of its kind, so one plaintext has
@@ -107,8 +107,8 @@ func (s *keyedSealer) Name(k Kind, plaintext []byte) (Name, error) {
 // If it encrypted bytes other than those it named, one key and nonce could
 // encrypt two plaintexts, and GCM would fail for both (ADR 0062 §4, case 5; §13).
 //
-// The form is always 0. It stands before the ciphertext, and is not in the
-// associated data (ADR 0073 §3, §4, §18).
+// The block version is always versionEncrypted. It stands before the ciphertext, and
+// is not in the associated data (ADR 0073 §3, §4, §18).
 func (s *keyedSealer) Seal(k Kind, plaintext []byte, want Name) ([]byte, error) {
 	if err := checkPlaintext(k, int64(len(plaintext)), maxPlaintext(k, s.config)); err != nil {
 		return nil, err
@@ -116,9 +116,9 @@ func (s *keyedSealer) Seal(k Kind, plaintext []byte, want Name) ([]byte, error) 
 	if want == (Name{}) {
 		return nil, errors.New("seal: asked to seal a block under the name of a hole")
 	}
-	buf := make([]byte, formLen+len(plaintext), formLen+len(plaintext)+gcmTagLen)
-	buf[0] = formAsIs
-	own := buf[formLen:]
+	buf := make([]byte, versionLen+len(plaintext), versionLen+len(plaintext)+gcmTagLen)
+	buf[0] = versionEncrypted
+	own := buf[versionLen:]
 	copy(own, plaintext)
 	name, err := s.name(k, own)
 	if err != nil {
@@ -131,7 +131,7 @@ func (s *keyedSealer) Seal(k Kind, plaintext []byte, want Name) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	return gcm.Seal(buf[:formLen], zeroNonce(gcm), own, a), nil
+	return gcm.Seal(buf[:versionLen], zeroNonce(gcm), own, a), nil
 }
 
 // Open returns the plaintext of body once it has passed every check of ADR 0062 §3
@@ -146,18 +146,18 @@ func (s *keyedSealer) Open(k Kind, name Name, body []byte) ([]byte, error) {
 	if int64(len(body)) > s.MaxBody(k) {
 		return nil, fmt.Errorf("a block of kind %s is too long: %w", k, ErrCorrupt)
 	}
-	return openForm(k, s.config.Compression, body, func(rest []byte) ([]byte, error) {
-		return s.openAsIs(k, name, rest)
+	return openBody(k, versionEncrypted, body, func(rest []byte) ([]byte, error) {
+		return s.openRest(k, name, rest)
 	})
 }
 
-// openAsIs opens rest, which is what follows the form byte of a body of form 0: the
-// ciphertext and the tag.
+// openRest opens rest, which is what follows the version byte of an encrypted block:
+// the ciphertext and the tag.
 //
 // The name is computed again although the tag has passed. The tag shows only that
 // someone with the key made the body, and GCM does not promise that a body opens
 // under one key alone.
-func (s *keyedSealer) openAsIs(k Kind, name Name, rest []byte) ([]byte, error) {
+func (s *keyedSealer) openRest(k Kind, name Name, rest []byte) ([]byte, error) {
 	if len(rest) < gcmTagLen {
 		return nil, fmt.Errorf("a block of kind %s is too short: %w", k, ErrCorrupt)
 	}

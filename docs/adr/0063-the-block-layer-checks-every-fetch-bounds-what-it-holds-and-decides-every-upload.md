@@ -86,6 +86,9 @@ other package could tell it from a failure of the store. Part P7b of ADR 0069 br
 **Revised:** 2026-12-29 — cross-references only. Compression now comes in four parts, and the first of the three that are left, C2a,
 brings what the layer does with a form that it does not know (§16; ADR 0073 §18). The S3 client no longer speaks HTTP/2, so §9 names no
 exception for it (ADR 0053 §1). The behaviour of the layer, its tests, the tables of states and the defaults did not change.
+**Revised:** 2026-12-29 — for the block version of ADR 0073, by the owner's decision of that day. The first byte of a body is its block
+version. The notes above say *form* for what this text now calls the block version. A block version that the filesystem cannot hold is damage
+(§4). The states, the events, the sizes and the defaults did not change.
 **Issue:** #15; with #106, #111, #201, #228 and #278
 
 ## Context
@@ -360,7 +363,7 @@ itself, before it calls `Seal`. So any other failure of `Seal` is a fault in str
 | No object under the key | `ErrMissing` and `store.ErrNotFound` | `GetNotFound` |
 | The object is longer than the limit | `ErrDamaged` and `*store.TooLargeError` | `VerifyFailed` |
 | The body does not open, or does not have the name | `ErrDamaged` and `seal.ErrCorrupt` | `VerifyFailed` |
-| The body has a form that this release does not know, and that is no changed form byte (ADR 0073 §5) | `seal.ErrNewer`, and none of the six above | `VerifyFailed` |
+| The body has a block version that this release does not know, and not only its first byte is wrong (ADR 0073 §5) | `seal.ErrNewer`, and none of the six above | `VerifyFailed` |
 | `Open` failed for any other reason | `ErrFault` and the sealer's error, and none of the other five above | no event |
 | The store failed: no answer, a 5xx after its tries, a refused credential | the store's own error, and none of the six above | no event |
 | A `Store` on a read-only bucket that reaches the `PUT` | `store.ErrUnsupported` | no event |
@@ -381,17 +384,17 @@ itself, before it calls `Seal`. So any other failure of `Seal` is a fault in str
   if only `ctx` has ended. `Prefetch` returns false for an invalid `Ref` before it asks the
   scheduler.
 - **An `Open` that fails without `seal.ErrCorrupt` is not called damage.** It is a fault of this
-  process, or, if it matches `seal.ErrNewer`, a body in a form that this release does not know
+  process, or, if it matches `seal.ErrNewer`, a block version that this release does not know
   (ADR 0067 §3). The layer logs neither. ADR 0069 logs the second. A fault of this process means
   that Go refused to make a key or a cipher (ADR 0062 §13, invariant 16). Nothing is cached or
   offered to the tier.
-- **Why an unknown form fires `VerifyFailed`.** The object under that key was not verified, so it must
-  not count as `Known`. An object that was overwritten with other bytes most often has an unknown form
-  too, since 254 of 256 first bytes are one. Without the event, a writable mount that knows the block
+- **Why an unknown block version fires `VerifyFailed`.** The object under that key was not verified, so it must
+  not count as `Known`. An object that was overwritten with other bytes most often has an unknown block version
+  too, since 252 of 256 first bytes are one. Without the event, a writable mount that knows the block
   would never upload it again, and the repair of ADR 0040 would be lost. Only a writable mount uploads,
   and it knows the level of the filesystem, so nothing newer can be there after a correct raise (ADR 0067
-  §3). If somebody put an old `fsinfo` back, a newer form can be there (ADR 0067 §1). The upload then puts
-  a form there that every release reads. In a read-only mount the event has no effect that anybody sees.
+  §3). If somebody put an old `fsinfo` back, a newer block version can be there (ADR 0067 §1). The upload then puts
+  a body there that every release reads. In a read-only mount the event has no effect that anybody sees.
   `Damaged` does not count it. The layer writes no record for it, also not at the first overflow of §7.
 - A store error can match `context.DeadlineExceeded` while the caller's context is alive
   (ADR 0050 §2). A caller that gets an `*Error` knows that its own context did not end the
@@ -409,7 +412,7 @@ itself, before it calls `Seal`. So any other failure of `Seal` is a fault in str
 | `indirect`, `inode-file`, `dirent` | `m/` | 65,536 | 65,537 | 65,553 |
 
 The limits are ADR 0062 §12's, and `Sealer.MaxBody` gives the last two columns. The first byte of
-each body is its form, and a compressed body is within the same limit (ADR 0073 §3). The kind
+each body is its block version, and a compressed body is within the same limit (ADR 0073 §3). The kind
 alone selects the prefix. No caller gives a key or a prefix.
 
 **What the kind does in each mode.** In an encrypted filesystem, a block that is asked for
@@ -427,8 +430,8 @@ and stops at the first that fails:
 | Check | Plain | Encrypted |
 |---|---|---|
 | Length | at most `MaxBody`, by `store.WithMaxBytes` before the body is read whole, and at least 1 byte | the same |
-| Form | one that the filesystem has. A form that strata does not know is judged as ADR 0073 §5 says | the same |
-| Least length of the form | 1 byte for form 0, and 5 for form 1 | 17 bytes for form 0, and 53 for form 1 |
+| Block version | 0, or 2 with `deflate`. Another known one is damage. One that strata does not know is judged as ADR 0073 §5 says | 1, or 3 with `deflate`. The rest is the same. So a regular block is damage here |
+| Least length of the version | 1 byte for version 0, and 5 for version 2 | 17 bytes for version 1, and 53 for version 3 |
 | Tag | none | AES-256-GCM, over the kind and the name |
 | Expansion, if the body is compressed | exactly the length that it names, within the limit of the kind | the same |
 | Name | SHA-256 of the plaintext | HMAC-SHA-256 of the plaintext, under the kind's name key |
@@ -456,7 +459,7 @@ held. The layer starts no other goroutine for it:
 1. Ask the tier, if there is one, with the flight's `ctx`.
 2. If the tier had a body, open it. If it passes, end with the plaintext. No event fires, and
    nothing is offered.
-3. If the tier's body is damaged, or has a form that strata does not know, call `Drop`, log it, and go
+3. If the tier's body is damaged, or has a block version that strata does not know, call `Drop`, log it, and go
    on. This happens whatever the store then answers.
 4. Read the flight's `ctx`, once. If it has ended, end here, with no `GET`, event or record.
 5. `Get` the object from the store, under `store.WithMaxBytes` with `MaxBody` of the kind.
@@ -628,7 +631,7 @@ object, and damage seen through one kind must be known for the other.
 |---|---|---|---|
 | `Stored`: this mount's `PUT` succeeded | `Known` | `Known` | `Known` |
 | `Verified`: a fetch from the store passed every check | `Known` | `Known` | `Suspect` |
-| `VerifyFailed`: a fetch from the store found damage, or a form that strata does not know (§2) | `Suspect` | `Suspect` | `Suspect` |
+| `VerifyFailed`: a fetch from the store found damage, or a block version that strata does not know (§2) | `Suspect` | `Suspect` | `Suspect` |
 | `GetNotFound`: a fetch from the store found no object | `Suspect` | `Suspect` | `Suspect` |
 | `Forgotten`: the entry is removed | none | `Unknown` | none |
 | `Overflowed`: see below | `Suspect` | none | none |
@@ -702,7 +705,7 @@ the layer logs one `Error` at the first overflow. The knowledge itself logs noth
 marks the one event that moved the count from 0 to 1, and the layer logs after the lock is
 released (§9).
 
-**One case has no such record.** If a body in a form that strata does not know causes the first
+**One case has no such record.** If a body with a block version that strata does not know causes the first
 overflow, the layer writes nothing (§2). A later overflow from real damage is not the first, so
 this mount never writes the record. No state is added for that:
 
@@ -716,7 +719,7 @@ repair: the next write would find the damaged object and skip. The rule above is
 both settings and costs one counter.
 
 **Who can grow it.** Any client that reads or writes can fill `Known`, up to its bound.
-`Suspect` grows where the bucket is damaged, where a block is missing, and where a body has a form that
+`Suspect` grows where the bucket is damaged, where a block is missing, and where a body has a block version that
 strata does not know. In a read-only mount of a filesystem of a higher level, the last can be
 many sound blocks. The bound holds for them too. A client that reads much can push useful
 entries out of `Known`. That costs uploads, which the same client could cause by writing.
@@ -885,7 +888,7 @@ times, and can return an error for one that took effect. Both are treated alike:
 
 - No event fires. The block stays `Unknown` or `Suspect`, so the next `Store` uploads it.
 - The second upload writes a body that opens to the same plaintext, because every body that `Seal`
-  makes for a name does, in each release that knows its form (ADR 0062 §13, invariant 1). The same holds for a late `PUT` that lands
+  makes for a name does, in each release that knows its block version (ADR 0062 §13, invariant 1). The same holds for a late `PUT` that lands
   after everything else. The bytes are mostly the same too, but nothing relies on that: another
   build can compress one block differently (ADR 0073 §11).
 - `Store` returns the error, so the consistency point does not swap. Its other blocks
@@ -1232,7 +1235,7 @@ type PrefixStats struct {
   long, it counts in `Missing` or `Damaged` as always. `PutErrors` counts a `PUT` whose error
   the leader returns as the store's own (§8). A `PUT` that was cut counts in `Puts` only.
 - `Damaged` and `Missing` count the answers of a `GET`, and so the events `VerifyFailed` and
-  `GetNotFound`. The one exception is a body in a form that strata does not know, which fires
+  `GetNotFound`. The one exception is a body with a block version that strata does not know, which fires
   `VerifyFailed` and counts in neither (§2). If `Open` failed for another reason, neither counts.
 - `StoreJoins` counts the calls of `Store` that joined another, once each, however often a
   call starts again. It rises in the hold in which the call first joins, before the call
@@ -1245,7 +1248,7 @@ type PrefixStats struct {
   that joined and then started again can count in `StoreJoins` and in one of the others.
   `ErrChanged` has no counter.
 - Each `Tier.Get` counts in at most one place. `TierHits` counts a body that passed every
-  check, `TierDamaged` one that failed a check or has a form that strata does not know, and `TierMisses` an answer of false. If `Open`
+  check, `TierDamaged` one that failed a check or has a block version that strata does not know, and `TierMisses` an answer of false. If `Open`
   failed for another reason, none counts. Without a tier, all three stay 0.
 
 **Which count follows from which outcome** of the scheduler (§19):
@@ -1301,8 +1304,8 @@ applies to each:
 | `block failed verification` | `Error` | a fetch from the store found damage |
 | `block missing` | `Error` | a fetch from the store found no object |
 | `block repaired` | `Info` | an upload removed a recorded `Suspect` entry (§7). After an overflow, an ordinary upload also goes from `Suspect` to `Known`, and is not logged |
-| `too many damaged blocks to remember` | `Error` | the first overflow of §7, once for each mount. If a body in a form that strata does not know caused that overflow, never in this mount (§7) |
-| `local cache entry failed verification` | `Warn` | a body from the tier failed a check, or has a form that strata does not know (§4) |
+| `too many damaged blocks to remember` | `Error` | the first overflow of §7, once for each mount. If a body with a block version that strata does not know caused that overflow, never in this mount (§7) |
+| `local cache entry failed verification` | `Warn` | a body from the tier failed a check, or has a block version that strata does not know (§4) |
 | `block fetch panicked` | `Error` | the code of a flight panicked, or called `runtime.Goexit` (§9) |
 | `block could not be compressed` | `Error` | the compressor failed on the block of this `Store`, and it is the first such block of the sealer (§8, ADR 0073 §9). This `Store` uploads it as it is. Once for each `Layer` |
 
@@ -1740,7 +1743,7 @@ from here on. It fires `Stored` and writes `block repaired`. Its tests use the n
 
 With P7 the block layer is complete, but for compression, and so is phase 1 but for what §13
 measures. Every property of §15 is then shown by a test. Compression comes with the parts C1, C2a, C2b and C3 of
-ADR 0073 §18, which also change some of P6's and P7's tests. What §2 and §4 say of a form that this release does
+ADR 0073 §18, which also change some of P6's and P7's tests. What §2 and §4 say of a block version that this release does
 not know, and what §6 says of the copy, is built with C2a. The reservations of §9 for `deflate` and the record of §10
 are built with C3. These stay open:
 
@@ -1799,7 +1802,7 @@ that expires current versions. ADR 0069, the ADR of the cutover, writes that tex
 | **Allow, with advice (the owner's decision)** | Nothing in this layer. The README tells the operator to add a lifecycle rule that expires noncurrent versions after a few days. It warns against a rule that expires current ones, which would delete live blocks |
 | Allow, and warn at the mount | `internal/store` needs a call that reads the bucket's versioning state, and the credential a permission for it. Whether ECS supports the call is not established |
 | Refuse at `strata create`, or at each mount | The same call. Users of a bucket that can never become unversioned would need another bucket |
-| Allow, with `HEAD` on by default for such buckets | The same call, and §8's weaker evidence. It saves only the block versions, which are the smaller part |
+| Allow, with `HEAD` on by default for such buckets | The same call, and §8's weaker evidence. It saves only the noncurrent versions of blocks, which are the smaller part |
 
 #### O2. Where the throughput probes live
 
@@ -2286,7 +2289,7 @@ Each is my judgement. The owner's decisions are in *Context*.
    was not measured. It does not shrink after repairs, so it can keep its few MiB.
 9. **The behaviour at the `Suspect` bound** (§7), and that it lasts until the mount ends.
    That a repeated failure counts again is also mine. To count blocks, the layer would have
-   to remember them, and there is no room. That an overflow from an unknown form has no record, and
+   to remember them, and there is no room. That an overflow from an unknown block version has no record, and
    takes the place of the one record, is the session's ruling of 2026-12-25.
 10. **`HEAD` compares the length** (§8). Nothing asked for it. It is free, and finds an
     object that is cut.
@@ -2374,7 +2377,7 @@ Each is my judgement. The owner's decisions are in *Context*.
     throw away a true answer. A look before the tier would save little.
 42. **An `Open` that fails for a fault of this process ends the flight**, also for a body from the
     tier (§4). The alternative was to go on to the store. The same call would then fail again,
-    after a paid `GET`. A body with an unknown form is another case since 2026-12-25: the tier's copy is
+    after a paid `GET`. A body with an unknown block version is another case since 2026-12-25: the tier's copy is
     dropped and the store decides, and the store's body fires `VerifyFailed` (§2, §4).
 43. **A closed layer is judged before an invalid argument** (§2). §12 says that every later
     `Fetch` gives `ErrClosed`. Either order is harmless, since an invalid `Ref` is a fault in

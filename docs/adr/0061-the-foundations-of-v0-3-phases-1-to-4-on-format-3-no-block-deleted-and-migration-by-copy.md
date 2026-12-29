@@ -539,7 +539,7 @@ an item to another ADR of this table by saying so.
 | 0070 | Admin commands on format 3 (the successor to ADR 0046): `info`; `verify` with and without the key, which never reads the flash cache; `snapshots` retired or showing the retained roots; `BREAKING:` output | none |
 | 0071 | Read-ahead and prefetch | §7 |
 | 0072 | The local flash cache and its three flags | §7 |
-| 0073 | Compression (#278), which lands after 0066 and 0067: the form of a stored body, the key of a compressed block, the `compression` line of the configuration object, the defaults and the warning, the reader's bounds, and memory | §3, §4, §13 |
+| 0073 | Compression (#278), which lands after 0066 and 0067: the block version of a stored body, the key of a compressed block, the `compression` line of the configuration object, the defaults and the warning, the reader's bounds, and memory | §3, §4, §13 |
 
 The ADR for content-defined chunking (#18) takes the next free number after its
 measurement, in any release. The v0.4 ADRs for snapshots and the sweeper follow

@@ -18,7 +18,7 @@ const plainText = "plain sealer"
 const plainFsinfoLeast = fsinfoHeaderLen + sha256.Size
 
 // plainSealer is the Sealer of a filesystem that is not encrypted. A body is the
-// form byte and the plaintext, and a name is the SHA-256 of the plaintext alone.
+// block version and the plaintext, and a name is the SHA-256 of the plaintext alone.
 // That finds accidental damage, and claims nothing against anyone who can write the
 // bucket (ADR 0062 §1, §3; ADR 0073 §3).
 //
@@ -55,12 +55,12 @@ func (s *plainSealer) Config() Config {
 	return s.config
 }
 
-// MaxBody is the limit of a plaintext and the form byte (ADR 0073 §3).
+// MaxBody is the limit of a plaintext and the block version (ADR 0073 §3).
 func (s *plainSealer) MaxBody(k Kind) int64 {
 	if !k.Valid() {
 		return 0
 	}
-	return maxPlaintext(k, s.config) + formLen
+	return maxPlaintext(k, s.config) + versionLen
 }
 
 // Name hashes the plaintext alone: in plain mode the kind does not enter (ADR
@@ -74,8 +74,8 @@ func (s *plainSealer) Name(k Kind, plaintext []byte) (Name, error) {
 
 // Seal reads plaintext once, to copy it. It names the copy, so a caller that
 // changes its buffer meanwhile gets a refusal or a body that has its name, and
-// never a body stored under another name (ADR 0062 §13). The form is always 0 (ADR
-// 0073 §3, §18).
+// never a body stored under another name (ADR 0062 §13). The block version is always
+// versionRegular (ADR 0073 §3, §18).
 func (s *plainSealer) Seal(k Kind, plaintext []byte, want Name) ([]byte, error) {
 	if err := checkPlaintext(k, int64(len(plaintext)), maxPlaintext(k, s.config)); err != nil {
 		return nil, err
@@ -83,10 +83,10 @@ func (s *plainSealer) Seal(k Kind, plaintext []byte, want Name) ([]byte, error) 
 	if want == (Name{}) {
 		return nil, errors.New("seal: asked to seal a block under the name of a hole")
 	}
-	body := make([]byte, formLen+len(plaintext))
-	body[0] = formAsIs
-	copy(body[formLen:], plaintext)
-	name, err := plainName(body[formLen:])
+	body := make([]byte, versionLen+len(plaintext))
+	body[0] = versionRegular
+	copy(body[versionLen:], plaintext)
+	name, err := plainName(body[versionLen:])
 	if err != nil {
 		return nil, err
 	}
@@ -112,17 +112,17 @@ func (s *plainSealer) Open(k Kind, name Name, body []byte) ([]byte, error) {
 	if int64(len(body)) > s.MaxBody(k) {
 		return nil, fmt.Errorf("a block of kind %s is too long: %w", k, ErrCorrupt)
 	}
-	return openForm(k, s.config.Compression, body, func(rest []byte) ([]byte, error) {
-		return s.openAsIs(k, name, rest)
+	return openBody(k, versionRegular, body, func(rest []byte) ([]byte, error) {
+		return s.openRest(k, name, rest)
 	})
 }
 
-// openAsIs opens rest, which is what follows the form byte of a body of form 0. It
+// openRest opens rest, which is what follows the version byte of a regular block. It
 // hashes its own copy, so the bytes that were checked are the bytes that it returns,
 // even if whoever gave the body still writes to it. The capacity of the copy is its
 // length, so that the cache of the block layer keeps it without another copy (ADR
 // 0063 §6; ADR 0073 §10).
-func (s *plainSealer) openAsIs(k Kind, name Name, rest []byte) ([]byte, error) {
+func (s *plainSealer) openRest(k Kind, name Name, rest []byte) ([]byte, error) {
 	plaintext := make([]byte, len(rest))
 	copy(plaintext, rest)
 	if Name(sha256.Sum256(plaintext)) != name {

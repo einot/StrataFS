@@ -338,7 +338,7 @@ func endsEdit(err error) bool {
 }
 
 // storeFailure returns the object of an error that says nothing about the block,
-// and false for one that does (ADR 0065 §12, "The early stop"). A body in a form that
+// and false for one that does (ADR 0065 §12, "The early stop"). A block version that
 // this release does not know is about the block too. err is not one that ends Edit.
 func storeFailure(err error) (block.Ref, bool) {
 	e, ok := err.(*block.Error)

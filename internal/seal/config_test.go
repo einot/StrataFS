@@ -63,7 +63,7 @@ func checkPlainAccepted(t *testing.T, what string, object []byte, maxChunk uint3
 		t.Errorf("%s: Config() = %+v, want %+v (ADR 0062 §6)", what, got, want)
 	}
 	if got, want := s.MaxBody(seal.KindData), int64(maxChunk)+1; got != want {
-		t.Errorf("%s: MaxBody(data) = %d, want the max-chunk and the form byte, %d (ADR 0062 §6, §13, ADR 0073 §3)", what, got, want)
+		t.Errorf("%s: MaxBody(data) = %d, want the max-chunk and the version byte, %d (ADR 0062 §6, §13, ADR 0073 §3)", what, got, want)
 	}
 }
 

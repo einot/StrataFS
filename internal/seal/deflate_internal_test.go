@@ -100,12 +100,12 @@ func deflateTestRefused(t *testing.T, what string, z, p []byte) {
 	}
 }
 
-func TestFormLimit(t *testing.T) {
+func TestCompressedLimit(t *testing.T) {
 	for _, c := range []struct{ n, want int }{
 		{0, 0}, {1, 0}, {8, 7}, {9, 7}, {65536, 57344}, {1048576, 917504},
 	} {
-		if got := formLimit(c.n); got != c.want {
-			t.Errorf("formLimit(%d) = %d, want %d (ADR 0073 §8)", c.n, got, c.want)
+		if got := compressedLimit(c.n); got != c.want {
+			t.Errorf("compressedLimit(%d) = %d, want %d (ADR 0073 §8)", c.n, got, c.want)
 		}
 	}
 }
@@ -146,8 +146,8 @@ func TestDeflateRoundTrip(t *testing.T) {
 			deflateTestGives(t, fmt.Sprintf("%d bytes of %s", n, c.name), z, c.p)
 		}
 	}
-	if n := len(deflateTestStream(t, deflateTestShrinks(65536))); n > formLimit(65536) {
-		t.Errorf("65536 bytes of repeated text give a stream of %d bytes, want at most %d, or no test here compresses (ADR 0073 §8)", n, formLimit(65536))
+	if n := len(deflateTestStream(t, deflateTestShrinks(65536))); n > compressedLimit(65536) {
+		t.Errorf("65536 bytes of repeated text give a stream of %d bytes, want at most %d, or no test here compresses (ADR 0073 §8)", n, compressedLimit(65536))
 	}
 }
 
@@ -367,13 +367,13 @@ func TestCompressWithDeflateBlock(t *testing.T) {
 	for _, n := range []int{4096, 65536, 1048576} {
 		c := newCompressor()
 		p := deflateTestShrinks(n)
-		z, ok := c.compress(KindData, Name{1}, p, make([]byte, 0, formLimit(n)))
-		if !ok || len(z) > formLimit(n) {
-			t.Errorf("compress of %d bytes that shrink gives %d bytes, %v, want at most %d and true (ADR 0073 §8)", n, len(z), ok, formLimit(n))
+		z, ok := c.compress(KindData, Name{1}, p, make([]byte, 0, compressedLimit(n)))
+		if !ok || len(z) > compressedLimit(n) {
+			t.Errorf("compress of %d bytes that shrink gives %d bytes, %v, want at most %d and true (ADR 0073 §8)", n, len(z), ok, compressedLimit(n))
 		} else {
 			deflateTestGives(t, fmt.Sprintf("compress of %d bytes", n), z, p)
 		}
-		if _, ok := c.compress(KindData, Name{2}, deflateTestRandom(n), make([]byte, 0, formLimit(n))); ok {
+		if _, ok := c.compress(KindData, Name{2}, deflateTestRandom(n), make([]byte, 0, compressedLimit(n))); ok {
 			t.Errorf("compress of %d random bytes: ok = true, want false (ADR 0073 §8)", n)
 		}
 		deflateTestCounts(t, fmt.Sprintf("%d bytes that shrink and %d random ones", n, n), c, 0, CompressFault{})
@@ -493,7 +493,7 @@ func TestCompressFaultsFromManyGoroutines(t *testing.T) {
 					t.Errorf("counts after %d faults of this goroutine = %d, %+v, want at least as many, and the first fault, which was %+v (ADR 0073 §9)", round+1, n, first, seen)
 				}
 				seen = first
-				if z, ok := c.compress(KindData, Name{200}, p, make([]byte, 0, formLimit(len(p)))); !ok || !inflatesTo(z, p) {
+				if z, ok := c.compress(KindData, Name{200}, p, make([]byte, 0, compressedLimit(len(p)))); !ok || !inflatesTo(z, p) {
 					t.Errorf("compress of %d bytes in a goroutine gives %d bytes, %v, want a stream for them (ADR 0073 §14)", len(p), len(z), ok)
 				}
 			}

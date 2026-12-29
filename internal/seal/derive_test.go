@@ -27,7 +27,7 @@ const tagLen = 16
 
 const keyedFsinfoLeast = 120
 
-// keyedExtra is what a body of form 0 has beside its ciphertext: the form byte and the
+// keyedExtra is what a body of version 1 has beside its ciphertext: the version byte and the
 // tag (ADR 0062 §3, ADR 0073 §3).
 const keyedExtra = 1 + tagLen
 
@@ -112,13 +112,13 @@ func (d derived) blockKey(k seal.Kind, name seal.Name) []byte {
 	return expand(d.body, string(d.ad(k, name)))
 }
 
-// sealAs seals plaintext under any name, which strata must never do. The body has form 0,
-// so byte 0 stands in front of the ciphertext (ADR 0073 §3).
+// sealAs seals plaintext under any name, which strata must never do. The body has block
+// version 1, so the byte 1 stands in front of the ciphertext (ADR 0073 §3).
 func (d derived) sealAs(k seal.Kind, name seal.Name, plaintext []byte) []byte {
-	return gcmOf(d.blockKey(k, name)).Seal([]byte{0}, zeroNonce, plaintext, d.ad(k, name))
+	return gcmOf(d.blockKey(k, name)).Seal([]byte{1}, zeroNonce, plaintext, d.ad(k, name))
 }
 
-// openAs checks only the tag, and neither the form nor the name.
+// openAs checks only the tag, and neither the block version nor the name.
 func (d derived) openAs(k seal.Kind, name seal.Name, body []byte) ([]byte, error) {
 	return gcmOf(d.blockKey(k, name)).Open(nil, zeroNonce, body[1:], d.ad(k, name))
 }

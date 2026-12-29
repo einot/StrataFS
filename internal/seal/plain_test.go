@@ -34,7 +34,7 @@ func bothSizes(t *testing.T) []sized {
 	}
 }
 
-// limit is the plaintext limit of ADR 0062 §12. A body can be longer: by its form byte in
+// limit is the plaintext limit of ADR 0062 §12. A body can be longer: by its version byte in
 // plain mode, and by that and the tag in encrypted mode.
 func (z sized) limit(k seal.Kind) int {
 	if k == seal.KindData {
@@ -130,7 +130,7 @@ func TestPlainRoundTrip(t *testing.T) {
 					t.Errorf("%s: Seal: %v, want a body (ADR 0062 §14, property 1)", what, err)
 					continue
 				}
-				if !bytes.Equal(body, plainFormZero(plaintext)) {
+				if !bytes.Equal(body, plainBody(plaintext)) {
 					t.Errorf("%s: the body of %d bytes is not the byte 0 and the plaintext (ADR 0062 §3)", what, len(body))
 				}
 				if int64(len(body)) > z.s.MaxBody(k) {
@@ -162,7 +162,7 @@ func TestPlainAboveTheLimit(t *testing.T) {
 			what := fmt.Sprintf("max-chunk %d, %v, %d bytes", z.dataLimit, k, len(long))
 			checkNameRefused(t, what, z.s, k, long)
 			checkSealRefused(t, what+" (§13, invariant 11)", z.s, k, long, plainName(long), mNothing)
-			checkOpenRefused(t, what+" (§3, step 1)", z.s, k, plainName(long), plainFormZero(long), mCorrupt)
+			checkOpenRefused(t, what+" (§3, step 1)", z.s, k, plainName(long), plainBody(long), mCorrupt)
 		}
 	}
 }
@@ -213,8 +213,9 @@ func TestPlainSealRefusals(t *testing.T) {
 	}
 }
 
-// A changed bit of byte 0 gives form 1 or one that strata does not know. Both are damage
-// here, since the rest is a sound body (ADR 0073 §5). form_test.go has the other cases.
+// A changed bit of byte 0 gives version 1, which this filesystem cannot hold, or a version that
+// strata does not know. The second is damage too, since the rest is that of a sound body (ADR
+// 0073 §5). block_version_test.go has the other cases.
 func TestPlainOpenRefusals(t *testing.T) {
 	s := g3Sealer(t)
 	plaintext := []byte("strata")
@@ -240,8 +241,8 @@ func TestPlainOpenRefusals(t *testing.T) {
 	}
 	for _, k := range invalidKinds {
 		what := fmt.Sprintf("Kind(%d)", uint8(k))
-		checkOpenRefused(t, what+" (§13, invariant 11)", s, k, name, plainFormZero(plaintext), mNothing)
-		checkOpenRefused(t, what+", another name (§13, invariant 11)", s, k, other, plainFormZero(plaintext), mNothing)
+		checkOpenRefused(t, what+" (§13, invariant 11)", s, k, name, plainBody(plaintext), mNothing)
+		checkOpenRefused(t, what+", another name (§13, invariant 11)", s, k, other, plainBody(plaintext), mNothing)
 	}
 }
 
@@ -282,7 +283,7 @@ func TestPlainSealSharesNoMemory(t *testing.T) {
 		plaintext := bytes.Clone(original)
 		body := mustSeal(t, s, k, plaintext)
 		clear(plaintext)
-		if !bytes.Equal(body, plainFormZero(original)) {
+		if !bytes.Equal(body, plainBody(original)) {
 			t.Errorf("%v: a change of the plaintext after Seal changed the body, want no shared memory (ADR 0062 §14, property 15)", k)
 		}
 		plaintext = bytes.Clone(original)
@@ -312,7 +313,7 @@ func TestPlainSealerConcurrentUse(t *testing.T) {
 	s := g3Sealer(t)
 	config := s.Config()
 	plaintext := pat(4096)
-	name, body := plainName(plaintext), plainFormZero(plaintext)
+	name, body := plainName(plaintext), plainBody(plaintext)
 	payload := pat(300)
 	object := unhex(t, g8Object)
 
@@ -412,7 +413,7 @@ func TestPlainSealerInsideOtherValuesShowsNoID(t *testing.T) {
 }
 
 // Invariant 12 of ADR 0062 §13 covers a body and a plaintext too. As a body, the marker
-// begins with M, which is a form that strata does not know (ADR 0073 §5).
+// begins with M, which is a block version that strata does not know (ADR 0073 §5).
 func TestPlainErrorsRepeatNothing(t *testing.T) {
 	s := g3Sealer(t)
 	text := []byte(marker)
@@ -420,7 +421,7 @@ func TestPlainErrorsRepeatNothing(t *testing.T) {
 	_, err := s.Open(seal.KindData, other, text)
 	checkRepeatsNothing(t, "Open of bytes that nobody sealed", err)
 	checkMatch(t, "Open of bytes that nobody sealed", err, mNewer)
-	_, err = s.Open(seal.KindData, other, plainFormZero(text))
+	_, err = s.Open(seal.KindData, other, plainBody(text))
 	checkRepeatsNothing(t, "Open under another name", err)
 	checkMatch(t, "Open under another name", err, mCorrupt)
 	_, err = s.Seal(seal.KindData, text, other)
