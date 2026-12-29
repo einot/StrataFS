@@ -63,6 +63,7 @@ vector changed.
 *Consequences* say where. One duty is replaced. A file for which `Check` gives `ErrMismatch` is not left out of a point: the mount
 stops writing (ADR 0068 §5). ADR 0068 §13 also gives the package a new method, `Missing`, with its signature. Part P4a of that ADR
 writes it. The format, the package as it is and the four decisions of 2026-12-23 did not change.
+**Revised:** 2026-12-28 — for ADR 0069, O9. After a failure of the store, a read gets `vfs.ErrJukebox` too, and not `vfs.ErrIO` (§12).
 **Issue:** #15 (phase 2), with #18, #111, #260, #266 and #278
 
 ## Context
@@ -1424,7 +1425,7 @@ block layer joins equal fetches.
 - **Policy.** The checks of `Splice`, `Check`, `ReadAt` and `Walk` judge arguments and bytes, and not a caller. So
   they are validators (ADR 0014, Assumption 18).
 - **What ADR 0069 must look at.** E10 exempts the clamp of `Write` at `MaxFileSize`, in
-  `internal/blobfs`. The new backend needs its own answer.
+  `internal/blobfs`. The new backend needs its own answer. It is E31, since 2026-12-28 (ADR 0069 §11).
 
 `docs/vocabulary.md` gains no entry.
 
@@ -1632,7 +1633,8 @@ recommends to the backend:
 | `block.ErrClosed` | as a call on a closed mount (ADR 0033) |
 
 ADR 0068 decides one row in another way. After a store's failure, a call that changes something gets `vfs.ErrJukebox`, and has
-changed nothing (its §3). A read keeps `vfs.ErrIO`.
+changed nothing (its §3). **Since 2026-12-28 a read gets `vfs.ErrJukebox` too**, by the owner's decision O9 (ADR 0069 §5). That section also
+says which errors are a store's failure. It gives `vfs.ErrJukebox` for the end of the caller's `ctx`, which has no reader any more.
 
 ### 13. How it is verified
 

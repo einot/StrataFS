@@ -1531,6 +1531,29 @@ All eight exist since 2026-12-28. Each was confirmed by reading. The code is in 
 Go keyword or predeclared identifier, or a TLA+ reserved word. V18 has `StoredIsOneState` and some of the actions and
 definitions too, and V15 has `Land`, in modules of their own.
 
+## V20. Reads and the store
+
+Whether the store answers the fetches of a mount (ADR 0069 §5). It is a machine in `internal/bucketfs`, which part P7c of ADR
+0069 §13 brings. Every entry is reserved, ADR 0069, until that code exists. Its Go types are `readHealth` and `readEvent`. Its
+table is `readHealths`, named `"reads"`, after the field `reads` of what all fetchers of a mount share. It decides only what is
+logged, and no gate reads it.
+
+| Name | Kind | Go | Meaning |
+|---|---|---|---|
+| `Answered` | state | `readsAnswered` | the store answered the last fetch that counts, or no fetch has failed yet |
+| `Away` | state | `readsAway` | a fetch has failed because the store cannot be reached or refuses, and the store has answered none since |
+
+| From | To | Event | Go | When |
+|---|---|---|---|---|
+| `Answered`, `Away` | `Away` | `FetchFailed` | `readsFetchFailed` | a fetch ends with an error of the class *away* of ADR 0069 §5, or a clock cuts it after it ran for 10 s |
+| `Away` | `Answered` | `FetchDone` | `readsFetchDone` | the store answers a fetch, with the block or with an error of the class *lost* |
+
+A cached block, a closed mount, a fault of strata, a call that its caller has cancelled and a permit that does not come fire nothing.
+This machine and V17 are not the same. V17 follows the consistency points and holds back changes. This one follows the fetches and holds back nothing.
+
+**Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four modules, a Go
+keyword or predeclared identifier, or a TLA+ reserved word. V17 has the state `Answering`, which is another name.
+
 ## Operators of the standard modules
 
 Rule 1 rules out a bare name equal to any of these, and ADR 0013 §3 a

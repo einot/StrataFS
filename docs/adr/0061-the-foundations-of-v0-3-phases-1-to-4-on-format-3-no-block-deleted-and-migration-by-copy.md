@@ -50,6 +50,8 @@ point, so its rows in §1 and §9 no longer say "`IN_CP` deferral". `SETATTR` wa
 of ADR 0068 that meet their points. §3 also says when a point starts under `--async-namespace`. §9 names
 ADR 0074, the write cache, which comes right after v0.3. §10 gains rows on `Commit`, on a diverged mount
 and on `--max-dirty`. §11 names a third way in which phases 1 to 4 are worse. No decision of the owner changed.
+**Revised:** 2026-12-28 — for ADR 0069. Its row in §9 now names the first `vfs.FS` on format 3 too, which comes before the cutover.
+The table of §10 has five new rows. No decision moved.
 **Issue:** #15; with #9, #14, #16, #17, #18, #54, #106, #111 and #153
 
 ## Context
@@ -531,7 +533,7 @@ an item to another ADR of this table by saying so.
 | 0066 | Directories: the `dirent` format, keyed-hash order and its salt, the first-key index, the cookie, the zero verifier, the error for a full hash prefix, name rules (ADRs 0047 and 0052), `.snapshot` refused; `vfs.FS.ReadDir`'s doc comment | §4 |
 | 0067 | `fsinfo` format 3, create and mount: the codec with K, W, the change counter and the snapshot table; one-read load (ADR 0020); the opt-in (ADR 0021); a failed swap settled by one read (ADR 0022); `strata create` and resumable creation (the successor to ADR 0039); the refusal of format 2; the read-only refresh; the writer id and attempt nonce (#141); the spec `FsinfoSwap.tla` | §4, §5 |
 | 0068 | The consistency point and group commit: dirty state, a write during a point, truncate atomicity (ADR 0012), the read view (ADR 0005), a later point carrying what an earlier one missed (ADR 0023), the budget (ADR 0003), triggers, shutdown (ADR 0033), group commit and `--async-namespace` (ADR 0042), the re-chunk rule, the state machines, the specs `ConsistencyPoint.tla` and `TreeData.tla`; `vfs.FS.Commit`'s promise | §5, §9 |
-| 0069 | Retiring the proof of concept: the cutover, deleting `internal/blobfs`, retiring `CommitProtocol`'s trace (an ADR 0013 revision), the `NfsDurability` trace again, exemptions E1, E3 to E5, E10, E11, E13 and E15 revoked, scope notes on the ADRs written for `blobfs`, the flags removed | §14, §16 |
+| 0069 | In its first half, the first `vfs.FS` on format 3: `internal/bucketfs`, what a read gives while the store is away, the permits of a read, `ReadDir`'s `max` (#250), and the totals for FSSTAT. In its second half, retiring the proof of concept: the cutover, deleting `internal/blobfs`, retiring `CommitProtocol`'s trace (an ADR 0013 revision), the `NfsDurability` trace again, exemptions E1, E3 to E5, E10, E11, E13 and E15 revoked, scope notes on the ADRs written for `blobfs`, the flags removed | §14, §16 |
 | 0070 | Admin commands on format 3 (the successor to ADR 0046): `info`; `verify` with and without the key, which never reads the flash cache; `snapshots` retired or showing the retained roots; `BREAKING:` output | none |
 | 0071 | Read-ahead and prefetch | §7 |
 | 0072 | The local flash cache and its three flags | §7 |
@@ -570,13 +572,19 @@ defect of one of them.
 | The order of `ReadDir` | Real entries in byte order of name | Keyed-hash order, which no test can predict | Decision 6; ADR 0066 |
 | `ReadDir`'s verifier | Not zero. It changes when the directory changes. A call with a cookie that is not 0 and an old verifier that is not zero fails with `ErrBadCookie` | Always zero. A cookie the backend issued never fails with `ErrBadCookie`, and survives the insert or removal of other entries | ADR 0066 |
 | The value of `MaxFileSize` | 2^20 chunks (ADR 0007) | ADR 0064's | ADR 0064 |
+| `ReadDir`'s `max` | An estimate. A reply can be larger, and no call fails with `ErrTooSmall` | Exact, by the size of the reply. `ErrTooSmall` if the first entry does not fit | ADR 0069 §3; #250 |
+| The name `.snapshot` in the root directory | As any other name | No call can add it: `vfs.ErrInval` | ADR 0066 §7 |
+| What a call that only reads gives while the store cannot be reached | The error of the store, as an I/O error | `vfs.ErrJukebox`, for a listing with attributes too | ADR 0069 §5, O9 |
+| A `Write` over several chunks, if a later one cannot be fetched | It can write the chunks before it, and return a short count | All bytes or none, with an error | ADR 0069 §7 |
+| A `Write` that waits while its file is removed | It returns nil | `vfs.ErrStale` | ADR 0069 §7 |
 
 `blobfs`'s column describes its code as read at `f2da73b`. The new backend's
 column is the target that its ADRs fix, and it binds the suite only once those
 ADRs are accepted. The three rows of ADR 0068 on `Commit`, on a diverged mount and
 on `--max-dirty` were added on 2026-12-27, from the code at `234a82d`. The suite cannot reach them through
 `vfs.FS` alone: they need a store that fails, a second writer, or the command line.
-The tests of ADR 0068 §14 and of the cutover (ADR 0069) cover them. What every
+The tests of ADR 0068 §14 and of the cutover (ADR 0069) cover them. The last five rows were added on
+2026-12-28, from the code at `b4195b1`. The suite can reach the first two of these. ADR 0069 §12 has the tests of the other three. What every
 backend must show about `ReadDir`, whatever it declares:
 
 - a listing that follows the cookies from 0 returns every entry exactly once;

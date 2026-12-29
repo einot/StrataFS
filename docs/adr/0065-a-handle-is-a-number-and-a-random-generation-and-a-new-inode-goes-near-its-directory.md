@@ -53,6 +53,8 @@ it. Test 22 says what it means for that test, and §16 asks for one more test. N
 **Revised:** 2026-12-28, third — for the contract of part P5b of ADR 0068. The last block of the file is taught at the first
 creation and not at the mount (§7), and block 0 only when a creation or a removal reads it. The table of §16 says so. No rule
 of the format and no code of the package changes.
+**Revised:** 2026-12-28, fourth — for ADR 0069. After a failure of the store, a read gets `vfs.ErrJukebox` too (its O9; §5, §12). §11 has the
+symbol of the backend's code that sets the create verifier. A damaged parent no longer fails the listing of its child (§9).
 **Issue:** #15 (phase 3) and #107
 
 ## Context
@@ -304,8 +306,9 @@ offset size field
 
 - **A failure is never `vfs.ErrStale`.** A client that gets a stale handle drops the object. A
   short failure of the store must not do that.
-- **ADR 0068 §3 decides one case in another way.** If the block cannot be fetched because the store failed, a call
-  that changes something gets `vfs.ErrJukebox`, and has changed nothing. A call that only reads keeps `vfs.ErrIO`.
+- **ADR 0068 §3 and ADR 0069 §5 decide one case in another way.** If the block cannot be fetched because the store
+  failed, the call gets `vfs.ErrJukebox`, and has changed nothing. That goes for a call that only reads too, since
+  2026-12-28 (ADR 0069, O9). A block that the store does not have still gives `vfs.ErrIO`.
 - **A free record is judged before the generation is compared**, so a handle with generation 0
   finds nothing.
 - **A handle of format 2 has 16 bytes**, so it is refused as a bad handle.
@@ -591,8 +594,11 @@ need the parent from a handle alone, also after a restart. So the record holds i
 - **A parent that is no used directory is damage only in one case.** The child, looked up again
   in the same hold (§16), must still exist and still name that parent. Then the call fails with
   `vfs.ErrIO`. If the child is gone, the call fails with `vfs.ErrStale`. If the child names
-  another parent now, strata starts again from the child. This holds for `..`. For the walk
+  another parent now, strata starts again from the child. This holds for `LOOKUP` of `..`. For the walk
   upward, the number of moves takes the place of that second look-up, as the last bullet says.
+- **A listing does not fail for it**, since 2026-12-28 (ADR 0069 §3). `READDIR` needs only the number of the
+  parent, which the child's record has. With attributes, a parent that is lost or no used directory leaves
+  `..` without attributes and handle. So a sound directory stays listable.
 - **The walk upward ends** at the directory it looks for, at record 1, or at an error. A hostile
   bucket can make a loop. So the walk remembers one directory and compares each later one with
   it. It replaces that one after 1, 2, 4, 8 and so on steps. If the two are equal, the walk ends
@@ -682,7 +688,7 @@ Two more things can then fail, because `Splice` must read such a block for them 
 - **The create verifier is exempt from the state rule: E18.** The code is `Record.Exclusive` and
   `Record.Verifier` in `internal/inode`. These write them:
   - `decode`, an unexported helper that fills a `Record` from the bytes. Only `Codec.Judge` calls it;
-  - the code of the backend that makes an object. The ADR that writes it adds its symbol to E18;
+  - the code of the backend that makes an object, which is `(*FS).newObject` in `internal/bucketfs` (ADR 0069 §8);
   - `(*Record).ClearVerifier`.
 
   The reasons are those of E15. The verifier is set only in the step that makes the object. One
@@ -1092,8 +1098,8 @@ backend maps them as ADR 0064 §12 says. The others:
 | `ErrTooMany` | `vfs.ErrMLink` | Nothing: a limit is reached |
 | `ErrInvalid`, and `fsm.ErrIllegal` without `ErrDamaged` or a `*VersionError` | `vfs.ErrIO`, logged as a fault of strata | strata |
 
-ADR 0068 §3 decides one case in another way, as ADR 0064 §12 says too. After a failure of the store, a call that changes
-something gets `vfs.ErrJukebox`, and has changed nothing. `*BlocksError` comes only from `Edit`, so only at a point, where
+ADR 0068 §3 and ADR 0069 §5 decide one case in another way, as ADR 0064 §12 says too. After a failure of the store, a call gets
+`vfs.ErrJukebox`, and has changed nothing. `*BlocksError` comes only from `Edit`, so only at a point, where
 no call gets it as its answer (ADR 0068 §5).
 
 **Seams for tests**, not exported:

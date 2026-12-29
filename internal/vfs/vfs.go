@@ -261,6 +261,10 @@ const MaxSymlinkTarget = 4096
 // one for not being valid UTF-8. No directory holds such a name, so unless the
 // call is refused for another reason first it fails with ErrNoEnt.
 //
+// A backend may keep the name .snapshot in the root directory for itself.
+// Create, CreateExclusive, Mkdir, Symlink and Rename's toName then fail there
+// with ErrInval for that name, and change nothing (ADR 0066 §7).
+//
 // A client judges by an object's times whether what it has cached is stale, so
 // which call moves which time is part of the contract. To move a time is to set
 // it to the server's clock, as read in the step that makes the call's change.
@@ -288,11 +292,11 @@ const MaxSymlinkTarget = 4096
 // Write of no bytes, a SetAttr that sets no attribute, a Create or
 // CreateExclusive that answers with an object that exists, and a Rename of a
 // name onto itself. A call that fails changes no time either, unless it fails
-// because its change could not be made durable. A Write that fails so has written
-// its bytes and moved the file's times. A SetAttr that fails has changed nothing,
-// whatever the reason, as SetAttr says. Whether any other call can fail so, and
-// what it then leaves changed, its times included, is open (ADR 0042, "What this
-// does not decide").
+// because its change could not be made durable. Any call that changes something
+// can fail so. What it then leaves changed, Commit says.
+//
+// A call that changes nothing may fail with ErrJukebox while the backend cannot
+// reach what it stores. The client then sends the same call again (ADR 0069, O9).
 //
 // The server's clock is a wall clock. Whether a change must move ctime to a
 // value that it never had before is open (ADR 0030, "What this does not
@@ -326,9 +330,13 @@ type FS interface {
 	// and applies none of sa, unless a mount that takes no changes or a time
 	// whose How is out of range refuses the call first, as said below.
 	// SetAttr applies every attribute sa sets or none of them: a call that
-	// returns an error has changed nothing, and one that returns nil has
-	// applied all of sa. Whether c may make each change is judged against the
-	// object as it stands in the step that applies sa.
+	// returns an error has changed nothing, unless it could not make the change
+	// durable, and one that returns nil has applied all of sa. Whether c may
+	// make each change is judged against the object as it stands in the step
+	// that applies sa.
+	//
+	// Of the mode that sa.Mode sets, only the bits in 0o7777 are kept, and a call
+	// is not refused for the others.
 	//
 	// A SetAttr that sets a size is for a regular file. Given a directory it
 	// fails with ErrIsDir, and given any other object, a symbolic link
@@ -363,9 +371,9 @@ type FS interface {
 	// unguarded. A guard that matches, on a call that sets nothing else,
 	// changes nothing.
 	//
-	// A SetAttr that returns nil having set at least one attribute also
-	// clears any verifier CreateExclusive stored with the object. One that
-	// sets nothing, a guard alone included, clears nothing.
+	// A SetAttr that has set at least one attribute also clears any verifier
+	// CreateExclusive stored with the object. One that sets nothing, a guard
+	// alone included, clears nothing.
 	SetAttr(ctx context.Context, c Caller, h Handle, sa SetAttr) (Attr, error)
 	Lookup(ctx context.Context, c Caller, dir Handle, name string) (Handle, Attr, error)
 
@@ -429,17 +437,17 @@ type FS interface {
 	// sends the rest in another WRITE and is refused. An empty write is not
 	// refused for its offset.
 	//
-	// A Write that returns nil having written at least one byte also clears
-	// any verifier CreateExclusive stored with the file.
+	// A Write that has written at least one byte also clears any verifier
+	// CreateExclusive stored with the file.
 	Write(ctx context.Context, c Caller, h Handle, off uint64, data []byte, how Stability) (uint32, Stability, error)
 
-	// Commit makes changes durable. SetAttr, Create, CreateExclusive, Mkdir,
-	// Symlink, Remove, Rmdir and Rename may each return nil before their
-	// change is durable; a crash before then undoes it, and no later call
-	// reports that. A Write that reports Unstable may return before its bytes
-	// are durable too, but a client learns of their loss from the write
-	// verifier in a later WRITE or COMMIT reply (RFC 1813 §3.3.7), and sends
-	// them again.
+	// Commit makes changes durable. A SetAttr, Create, CreateExclusive, Mkdir,
+	// Symlink, Remove, Rmdir or Rename that returns nil has made its change
+	// durable, unless the backend was told not to wait for them. Then a crash can
+	// undo a change whose call returned nil, and no later call reports that. A
+	// Write that reports Unstable may return before its bytes are durable, but a
+	// client learns of their loss from the write verifier in a later WRITE or
+	// COMMIT reply (RFC 1813 §3.3.7), and sends them again.
 	//
 	// A Commit that returns nil has made durable every change, to any object,
 	// whose call returned nil before the Commit began, whatever h, off and
@@ -447,6 +455,13 @@ type FS interface {
 	// or FileSync that returns nil, its own bytes included. One of either that
 	// fails promises nothing about those changes, which stay in effect and may
 	// still become durable later.
+	//
+	// A call that changed something and could not make it durable in time fails
+	// with ErrIO. A Write can fail with ErrJukebox instead. The change stays in
+	// effect, its times and a verifier that it cleared included, and may still
+	// become durable later. ErrJukebox says that the client should send the same
+	// call again, and that this is safe: the call changed nothing, or it is a
+	// Commit or a Write.
 	Commit(ctx context.Context, h Handle, off uint64, count uint32) error
 
 	// Create serves RFC 1813's UNCHECKED creation, with excl false, and
@@ -536,8 +551,8 @@ type FS interface {
 	// all zeros included.
 	//
 	// A file holds the verifier it was made with until the first SetAttr that
-	// returns nil having set at least one attribute, or the first Write that
-	// returns nil having written at least one byte, whichever comes first.
+	// has set at least one attribute, or the first Write that has written at
+	// least one byte, whichever comes first.
 	// From then on it holds none, and no verifier matches it. No other call
 	// clears it, a call that changes only the file's ctime included. The
 	// verifier belongs to the file, not to the name: Rename, which sets the
@@ -548,7 +563,7 @@ type FS interface {
 	//
 	// The verifier is stored in the same change that makes the file, so it
 	// lasts exactly as long as the file does, across a restart included.
-	// CreateExclusive does not wait for that change to be made durable.
+	// CreateExclusive waits for that change to be durable as Create does.
 	CreateExclusive(ctx context.Context, c Caller, dir Handle, name string, verf [8]byte) (Handle, Attr, error)
 
 	ReadLink(ctx context.Context, h Handle) (string, error)

@@ -6,7 +6,7 @@ follow it since 2026-12-27. The exact signatures are in §13 and §15 since that
 P6a to P6c: `Missing` in `internal/tree` and in `internal/dir`, `internal/budget`, the permits in `internal/sunrpc`, `internal/change` and
 `internal/point`. The tests of these parts are written too, and §14 names the cases that come with P7. `internal/change` uses `Missing` of both packages.
 `internal/point` uses `internal/change` and `internal/budget`, and `NewBucket` puts it on `internal/volume` and `internal/block`. Nothing uses
-the permits or `internal/point` yet.
+the permits or `internal/point` yet. ADR 0069 has the backend that will.
 **Date:** 2026-12-25
 **Revised:** 2026-12-27 — with the first half of part P1. *Status* no longer says that the documents follow later. §1 cites the old text
 of `docs/DESIGN.md` §5 as past. §16 says what is done: P0 is on `main` as #310. *To measure* names the probe for the swap. *What the
@@ -106,6 +106,10 @@ blocked after a panic in `end` or `letGo`. No rule and no signature changed.
 **Clarified:** 2026-12-28 — with the tests of part P6c. *Status*, §16 and Assumption 10 say that they are written, and §14 says where four cases
 of test 13 are, and what of them comes with part P7. §8 now says what a buffer is charged after a cut, as §13 and the code had it. No rule, no
 signature and no test changed.
+**Revised:** 2026-12-28 — for the first half of ADR 0069. The owner decided O9: a read waits too while the store is away. Assumption 2 and the
+table of duties follow. The text of §12 is in `internal/vfs` now. §13 has two more views, the totals for `FSSTAT`, and `StatusOf` and `Fault` of
+`internal/point`, which part P7b of ADR 0069 writes. A read may call `Avoid`. No signature that existed changed. §9 says how long the parts of a
+change outside its clock can take.
 **Issue:** #44, #199 and #102. It says what is left of #42, #71, #106, #107, #141, #196 and #201. #266 sets what must stay
 possible
 
@@ -671,7 +675,8 @@ not there, and a `GUARDED` `CREATE` of one that is. Only the look-up tells that,
 sets have all of them, and the `Call.Room` of the call is 0 (§13), the call gets its answer without room. Else it waits as a call that
 succeeds does: before the bulk calls, and until a point has made room. After 30 s it gets `vfs.ErrJukebox` (§9), which is right, since it
 changed nothing. To let such a call fetch without room would keep blocks that nothing counts, and their number would grow with the
-calls. A caller can also look for the name in a view first, which needs no room. ADR 0069 decides that.
+calls. A caller can also look for the name in a view first, which needs no room. ADR 0069 §6 does that for the calls whose refusal rests on
+one name.
 
 **Waiting calls leave room on their connection.** `internal/sunrpc` runs at most 64 calls of one connection at once, and reads no
 further call until one ends. So a connection has 48 *permits*, and one rule holds for every wait, for room, a fetch, the store, the
@@ -683,7 +688,7 @@ move lock or a point:
   while hundreds of `WRITE`s wait for room.
 
 So at least 16 places turn over each second, also while a store hangs under many reads. A `GETATTR` behind 300 queued calls then waits
-about 19 s in the worst case (derived), and not minutes. That needs the rule in every call that fetches. ADR 0069 must apply it to
+about 19 s in the worst case (derived), and not minutes. That needs the rule in every call that fetches. ADR 0069 §4 applies it to
 those that can change nothing. `internal/sunrpc` puts the permits of a connection into the `ctx` of its calls (§13).
 
 **What a client can use against the server:** waiting calls keep their records, which ADRs 0056 and 0057 bound and `--max-dirty`
@@ -741,6 +746,11 @@ cache answers the second try, and a longer wait does no harm. If the manual is r
 text was found. Two minutes are safe under both readings, unless a call lay unread on a full connection for more than a minute. By §8
 that needs about 1,000 calls before it that all wait. A test with both clients decides it (§14, 14). ADR 0002 decided against a cache
 across connections, and this ADR does not reopen that.
+
+**What comes before and after that clock is bounded too** (ADR 0069 §3, §6, §7). The clock begins with `Enter`, or with `Flush` for a `COMMIT`. A
+look for the name or for the handle before it takes at most 30 s. Each optional set of attributes, before and after the call, takes at most 1 s.
+So the longest answer to a change or to a `COMMIT` takes about 152 s, which is below the 180 s of that client (derived). ADR 0069 §3 names one
+exception, a `CREATE` with a size. The cutover removes it.
 
 **The mount mode** is a machine: `Writable`, `ReadOnly`, `Diverged`, `Halted`, `Closed`. `Halted` is new. In `Diverged` and
 `Halted`:
@@ -1015,8 +1025,8 @@ models gave: test 15 of §14 is that of `TreeData_RootInSet`, and test 2 has tho
 
 ### 12. The text of `internal/vfs`
 
-The package changes with part P7. `internal/blobfs` keeps the old behaviour until the cutover, which is a row in the conformance
-table of ADR 0061 §10. The proposed text, exactly:
+The package has this text since 2026-12-28, with part P7a of ADR 0069. `internal/blobfs` keeps the old behaviour until the cutover, which is a
+row in the conformance table of ADR 0061 §10. The text, exactly:
 
 **`Commit`**, in place of the first paragraph:
 
@@ -1516,6 +1526,9 @@ func (s *Sets) ViewFile(n inode.Number, off, end uint64) FileView
 func (s *Sets) ViewDir(d inode.Number, after uint64, most int) DirView
 ```
 
+ADR 0069 §9 adds `ViewNames` and `ViewName`, which view a directory and other objects in one hold, and `Totals` for `FSSTAT`. Its part P7b
+writes them.
+
 What the point gets:
 
 ```go
@@ -1724,7 +1737,7 @@ What the contract of part P5b settles:
 - **A hold of `ViewDir` is not bounded by `most`.** It also looks at each changed name that is again as in the stored root, because the live
   set took back what the sealed set changed. The hold is shared. But a step that waits for its exclusive hold also makes later reads wait.
   One measurement gave 11 ms for 60,000 such names in each set, which is about 120 MiB of charge. `--max-dirty` bounds their number.
-- The live totals for `FSSTAT` are ADR 0069's.
+- The live totals for `FSSTAT` are in ADR 0069 §9.
 
 #### `internal/point`
 
@@ -1837,7 +1850,8 @@ func (p *Points) Wait(ctx context.Context, t Ticket) error
 // vfs.ErrJukebox if the mount is closed, if no permit comes in 1 s, if ctx ends, or after 2 minutes.
 func (p *Points) Flush(ctx context.Context) error
 
-// Sets is for views. Nobody else calls its other methods.
+// Sets is for views, for Totals, and for Avoid when a read finds a name whose record is free. Nobody else calls
+// its other methods.
 func (p *Points) Sets() *change.Sets
 
 // Mutable is true in Writable alone. ACCESS asks it. The mode can change right after it, so only Enter
@@ -1868,7 +1882,10 @@ func (p *Points) Stop(ctx context.Context) error
 | `inode.ErrFull`, `dir.ErrFull`, `dir.ErrTooDeep` | `vfs.ErrNoSpc` |
 | `inode.ErrTooMany` | `vfs.ErrMLink` |
 | `tree.ErrTooLarge` | `vfs.ErrFBig` |
-| `ErrInvalid` of `change`, `dir`, `inode`, `tree`, `block` and of this package. That is a fault of strata, and is logged | `vfs.ErrIO` |
+| `ErrInvalid` of `change`, `dir`, `inode`, `tree`, `block` and of this package, and from part P7b of ADR 0069 on `block.ErrFault`. That is a fault of strata, and is logged | `vfs.ErrIO` |
+
+`StatusOf` and `Fault` give this table to the reads of `internal/bucketfs` (ADR 0069 §5, §9). So a read and a change get the same status for the
+same error.
 
 - **A second `Enter`** while the call has a `Pass` could wait for its own room. So a call has one `Pass` at a time.
 - **`step` takes no lock and waits for nothing.** It asks its policy in each run (ADR 0032).
@@ -1981,8 +1998,8 @@ point or a pause is not lost. Without the second condition, a store that refuses
 - **What the rates mean.** Below the first rate, any call that finds full sets can get `vfs.ErrJukebox` several times before it succeeds.
   Below the second rate, a call behind another large one can, if both sets are full. With more large calls ahead of it there is no fixed
   rate, since *B* leaves its least value only from about 7 Mbit/s, with chunks of up to 1 MiB. Nothing is lost by that.
-- **A good guess for a `WRITE`** is the whole length of each chunk that it touches and 512 KiB. That is never above the least *B*. ADR 0069
-  decides it. The guess matters: without it, the common `WRITE` over parts of two chunks asks for 4 MiB, as above. Derived, for chunks of 1 MiB
+- **A good guess for a `WRITE`** is the whole length of each chunk that it touches and 512 KiB. That is never above the least *B*. ADR 0069 §7
+  uses it, with the bookkeeping of the last bullet below. The guess matters: without it, the common `WRITE` over parts of two chunks asks for 4 MiB, as above. Derived, for chunks of 1 MiB
   and 10^8 files:
   - **It covers** the cold `WRITE` over parts of two chunks in a file of up to about 1 TiB. The other blocks need about 430 KiB for a file of
     100 GiB, and about 490 KiB for one of 1 TiB: 286 for the inode file, 130 for one node of level 0, and the rest for the top node and the
@@ -1990,7 +2007,7 @@ point or a pause is not lost. Without the second condition, a store that refuses
   - **It does not cover** a file well above 1 TiB, nor two chunks under two different nodes of level 0. Those need 130 KiB more. The second
     case is about 1 of 1,638 such writes. The next request of such a `WRITE` is for the whole least *B*.
   - **With small chunks** the bookkeeping counts too: 1 KiB for each chunk that the `WRITE` touches. A tree with one level more needs 130 KiB
-    more. ADR 0069 must add both to the guess, or accept a second request.
+    more. ADR 0069 §7 adds the 1 KiB to the guess, and accepts a second request for the deeper tree.
 
 **The order in `Step`**, which begins again at 1 after each wait:
 
@@ -2075,11 +2092,11 @@ point or a pause is not lost. Without the second condition, a store that refuses
 | When | Level | Message | Attributes |
 |---|---|---|---|
 | `Lost` gives nil for a block | Warn | `a creation goes on without a block of the inode file that could not be read` | `block`, `reason` |
-| A step gives an `ErrInvalid` of the table above | Error | `a call broke a contract inside strata and changed nothing` | `err` |
+| A step gives an `ErrInvalid` of the table above. From part P7b of ADR 0069 on, also a `block.ErrFault` | Error | `a call broke a contract inside strata and changed nothing` | `err`. For `block.ErrFault` it is `block: a fetch failed inside strata` |
 | A point needs a block that is not held | Warn | `a consistency point fetches a block that it should hold` | `block`, `kind`, `set` |
 
-`block` is the key, and `set` the number of the set. `reason` is `missing`, `damaged`, `malformed`, `newer` or `store failure`. `build` does
-not log the error that it returns. Whoever ends the mount for it does that once (§10).
+`block` is the key, and `set` the number of the set. `reason` is `missing`, `damaged`, `malformed`, `newer` or `store failure`. From part P7b of
+ADR 0069 on it can also be `fault`, for `block.ErrFault`. `build` does not log the error that it returns. Whoever ends the mount for it does that once (§10).
 
 What the contract of part P6b settles:
 
@@ -2882,7 +2899,7 @@ The table holds while the mount is `Writable`. Once it has ended, whatever a run
 | P6a | `internal/point`: the loop of a call (§3), steps 1 to 3 of §4, and the types of §15. In three stages, below. Done on 2026-12-28 | `coder` | P4c, P5a, P5b | 2, 4, 13, 15 |
 | P6b | `internal/point`: `NewBucket`, steps 4 to 6 of §4, the end of a doubt, the giving back. In two stages, below. Done on 2026-12-28 | `coder` | P6a | 8, the part of 9 without a clock, and the memory of an upload of 13 |
 | P6c | `internal/point`: `New`, triggers, waits, the three machines, the gate, refresh, stop. In five stages, below. Done on 2026-12-28 | `coder` | P4c, P4d, P6b | 3, 5, 6, 7, 9 to 13, but for what §14 leaves to P7 |
-| P7 | The text of `internal/vfs`, with the first `vfs.FS` of the new backend (ADR 0069) | `architect` | P6c | the conformance suite, 14, and what §14 leaves of 13 |
+| P7 | The text of `internal/vfs`, with the first `vfs.FS` of the new backend. ADR 0069 §13 has its parts P7a to P7g. Test 14 comes at the cutover (ADR 0069 §15) | `architect`, then `coder` and `test-author` | P6c | the conformance suite, 14, and what §14 leaves of 13 |
 
 `test-author` writes the tests of each part beside it, from this ADR. P4a, P4c and P4d have separate packages, and P5a and P5b separate
 files. Those that are named together can run at the same time if each gets its own worktree. P4b needs only the type `tree.Held` of P4a.
@@ -2923,7 +2940,7 @@ So it can start when a commit has that type, beside the rest of P4a. The others 
 ## The owner's decisions
 
 O1 to O6 are of 2026-12-25, and O7 is of 2026-12-28. O3 to O5 are in ADR 0074. The owner was not asked about the rest of this design, which
-is my judgement.
+is my judgement. O8 is in ADR 0074 too. O9, that a read waits while the store is away, is in ADR 0069.
 
 ### O1. A change of attributes waits, as a new file does
 
@@ -3103,7 +3120,8 @@ has no copy.
 Each is my judgement.
 
 1. A point starts at once if a call waits. One that stores blocks always writes `fsinfo`, also if the new root equals the old one.
-2. A call that changes something gets `vfs.ErrJukebox` after a store failure. ADR 0064 §12 has `vfs.ErrIO`. Reads keep that.
+2. A call that changes something gets `vfs.ErrJukebox` after a store failure. ADR 0064 §12 had `vfs.ErrIO`. **Since 2026-12-28** a read gets
+   `vfs.ErrJukebox` too, by the owner's decision O9 (ADR 0069 §5). Before, this assumption left `vfs.ErrIO` for reads.
 3. `COMMIT` ignores its file and its range, as today.
 4. The times of §5 and §9, but for the 2 minutes (O2). The numbers of §8, the least `--max-dirty`, and that bulk calls come last. The flat
    charges, the factor 8 of a node, the 48 bytes for each entry of a leaf and the 3 KiB of a split are generous on purpose. So is the limit
@@ -3127,7 +3145,8 @@ Each is my judgement.
 13. A `RENAME` in one directory is judged after both of its changes. So a tree that would be too deep only between them is no error.
 14. `Used` of a file with changed data is an estimate until the point (§13). It can be too high by the bytes that a chunk replaces.
 15. A call that needs a permit gets one before the bulk calls, whoever came first. The permit stays with the call until its reply is
-    written.
+    written. ADR 0069 §4 has two exceptions: a method that only reads gives the permit back when it ends, and a look before `Enter` or before
+    `Flush` when the look ends.
 16. A closed mount answers a change with `vfs.ErrJukebox`, as `internal/blobfs` does (§10). An ended context before the change does too.
 17. A point that was in doubt gives no measure for *B* (§15).
 18. `Listener` is there only for ADR 0074, and `SetSpace` is there for it too. v0.3 has `Listener` so that W1 changes no caller. It uses
@@ -3315,7 +3334,7 @@ cannot read. Here the point has the block, or the call was refused. The duties t
 
 | Where | What it asks | How it is met |
 |---|---|---|
-| ADR 0064 §12 | `vfs.ErrIO` for a store failure | A call that changes something gets `vfs.ErrJukebox`, and has changed nothing |
+| ADR 0064 §12 | `vfs.ErrIO` for a store failure | A call that changes something gets `vfs.ErrJukebox`, and has changed nothing. ADR 0069 §5 gives it to a read too |
 | ADR 0064 §14 | One file that cannot be saved must not stop the others, also after `tree.ErrLayout` | Its changes are refused when they come. The step judges the blocks that it holds |
 | ADR 0064 §14, ADR 0066 §8 | After `ErrMismatch` from `Check`, or a failure "in any other way", leave out that file or directory and store the others | **Replaced: the mount becomes `Halted`.** No call can be refused for it, since it shows only at the point. The steps have judged every block of the bucket, so it is a fault of strata itself. What else that fault has made wrong is not known, and to leave out one directory needs rules on what must go with it |
 | ADR 0065 §10, §16 | Leave out the steps of a block that cannot be read at the point, and those that rest on them | The block is held, so all are stored. The two moves of §10 with the block of *m* unreadable at the point are both stored |
