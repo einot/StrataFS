@@ -5,7 +5,8 @@ package main
 // strata keeps its FlagSet for the definitions and reads the arguments itself.
 //
 // Spec: docs/adr/0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md §1 to §6;
-// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §1
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §1;
+// docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §17
 
 import (
 	"flag"
@@ -110,6 +111,9 @@ func parseLong(fs *flag.FlagSet, arg string, rest []string) ([]string, error) {
 	}
 	f := fs.Lookup(name)
 	if f == nil {
+		if err := refuseOldFlag(fs, name); err != nil {
+			return nil, err
+		}
 		if len(name) == 1 && letterFlag(fs, rune(name[0])) != nil {
 			return nil, usageErrorf("unknown flag --%s; did you mean -%s?", name, name)
 		}
@@ -130,6 +134,26 @@ func parseLong(fs *flag.FlagSet, arg string, rest []string) ([]string, error) {
 	return rest, setFlag(fs, f, given, value)
 }
 
+// refuseOldFlag refuses name if the mount had a flag of that name that moved or went, and
+// returns nil for any other. The caller has found that fs does not define name. Its value
+// is not looked at, so that a forgotten one does not hide what became of the flag.
+//
+// Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §17
+func refuseOldFlag(fs *flag.FlagSet, name string) error {
+	if fs.Name() != mountName {
+		return nil
+	}
+	switch name {
+	case "chunk-size", "uid", "gid":
+		return commandErrorf(`--%s is now a flag of "strata admin create"`, name)
+	case "snapshot-retention":
+		return usageErrorf("--snapshot-retention is gone: strata keeps the last 16 states, and no flag changes that")
+	case "verify-chunks":
+		return usageErrorf("--verify-chunks is gone: strata checks every block that it fetches")
+	}
+	return nil
+}
+
 // parseLetters reads arg, which begins with one dash and is longer than that,
 // and returns what is left of rest, the arguments after it.
 func parseLetters(fs *flag.FlagSet, arg string, rest []string) ([]string, error) {
@@ -137,8 +161,12 @@ func parseLetters(fs *flag.FlagSet, arg string, rest []string) ([]string, error)
 
 	// Before any letter is read, so that a long flag given with one dash is
 	// named as such, whatever letters it begins with.
-	if name, _, _ := strings.Cut(letters, "="); fs.Lookup(name) != nil {
+	name, _, _ := strings.Cut(letters, "=")
+	if fs.Lookup(name) != nil {
 		return nil, usageErrorf("unknown flag -%s; did you mean --%s?", name, name)
+	}
+	if err := refuseOldFlag(fs, name); err != nil {
+		return nil, err
 	}
 
 	for i, c := range letters {
