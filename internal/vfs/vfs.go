@@ -280,6 +280,10 @@ const MaxSymlinkTarget = 4096
 //   - SetAttr, if it sets at least one attribute, moves the ctime of the object,
 //     and if it sets a size, the mtime too, unless sa.MTime sets that. It does so
 //     even if each value it sets is the one the object had.
+//   - Create, if it gives a size to a file that exists, moves the mtime and ctime
+//     of that file, even if it had that size, and no time of its directory. ADR
+//     0077 §7 says which backend does so until the cutover of ADR 0069 §15, and
+//     which gives a new file with a size three equal times.
 //
 // No other time changes, except that SetAttr sets those that sa.ATime and
 // sa.MTime ask for, and that a Write of at least one byte may move the file's
@@ -289,8 +293,8 @@ const MaxSymlinkTarget = 4096
 // lets a later ADR change it; docs/DESIGN.md section 15 gives the reason.
 //
 // Nor does a call change a time that returns nil and has nothing to change: a
-// Write of no bytes, a SetAttr that sets no attribute, a Create or
-// CreateExclusive that answers with an object that exists, and a Rename of a
+// Write of no bytes, a SetAttr that sets no attribute, a Create without a size
+// or a CreateExclusive that answers with a file that exists, and a Rename of a
 // name onto itself. A call that fails changes no time either, unless it fails
 // because its change could not be made durable. Any call that changes something
 // can fail so. What it then leaves changed, Commit says.
@@ -469,27 +473,35 @@ type FS interface {
 	// CreateExclusive serves EXCLUSIVE.
 	//
 	// Create fails with ErrFBig, before it creates or changes anything and
-	// whether or not name exists, if sa.Size is set and above MaxFileSize.
-	// Whether it applies a size that it accepts to a file it makes is open (ADR
-	// 0028, "What this does not decide"), so a caller that wants the size
-	// applied calls SetAttr with it once Create has returned.
+	// whether or not name exists, if sa.Size is set and above MaxFileSize. A
+	// size that it accepts belongs to the call: a file that Create makes has it
+	// from the step that makes the file, with excl true or false, and its bytes
+	// are zeros. ADR 0077 §7 says which backend does what this comment says of a
+	// size and of a name that exists, until the cutover of ADR 0069 §15.
 	//
 	// If name names an object, whatever its type, Create with excl true, Mkdir
 	// and Symlink fail with ErrExist, unless they refuse the call for another
 	// reason first (RFC 1813 §3.3.8, of GUARDED).
 	//
-	// If name names a regular file, Create with excl false either refuses the
-	// call or returns the file's handle and its attributes as GetAttr would
-	// report them. Either way it applies nothing of sa and changes nothing (ADR
-	// 0041 §3). A call that it refuses does not fail with ErrExist, because
-	// UNCHECKED means that the file is created "without checking for the
-	// existence of a duplicate file in the same directory" (RFC 1813 §3.3.8). The
-	// RFC does not say what else such a create does with a name that exists, and
-	// this contract leaves two questions open. One is which permission such a
-	// call needs, on dir or on the file (ADR 0025, ADR 0028 and its Assumption
-	// 13). The other is what it answers if name names an object that is not a
-	// regular file (ADR 0029, ADR 0041), so a caller that needs a regular file
-	// checks Attr.Type.
+	// If name names a regular file, Create with excl false opens that file. It
+	// returns the file's handle, and its attributes as GetAttr would report them
+	// after the call. If sa.Size is set, it gives the file that size as a SetAttr
+	// that sets only this size would. It applies nothing else of sa, and without
+	// a size it changes nothing. A client sends such a call for an open that may
+	// create the file, and does not ask for a permission then. So Create judges c
+	// as an open would, by the mode of the file as it stands in the step that
+	// answers, and fails with ErrAcces and changes nothing if c may not have the
+	// file (ADR 0077 §2):
+	//
+	//   - If sa.Size is not set, c needs read or write permission, or must own the
+	//     file.
+	//   - If sa.Size is set, c needs write permission. The owner needs none for the
+	//     size that the file has, since the call can be the one that made the file,
+	//     sent again. For another size the owner needs it too, unlike in SetAttr.
+	//
+	// Root has both permissions. If name names an object that is not a regular
+	// file, a symbolic link included, Create with excl false fails with ErrExist
+	// and changes nothing, whatever sa holds (ADR 0077 §5).
 	//
 	// Create, Mkdir and Symlink fail with ErrInval if sa.Guard is set, which
 	// only SetAttr takes, and create and change nothing. Of the other
@@ -511,8 +523,10 @@ type FS interface {
 	// dir's mode. The mode binds dir's owner too, but not root, who has every
 	// permission on a directory whatever its mode. A call that would make an
 	// object for a caller without them fails with ErrAcces, unless it is refused
-	// for another reason first (ADR 0027 §1; ADR 0028 §3). This paragraph says
-	// nothing of a call that makes no object.
+	// for another reason first (ADR 0027 §1; ADR 0028 §3). A Create with excl
+	// false of a name that exists needs only search permission on dir, and fails
+	// with ErrAcces without it, before it says what name names (ADR 0077 §4).
+	// This paragraph says nothing of another call that makes no object.
 	//
 	// A regular file or a directory that a call makes has the mode sa.Mode sets,
 	// of which only the bits in 0o7777 are kept. If sa sets no mode, a regular
@@ -524,7 +538,8 @@ type FS interface {
 	// Create, Mkdir and Symlink do not apply sa.ATime or sa.MTime, and do not
 	// fail for anything either holds: the object a call makes has an access,
 	// modification and change time all equal to the server's clock at its
-	// making.
+	// making. For a file that Create makes with a size, ADR 0077 §7 says which
+	// backend does so until the cutover.
 	Create(ctx context.Context, c Caller, dir Handle, name string, sa SetAttr, excl bool) (Handle, Attr, error)
 	Mkdir(ctx context.Context, c Caller, dir Handle, name string, sa SetAttr) (Handle, Attr, error)
 	Symlink(ctx context.Context, c Caller, dir Handle, name, target string, sa SetAttr) (Handle, Attr, error)
@@ -551,15 +566,16 @@ type FS interface {
 	// all zeros included.
 	//
 	// A file holds the verifier it was made with until the first SetAttr that
-	// has set at least one attribute, or the first Write that has written at
-	// least one byte, whichever comes first.
-	// From then on it holds none, and no verifier matches it. No other call
+	// has set at least one attribute, the first Write that has written at least
+	// one byte, or the first Create that has given it a size, whichever comes
+	// first. From then on it holds none, and no verifier matches it. No other call
 	// clears it, a call that changes only the file's ctime included. The
 	// verifier belongs to the file, not to the name: Rename, which sets the
 	// file's ctime, neither clears it nor leaves it behind. Create, Mkdir and
 	// Symlink store none. A method added later that, as SetAttr or Write does,
 	// sets an attribute of a regular file or writes its contents clears it
-	// too, and says so.
+	// too, and says so. ADR 0077 §7 says from when on a Create that gives a size
+	// clears it itself.
 	//
 	// The verifier is stored in the same change that makes the file, so it
 	// lasts exactly as long as the file does, across a restart included.

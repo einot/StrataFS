@@ -110,6 +110,7 @@ signature and no test changed.
 table of duties follow. The text of §12 is in `internal/vfs` now. §13 has two more views, the totals for `FSSTAT`, and `StatusOf` and `Fault` of
 `internal/point`, which part P7b of ADR 0069 brought. A read may call `Avoid`. No signature that existed changed. §9 says how long the parts of a
 change outside its clock can take.
+**Revised:** 2026-12-29 — cross-reference only: §9 says that ADR 0077 removes the one exception to the longest answer. Nothing else changed.
 **Issue:** #44, #199 and #102. It says what is left of #42, #71, #106, #107, #141, #196 and #201. #266 sets what must stay
 possible
 
@@ -749,8 +750,8 @@ across connections, and this ADR does not reopen that.
 
 **What comes before and after that clock is bounded too** (ADR 0069 §3, §6, §7). The clock begins with `Enter`, or with `Flush` for a `COMMIT`. A
 look for the name or for the handle before it takes at most 30 s. Each optional set of attributes, before and after the call, takes at most 1 s.
-So the longest answer to a change or to a `COMMIT` takes about 152 s, which is below the 180 s of that client (derived). ADR 0069 §3 names one
-exception, a `CREATE` with a size. The cutover removes it.
+So the longest answer to a change or to a `COMMIT` takes about 152 s, which is below the 180 s of that client (derived). A `CREATE` with a size
+was the one exception, and ADR 0077 §1 removes it.
 
 **The mount mode** is a machine: `Writable`, `ReadOnly`, `Diverged`, `Halted`, `Closed`. `Halted` is new. In `Diverged` and
 `Halted`:

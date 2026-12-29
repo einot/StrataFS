@@ -30,6 +30,12 @@ inline threshold with it, and §10 gains a sentence saying so. §10's use of
 bytes of `inline`, for a creation time and for the name of a block of attributes (ADR
 0065 §13). So `inline` and the inline threshold are now 108 bytes, and §10 says so.
 §10's use of `inline` bytes 0 to 8 is unchanged.
+**Revised:** 2026-12-29 — cross-reference only: since ADR 0077 §1 a `Create` that gives
+an existing file a size applies it itself, and so clears the verifier, as the `SetAttr`
+of the NFS layer did. A `Create` with no size still changes nothing. ADR 0077 §5 decides
+the `UNCHECKED` create of a symbolic link's name, which now fails with `vfs.ErrExist`.
+§3 and *What this does not decide* each gain a sentence saying so. What
+`CreateExclusive` does is unchanged.
 **Issue:** #7
 
 ## Context
@@ -241,7 +247,7 @@ that is applied (Assumption 4, Assumption 5). It is **not** cleared by:
 - an `UNCHECKED` or `GUARDED` `Create` of the name, which returns the file
   unchanged or refuses; an `UNCHECKED` `CREATE` that carries a size reaches
   `SetAttr` from the NFS layer (`internal/nfs/nfs3.go:335-339`), which
-  clears it;
+  clears it; since ADR 0077 §1 `Create` applies that size itself, and clears it;
 - `Rename`, which moves the file with its verifier (Assumption 6);
 - `Lookup`, `Access`, `GetAttr`, `Read`, `ReadDir`, `ReadLink`, `Commit`,
   `Sync`, a flush or a commit.
@@ -643,7 +649,8 @@ any longer awaiting confirmation.
   changed.
 - **An `UNCHECKED` create of a name that names a symbolic link**, which
   `createEntry` answers with the link's handle (`:880-891`). It predates
-  this ADR, and `CreateExclusive` does not reach it.
+  this ADR, and `CreateExclusive` does not reach it. ADR 0077 §5 decides it:
+  `vfs.ErrExist`.
 - **Logging or metrics** for exclusive creates.
 
 ## Sources

@@ -73,6 +73,18 @@ state, for every backend, the permission rules for changing a directory and for
 this does not decide* says so. The other questions listed there stay open,
 whether a `CREATE` of a name that exists should be judged as an open among them.
 The text of Assumption 17 stays as the record, and nothing else changes.
+**Revised:** 2026-12-29 — cross-reference only: ADR 0077 decides #162, whether a
+`CREATE` of a name that exists is judged as the open it stands for. It is, by a
+row of its own, so an execute-only file can no longer be read by the creating
+open, and a size that the `CREATE` carries no longer empties its caller's own
+read-only file. What it does not close, its §2 lists: reads and writes of the
+owner that the mode does not allow, and reads by another caller with write and
+execute and no read. It replaces §1's observation on an UNCHECKED `CREATE` with a
+size, §4's *One path asks no `ACCESS` first*, and A10 of §6, whose test goes with
+`internal/blobfs`, to which ADR 0077 §7 leaves the old behaviour. §4 and *What
+this does not decide* each gain a sentence saying so. Assumptions 18, 20 and 23
+and *Consequences* stay as the record. The rows of `OpRead`, `OpWrite` and
+`OpTruncate`, and all else, are unchanged.
 **Issue:** #93
 
 ## Context
@@ -608,6 +620,18 @@ follow it, the same way, so this is what the two departures cost under
 NFSv3, and not a defect of this server's alone (*Sources*). The first
 revision of this paragraph gave the owner's half alone; `reviewer` found
 the other.
+
+ADR 0077 §2 has since closed a part of each route, in `internal/bucketfs`:
+
+- *The owner*, (a). Closed: a size that differs from the file's no longer
+  truncates a file that the mode makes read-only. Still open: the writes after
+  a `CREATE` that carries no size, as `>> file` sends it, or the size that the
+  file has, as `> file` sends it for an empty file. So are the owner's reads of
+  a file without read permission.
+- *A caller with execute and not read*, (b). Closed for a caller with execute
+  alone. Still open for one with write and execute and no read, as by the mode
+  `0733`: the write permission passes the open, and the execute permission each
+  `READ`. This section's *Nobody else gains by it* did not count that caller.
 
 **A possible further exception, not confirmed: a set-ID file**
 (Assumption 21). `security-auditor` found that "nothing it could not already
@@ -1464,7 +1488,8 @@ Each is mine unless it says otherwise.
   reader with execute alone, and for a `CREATE` that truncates. It would
   not close it for the writes that follow a `CREATE` with no size, which
   the server cannot tell from any other write of the owner's
-  (Assumptions 20 and 23).
+  (Assumptions 20 and 23). Decided since: ADR 0077 judges it so (#162), but
+  its §2 lets the owner pass unless the size changes, and says what stays open.
 - A test against a kernel client (Assumption 16).
 - What `vfs.FS`'s doc comments say of permissions (Assumption 17). Since
   2026-12-18 they state the rules for changing a directory and for `Access`.
