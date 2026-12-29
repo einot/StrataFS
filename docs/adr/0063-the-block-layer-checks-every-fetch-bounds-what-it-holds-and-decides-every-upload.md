@@ -81,6 +81,8 @@ table in §13 it would be 128. ADR 0068, Assumption 43, says why it departs from
 **Revised:** 2026-12-28 — for ADR 0068, part P6c. §12 said that prefetch stops when a clean shutdown begins. It now
 stops after the up to 10 s for the running calls, and still before the final consistency point (ADR 0068, Assumption
 57). The layer itself, its table and its tests did not change.
+**Revised:** 2026-12-28 — for ADR 0069 §5. A `Fetch` that fails inside strata now matches a new error, `ErrFault` (§2, §20). Before, no
+other package could tell it from a failure of the store. Part P7b of ADR 0069 writes it. No rule, no table of states and no default changed.
 **Issue:** #15; with #106, #111, #201, #228 and #278
 
 ## Context
@@ -300,6 +302,7 @@ var (
 	ErrInvalid = errors.New("invalid reference or plaintext")
 	ErrChanged = errors.New("the plaintext does not have the name it was given")
 	ErrClosed  = errors.New("the block layer is closed")
+	ErrFault   = errors.New("a fetch failed inside strata") // since 2026-12-28; only from Fetch
 )
 
 // Error is what Fetch and Store return, as a *Error, except when the caller's
@@ -322,7 +325,7 @@ func (e *Error) Unwrap() error // Err
 - The code of the flight returns every failure as a finished `*Error` with `Op` `"fetch"`,
   also in a flight that a `Prefetch` started. `Fetch` passes it on.
 - `Fetch` puts `ErrClosed` and the constant error of a panic in an `*Error` of its own. It
-  compares both with `==`.
+  compares both with `==`. It wraps the second together with `ErrFault`.
 - Anything else is the caller's own `ctx.Err()`. `Fetch` returns it bare.
 
 **Who makes the `*Error` of a `Store`.** Each call makes its own, with `Op` `"store"` and its
@@ -354,16 +357,16 @@ itself, before it calls `Seal`. So any other failure of `Seal` is a fault in str
 | No object under the key | `ErrMissing` and `store.ErrNotFound` | `GetNotFound` |
 | The object is longer than the limit | `ErrDamaged` and `*store.TooLargeError` | `VerifyFailed` |
 | The body does not open, or does not have the name | `ErrDamaged` and `seal.ErrCorrupt` | `VerifyFailed` |
-| The body has a form that this release does not know, and that is no changed form byte (ADR 0073 §5) | `seal.ErrNewer`, and none of the five above | `VerifyFailed` |
-| `Open` failed for any other reason | the sealer's error, and none of the five above | no event |
-| The store failed: no answer, a 5xx after its tries, a refused credential | the store's own error, and none of the five above | no event |
+| The body has a form that this release does not know, and that is no changed form byte (ADR 0073 §5) | `seal.ErrNewer`, and none of the six above | `VerifyFailed` |
+| `Open` failed for any other reason | `ErrFault` and the sealer's error, and none of the other five above | no event |
+| The store failed: no answer, a 5xx after its tries, a refused credential | the store's own error, and none of the six above | no event |
 | A `Store` on a read-only bucket that reaches the `PUT` | `store.ErrUnsupported` | no event |
 | A zero name, an invalid kind, or a plaintext above the limit | `ErrInvalid` | no event |
 | The name that `Seal` computed differs from `want` | `ErrChanged` and `seal.ErrNameMismatch` | no event |
-| `Seal` failed for any other reason | the sealer's error, and none of the five above | no event |
+| `Seal` failed for any other reason | the sealer's error, and none of the six above | no event |
 | The caller's own `ctx` ended before the flight had a result, or before the `Store` had one (§8) | `ctx.Err()`, not inside an `Error` | no event |
 | The layer is closed | `ErrClosed` | no event |
-| The code of a flight panicked, or called `runtime.Goexit` (§9) | one constant error, and none of the five above | no event |
+| The code of a flight panicked, or called `runtime.Goexit` (§9) | `ErrFault` and one constant error, and none of the other five above | no event |
 
 - **Where a row names two errors**, the `Err` of the `*Error` matches both.
 - **The layer has no read-only mode.** Over `ReadOnly`, `Store` runs §8 unchanged. So a `Known`
@@ -2157,7 +2160,7 @@ type Layer struct {
 	// other fields are not pinned
 }
 
-// errFetchPanicked is the constant error of §2's last row.
+// errFetchPanicked is the constant error of §2's last row. ErrFault stands beside it there.
 var errFetchPanicked error
 ```
 

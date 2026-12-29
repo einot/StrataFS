@@ -2452,7 +2452,7 @@ that names the places. No quotation of the owner changed. An older dated note is
 | 0065 §2, "A free record is 256 zero bytes" | "Every other content is a used record, a damaged one, or one of a version that strata does not know." |
 | 0065 §2, *An inode-file block has no magic and no version*, second bullet | "The version is that of the bucket, in `strata-config` and `fsinfo`, and each record has one of its own (ADR 0067 §3)." |
 | 0065 §3, `FileZero` | "the 12 bits of `flags`", and "Zero. The version is judged first (ADR 0067 §3)" |
-| 0065 §5, *What a call answers*, the row of a damaged record | "Its record is damaged, or of a version that strata does not know, or its block cannot be fetched: `vfs.ErrIO`" |
+| 0065 §5, *What a call answers*, the row of a damaged record | "Its record is damaged, or of a version that strata does not know, or its block cannot be fetched: `vfs.ErrIO`". Later, ADRs 0068 and 0069 gave `vfs.ErrJukebox` if the store failed |
 | 0065 §6 | "**`Damaged` and `Newer` have no edge.** So no call overwrites or frees a damaged record, or one of a version that strata does not know." |
 | 0065 §12, before the Go block | Add: "ADR 0067 §12 adds `StateNewer`, which prints `Newer`, and `*VersionError`. Where this section says that `Judge`, a step, `DecodeFile` or `Edit` reports a damaged record with a `*RecordError`, a record of a version that strata does not know gives a `*VersionError` in the same place. `Edit` returns the error of the lowest such number of either sort." |
 | 0065 §12, `Edit`, the list of the cases of `ErrInvalid` | "`Judge` calls a new `Raw` damaged or newer;" |

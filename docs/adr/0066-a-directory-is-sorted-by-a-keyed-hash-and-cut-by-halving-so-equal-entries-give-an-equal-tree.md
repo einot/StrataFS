@@ -23,6 +23,9 @@ step is taken back. A call that needs a lost block, or that would make the tree 
 status changes: after a failure of the store, a call that changes something gets `vfs.ErrJukebox` and not `vfs.ErrIO`. ADR 0068 §13
 also gives the package a new method, `Missing`, with its signature. Part P4b of that ADR writes it. No byte of the format, no code of
 the package as it is and no decision of the owner changes.
+**Revised:** 2026-12-28 — for ADR 0069, O9. After a failure of the store, a call that only reads gets `vfs.ErrJukebox` too (§9, §11). A
+listing with attributes then fails as a whole, and does not leave them out (§5, §9). For a damaged parent, `..` is listed without them (§5).
+No byte of the format changes.
 **Issue:** #15 (phase 3)
 
 ## Context
@@ -367,7 +370,9 @@ appear under both names, or under neither. POSIX allows both.
 **A listing with attributes:**
 
 - **Each entry gets its attributes and its handle.** strata leaves them out only for an object whose record
-  is damaged or newer, or cannot be fetched. The name is then listed without them, and the call succeeds.
+  is missing, damaged or newer, or does not match the entry (§9). The name is then listed without them, and the call
+  succeeds. The same holds for `..`, if the record of the parent is lost, free or no directory (ADR 0069 §3). If the store cannot be reached,
+  the whole call gives `vfs.ErrJukebox` (ADR 0069 §3, O9).
 - **One call asks for at most 128 inode-file blocks.** When the next entry needs another one, the call returns
   what it has, and at least one entry. So a reply does not wait for thousands of fetches. The client goes on with
   the next call.
@@ -620,8 +625,8 @@ root breaks a rule above. It stays the last rule. It judges `used` first, and `R
 | Is damaged or newer, or cannot be fetched | `vfs.ErrIO` | `vfs.ErrIO` | gives the name without them |
 | Is free, or past the end of the file | `vfs.ErrIO` | takes the entry away, if both are from one stored root. Else `vfs.ErrIO` | gives the name without them |
 
-`vfs.ErrIO` changes nothing here. If the record cannot be fetched because the store failed, `REMOVE`, `RMDIR` and `RENAME` get
-`vfs.ErrJukebox` in place of it, and have changed nothing either (ADR 0068 §3).
+`vfs.ErrIO` changes nothing here. If the record cannot be fetched because the store failed, every call of this table gets
+`vfs.ErrJukebox`, and has changed nothing either (ADR 0068 §3; ADR 0069 §5, O9). For `LOOKUP` and a listing that is so since 2026-12-28.
 
 - **The parent is compared** because a false entry could else name a directory that is somewhere else. A walk down the tree would then
   never end, and an `RMDIR` through the entry would free a live directory.
@@ -1040,7 +1045,7 @@ fits them, if ADR 0068 answers a call with one. It does: by its §13, `Missing` 
 For a lost block that is the `*MalformedError` or the error of the fetch itself, and never a `*LostError`. The status is the same.
 
 ADR 0068 decides one case in another way. After a failure of the store, which is an error of the block layer too, a call that changes
-something gets `vfs.ErrJukebox`, and has changed nothing (its §3). A call that only reads keeps `vfs.ErrIO`.
+something gets `vfs.ErrJukebox`, and has changed nothing (its §3). Since 2026-12-28 a call that only reads gets it too (ADR 0069 §5, O9).
 
 **The state and policy rules.** Nothing in this package has a named state. The life of a step at a point (§8) is ADR 0068's. The place of a walk is a path, and the cells of a splice are values
 of one call. The workers of `Each` are those of exemption E17, which covers them wherever `Each` is called from. The rules of §9
