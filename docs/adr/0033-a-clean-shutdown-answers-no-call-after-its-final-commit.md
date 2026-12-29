@@ -1,6 +1,8 @@
 # 0033. A clean shutdown answers no call after its final commit
 
 **Status:** Accepted
+**Note:** 2026-12-29 — with part K9f of ADR 0069 §25, the mount runs on `internal/bucketfs`. `stopServing` then waits for no committer, because `Close`
+ends the consistency points itself (ADR 0069 §19). The order of the stop and the two limits, 10 s and 60 s, stay.
 **Date:** 2026-12-06
 **Revised:** 2026-12-06, after the code — in place, against test-author's
 `69bd67f` and coder's `eaad27e` (cherry-picked from `1f2dae5`), as the

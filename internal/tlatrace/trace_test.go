@@ -1,4 +1,4 @@
-package blobfs_test
+package tlatrace_test
 
 // The tripwire between the TLA+ specs and the Go code.
 //
@@ -7,6 +7,8 @@ package blobfs_test
 // it names. docs/tla/README.md "Tables" sets trace.tsv's layout, and
 // "Tripwire" says this test rejects a trace.tsv that breaks it. It checks
 // presence only; whether the symbol still performs the action is review's.
+// It has a package of its own, since it covers every model and not one
+// backend (ADR 0069 section 21).
 
 import (
 	"fmt"

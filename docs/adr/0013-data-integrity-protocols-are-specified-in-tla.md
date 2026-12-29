@@ -81,6 +81,13 @@ tool and its reason are unchanged, and so is everything else.
 the swap of the root in format 3, `docs/tla/FsinfoSwap.tla`, which comes before
 its code. §1's *The redesign* gains two sentences saying so. §4 is unchanged for
 the specs that it governs today.
+**Revised:** 2026-12-29 — in place, for ADR 0069 §21, which removes
+`internal/blobfs`, the code that `CommitProtocol.tla` models. §7's append-only
+rule gains one exception: a module goes with all its configurations when its
+code is removed. Until now the rule had no answer for that case. ADR 0061 §9
+says that retiring the module is a revision of this ADR. `CommitProtocol` goes
+with part K11 of ADR 0069 §25, and stays until then. The rest of §7 is
+unchanged.
 **Issue:** #109
 
 ## Context
@@ -558,6 +565,10 @@ Go names in one PR.
   configuration written on a branch and not yet merged may still be changed
   on that branch before merge, recalibrated and re-recorded, since nothing
   on `main` ever recorded its earlier form.
+- One case is an exception: a module goes when the code that it models is
+  removed. All its configurations and its rows in both tables go with it, in
+  the same pull request as the code. The ADR that removes the code names the
+  module, and says what no model covers any more.
 - The exit statuses and log texts by which the runner tells these outcomes
   apart go in `docs/tla/manifest.tsv`, after the session has confirmed them
   against the installed TLC, and not in this ADR.
