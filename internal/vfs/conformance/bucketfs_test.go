@@ -42,6 +42,7 @@ func bucketfsBackend(asyncNamespace bool) backend {
 	b.caps.readDirVerifier = verifierAlwaysZero
 	b.caps.readDirMaxExact = true
 	b.caps.snapshotNameRefused = true
+	b.caps.createJudgesTheFile = true
 	b.openWritable = func(ctx context.Context, dir string) (vfs.FS, error) {
 		return openBucketfsWritable(ctx, dir, asyncNamespace)
 	}

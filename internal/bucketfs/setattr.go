@@ -47,22 +47,9 @@ func (f *FS) SetAttr(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.Set
 			attr = f.attr(&o)
 			return nil
 		}
-		if sa.Size != nil {
-			if err := s.Resize(o.number, *sa.Size); err != nil {
-				return err
-			}
-		}
-		changeRecord(&o.record, &sa, s.now)
-		if err := s.save(&o); err != nil {
-			return err
-		}
-		// o does not follow Resize, so the new size and used come from another look-up.
-		o, isThere, err := s.find(at.number)
+		o, err = s.setAttributes(o, &sa)
 		if err != nil {
 			return err
-		}
-		if !isThere {
-			return vfs.ErrStale
 		}
 		attr = f.attr(&o)
 		return nil
@@ -71,6 +58,33 @@ func (f *FS) SetAttr(ctx context.Context, c vfs.Caller, h vfs.Handle, sa vfs.Set
 		return vfs.Attr{}, err
 	}
 	return attr, nil
+}
+
+// setAttributes gives o what sa sets, which is at least one attribute, and returns o as it is
+// after that. It asks no policy and compares no guard: its caller has done both. SetAttr uses
+// it, and a Create that gives a size to a file that is there (ADR 0077 §1).
+func (s *stepRun) setAttributes(o object, sa *vfs.SetAttr) (object, error) {
+	// Resize only notes a cut. The old chunk is asked for after the run, and a Create has asked
+	// about the directory.
+	s.changes = o.number
+	if sa.Size != nil {
+		if err := s.Resize(o.number, *sa.Size); err != nil {
+			return object{}, err
+		}
+	}
+	changeRecord(&o.record, sa, s.now)
+	if err := s.save(&o); err != nil {
+		return object{}, err
+	}
+	// o does not follow Resize, so the new size and used come from another look-up.
+	o, isThere, err := s.find(o.number)
+	if err != nil {
+		return object{}, err
+	}
+	if !isThere {
+		return object{}, vfs.ErrStale
+	}
+	return o, nil
 }
 
 // isTimeHow says whether how is one of the three values of the contract.

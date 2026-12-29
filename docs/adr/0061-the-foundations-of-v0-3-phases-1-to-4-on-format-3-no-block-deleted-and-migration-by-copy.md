@@ -589,7 +589,7 @@ on `--max-dirty` were added on 2026-12-27, from the code at `234a82d`. The suite
 `vfs.FS` alone: they need a store that fails, a second writer, or the command line.
 The tests of ADR 0068 §14 and of the cutover (ADR 0069) cover them. The five rows before the last two were added on
 2026-12-28, from the code at `b4195b1`. The suite can reach the first two of these. ADR 0069 §12 has the tests of the other three. The last two rows
-were added on 2026-12-29, and both columns are a target until part K4 of the cutover is merged (ADR 0077 §7). A backend declares the two together.
+were added on 2026-12-29. Both columns describe the code since part K4 of the cutover (ADR 0077 §7). A backend declares the two together.
 The suite tests them, but not that the size is in the same step: that takes a crash (ADR 0077 §9, item 7). What
 every backend must show about `ReadDir`, whatever it declares:
 

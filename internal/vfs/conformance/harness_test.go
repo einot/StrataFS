@@ -66,6 +66,13 @@ type capabilities struct {
 	// The row "The name .snapshot in the root directory": no call can add it:
 	// vfs.ErrInval.
 	snapshotNameRefused bool
+
+	// The rows "A Create with excl false of a name that exists" and "The times of a
+	// file that Create makes with a size", which a backend declares together. The
+	// mode of the file decides who gets it, search permission on the directory is
+	// enough, any object but a regular file gives vfs.ErrExist, and a new file with a
+	// size has three equal times (ADR 0077).
+	createJudgesTheFile bool
 }
 
 // backend is one implementation of vfs.FS under test.

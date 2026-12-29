@@ -30,6 +30,7 @@ var timesTests = []conformanceTest{
 	{"SetAttrToPresentValues", testSetAttrToPresentValues},
 	{"SetAttrOfASize", testSetAttrOfASizeMovesTimes},
 	{"SetAttrOfOneTime", testSetAttrOfOneTime},
+	{"CreateWithASize", testCreateWithASizeMovesTimes},
 	{"NothingToChange", testNothingToChangeMovesNoTime},
 	{"CallsThatChangeNothing", testReadingMovesNoTime},
 	{"CommitAndRestart", testCommitAndRestartMoveNoTime},
@@ -417,15 +418,45 @@ func testSetAttrOfOneTime(t *testing.T, b backend) {
 	})
 }
 
+// testCreateWithASizeMovesTimes: "Create, if it gives a size to a file that
+// exists, moves the mtime and ctime of that file, even if it had that size, and no
+// time of its directory." A time that the call asks for is not applied.
+//
+// Source: the vfs.FS doc comment, on times; the Create doc comment; ADR 0077
+// section 1.
+func testCreateWithASizeMovesTimes(t *testing.T, b backend) {
+	w := newTimeWatch(t, b)
+	e := w.e
+	dir := e.mkdir(callerOwner, e.root(), "dir", 0o777)
+	file := e.createWith(callerOwner, dir, "file", 0o664, []byte("0123456789"))
+	w.watch("the directory", dir, timeChange{})
+	w.watch("the file", file, timeChange{ctime: true, mtime: true})
+	for _, c := range []vfs.Caller{callerOwner, callerMember, callerRoot} {
+		// The first 10, the second 4 and the second 0 are the size that the file has.
+		for _, size := range []uint64{10, 4, 4, 0, 0, 10} {
+			w.during(fmt.Sprintf("Create without excl by uid %d with size %d", c.UID, size), func() error {
+				sa := vfs.SetAttr{Size: &size, MTime: clientTime(chosenMTime.Add(time.Hour))}
+				_, a, err := e.fs.Create(e.ctx, c, dir, "file", sa, false)
+				if err == nil && a.Size != size {
+					t.Errorf("Create without excl by uid %d gave size %d, want %d", c.UID, a.Size, size)
+				}
+				return err
+			})
+		}
+	}
+}
+
 // testNothingToChangeMovesNoTime: "Nor does a call change a time that returns nil
 // and has nothing to change: a Write of no bytes, a SetAttr that sets no
-// attribute, a Create or CreateExclusive that answers with an object that exists,
-// and a Rename of a name onto itself. A call that fails changes no time either".
+// attribute, a Create without a size or a CreateExclusive that answers with a file
+// that exists, and a Rename of a name onto itself. A call that fails changes no
+// time either".
 //
-// An unchecked Create of a file that exists may be refused, and which permission
-// it needs is open, so the test takes either answer.
+// A Create with a size has something to change, for a caller who may write the
+// file. For any other, nothing moves: the call is refused, or a backend without
+// createJudgesTheFile leaves the size out.
 //
-// Source: the vfs.FS doc comment, on times.
+// Source: the vfs.FS doc comment, on times; ADR 0077 sections 1, 2 and 7.
 func testNothingToChangeMovesNoTime(t *testing.T, b backend) {
 	w := newTimeWatch(t, b)
 	e := w.e
@@ -434,7 +465,7 @@ func testNothingToChangeMovesNoTime(t *testing.T, b backend) {
 	sub := e.mkdir(callerOwner, dir, "sub", 0o755)
 	exclusive, _ := e.createExclusive(callerOwner, dir, "exclusive", verfA)
 	w.watch("the directory", dir, timeChange{})
-	w.watch("the file", file, timeChange{})
+	o := w.watch("the file", file, timeChange{})
 	w.watch("the subdirectory", sub, timeChange{})
 	// A SetAttr would clear its verifier.
 	w.watch("the file with a verifier", exclusive, timeChange{}).asMade = true
@@ -458,13 +489,27 @@ func testNothingToChangeMovesNoTime(t *testing.T, b backend) {
 		return e.fs.Rename(e.ctx, callerOwner, dir, "sub", dir, "sub")
 	})
 
-	truncating := vfs.SetAttr{Mode: ptr(uint32(0o600)), Size: ptr(uint64(0)), MTime: serverTime()}
+	// Each of these callers may read the file.
+	noSize := vfs.SetAttr{Mode: ptr(uint32(0o600)), MTime: serverTime()}
 	for _, c := range []vfs.Caller{callerOwner, callerOther, callerRoot} {
-		for _, sa := range []vfs.SetAttr{{}, truncating} {
-			w.arm()
-			_, _, err := e.fs.Create(e.ctx, c, dir, "file", sa, false)
-			w.check(fmt.Sprintf("after Create without excl of a file that exists, by uid %d, which returned %v", c.UID, err))
+		for _, sa := range []vfs.SetAttr{{}, noSize} {
+			w.during(fmt.Sprintf("Create without excl and without a size of a file that exists, by uid %d", c.UID), func() error {
+				_, _, err := e.fs.Create(e.ctx, c, dir, "file", sa, false)
+				return err
+			})
 		}
+	}
+
+	truncating := vfs.SetAttr{Mode: ptr(uint32(0o600)), Size: ptr(uint64(0)), MTime: serverTime()}
+	w.arm()
+	_, _, err := e.fs.Create(e.ctx, callerOther, dir, "file", truncating, false)
+	w.check(fmt.Sprintf("after Create with size 0 by a caller who may not write the file, which returned %v", err))
+	for _, c := range []vfs.Caller{callerOwner, callerRoot} {
+		o.want = timeChange{ctime: true, mtime: true}
+		w.during(fmt.Sprintf("Create without excl and with size 0 of a file that exists, by uid %d", c.UID), func() error {
+			_, _, err := e.fs.Create(e.ctx, c, dir, "file", truncating, false)
+			return err
+		})
 	}
 }
 

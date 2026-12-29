@@ -28,6 +28,7 @@ func blobfsBackend() backend {
 	b.caps.readDirVerifier = verifierChangesOnModify
 	b.caps.readDirMaxExact = false
 	b.caps.snapshotNameRefused = false
+	b.caps.createJudgesTheFile = false
 	b.openWritable = openBlobfsWritable
 	b.openReadOnly = openBlobfsReadOnly
 	b.closeFS = closeBlobfs

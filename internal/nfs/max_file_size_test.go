@@ -412,8 +412,8 @@ func TestNFSMaxFileSizeCreate(t *testing.T) {
 	}
 	if rep.hasAttr && rep.size != nmfsMax {
 		t.Errorf("UNCHECKED CREATE of m.bin with size 2^33: obj_attributes report size %d, want "+
-			"%d: the server applies an UNCHECKED create's size once Create has returned (ADR 0007 "+
-			"§5)", rep.size, nmfsMax)
+			"%d: Create of blobfs applies the size itself, in a second step of its own, and returns "+
+			"the attributes after it (ADR 0007 §5; ADR 0077 §7)", rep.size, nmfsMax)
 	}
 	fh := rep.fh
 	if fh == nil {
