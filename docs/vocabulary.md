@@ -1421,8 +1421,8 @@ state `Free` of a record. Here it is the value of such a record.
 before the code. The module takes the contracts of `Splice` and `ReadAt` of `internal/tree` as given:
 `IsEdit`, `NeedsOldChunk` and `Spliced` stand for the first, and `OldByte` for the second. The code is in `internal/change` and
 `internal/point` since 2026-12-28, and that of `UseView` is in `internal/bucketfs` since 2026-12-29. `docs/tla/trace.tsv` gives the Go
-symbols of the actions. Four have no row there. `TakeOld` comes only without `ViewInOneHold`. At `Land` the store does something, and at
-`Crash` the process ends. `UseView` is `(*FS).Read`, and its row comes with part P7g of ADR 0069.
+symbols of the actions. Three have no row there. `TakeOld` comes only without `ViewInOneHold`. At `Land` the store does something, and at
+`Crash` the process ends. `UseView` is `(*FS).Read`, and has its row since 2026-12-29.
 
 **The machine.** `phase` holds a state of V16, as the string of its bare name. Only `"Idle"`, `"Building"` and `"Doubt"`
 occur here.
@@ -1526,7 +1526,8 @@ All eight exist since 2026-12-28. Each was confirmed by reading. The code is in 
 - **`CopyIsCompared`**: `(*run).plan` for a sealed buffer, and `(*run).locate` for an old chunk of the stored root.
 - **`ViewCopiesUnsealed`** and **`ViewInOneHold`**: `(*Sets).ViewFile`. A read must use nothing but the view that it got. In
   `internal/bucketfs`, `(*FS).Read` and `(*FS).ReadLink` do so: each takes one `ViewFile`, and `(*reader).content` makes the bytes from
-  that view and its stored root alone. The row of `UseView` in `docs/tla/trace.tsv` comes with part P7g of ADR 0069.
+  that view and its stored root alone. The row of `UseView` in `docs/tla/trace.tsv` names `(*FS).Read`, since the file of the model is no
+  symlink.
 
 **Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four modules, a
 Go keyword or predeclared identifier, or a TLA+ reserved word. V18 has `StoredIsOneState` and some of the actions and

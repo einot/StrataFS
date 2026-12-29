@@ -93,6 +93,8 @@ type FS struct {
 	closeErr  error // of Close. Only closeOnce guards it
 }
 
+var _ vfs.FS = (*FS)(nil)
+
 // Close stores the last changes and ends the mount. ctx needs a deadline (ADR 0068, O7). Its error is that of
 // point.Points.Stop. A second call returns what the first did.
 func (f *FS) Close(ctx context.Context) error {

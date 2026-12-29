@@ -1,9 +1,9 @@
 # 0069. The new backend answers each call from one view, and a read waits while the store is away
 
 **Status:** Accepted for the backend half, with the merge of #328 that brought it (ADR 0061 §9): the package `internal/bucketfs`, which is the
-first `vfs.FS` on format 3. The owner decided O9 on 2026-12-28, and accepted the three readings of it on 2026-12-29. Of §13, P7a to P7f are
-written. P7g is open: the tests over the whole, the row of `UseView`, and the line `var _ vfs.FS`.
-**The cutover half is open** too, and comes as a revision of this ADR (§15). Until then, no command line reaches the new backend.
+first `vfs.FS` on format 3. The owner decided O9 on 2026-12-28, and accepted the three readings of it on 2026-12-29. All parts of §13 are
+written, P7a to P7g.
+**The cutover half is open**, and comes as a revision of this ADR (§15). Until then, no command line reaches the new backend.
 **Date:** 2026-12-28
 **Revised:** 2026-12-29 — with the owner's answer on the three readings of O9, and with what the briefs of P7c and their review found. §1 says
 more of the errors of `Open` and of the attributes of the counters. The largest file of §3 is 2^62 bytes, as ADR 0064 §9 says. Both lines of an
@@ -16,6 +16,8 @@ of a call changed.
 and Assumption 8 said. §3 says what a listing gives if its first leaf is lost. §11 names the function that sets the create verifier. A free
 record through a mounted client moves from test 7 to the cutover (§15). Test 7 also says what review checks and no test can. No rule and no
 limit changed.
+**Revised:** 2026-12-29 — with part P7g, the tests over the whole. §12 says more exactly what tests 9, 11, 12, 14 and 16 can show, and that no
+test there runs in parallel. *Status* and §13 say that P7g is written. No rule and no limit changed.
 **Issue:** #250 and #151. #286 has the README of the cutover.
 
 ## Context
@@ -601,7 +603,9 @@ is the first row of ADR 0061 §10, which holds until the cutover. The other diff
 
 ### 12. How it is verified
 
-The tests of `internal/bucketfs` run on a bucket in memory, with a clock that the test moves. None sleeps.
+The tests of `internal/bucketfs` run on a bucket in memory, with a clock that the test moves. None sleeps. Only test 14 needs a real store.
+None calls `t.Parallel`, since the harness counts the goroutines of the whole process. So the size of the cases keeps the time of the package
+short.
 
 1. **The conformance suite** (ADR 0061 §10), as a second backend beside `blobfs`. Its capabilities: names are durable on return, the order is not
    by name, the verifier is always zero. A second entry with `AsyncNamespace` runs the group on durability. New for both backends: a `SetAttr`
@@ -634,20 +638,29 @@ The tests of `internal/bucketfs` run on a bucket in memory, with a clock that th
 8. **Newer data** (ADR 0067): a newer file, a newer directory and a newer leaf. Each gives `vfs.ErrIO`, and one record that names the version. No
    part of a newer record is used.
 9. **What ADR 0068 §14 left to P7:** a whole `REMOVE` and a whole `RENAME` to another directory beside a lost leaf, while another client makes a
-   file in the same directory. A `REMOVE` of a missing name and a `GUARDED` `CREATE` of one that is there, while the sets are full.
+   file in the same directory. A `REMOVE` of a missing name and a `GUARDED` `CREATE` of one that is there, while the sets are full. ADR 0068
+   lets each of the two get room before the waiting `WRITE`s. Since the look of §6 comes before `Enter`, both need no room, and answer at
+   once. The two clocks of 30 s have tests of their own: `TestMutateLookThirtySeconds` for that of the look, and `TestNoRoomIn30Seconds` in
+   `internal/point` for a call that gets no room.
 10. **The duty on parents** (§6): after each step of random histories of moves, creations and removals, each directory has a name in its parent,
     and no loop exists.
 11. **The totals** (§9): random histories against a count of all objects. The number is right at each moment. The bytes are those of the stored
-    root when both sets are empty. With records that claim a `Used` of 2^62, nothing wraps, also over a giving back.
-12. **A crash** at each write of a point, through `vfs.FS`: a new mount has every change whose call had returned nil.
+    root when both sets are empty. With records that claim a `Used` of 2^62, nothing wraps, also over a giving back. The bytes are exact only
+    while both sets are empty, so the test compares them after a flush.
+12. **A crash** at each write of a point, through `vfs.FS`: a new mount has every change whose call had returned nil. An `UNSTABLE` `WRITE` that
+    returned nil promises nothing. Its bytes count only from the next `COMMIT` or stable `WRITE` that returns nil.
 13. **The model:** `docs/tla/trace.tsv` gets the row of `UseView`, for `(*FS).Read`.
-14. **A live S3 store:** the CI job `s3` runs a short case of the whole backend.
+14. **A live S3 store:** the CI job `s3` runs a short case of the whole backend, `TestBucketfsOverS3` (ADR 0034 §6).
 15. **The look before `Enter`** (§6). A `MKDIR` of a name whose record is lost gives `vfs.ErrExist`, also while the store is away and the names
     are cached. A caller who may not write in the directory gets `vfs.ErrAcces`, whether the name is there or not. `.snapshot` that a stored root
     has gives `vfs.ErrInval` to a creation. On a store that hangs, the call ends after 30 s and has changed nothing.
 16. **The optional attributes** (§3). In `internal/nfs`, with an `FS` whose `GetAttr` waits for the end of its `ctx`: each reply comes after 1 s
     for each such call, without the attributes. Over the whole: the store hangs once a `REMOVE` has made its change, and the reply comes within
-    the 2 minutes and 1 s.
+    the 2 minutes and 1 s. The attributes from after the change need the stored record of the directory too, since its size and its count come
+    from there (§2). So if that block of the inode file is not cached, the `GetAttr` hangs, and the reply comes 1 s later without them. If it is
+    cached, the reply has them at once. There are two cases, both without that block in the cache:
+    - The point of the change is not stored. The `REMOVE` gets `vfs.ErrIO` after 2 minutes, and the reply comes about 1 s after that.
+    - The point is stored, and then the store hangs. The reply has the status OK, and comes after about 1 s.
 17. **`..`** (§3): the record of the parent is lost, free or no directory. `ReadDir` with `plus` gives `..` without attributes and handle, and all
     other entries. If the store is away, the call gives `vfs.ErrJukebox`. `Lookup` of `..` gives `vfs.ErrIO` in the first three cases.
 18. **The object in the line of a lost block** (§5). The record of an entry's object is in a block of the inode file that is missing. `Remove`,
@@ -667,7 +680,7 @@ The tests of `internal/bucketfs` run on a bucket in memory, with a clock that th
 | P7g | The tests over the whole: 1, 2, 5, 6, 9 to 14, and the second half of 16 of §12, and code only if one of them finds a fault. The row of `UseView` is `architect`'s | `test-author` | P7d, P7e, P7f |
 
 `test-author` writes the tests of each part beside it, from this ADR. P7d, P7e and P7f have separate files. The first piece of P7c came with #330.
-Its other pieces, P7d, P7e and P7f come together in one pull request, and with them `FS` has all its methods. P7g adds the line `var _ vfs.FS`.
+Its other pieces, P7d, P7e and P7f came together with #331, and with them `FS` has all its methods.
 
 **P7c was written in four pieces.** The second and the third need the first, and not each other. The fourth needs both:
 
@@ -677,6 +690,15 @@ Its other pieces, P7d, P7e and P7f come together in one pull request, and with t
 4. `stepRun` (§6), and what else P7e and P7f share. So neither of them changes a file of the other.
 
 P7d needs the first two pieces alone. P7e and P7f need all four.
+
+**P7g was written in four pieces**, which do not need each other:
+
+1. the line `var _ vfs.FS = (*FS)(nil)` in `internal/bucketfs/fs.go`, by `junior-coder`;
+2. the second backend of the suite in `internal/vfs/conformance`: tests 1 and 6;
+3. the histories and the crash in `internal/bucketfs`: tests 2 and 10 to 12;
+4. the tests through the wire, with full sets and on a live store, in `internal/bucketfs`: tests 5, 9, 14 and the second half of 16.
+
+Test 13 is the row in `docs/tla/trace.tsv`.
 
 ### 14. Issues
 

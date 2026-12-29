@@ -16,6 +16,143 @@ var nameTests = []conformanceTest{
 	{"OrderOfRefusalsOnAReadOnlyMount", testNameRefusalsOnAReadOnlyMount},
 	{"CallsThatAddNoNameReportItAbsent", testInvalidUTF8NameIsAbsent},
 	{"NamesAndTargetsAreKeptByteForByte", testNamesAndTargetsAreKept},
+	{"SnapshotNameIsRefusedInTheRoot", testSnapshotNameIsRefusedInTheRoot},
+	{"SnapshotNameWorksElsewhere", testSnapshotNameWorksElsewhere},
+}
+
+// snapshotName is the name that a backend may keep for itself in the root
+// directory.
+const snapshotName = ".snapshot"
+
+// testSnapshotNameIsRefusedInTheRoot: "A backend may keep the name .snapshot in
+// the root directory for itself. Create, CreateExclusive, Mkdir, Symlink and
+// Rename's toName then fail there with ErrInval for that name, and change
+// nothing".
+//
+// Source: the vfs.FS doc comment; ADR 0066 section 7; ADR 0061 section 10, the
+// row on the name .snapshot.
+func testSnapshotNameIsRefusedInTheRoot(t *testing.T, b backend) {
+	if !b.caps.snapshotNameRefused {
+		t.Skipf("%s declares that %s is as any other name", b.name, snapshotName)
+	}
+	e := newEnv(t, b)
+	root := e.root()
+	dir := e.mkdir(callerOwner, root, "dir", 0o755)
+	sources := []vfs.Handle{
+		e.create(callerOwner, root, "source", 0o644),
+		e.mkdir(callerOwner, root, "source-dir", 0o755),
+		e.create(callerOwner, dir, "inside", 0o644),
+	}
+	var before []vfs.Attr
+	for _, h := range sources {
+		before = append(before, e.getAttr(h))
+	}
+	rootBefore, dirBefore := e.dirState(root), e.dirState(dir)
+
+	calls := []namedCall{
+		{"Create", func() error {
+			_, _, err := e.fs.Create(e.ctx, callerOwner, root, snapshotName, vfs.SetAttr{}, false)
+			return err
+		}},
+		{"exclusive Create", func() error {
+			_, _, err := e.fs.Create(e.ctx, callerOwner, root, snapshotName, vfs.SetAttr{}, true)
+			return err
+		}},
+		{"CreateExclusive", func() error {
+			_, _, err := e.fs.CreateExclusive(e.ctx, callerOwner, root, snapshotName, [8]byte{1})
+			return err
+		}},
+		{"Mkdir", func() error {
+			_, _, err := e.fs.Mkdir(e.ctx, callerOwner, root, snapshotName, vfs.SetAttr{})
+			return err
+		}},
+		{"Symlink", func() error {
+			_, _, err := e.fs.Symlink(e.ctx, callerOwner, root, snapshotName, "target", vfs.SetAttr{})
+			return err
+		}},
+		{"Rename of a file", func() error {
+			return e.fs.Rename(e.ctx, callerOwner, root, "source", root, snapshotName)
+		}},
+		{"Rename of a directory", func() error {
+			return e.fs.Rename(e.ctx, callerOwner, root, "source-dir", root, snapshotName)
+		}},
+		{"Rename from another directory", func() error {
+			return e.fs.Rename(e.ctx, callerOwner, dir, "inside", root, snapshotName)
+		}},
+	}
+	for _, nc := range calls {
+		what := fmt.Sprintf("%s to the name %s in the root directory", nc.name, snapshotName)
+		wantStatus(t, what, nc.call(), vfs.ErrInval)
+		e.wantAbsent(root, snapshotName)
+		e.wantDir("after "+what, root, rootBefore)
+		e.wantDir("after "+what+": the other directory", dir, dirBefore)
+		for i, h := range sources {
+			e.wantAttr(fmt.Sprintf("after %s: source %d", what, i), h, before[i])
+		}
+	}
+}
+
+// testSnapshotNameWorksElsewhere: only "in the root directory" may a backend keep
+// the name .snapshot, so in another directory each call that adds a name adds
+// that one, and it can be found, listed, renamed and removed.
+//
+// Source: the vfs.FS doc comment; ADR 0066 section 7.
+func testSnapshotNameWorksElsewhere(t *testing.T, b backend) {
+	if !b.caps.snapshotNameRefused {
+		t.Skipf("%s declares that %s is as any other name", b.name, snapshotName)
+	}
+	e := newEnv(t, b)
+	dir := e.mkdir(callerOwner, e.root(), "dir", 0o755)
+	adders := []struct {
+		name string
+		typ  vfs.FileType
+		add  func() vfs.Handle
+	}{
+		{"Create", vfs.TypeReg, func() vfs.Handle {
+			h, _, err := e.fs.Create(e.ctx, callerOwner, dir, snapshotName, vfs.SetAttr{}, false)
+			e.must("Create of .snapshot in another directory", err)
+			return h
+		}},
+		{"exclusive Create", vfs.TypeReg, func() vfs.Handle {
+			return e.create(callerOwner, dir, snapshotName, 0o644)
+		}},
+		{"CreateExclusive", vfs.TypeReg, func() vfs.Handle {
+			h, _ := e.createExclusive(callerOwner, dir, snapshotName, [8]byte{1})
+			return h
+		}},
+		{"Mkdir", vfs.TypeDir, func() vfs.Handle {
+			return e.mkdir(callerOwner, dir, snapshotName, 0o755)
+		}},
+		{"Symlink", vfs.TypeLnk, func() vfs.Handle {
+			return e.symlink(callerOwner, dir, snapshotName, "target")
+		}},
+		{"Rename", vfs.TypeReg, func() vfs.Handle {
+			h := e.create(callerOwner, dir, "source", 0o644)
+			e.must("Rename onto .snapshot in another directory",
+				e.fs.Rename(e.ctx, callerOwner, dir, "source", dir, snapshotName))
+			return h
+		}},
+	}
+	for _, ad := range adders {
+		made := ad.add()
+		h, a := e.lookup(dir, snapshotName)
+		wantSame(t, "Lookup of .snapshot after "+ad.name, h, made)
+		if a.Type != ad.typ {
+			t.Errorf("%s of .snapshot made type %d, want %d", ad.name, a.Type, ad.typ)
+		}
+		listed := e.entries(dir)
+		if id, ok := listed[snapshotName]; !ok || id != a.FileID || len(listed) != 1 {
+			t.Errorf("after %s, the directory lists %v, want only .snapshot with file id %d", ad.name, listed, a.FileID)
+		}
+		e.must("Rename of .snapshot", e.fs.Rename(e.ctx, callerOwner, dir, snapshotName, dir, "moved"))
+		remove := e.fs.Remove
+		if ad.typ == vfs.TypeDir {
+			remove = e.fs.Rmdir
+		}
+		e.must("Rename back to .snapshot", e.fs.Rename(e.ctx, callerOwner, dir, "moved", dir, snapshotName))
+		e.must("removal of .snapshot", remove(e.ctx, callerOwner, dir, snapshotName))
+		e.wantAbsent(dir, snapshotName)
+	}
 }
 
 // invalidNames are not valid UTF-8, as utf8.ValidString judges it: a lone byte,

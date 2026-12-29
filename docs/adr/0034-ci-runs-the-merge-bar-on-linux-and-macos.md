@@ -32,6 +32,10 @@ are new. §1 to §5, §8 and §10 change, and so do Assumptions 10 and 19, *Alte
 considered*, *Consequences* and *Sources*. Assumptions 20 to 32 are new. *Context*
 before decision 3, §11 and §12 stay as the record of the first version. The title
 stays: CI still runs the merge bar's commands on both platforms.
+**Revised:** 2026-12-29 — in place, for part P7g of ADR 0069: the job `s3 (minio)` runs
+a third live suite, `TestBucketfsOverS3` in `internal/bucketfs`, on a bucket of its own.
+§6 changes: the buckets, the command and the environment. *Context* and *Alternatives
+considered* each say what is new since then. No job, check name, runner or timeout moved.
 **Issue:** #11
 
 ## Context
@@ -109,7 +113,12 @@ again. One of the 30 was a real failure: `TestS3NegativeLimitSetsNone` in
   `us-east-1` and path style (`s3_integration_test.go:32`, `:37`), uses
   `STRATA_S3_FS_BUCKET`, default `strata-test-fs`, refusing a name without
   "test" (`:53-57`), and empties that bucket first (`:62`, `:170-189`).
-- Neither creates a bucket, and nothing in the code does: "The bucket must
+- **Since 2026-12-29 there is a third live suite**, `TestBucketfsOverS3` in
+  `internal/bucketfs` (ADR 0069 §12, test 14). It skips on the same condition.
+  It uses `STRATA_S3_BUCKETFS_BUCKET`, default `strata-test-bucketfs`. Like the
+  filesystem suite, it refuses a name without "test" and empties its bucket
+  first. So it needs a bucket that no other suite uses.
+- No suite creates a bucket, and nothing in the code does: "The bucket must
   already exist; strata never creates one." (README).
 - The "intermittent bucket collision between parallel packages" #11 mentions
   was fixed by the filesystem suite's own bucket (`s3_integration_test.go:50-52`;
@@ -283,13 +292,14 @@ failure.
    `--address 127.0.0.1:9000`, `MINIO_BROWSER=off`, root user `strata-ci` and
    password `strata-ci-throwaway`, and wait up to 60 s for
    `/minio/health/live`.
-3. **Create the buckets** `strata-test` and `strata-test-fs` with curl's
+3. **Create the buckets** `strata-test`, `strata-test-fs` and
+   `strata-test-bucketfs` with curl's
    `--aws-sigv4 'aws:amz:us-east-1:s3'`, so no MinIO client is installed.
 4. **Run `-check`**:
    `go run ./cmd/strata -bucket s3://strata-test -endpoint http://127.0.0.1:9000 -path-style -check`,
    which fails the step if any required probe fails (`cmd/strata/check.go:77`).
 5. **Run the live suites**:
-   `go test -race -count=1 -v -run '^(TestS3Conformance|TestFilesystemOverS3)$' ./internal/store ./internal/blobfs`.
+   `go test -race -count=1 -v -run '^(TestS3Conformance|TestFilesystemOverS3|TestBucketfsOverS3)$' ./internal/store ./internal/blobfs ./internal/bucketfs`.
    The step then fails unless each test has a top-level `--- PASS:` line, and
    fails on any `--- SKIP`, subtests included, so a run that skipped cannot
    pass for one that ran.
@@ -297,6 +307,7 @@ failure.
 
 The job's environment sets `STRATA_S3_ENDPOINT=http://127.0.0.1:9000`,
 `STRATA_S3_BUCKET=strata-test`, `STRATA_S3_FS_BUCKET=strata-test-fs`,
+`STRATA_S3_BUCKETFS_BUCKET=strata-test-bucketfs`,
 `AWS_REGION=us-east-1` and the `AWS_` credentials equal to MinIO's.
 
 ### 7. TLC (`tlc full`)
@@ -724,7 +735,8 @@ Each is mine unless it says otherwise. The owner's decisions are in
   build from source.
 - **Another S3 server.** None was checked for the conditional writes
   `TestFilesystemOverS3` needs, and the README's "Verified against MinIO"
-  would no longer describe what CI runs.
+  would no longer describe what CI runs. Since 2026-12-29 `TestBucketfsOverS3`
+  needs conditional writes too.
 - **Building MinIO with the job's Go 1.27.** Simpler, but a compiler newer than
   the release was built with is one more way for the first run to fail on
   something unrelated to strata.
