@@ -1420,9 +1420,9 @@ state `Free` of a record. Here it is the value of such a record.
 `docs/tla/TreeData.tla`, for ADR 0068 §1 and §11: one file of three slots and its mode. Part P3 of ADR 0068 §16 wrote it,
 before the code. The module takes the contracts of `Splice` and `ReadAt` of `internal/tree` as given:
 `IsEdit`, `NeedsOldChunk` and `Spliced` stand for the first, and `OldByte` for the second. The code is in `internal/change` and
-`internal/point` since 2026-12-28, and `docs/tla/trace.tsv` gives the Go symbols of each action. Four have none. `TakeOld` comes
-only without `ViewInOneHold`. At `Land` the store does something, and at `Crash` the process ends. `UseView` stays reserved, ADR
-0068, until part P7 brings the reads.
+`internal/point` since 2026-12-28, and that of `UseView` is in `internal/bucketfs` since 2026-12-29. `docs/tla/trace.tsv` gives the Go
+symbols of the actions. Four have no row there. `TakeOld` comes only without `ViewInOneHold`. At `Land` the store does something, and at
+`Crash` the process ends. `UseView` is `(*FS).Read`, and its row comes with part P7g of ADR 0069.
 
 **The machine.** `phase` holds a state of V16, as the string of its bare name. Only `"Idle"`, `"Building"` and `"Doubt"`
 occur here.
@@ -1524,8 +1524,9 @@ All eight exist since 2026-12-28. Each was confirmed by reading. The code is in 
 - **`KeepOfBothSets`**: `(*stepObject).setsKeep` for a look-up, `(*Sets).ViewFile` for a view, and `(*file).putUnder` for the giving back.
 - **`CutHidesSealed`**: `(*stepObject).touch` for a look-up, `(*Sets).ViewFile` for a view, and `(*file).putUnder` for the giving back.
 - **`CopyIsCompared`**: `(*run).plan` for a sealed buffer, and `(*run).locate` for an old chunk of the stored root.
-- **`ViewCopiesUnsealed`** and **`ViewInOneHold`**: `(*Sets).ViewFile`. A read must use nothing but the view that it got, which is for
-  part P7 to follow.
+- **`ViewCopiesUnsealed`** and **`ViewInOneHold`**: `(*Sets).ViewFile`. A read must use nothing but the view that it got. In
+  `internal/bucketfs`, `(*FS).Read` and `(*FS).ReadLink` do so: each takes one `ViewFile`, and `(*reader).content` makes the bytes from
+  that view and its stored root alone. The row of `UseView` in `docs/tla/trace.tsv` comes with part P7g of ADR 0069.
 
 **Checked against rule 1.** The bare names are UpperCamel ASCII letters. None equals an operator of the four modules, a
 Go keyword or predeclared identifier, or a TLA+ reserved word. V18 has `StoredIsOneState` and some of the actions and

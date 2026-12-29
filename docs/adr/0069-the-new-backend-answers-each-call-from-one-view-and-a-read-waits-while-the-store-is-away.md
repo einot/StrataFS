@@ -1,13 +1,21 @@
 # 0069. The new backend answers each call from one view, and a read waits while the store is away
 
 **Status:** Accepted for the backend half, with the merge of #328 that brought it (ADR 0061 §9): the package `internal/bucketfs`, which is the
-first `vfs.FS` on format 3. The owner decided O9 on 2026-12-28, and accepted the three readings of it on 2026-12-29. Of §13, P7a and P7b are
-written, and of P7c the first piece: `Open`, `Close`, `GetAttr`, `Access`, `FSStat`, and the 1 s of `attrOf`.
-**The cutover half is open** and comes as a revision of this ADR (§15). Until then, no command line reaches the new backend.
+first `vfs.FS` on format 3. The owner decided O9 on 2026-12-28, and accepted the three readings of it on 2026-12-29. Of §13, P7a to P7f are
+written. P7g is open: the tests over the whole, the row of `UseView`, and the line `var _ vfs.FS`.
+**The cutover half is open** too, and comes as a revision of this ADR (§15). Until then, no command line reaches the new backend.
 **Date:** 2026-12-28
 **Revised:** 2026-12-29 — with the owner's answer on the three readings of O9, and with what the briefs of P7c and their review found. §1 says
 more of the errors of `Open` and of the attributes of the counters. The largest file of §3 is 2^62 bytes, as ADR 0064 §9 says. Both lines of an
 outage are written under a lock (§5). The helper of §6 tells a step whether it has the move lock. Assumptions 23 and 24 are new.
+**Revised:** 2026-12-29 — with the review of the helper of §6, and with the briefs of P7d, P7e and P7f. The line about a lost block names the
+object whose block it is, and not the directory (§5). What the steps of all calls share is in one type (§6). §3 says what a listing logs, §5
+has one more line, §8 says more of `Remove`, `Rmdir` and `Rename`, and §13 has a fourth piece of P7c. Assumptions 25 to 28 are new. No status
+of a call changed.
+**Revised:** 2026-12-29 — with the code of P7c to P7f. *Status* and §13 say that it is written. The memory of a listing is about twice what §3
+and Assumption 8 said. §3 says what a listing gives if its first leaf is lost. §11 names the function that sets the create verifier. A free
+record through a mounted client moves from test 7 to the cutover (§15). Test 7 also says what review checks and no test can. No rule and no
+limit changed.
 **Issue:** #250 and #151. #286 has the README of the cutover.
 
 ## Context
@@ -188,7 +196,21 @@ number.
 - **`..` follows the same rule.** Its number is the parent that the record of the directory names. Without `plus`, nothing else is read. With
   `plus`, a parent that is lost, free or no directory leaves `..` without attributes and handle, and the call succeeds. So a sound directory
   stays listable under a damaged parent. `Lookup` of `..` still gives `vfs.ErrIO` there, since it needs the handle (ADR 0065 §9).
-- **Memory:** 8 blocks, one leaf, 4,472 entries with their attributes, 1,024 changes, and the reply. That is about 3 MiB (derived).
+- **It fetches the records, compares and logs only in its last turn** (§2). Else it would log one fault once for each turn. It logs one line for
+  each lost block, with the first entry that needs it as `inode`, and one line for each damaged record. An entry that does not match its object
+  has the line of `Lookup`.
+- **`eof` is true** only if the last page has no more entries, the view has no more changes, and all entries of the call are in the reply.
+- **A call answers whole or not at all.** If the leaf that it needs is lost, it gives `vfs.ErrIO` and no entries. From cookie 0 that holds for
+  `.` and `..` too. "The entries before the bad block" of ADR 0066 §9 are those of earlier calls.
+- **Memory:** a listing with `plus` holds about 1.2 KiB for each entry while it makes the answer. These parts are held together:
+  - the view of the object, 624 bytes;
+  - the entry with its copied record, 312 bytes;
+  - the attributes, 136 bytes;
+  - the entry of the reply, 64 bytes, and its handle, 17 bytes;
+  - the entry in the page and in the list with the changes, 40 bytes each.
+
+  The compiler gave these sizes, and ADR 0065 §5 that of the handle. The largest listing has 4,472 entries: a page of 3,448 and 1,024 changes.
+  They hold about 5.3 MiB. With 8 blocks and one leaf that is about 6 MiB. The reply is at most 1 MiB more (all derived from these sizes).
 
 **`FSStat`** gives the totals of the moment, with a fixed room that no user can fill: 1 PiB and 2^30 files, as `blobfs` does.
 `TotalFiles` − `FreeFiles` is the number of objects (ADR 0017 §4). `TotalBytes` does not wrap.
@@ -310,7 +332,18 @@ fill the log. The limit of ADR 0055 alone would let one line pass each 5 s, whic
 | `an object of the filesystem cannot be read` | `inode`, `reason`, and those of `block`, `kind`, `rule` and `version` that the error has | A read or a change gets `vfs.ErrIO` for something lost, or a listing leaves out attributes |
 | `a name does not match its object` | `directory`, `inode`, `reason` | A row of ADR 0066 §9 with a free record, another type or another parent |
 | `a read broke a contract inside strata` | `err`, the text of `point.Fault` | A read or a look meets an `ErrInvalid` or a `block.ErrFault`. For a step `internal/point` has its own line |
+| `a step broke a contract inside strata and changed nothing` | `err`, one of two constant texts | The function of a step asks for the move lock that it has, or returns `vfs.OK` as an error (§6). `internal/point` cannot know that this is a fault. The call gets `vfs.ErrIO` |
 
+- **`inode` in the first line is the object whose block or record is lost**, and not always the one that the client named. A `*inode.RecordError`
+  and a `*inode.VersionError` have the number of the record. For every other error the call says which object it was looking at:
+  - A read names the object that it reads.
+  - A step names the object of the last look-up of its last run. A run ends at the first block that is missing, so that look-up needs the lost
+    block. If a `REMOVE` cannot read the record of the file, the line has the file, as that of a `LOOKUP` does.
+  - A step can also lose a block after its function has returned without an error: a chunk of the file, or a block that a smaller directory must
+    join. Then the line has the object that the call changes. For a `RENAME` that is the source directory, since only a directory that
+    loses a name joins its blocks.
+  - If the block belongs to a directory above the new parent of a `RENAME`, the line has the new parent. `block` has the key in each case.
+- **A step writes the first two lines after it has ended**, and never in one of its runs. A run holds a lock, and there can be many of them.
 - `reason` is `missing`, `damaged`, `newer`, `malformed`, `layout` or `record` in the first line, and `free`, `type` or `parent` in the second.
 - No line has the name of a file or the text of an error. `version` meets the duty of ADR 0067, and `rule` that of ADR 0064 §12.
 - strata keeps no list of the places that it has reported.
@@ -327,7 +360,17 @@ Every change goes through one helper, and that through `internal/point`:
 4. `Wait` with the `Ticket`, if the call waits.
 
 **Why the helper tells it:** `internal/change` does not say whether the call has the lock. A note of an earlier run would be wrong. `Step` can run
-the function many times, and a run that lacked a block does not come back to the helper.
+the function many times, and a run that lacked a block does not come back to the helper. If the function asks for the lock again although it has
+it, the call gets `vfs.ErrIO`, and §5 has the line.
+
+**What the steps share is in one type, `stepRun`**, in `internal/bucketfs/step.go`. The helper makes a new one for each run of the function:
+
+- It has the `*change.Step` of the run, whether the call has the move lock, and the one reading of the clock.
+- It notes the object of each look-up, for the log (§5). So no function of a step has to do that.
+- It resolves a handle, and gives an object in the form that the reads use. A free record of the root directory is damage there too.
+- It compares an entry with its object by the rules of `Lookup`. A difference is an error of this package, which has the two numbers and the
+  `reason`. The helper logs it once after the step. A step does not call `Avoid`, since that takes the gate, which a run holds already.
+  `change.Step.Object` does the same for a free record.
 
 | Call | `Room` | `Bulk` | `Waits` | `Repeatable` |
 |---|---|---|---|---|
@@ -442,14 +485,17 @@ and `SetRecord` for the directory. `Rmdir` reads no block of the directory that 
 
 **An entry whose record is free** can be removed (ADR 0066 §9). `Remove` takes one of type 1 or 5, and `Rmdir` one of type 2. The step calls
 `Unlink` and `SetRecord` for the directory. `Rmdir` takes 1 from its `NLink`, but not below 2. The request to the policy names an `Entry` with the
-owner of the directory. So in a directory with the sticky bit only that owner and root pass.
+owner of the directory. So in a directory with the sticky bit only that owner and root pass. The Warn of §5 comes after the change. If the entry has
+the wrong type for the call, it gets `vfs.ErrIsDir` or `vfs.ErrNotDir`, and the entry stays.
+
+**A handle that is no directory** gives `vfs.ErrNotDir`. The step asks the policy at once then, since it cannot look for a name there.
 
 **`Rename`**, in the step:
 
 1. Resolve the source directory, then the target directory. The new name `.snapshot` in the root directory gives `vfs.ErrInval`.
-2. Look up both names and their objects.
+2. Look up both names and their objects. If the source name is not there, the object of the target name is not looked at.
 3. Ask `OpRename`. `Entry` and `Replaced` are set as ADR 0026 §2 says, so neither for a rename onto itself.
-4. `vfs.ErrNoEnt` if the source name is not there. If the two names are one entry, end here and change nothing.
+4. `vfs.ErrNoEnt` if the source name is not there. If both names lead to the same number, end here and change nothing, as `blobfs` does.
 5. **A directory that gets another parent** needs the move lock. If the call does not have it, which the helper of §6 says, the step gives an
    error of this package. The helper then calls `LockMoves`, and `Step` again. With the lock, `IsBelow` of the new parent and the directory must
    be false, else `vfs.ErrInval`.
@@ -551,7 +597,7 @@ is the first row of ADR 0061 §10, which holds until the cutover. The other diff
   and an entry against its record (ADR 0018 §2, ADR 0030 §8, ADR 0041 §8, ADR 0065 §11, ADR 0066 §7).
 - **E31, new:** the clamp at `MaxFileSize` in `(*FS).Write`, in `internal/bucketfs/write.go`, for the reason of E10. It is one comparison with
   one rule, and no caller is judged.
-- **E18** gets its last symbol: `(*FS).newObject`, in `internal/bucketfs/create.go`.
+- **E18** gets its last symbol: `(*stepRun).makeObject`, the step of `(*FS).newObject`, in `internal/bucketfs/create.go`.
 
 ### 12. How it is verified
 
@@ -580,8 +626,11 @@ The tests of `internal/bucketfs` run on a bucket in memory, with a clock that th
    *need* as the size of a reply with only the first entry: `max` 0, 1 and *need* − 1 give `vfs.ErrTooSmall`, and *need* gives just that entry.
    From the cookie of the last entry, `max` 0 gives no entries, `eof` and nil. `hashOrderFS`, in `internal/vfs/conformance/wrapped_test.go`,
    counts by the formula of §3 too.
-7. **The five tests of ADR 0066 §14** for this ADR: a cookie that nobody issued, each row of its §9, a free record through a mounted client,
-   more than 128 blocks in one leaf, and 64 such listings at once.
+7. **The five tests of ADR 0066 §14** for this ADR: a cookie that nobody issued, each row of its §9, more than 128 blocks in one leaf, and 64
+   such listings at once. The fifth, a free record through a mounted client, needs a mount, so it comes with the cutover (§15). For the 64
+   listings, the tests show that all give the right answer and none is stuck, and that one listing has at most 8 fetches open. That 64 of them
+   hold at most 512 blocks follows from it, as long as a listing lets go of each block when it has copied its records. No test can see that,
+   so review checks it. A store only sees open requests, and `internal/block` allows at most 32 of them.
 8. **Newer data** (ADR 0067): a newer file, a newer directory and a newer leaf. Each gives `vfs.ErrIO`, and one record that names the version. No
    part of a newer record is used.
 9. **What ADR 0068 §14 left to P7:** a whole `REMOVE` and a whole `RENAME` to another directory beside a lost leaf, while another client makes a
@@ -601,6 +650,9 @@ The tests of `internal/bucketfs` run on a bucket in memory, with a clock that th
     the 2 minutes and 1 s.
 17. **`..`** (§3): the record of the parent is lost, free or no directory. `ReadDir` with `plus` gives `..` without attributes and handle, and all
     other entries. If the store is away, the call gives `vfs.ErrJukebox`. `Lookup` of `..` gives `vfs.ErrIO` in the first three cases.
+18. **The object in the line of a lost block** (§5). The record of an entry's object is in a block of the inode file that is missing. `Remove`,
+    `Rename` from and onto that name, and `Create` without `excl` name the object, and not the directory. A lost chunk under a `Write` names the
+    file. Each gives one line, also if the step ran several times.
 
 ### 13. The parts
 
@@ -614,14 +666,17 @@ The tests of `internal/bucketfs` run on a bucket in memory, with a clock that th
 | P7f | `Create`, `CreateExclusive`, `Mkdir`, `Symlink`, `Remove`, `Rmdir`, `Rename` | `coder` | P7c |
 | P7g | The tests over the whole: 1, 2, 5, 6, 9 to 14, and the second half of 16 of §12, and code only if one of them finds a fault. The row of `UseView` is `architect`'s | `test-author` | P7d, P7e, P7f |
 
-`test-author` writes the tests of each part beside it, from this ADR. P7d, P7e and P7f have separate files and can run at the same time, each in a
-worktree of its own. Until all three are done, `FS` lacks methods. So P7c does not have the line `var _ vfs.FS`, and P7g adds it.
+`test-author` writes the tests of each part beside it, from this ADR. P7d, P7e and P7f have separate files. The first piece of P7c came with #330.
+Its other pieces, P7d, P7e and P7f come together in one pull request, and with them `FS` has all its methods. P7g adds the line `var _ vfs.FS`.
 
-**P7c is written in three pieces.** The second and the third need the first, and can be written at the same time:
+**P7c was written in four pieces.** The second and the third need the first, and not each other. The fourth needs both:
 
 1. `Open`, `Close`, `GetAttr`, `Access`, `FSStat`, the 1 s of `attrOf`, and all that the other pieces share;
 2. `Lookup`, `Read` and `ReadLink`;
-3. the look before `Enter`, and the helper of §6.
+3. the look before `Enter`, and the helper of §6;
+4. `stepRun` (§6), and what else P7e and P7f share. So neither of them changes a file of the other.
+
+P7d needs the first two pieces alone. P7e and P7f need all four.
 
 ### 14. Issues
 
@@ -645,7 +700,8 @@ It comes as a revision of this ADR, after P7g:
 - The removal of `internal/blobfs`, its exemptions E1, E3 to E5, E10, E11, E13 and E15, and the notes in the ADRs that were written for it.
 - **`CREATE` with a size as one step.** Today `internal/nfs` sends a second call and ignores its error. The two clocks can also last longer than a
   client waits (§3), so this must be done before a command line reaches the backend.
-- Test 14 of ADR 0068 §14, by hand, with a Linux and a macOS client.
+- Test 14 of ADR 0068 §14, by hand, with a Linux and a macOS client. Beside it, the rest of test 7 (§12): such a client lists and removes a name
+  whose record is free (ADR 0066 §9, §14).
 - **The first parts of the test suite through the mount** (#326), which the owner wants for v0.3: an ADR of its own, a harness, random operations
   of one process against a model, and crash tests. Its code lives in this repository, as a Go module of its own whose module path is outside
   `strata/`. The owner decided both.
@@ -686,7 +742,7 @@ Each is my judgement. The owner has accepted 2, 3 and 4 (O9).
 5. A machine for the outage. A bare flag would do, but it holds a named state, and the rule of ADR 0018 asks for a table.
 6. The limit of 1 s for a permit, for each method and not for each request.
 7. A read gives its permit back (§4). To carry the bulk mark over from one method to the next would need a change of `internal/sunrpc`.
-8. At most 1,024 changed names in one page of a listing. The number keeps the memory of a call at about 3 MiB.
+8. At most 1,024 changed names in one page of a listing. The number keeps the memory of a call at about 6 MiB, without its reply (derived, §3).
 9. The look before `Enter` for some calls (§6). It costs a second look-up in memory, and saves the wait for room. A `RENAME` has none, since its
    refusals need four objects.
 10. A read has no clock. The other way was the 30 s of ADR 0068 §9. A large `READ` on a slow link would then never end. A look has one of 30 s,
@@ -717,6 +773,15 @@ Each is my judgement. The owner has accepted 2, 3 and 4 (O9).
     `*inode.RecordError` can hold an error of a tree.
 24. Both lines of an outage are written under a lock (§5). The other way was to write them after it, and then a Warn can come too late. The price
     is that a slow log delays the fetches that fail.
+25. The line of a lost block names the object of the last look-up of a step (§5). The other way was to name the directory that the client named,
+    and to say so. An operator would then look for damage in a sound directory. The line can still name a directory below the lost one, for a
+    block above the new parent of a `RENAME`.
+26. The type `stepRun`, and that it notes the look-ups itself (§6). The other way was that each function of a step says which object it looks at.
+    One that forgets it would give a wrong line, and no test of the other calls would show that.
+27. The line for a step that breaks the rules of the helper, its two texts, and its level, Error (§5).
+28. The answers for an entry without an object that has the wrong type for the call, and that a `Rename` does not look at the target's object if
+    the source name is not there (§8). ADR 0066 §9 says which call removes which type, and not what the other one gets. So damage at the target
+    does not hide that the source is missing.
 
 ## Alternatives considered
 

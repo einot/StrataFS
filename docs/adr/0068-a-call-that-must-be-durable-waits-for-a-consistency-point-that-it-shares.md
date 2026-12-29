@@ -5,8 +5,8 @@ measured on 2026-12-28, after the acceptance and before part P6b (*To measure*).
 follow it since 2026-12-27. The exact signatures are in §13 and §15 since that day. Their code is written, with parts P4a to P4d, P5a, P5b and
 P6a to P6c: `Missing` in `internal/tree` and in `internal/dir`, `internal/budget`, the permits in `internal/sunrpc`, `internal/change` and
 `internal/point`. The tests of these parts are written too, and §14 names the cases that come with P7. `internal/change` uses `Missing` of both packages.
-`internal/point` uses `internal/change` and `internal/budget`, and `NewBucket` puts it on `internal/volume` and `internal/block`. Nothing uses
-the permits or `internal/point` yet. ADR 0069 has the backend that will.
+`internal/point` uses `internal/change` and `internal/budget`, and `NewBucket` puts it on `internal/volume` and `internal/block`. The backend of
+ADR 0069, `internal/bucketfs`, uses `internal/point`. The permits of `internal/sunrpc` have no user until its cutover.
 **Date:** 2026-12-25
 **Revised:** 2026-12-27 — with the first half of part P1. *Status* no longer says that the documents follow later. §1 cites the old text
 of `docs/DESIGN.md` §5 as past. §16 says what is done: P0 is on `main` as #310. *To measure* names the probe for the swap. *What the
@@ -108,7 +108,7 @@ of test 13 are, and what of them comes with part P7. §8 now says what a buffer 
 signature and no test changed.
 **Revised:** 2026-12-28 — for the first half of ADR 0069. The owner decided O9: a read waits too while the store is away. Assumption 2 and the
 table of duties follow. The text of §12 is in `internal/vfs` now. §13 has two more views, the totals for `FSSTAT`, and `StatusOf` and `Fault` of
-`internal/point`, which part P7b of ADR 0069 writes. A read may call `Avoid`. No signature that existed changed. §9 says how long the parts of a
+`internal/point`, which part P7b of ADR 0069 brought. A read may call `Avoid`. No signature that existed changed. §9 says how long the parts of a
 change outside its clock can take.
 **Issue:** #44, #199 and #102. It says what is left of #42, #71, #106, #107, #141, #196 and #201. #266 sets what must stay
 possible
@@ -2102,7 +2102,7 @@ What the contract of part P6b settles:
 
 **What P6b has.** `NewBucket`, steps 4 to 6 of §4, the end of a doubt and the giving back. `newPoints` keeps `Config.Store` in the field
 `store` of `Points`, and still calls no method of it but `Durable`. P6b has no goroutine that runs points, no trigger, no pause, no timer and
-no machine. They came with P6c, and so did the way to make a `Points` outside the package. Nothing uses `internal/point` yet.
+no machine. They came with P6c, and so did the way to make a `Points` outside the package. Its first user came with part P7c of ADR 0069.
 
 **The functions for P6c**, in `internal/point/run.go`:
 

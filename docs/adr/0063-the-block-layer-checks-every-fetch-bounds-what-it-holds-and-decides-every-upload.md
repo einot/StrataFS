@@ -82,7 +82,7 @@ table in §13 it would be 128. ADR 0068, Assumption 43, says why it departs from
 stops after the up to 10 s for the running calls, and still before the final consistency point (ADR 0068, Assumption
 57). The layer itself, its table and its tests did not change.
 **Revised:** 2026-12-28 — for ADR 0069 §5. A `Fetch` that fails inside strata now matches a new error, `ErrFault` (§2, §20). Before, no
-other package could tell it from a failure of the store. Part P7b of ADR 0069 writes it. No rule, no table of states and no default changed.
+other package could tell it from a failure of the store. Part P7b of ADR 0069 brought it. No rule, no table of states and no default changed.
 **Issue:** #15; with #106, #111, #201, #228 and #278
 
 ## Context

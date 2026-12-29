@@ -55,6 +55,7 @@ creation and not at the mount (§7), and block 0 only when a creation or a remov
 of the format and no code of the package changes.
 **Revised:** 2026-12-28, fourth — for ADR 0069. After a failure of the store, a read gets `vfs.ErrJukebox` too (its O9; §5, §12). §11 has the
 symbol of the backend's code that sets the create verifier. A damaged parent no longer fails the listing of its child (§9).
+**Revised:** 2026-12-29 — §11 names the function that sets the create verifier, as the code of ADR 0069 has it. Nothing else changes.
 **Issue:** #15 (phase 3) and #107
 
 ## Context
@@ -688,7 +689,7 @@ Two more things can then fail, because `Splice` must read such a block for them 
 - **The create verifier is exempt from the state rule: E18.** The code is `Record.Exclusive` and
   `Record.Verifier` in `internal/inode`. These write them:
   - `decode`, an unexported helper that fills a `Record` from the bytes. Only `Codec.Judge` calls it;
-  - the code of the backend that makes an object, which is `(*FS).newObject` in `internal/bucketfs` (ADR 0069 §8);
+  - the code of the backend that makes an object: `(*stepRun).makeObject` in `internal/bucketfs`, the step of `(*FS).newObject` (ADR 0069 §8);
   - `(*Record).ClearVerifier`.
 
   The reasons are those of E15. The verifier is set only in the step that makes the object. One
