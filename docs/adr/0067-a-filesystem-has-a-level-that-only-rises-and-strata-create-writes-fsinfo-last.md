@@ -61,6 +61,14 @@ text of §6 and §7 that says `strata create` says `strata admin create`, and te
 **Revised:** 2026-12-29 — for the block version of ADR 0073, by the owner's decision of that day. The first byte of a body is its block
 version, and level 1 has the versions 0 to 3 (§3). The text says *block version* where it said *form*, but for the notes above. §2 has a row
 for another method of encryption. The three rules of §3, `fsinfo` and what a mount does at each level did not change.
+**Note:** 2026-12-29 — with part K9d of ADR 0069 §25, two rows of the refusals of §7 get an ending if the store answered with status 403: a read of
+*K* that fails, and a listing that fails with another error. The ending names the permissions that strata needs (ADR 0069 §20). The table here stays as
+the record.
+**Revised:** 2026-12-29 — for ADR 0069 §20. The two texts of §7 that name a foreign object said that strata did not write it, also of a key under
+`chunks/` or `snapshots/`, which v0.2 wrote. With part K9d of ADR 0069 §25, such a key gives a text of its own, for a mount and for a creation. §6 and §7
+say so, and §13 has the tests. After a second review of the same day: such a key is named before every other foreign key, so that a `.DS_Store` of the
+Finder does not hide it. For that, the last listing of §7 asks for at most 18 keys and no longer for 2. The number of requests, the order of the checks
+and every other text did not change.
 
 ## Context
 
@@ -727,6 +735,13 @@ that fits decides:
 | `strata-config` that agrees, and more than 16 blocks that can be start blocks, of which the first 16 are | refused, with text 3 | the same |
 | anything else, beside a `strata-config` that agrees | refused, and one key is named. For a block, with text 4. For a foreign object, with the text of §7 | the same |
 
+A key under `chunks/` or `snapshots/` is a *key of format 2*. It counts as a foreign object in this table. From part K9d of ADR 0069 on, two things
+differ:
+
+- **Which key is named.** Where strata refuses because of a foreign object, it names the first key of format 2 in the listing. Only without one, it names
+  the foreign key that it found. No request is added, and the point at which strata refuses does not move.
+- **The text** for such a key (§7).
+
 *Agrees* is ADR 0062 §9's. With `--generate-key` there is no key yet, so no `strata-config` agrees. A
 `--chunk-size` or `--compression` that is given and differs from `strata-config` is refused with
 `--resume`. That comes last, only where `--resume` would otherwise finish the creation. `--chunk-size` is judged first, with
@@ -746,7 +761,7 @@ the object is missing. After that:
 | Begins with `b/`, or with `m/` and does not go on with exactly 64 lowercase hexadecimal digits, or goes on with 64 zeros, which name no block (ADR 0062 §3) | Text 4, without a fetch |
 | `m/` and 64 such digits, after 16 start blocks | Text 3, without a fetch |
 | `m/` and 64 such digits | A fetch. A start block: the next key. Damaged, newer, or another block: text 4. Not there any more: text 11. Another error: the text of §7 for a failed read, where *K* is the key |
-| Any other | The text of §7 for `strata-config` and a foreign object |
+| Any other | The text of §7 for `strata-config` and a foreign object, or for a key of format 2 if the listing has one anywhere |
 
 If no key makes strata refuse, but `strata-config` is not in the listing, that is text 11 with `strata-config` as *KEY*. It comes
 before texts 1, 2, 9 and 23, and before strata accepts the bucket. Else `--resume` would store `fsinfo` in a bucket without
@@ -1109,7 +1124,11 @@ read-only mount (ADR 0020 §2). That is judged in step 5, before step 6.
 | 2 | `Head` of `fsinfo`: data without `strata-config` | |
 | 3 | `List` of `b/`, at most 1 key: the same | The same `List`: `strata-config` and a block |
 | 4 | `List` of `m/`, at most 1 key: the same | The same `List`: `strata-config` and a block |
-| 5 | `List` of the whole bucket, at most 2 keys: the first foreign object is named. Without one, nothing is there | The same `List`. Without a foreign object, `strata-config` is alone |
+| 5 | `List` of the whole bucket, at most 2 keys, and from part K9d of ADR 0069 on at most 18: the first foreign object is named. Without one, nothing is there | The same `List`. Without a foreign object, `strata-config` is alone |
+
+**From part K9d on, a key of format 2 outweighs every other foreign key** in row 5: the first key in the listing that begins with `chunks/` or
+`snapshots/` is named, and only without one the first foreign key. The limit of 18 is the one that a creation has (§6). A listing of 18 keys is one
+request, as one of 2 is. Behind 18 or more other keys, a key of format 2 stays hidden.
 
 **An object is missing only if its `Get`, `Head` or `GetWithETag` gives an error that matches `store.ErrNotFound`.** Every
 other error of these three ends `Open`, also an ended context. So does every error of a `List`, also one that matches
@@ -1145,6 +1164,7 @@ The refusals:
 | `strata-config` alone | `B holds strata-config and nothing else; if its creation was interrupted, "strata create --resume" finishes it; if not, strata-config was copied from another filesystem` | none |
 | `strata-config` and a block | `B holds strata-config and blocks but no fsinfo; if its creation was interrupted, "strata create --resume" finishes it; if not, fsinfo was lost` | `volume.ErrLost` if the object that the listing gave has the key of a chunk, else none (ADR 0070 §3) |
 | `strata-config` and a foreign object | `B holds strata-config but no fsinfo, and it holds "KEY", which strata did not write` | none |
+| In both rows with a foreign object, if the listing has a key of format 2, from part K9d of ADR 0069 on. *KEY* is the first such key | `B holds "KEY", a key that strata used in bucket format 2, but no root; do not empty this bucket: it can be a filesystem that lost its object root; restore root from a backup or an older version` | none |
 | `strata-config` or `fsinfo` of another format | `B: strata-config: ` or `B: fsinfo: `, and the text of `UnknownFormatError` | `*seal.UnknownFormatError` |
 | `fsinfo` is damaged or of another filesystem | `B: ` and the error of `OpenFsinfo` or of the payload | that error: `seal.ErrCorrupt`, `fsinfo.ErrDamaged`, or for a newer record at a known level `*inode.VersionError` |
 | `fsinfo` is too long | `B: fsinfo is too long: the stored bytes are damaged or altered` | `seal.ErrCorrupt` |
@@ -1179,7 +1199,7 @@ the filesystem is reserved by the write cache of "host/1" since 2026-12-25T10:00
 The table of ADR 0061 §5 stays true, with one limit. An `fsinfo` of version 3 is mounted or read only
 if it passes steps 6 to 9. `strata create` uses these rows of the texts, where §6 says so: `root`, data without
 `strata-config`, only foreign objects, the four rows of a `strata-config` or a key that is refused, `strata-config` and a
-foreign object, a read that fails, and the two of a listing. So a bucket that does not exist is no empty bucket for it.
+foreign object, a key of format 2 in place of a foreign one, a read that fails, and the two of a listing. So a bucket that does not exist is no empty bucket for it.
 
 **The filesystem id for clients**, `Attr.FSID`, is the first 8 bytes of SHA-256 over `strata/3/fsid`
 and the 32 bytes of `id`, as a big-endian number. 0 becomes 1. A replica that is promoted keeps it.
@@ -2112,6 +2132,8 @@ it catches:
 | 16, 18 | A foreign key before and after 2 start blocks: 0 and 2 fetches. A foreign key before a `b/` block, and after it: the first is named | One that names another key than the first |
 | 16, 18 | `strata-config` is removed between request 1 and the listing, alone and beside a start block, with and without `--resume`: text 11 with `strata-config` | One that stores `fsinfo` in a bucket without `strata-config` |
 | 16 | Without `strata-config`, 18 foreign keys that sort before `b/`, and a block under `b/` or `m/`: data without `strata-config`, after 6 or 7 requests. Without a block, the first foreign key after 6 | One that says that a lost filesystem is no strata filesystem |
+| 16, 21 | From part K9d of ADR 0069. A bucket without `root` that holds `chunks/ab`, or `snapshots/00000000000000000003-ab.json.gz`, or both: the text of §7 for a key of format 2, with the first such key. `Open` in both kinds of mount and `JudgeCreation` with and without `Resume` give it, each with and without a `strata-config` that agrees. The requests are those for any other foreign object. With `root` too: the text for format 2. With `chunks.txt` or `snapshot/a`: the text for a foreign object | One that says that strata did not write the data of an old filesystem, or that advises to empty its bucket |
+| 16, 21 | From part K9d too, for the same callers. `.DS_Store` beside `chunks/ab`, and beside `snapshots/00000000000000000003-ab.json.gz` alone: the text for a key of format 2, with that key and not `.DS_Store`. 17 foreign keys that sort before `chunks/ab`: the same. 18 such keys: the text for a foreign object, with the first of them. A foreign key before 2 start blocks, and `snapshots/a` behind them: `JudgeCreation` names `snapshots/a`, after no fetch. The last listing of `Open` asks for at most 18 keys, and the number of requests is as before | A file of the Finder that hides an old filesystem, one more request, or a listing without a limit |
 | 18 | The key `m/` and 64 zeros: text 4, and no fetch | One that gives an error of the block layer |
 
 **The command**, in `cmd/strata`:
@@ -2571,10 +2593,11 @@ Each is my judgement, unless it says that it is the session's. The owner's decis
 34. **strata asks again for `strata-config` before every text that says it is missing beside data** (§6), and not only beside
     `fsinfo`. A listing of 18 keys can end before `strata-config`. It can also end before the blocks, so strata then lists `b/` and
     `m/`. A `strata-config` that request 1 found and the listing does not show is text 11. The last two are the session's rulings.
-35. **A listed `root`, `fsinfo` or `strata-config` comes before the first key that is refused** (§6). It is the one exception to
+35. **A listed `root`, `fsinfo` or `strata-config` comes before the first key that is refused** (§6). It is an exception to
     the order of the listing. The other texts say that there is no `fsinfo`, which would be false. This departs from ADR 0039,
     Assumption 6, by which the first key that the store lists is named. The owner confirmed that one on 2026-12-09. The owner has
-    not confirmed this exception.
+    not confirmed this exception. From part K9d of ADR 0069 on there is a second one, also not confirmed by the owner: a key of format 2 is
+    named before every other foreign key (§6, §7).
 36. **The third rule for a later block version** (§3). It is the session's ruling of 2026-12-25, after a review. v0.3 cannot enforce it.
 37. **The words of the errors of the command line, of texts 24 to 28 and of the help, and the order of the errors** (§6). So are the
     `; ` before what is said of the key file, and that text 26 gets only its first part.

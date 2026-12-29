@@ -233,7 +233,7 @@ This file says what the directory holds, how to read it and how to run it.
   `tools.tsv`. A row of `manifest.tsv` whose `exit` and `log` are `-` is not
   calibrated yet (*Running*).
 - **The runner**, `scripts/tla.sh`, outside this directory (*Running*).
-- **The tripwire**, `internal/blobfs/tla_trace_test.go`, outside it too
+- **The tripwire**, `internal/tlatrace/trace_test.go`, outside it too
   (*Tripwire*).
 
 ## What will be here
@@ -732,7 +732,7 @@ tool, a second row for either, and a table without both, since the path a
 
 ## Tripwire
 
-`internal/blobfs/tla_trace_test.go` is a Go test that uses only the standard
+`internal/tlatrace/trace_test.go` is a Go test that uses only the standard
 library, and `go test ./...` runs it as it runs every other test (ADR 0013
 §6, §10). It reads `docs/tla/trace.tsv`, and fails when the table breaks its
 layout (*Tables*), or when a row's file is missing or no longer declares the
