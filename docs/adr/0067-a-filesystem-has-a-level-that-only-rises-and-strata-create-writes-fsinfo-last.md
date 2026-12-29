@@ -50,6 +50,10 @@ be missing from the next point, since the mount holds every block that the chang
 `Settle` runs instead, so §9 has new numbers for what a doubt costs. One rule of `internal/volume` is new: an idle read that the
 caller cut off logs nothing (§9, test 54). Its code came with part P6c of ADR 0068. No byte of the format and no verdict changed.
 After a review of the same day: that rule holds for a read-only mount too, whose failed read has a log line of its own (§9, test 54).
+**Revised:** 2026-12-29 — for the owner's decision of that day about the form byte (ADR 0073 §18). Its part C2 is now C2a and C2b.
+`create` joins the list of commands after C2a. No release may write format 3 before the security review of ADR 0073 §4, C2b and C3
+(§14). §13 divides the row about a start block in an unknown form. For ADR 0076, §6 says where the refusals of a flag for the store
+come in the order of errors. No byte of the format and no text of this ADR changed.
 
 ## Context
 
@@ -951,6 +955,9 @@ if it was refused or failed, and 2 for an error of the command line.
 
 `--generate-key` without `--key-file` and without `--no-encryption` is case 3. A flag that is on or off and is given as
 `=false` counts as not given. After the text comes the line `Run "strata create --help" to list the flags.`
+
+**The refusals of ADR 0076 come after case 2 and before case 3:** a flag for the store with a local directory, and an `--endpoint`
+that strata does not take. There `--path-style=false` counts as given (ADR 0076 §1).
 
 **A `--chunk-size` or a `--compression` that is not given is 0 in `CreateOptions`.** So `--resume` compares only what the operator
 gave. `--chunk-size 0` asks for no comparison either.
@@ -2090,7 +2097,7 @@ it catches:
 | 16 | `--resume` with another `--chunk-size`, and a bucket that is refused for another reason too: that reason, and not text 9. Alone, text 9 with both numbers in KiB | One that compares the chunk size first, or prints bytes |
 | 16 | From part C1 of ADR 0073 §18. `--resume` with another `--compression`, in both modes and in both directions: text 23. With another `--chunk-size` too: text 9. In a bucket that is refused for another reason: that reason. With the word of `strata-config`, and with 0: accepted, also if that word is not the default | One that compares with the default, or takes the filesystem and ignores the flag |
 | 16, 17 | From part C1. A creation with `Compression` 0, `none` and `deflate`, in both modes: `Run` gives the word that §6 says, and so does the `strata-config` that is stored. An invalid value that is not 0: the error of the constructor after `B: `, and no request | One with the wrong default |
-| 18 | From part C2. A start block in a form that strata does not know: text 4, with and without `--resume`. In a plain filesystem with `deflate`, a start block whose body holds another deflate stream than the one that `Seal` makes: it is a start block | One that calls it unreadable, or compares stored bytes |
+| 18 | From part C2a of ADR 0073 §18: a start block in a form that strata does not know: text 4, with and without `--resume`. From part C2b: in a plain filesystem with `deflate`, a start block whose body holds another deflate stream than the one that `Seal` makes: it is a start block | One that calls it unreadable, or compares stored bytes |
 | 16, 18 | A key that the listing gives at every run, and that no read finds: text 11 each time. The same for a start block that is gone before its fetch | One that says that the bucket changed, or that goes on without the object |
 | 16, 18 | A foreign key before and after 2 start blocks: 0 and 2 fetches. A foreign key before a `b/` block, and after it: the first is named | One that names another key than the first |
 | 16, 18 | `strata-config` is removed between request 1 and the listing, alone and beside a start block, with and without `--resume`: text 11 with `strata-config` | One that stores `fsinfo` in a bucket without `strata-config` |
@@ -2232,9 +2239,11 @@ SHA-256 of the table.
 - **P7 is one part.** The key file has no user before the command, and the tests of the command need both. The code is in new
   files of `cmd/strata`: `create.go`, `keyfile.go`, and one file for each answer to who owns a file, `keyfile_unix.go` and
   `keyfile_other.go`. The commands of ADR 0070 and the mount use the key file later.
-- **P7 needs only C1**, which has the line, the default and text 23. It does not wait for C2 and C3, which change the bodies.
-  `create` joins the list of commands only with ADR 0069, and that is after C3. So no user can make a filesystem without the
+- **P7 needs only C1**, which has the line, the default and text 23. It does not wait for the later parts, which change the bodies.
+  `create` joins the list of commands only with ADR 0069, and that is after C2a. So no user can make a filesystem without the
   form byte.
+- **The other parts come before the release.** No release may write format 3 before the security review of ADR 0073 §4, C2b and C3
+  (ADR 0073 §18). A filesystem that a build from `main` makes before that can be lost, if the review changes the bytes.
 - **P7 has the texts about the key file** (§6). The help of `--allow-unconditional-root` says that a write that got no reply can
   still land, that it can replace a later `strata-config` or `fsinfo`, and that a saved copy of `strata-config` repairs the first.
 - **P1 changes tests that exist:**
@@ -2386,7 +2395,7 @@ and did not name them. Both stay:
 | 0068 | Call `Swap` only after every `Store` has returned nil. Run `Swap`, `Settle` and `Refresh` one at a time, under the lock that orders points. Call `Refresh` every `RefreshEvery` on both kinds of mount, also in doubt (§9). In doubt, call `Settle` before the next point is made. When a doubt ends by any of the three, `Info().Active` says if the point in doubt is stored (§8), and only then are its calls answered. Diverge on `ErrDiverged`. `Volume` has then logged why, the level included (§9). After `Earlier`, make the next tree from a root whose blocks are stored, with every change since that root. After a `Refresh` of a read-only mount that reports a new root, call `RootDirectory` on it before the read view moves. If that fails, keep the old view, log at `Error`, and try again at the next refresh, also if `Refresh` then reports no new root. Test that with a record 1 that is newer, one that is damaged and one that is missing (§9). Judge a freed number (ADR 0065 §6) against every `fsinfo` that can be in the bucket, a late attempt included. `ConsistencyPoint.tla` takes the swap as §11 says |
 | 0069 | Add `create` to the list of commands. Remove the flags that move to it from the mount: `--chunk-size`, `--uid`, `--gid`. `BREAKING:` lines. The README: creation, `--resume`, the copy from format 2 which §7's text points to, and the promise of ADR 0045 with levels. Map every error that matches `seal.ErrNewer` to `vfs.ErrIO`, and log one record that names the version, under the limit of ADR 0055. Never fall back to a part of a newer record, its mode bits included. A test that serves a filesystem with a newer file, a newer directory and a newer leaf |
 | 0070 | `info` shows the level, W, K and the retained roots, and says of a newer root that it cannot be read. Both commands show the warning of §1. `verify` follows §9. It names what is newer as not checked, and never as damage, and the snapshot table too. Its exit status must not say that all is well then. Its rewind, if it gets one, keeps `change`, the level and the epoch rule. Both commands show a reservation, with the warning of §9. A rewind refuses a filesystem that has one, as a writable mount does (§7) |
-| 0073 | *Settled* in its §3, §5 to §7 and §14, and built with its parts C1 to C3. The compression line, `CreateOptions`, `seal.Config`, and the warning. An unknown form of a body gives an error that matches `seal.ErrNewer`, and neither `seal.ErrCorrupt` nor `block.ErrDamaged`, unless only the first byte is wrong. A later method is a new form with a new level, and no new value in `strata-config`, by the owner's decision of 2026-12-25. A later form obeys the three rules of §3: the place of the form byte, the longest body, and a rest that is no sound body of an earlier form |
+| 0073 | *Settled* in its §3, §5 to §7 and §14, and built with its parts C1, C2a, C2b and C3. The compression line, `CreateOptions`, `seal.Config`, and the warning. An unknown form of a body gives an error that matches `seal.ErrNewer`, and neither `seal.ErrCorrupt` nor `block.ErrDamaged`, unless only the first byte is wrong. A later method is a new form with a new level, and no new value in `strata-config`, by the owner's decision of 2026-12-25. A later form obeys the three rules of §3: the place of the form byte, the longest body, and a rest that is no sound body of an earlier form |
 | v0.4 | The format of the snapshot table, and whether snapshots need a new level (§5). Mark the active root, each retained root and the table (§5). Decide if a sweep needs a new level (#111). There is one known reason: a running v0.3 writer does not upload a block that it knows (ADR 0061 §4), also if a sweep has deleted it since. So without another fence, the level must be raised before the first delete. A sweep that meets anything newer deletes nothing |
 | The first release that knows level 2 | The command that raises the level, by §1, with the state rule and the policy rule of ADR 0018. The ADR of that level, by the rules of §1. If the level changes anything that leads to record 1 (§1, *What follows for an older release*), that ADR puts to the owner that an older release then loses the read-only mount too (§1). If the level has a new form of a body, that ADR says how the form meets the three rules of §3, and whether a writer avoids replacing a body of an old form (§1). Tests with a filesystem that holds data of both levels |
 

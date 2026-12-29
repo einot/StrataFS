@@ -180,10 +180,15 @@ given.
 
 ### 3.5 Where this departs from ADR 0049
 
-There is one departure. ADR 0049 §4 gives strata status 1 for an `--endpoint` that is not
-a URL, because the S3 client refuses it after strata has started. `strata-measure` checks
+There is none any more. ADR 0049 §4 gave strata status 1 for an `--endpoint` that is not
+a URL, because the S3 client refused it after strata had started. `strata-measure` checks
 the form of the endpoint itself, before it opens anything. So the refusal judges the
-command line alone, and it gets status 2 as every other usage error.
+command line alone, and it gets status 2 as every other usage error. Since ADR 0076, strata
+does the same.
+
+`strata-measure` keeps its own check and its own texts. One value passes its check and not
+that of ADR 0076 §2: an endpoint with a port and no host name, such as `https://:9000`.
+`store.NewS3` refuses it, so the program then exits with status 1.
 
 ### 3.6 Usage errors and the exit status
 

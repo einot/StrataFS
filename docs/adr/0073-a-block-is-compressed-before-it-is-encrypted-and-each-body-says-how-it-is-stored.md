@@ -2,9 +2,10 @@
 
 **Status:** Accepted, for the owner's three choices of 2026-12-24 and five decisions of 2026-12-25
 (*Context*). The encryption of compressed blocks (§4) still waits for a security review of its own.
-The owner's decision to keep §4 does not replace that review. No code of §4 is written before it.
+The owner's decision to keep §4 does not replace that review. No code of form 1 is written before it.
 This ADR is on `main` since 2026-12-25 (#289), before that review, by the owner's decision of that day
-(*Context*).
+(*Context*). By the owner's decision of 2026-12-29 the form byte comes before the review, with nothing
+compressed, and the review comes before the tag of v0.3 (*Context*, §18).
 **Date:** 2026-12-24
 **Revised:** 2026-12-25 — for the owner's decisions of that day, and for ADRs 0066 and 0067, which came
 after the first text. §7 is new: another method comes with a new level, and not with a new word. §5
@@ -17,6 +18,11 @@ replacement is safe only among forms that every reader knows (§11). A later for
 `strata-config` means and that an unknown word is damage (*Context*, §7).
 **Clarified:** 2026-12-25, after part C1 — the *Status* and *Context* record the owner's decision to merge this
 design before the security review of §4. §18 says that C1 is on `main`. No rule and no byte changed.
+**Revised:** 2026-12-29 — for the owner's decision of that day (*Context*). §18 cuts part C2 into C2a, the form byte with
+nothing compressed, and C2b, form 1. C2a comes before the security review of §4. It takes with it what the block layer does
+with a form that strata does not know, which was in C3. §18 says what C2a holds, what a filesystem from that time is, and
+what must hold before the tag of v0.3. §3 says what the byte can still convey. No layout and no byte of a finished format 3
+changed.
 **Issue:** #278; with #15
 
 ## Context
@@ -59,7 +65,16 @@ Later on 2026-12-25 the session put two readings of §7 to the owner. The answer
 
 On the same day the session asked the owner: "May I merge the compression design before its security review, marked as
 not yet reviewed?" The answer: "Merge the design". It covers the merge of this text and nothing more. The review of §4 is
-still open, and C2 still waits for it (§18).
+still open.
+
+On 2026-12-29 the new backend was ready to be put behind the commands, and no body had a form byte yet. That byte was in
+part C2, which waited for the review of §4. The session asked the owner how to go on. It recommended the first way, A:
+the form byte now, with nothing compressed, and the review of §4, form 1 and the rest before the tag of v0.3. The answer:
+"Byte is plenty, I guess. It can also convey other things if needed. A."
+
+- **"A."** decides the order. §18 cuts C2 into C2a and C2b for it.
+- **"It can also convey other things if needed"** agrees with §3. The values 2 to 255 are free, and a release refuses each
+  one that it does not know.
 
 The owner expects that most users encrypt, and that they store large files, such as videos and
 other big data files. The owner's decision R8 of ADR 0062 stands: nothing is padded.
@@ -188,6 +203,9 @@ encrypted, form 1:
     release. A plain form that holds the length and then a deflate stream of regrouped bytes breaks this
     rule. For a chunk of one repeated byte, the rest is a sound form 1. How a form meets the rule is for
     the ADR of its level.
+- **The values 2 to 255 are free**, and a release refuses each one that it does not know (§5). So the byte can say more than
+  the method of a compression. A later form can say anything about how a body holds `P`, if it obeys the three rules above. It
+  cannot say anything that changes `P`, since the name is that of `P`.
 - **Two later forms are likely:** zstd, and the bytes of numbers regrouped by position before compression.
   This ADR decides neither.
 - **`fsinfo` and `strata-config` are not blocks.** They have no form byte and are never
@@ -863,7 +881,7 @@ two different streams for one plaintext, and a stream that another program than 
 computed, by two programs that share no code (ADR 0062 §14).
 
 **The properties that tests show.** Unless a row says otherwise, each holds in both modes, with both
-words:
+words. §18 says which part brings each one:
 
 | # | Property | The defect it catches |
 |---|---|---|
@@ -899,7 +917,7 @@ words:
 | 25 | A body from the store with a form that strata does not know: the error matches `ErrNewer` and none of the five of ADR 0063 §2. The block becomes `Suspect`, nothing is logged, cached or offered, `Damaged` does not count it, and the next `Store` uploads. From the tier: the entry is dropped and logged, `TierDamaged` counts it, and the store decides | a newer block that is called damaged, or a foreign object that is trusted |
 | **Creation**, in `internal/volume` | | |
 | 26 | The default, and each given value, with and without `Resume`: the rows from C1 of ADR 0067 §13 | a filesystem that compresses although nobody asked |
-| 27 | A start block in a form that strata does not know gives text 4. One whose body holds another stream is accepted: the row from C2 of ADR 0067 §13 | a creation that nobody can finish after an upgrade |
+| 27 | A start block in a form that strata does not know gives text 4. One whose body holds another stream is accepted: the row from C2a and C2b of ADR 0067 §13 | a creation that nobody can finish after an upgrade |
 
 **What only review can show:** that `s` is computed over the buffer that is then encrypted; that the
 decoder is not reached before the tag has passed; and that no text of the decoder reaches an error.
@@ -925,23 +943,91 @@ must decide again.
 | PR | What it holds | Waits for |
 |---|---|---|
 | C1 | The `compression` line, `Compression`, the coders with the compressor of §14, and the choice at creation in `internal/volume`. No body changes yet | nothing. It is on `main` since 2026-12-25 (#306) |
-| C2 | The form byte and form 1 in both sealers, the test of an unknown form, and the count of faults | C1, and the security review of §4 |
-| C3 | `CompressFaults` in the interface `Sealer`, and the block layer: the reservations, no copy before `Open`, what follows from `ErrNewer`, the count in `Stats` and the record | C2 |
+| C2a | The form byte in both sealers, always 0. The refusal of every other form, with the test of an unknown form. In the block layer: what follows from `ErrNewer`, and no copy before `Open` | C1 |
+| C2b | Form 1 in both sealers, `formKey`, the choice of §8, and the count of faults | C2a, and the security review of §4 |
+| C3 | `CompressFaults` in the interface `Sealer`, and the rest of the block layer: the reservations for `deflate`, the count in `Stats` and the record | C2b |
 
 **C1 did not wait for the security review of §4.** It holds nothing of §4: no `formKey`, no `s`, and no
 body of form 1. The new line is under the `check` of ADR 0062 §6, as every line is. If the review
 changes §4, C1 stays as it is.
 
-**C2 waits for that review.** The owner's decision of 2026-12-25 to merge the design first (*Context*) does not
-change this.
+**C2a does not wait for that review, and C2b does** (*Context*, 2026-12-29). C2a holds no `formKey`, no `s` and no body of
+form 1. It encrypts form 0 as ADR 0062 §3 says, with the key, the nonce and the associated data that the code has today. Only
+the place of the ciphertext in the body moves by one byte.
+
+**What C2a does with each form.** It cannot read form 1 yet:
+
+| The filesystem says | Form 0 | Form 1 | Forms 2 to 255 |
+|---|---|---|---|
+| `compression none` | yes, for every kind | `ErrCorrupt` | the test of §5 |
+| `compression deflate` | yes, for every kind | the test of §5 | the test of §5 |
+
+- **The test of §5 has no step 2 yet**, since that step takes the rest as form 1. A rest that is sound as form 0 gives
+  `ErrCorrupt`, and any other rest gives `ErrNewer`.
+- **Form 1 under `deflate` is therefore called newer**, unless only its first byte is wrong. To this code it is newer. The error
+  has the text of §5, with the number 1. C2b replaces the row.
+- **The other rules of §5 hold.** A body of 0 bytes, a body above `MaxBody`, and an encrypted body of form 0 below 17 bytes
+  give `ErrCorrupt`. An error of Go for a key or a cipher is returned as it is.
+
+**What `Seal` does in C2a.** It writes form 0 for every kind, in both modes and with both words. So a filesystem that says
+`compression deflate` compresses nothing until C2b. Nothing reports that: §9 counts only a compressor that failed.
+
+**Why two things of C3 come with C2a.** Until C2a, the sealers never give `ErrNewer`. With C2a they do, and the block layer of
+today would do too little with it:
+
+- **What it does with `ErrNewer` today.** It gives the error to the caller, as `ErrNewer` and not as damage. It counts, logs
+  and caches nothing. It fires no event, so the block keeps its state. Nothing calls a sound newer block damaged, nothing
+  uploads over it because of the error, and nothing deletes it.
+- **Where that is too little.** An object that was overwritten with random bytes has a first byte from 2 to 255 in 254 of 256
+  cases. Before the form byte, that body was damage and the block became `Suspect`, so the next `Store` of the content repaired it
+  (ADR 0040). With the form byte and without the event, a mount that has the block as `Known` would never upload it again. That
+  would be a step back. So property 25 comes with C2a.
+- **An upload over a newer block is then possible**, when equal content is stored. It puts form 0 there. Every release reads form 0,
+  and the content is the same (§11). A writable mount refuses a level that it does not know, so on a sound filesystem it
+  meets no newer form at all (ADR 0063 §2).
+- **From the flash cache**, the entry is dropped and logged, and the store decides.
+- **The copy.** `Open` now copies a plain body itself (§10). A second copy in the block layer would break the reservation of
+  twice `MaxBody`, since three buffers would live at once. So property 22 comes with C2a too.
+
+**The rest of C3 waits.** Until C2b nothing is compressed, so twice `MaxBody` is right for both words. There is no fault to
+count.
+
+**A filesystem that a build between C2a and C2b makes** is a sound filesystem of format 3 at level 1:
+
+- **All its blocks have form 0**, whatever its word says.
+- **A later build reads it.** If the word is `deflate`, that build compresses what it stores from then on. An earlier block stays in
+  form 0, until equal content is stored by a mount that does not know the block (§7).
+- **It is lost if the review changes form 0**, as the next part says.
+- **A filesystem from before C2a cannot be read after it.** No command could make one: `strata create` joins the commands
+  after C2a (ADR 0069).
+
+**What must hold before the tag of v0.3.** No release may write format 3 before all four hold:
+
+1. The security review of §4 is done, and its findings are answered.
+2. The same review says whether form 0 may stay without the form byte in its associated data (§4, Assumption 5).
+3. C2b has merged.
+4. C3 has merged.
+
+> **Caution:** if the review changes form 0 or its encryption, the bytes of format 3 change once more. Every filesystem that a
+> build from `main` made before that is then lost. Its number would still be 3, and each block would look damaged. Copy the
+> files out with the old build first. No release has made such a filesystem.
+
+**The properties of §16 and the parts:**
+
+| Part | Properties |
+|---|---|
+| C2a | 6. 7, and also that data under `deflate` has form 0, which C2b changes. 9 for form 0. 10, but for what needs a sound body of form 1. 22. 25. The first sentence of 27 |
+| C2b | 8. 9 for form 1. The rest of 10. 11 to 20 through the sealers. The second sentence of 27 |
+| C3 | 21, 23 and 24 |
 
 **The files of each part:**
 
 | | Code | Tests that change | New tests |
 |---|---|---|---|
 | C1 | `internal/seal`: `config.go`, `seal.go` for comments, and the new `compression.go` and `deflate.go`. `internal/volume`: `create.go` and `judge.go` | `internal/seal`: `helpers_test.go`, `config_test.go`, `derive_test.go`, `golden_test.go`, `dirhash_test.go`, `key_test.go`, `key_concurrent_test.go`, `fips_test.go`, `encrypted_test.go`, `plain_test.go`, `fsinfo_vectors_test.go`. `internal/block`: `layer_fake_test.go`, `layer_test.go`. `internal/dir`: `helpers_test.go`. `internal/volume`: `helpers_test.go`, `helpers_create_test.go`, `helpers_run_test.go`, `create_test.go`, `judge_test.go` | Properties 1 to 5 and 26. For the coders alone: 8, 11, 12, 19 and 20 of §16, in `internal/seal/deflate_internal_test.go` |
-| C2 | `internal/seal`: `seal.go`, `plain.go`, `keyed.go`, `compression.go` and `deflate.go` | `internal/seal`: `helpers_test.go`, `config_test.go`, `derive_test.go`, `golden_test.go`, `encrypted_test.go`, `plain_test.go`, `key_test.go`, `key_material_test.go`, `key_concurrent_test.go`. `internal/block`: `layer_fake_test.go`, `layer_test.go`. `internal/volume`: `helpers_create_test.go`, `judge_test.go` | 6 to 20 through the sealers, and 27 |
-| C3 | `internal/seal/seal.go`. `internal/block`: `layer.go`, `fetch.go`, `store.go`, `stats.go`, `knowledge.go` for comments | `internal/block`: the `layer_*_test.go` files that count a reservation or a copy | 21 to 25 |
+| C2a | `internal/seal`: `seal.go`, `plain.go`, `keyed.go` and `compression.go`. `internal/block`: `fetch.go`; `layer.go`, `store.go` and `knowledge.go` for comments | `internal/seal`: `helpers_test.go`, `derive_test.go`, `golden_test.go`, `encrypted_test.go`, `plain_test.go`, and `config_test.go`, `key_test.go`, `key_material_test.go`, `key_concurrent_test.go` where they hold a body or a `MaxBody`. `internal/block`: `layer_fake_test.go`, `layer_test.go`, `layer_flight_test.go`, and `layer_store_test.go`, `layer_stats_test.go` where they count bytes. `internal/point/bucket_test.go`. `internal/volume`: `helpers_create_test.go`, `judge_test.go` | The row of C2a above. New: `internal/seal/form_test.go` |
+| C2b | `internal/seal`: `seal.go`, `plain.go`, `keyed.go`, `compression.go` and `deflate.go` | `internal/seal`: `form_test.go`, `helpers_test.go`, `derive_test.go`, `golden_test.go`, and `key_material_test.go` for `formKey`. `internal/volume`: `judge_test.go` | The row of C2b above |
+| C3 | `internal/seal/seal.go`. `internal/block`: `layer.go`, `fetch.go`, `store.go`, `stats.go`, `knowledge.go` for comments | `internal/block`: the `layer_*_test.go` files that count a reservation | The row of C3 above |
 
 **Why the existing tests change:**
 
@@ -949,11 +1035,14 @@ change this.
   bytes of G2 or G3: in `internal/seal`, `helpers_test.go` and `dirhash_test.go`; in `internal/block`,
   `layer_test.go`; and in `internal/dir`, `helpers_test.go`. G7, G8, V3 and V4 follow from G2 and G3, in
   `helpers_test.go` and `fsinfo_vectors_test.go` of `internal/seal`.
-- **C2.** Each body gets a byte in front. So the bodies of G4 and G10, the digests of G5, and every `MaxBody`
+- **C2a.** Each body gets a byte in front. So the bodies of G4 and G10, the digests of G5, and every `MaxBody`
   change. In `internal/volume`, the limit in the recorded fetch of a start block changes from 65,536 and 65,552 to
-  65,537 and 65,553.
-- **C3.** The reservations of §10 replace twice `MaxBody` with `compression deflate`. A plain fetch copies in `Open`.
-- **`internal/fsinfo`, `internal/tree` and `internal/inode` have nothing to change**, neither code nor tests.
+  65,537 and 65,553. A test that compares a stored plain body with its plaintext must skip the byte. A plain fetch copies in
+  `Open`, and one flight reserves 2 bytes more.
+- **C2b.** `Seal` gives form 1 for data that shrinks under `deflate`, where the tests of C2a want form 0.
+- **C3.** The reservations of §10 replace twice `MaxBody` with `compression deflate`.
+- **`internal/fsinfo`, `internal/tree`, `internal/inode`, `internal/dir` and `internal/change` have nothing to change**, neither
+  code nor tests.
 
 **The golden values.** All values of ADR 0062 §14 stand, and so does K1 of ADR 0066 §12: the key and the id did not
 change. Four values of ADR 0067 §13 did change, because the header of `fsinfo` holds the digest of the configuration object.
@@ -965,16 +1054,27 @@ values, in `internal/seal/fsinfo_vectors_test.go`. These are the inputs:
 | V3, the SHA-256 of 1,036 bytes, and its last 16 bytes | The payload V1; `K` = `seq(0x00, 32)`; `id` = `seq(0xa0, 32)`; `r` = `seq(0xc0, 32)`; the SHA-256 of the present G2 object, `f86551227f06b3434b7046f472e8b7208bbf603130370daf5f28df89b1151d5c` |
 | V4, the SHA-256 of 1,020 bytes, and its last 32 bytes | The payload V1; the same `id`; the SHA-256 of the present G3 object, `c115fa7c11a5df691520efed07846e204f6abeeac2e63d4b7c29017db2941c7e` |
 
-**Part P7 of ADR 0067 waited only for C1.** Between C1 and C3 a creation says `deflate`, and stores a block without a form
-byte. No user can reach that code: `create` joins the list of commands with ADR 0069, which waits for C3.
+**C2a needs no new computation.** ADR 0062 §14 has had every value with the form byte since 2026-12-24. These are the ones that the
+tests on `main` still hold without it, and that C2a takes from there. `K` is `seq(0x00, 32)`, and `id` is `seq(0xa0, 32)`:
 
-No release may write format 3 before C3 has merged. No PR changes what a user sees, so `CHANGES` gains
-no line (ADR 0061 §12).
+| Value | Inputs |
+|---|---|
+| `G4.P0.*.body` and `G4.P1.*.body`, for the four kinds: 8 values | `K`, `id`; `P0` is empty, and `P1` is the 6 bytes `strata` |
+| `G5.P2.indirect.body-sha256`, over 65,553 bytes | `K`, `id`; `P2` = `pat(65536)` as `indirect` |
+| `G5.P3.data.body-sha256`, over 1,048,593 bytes | `K`, `id`; `P3` = `pat(1048576)` as `data` |
+| `G10.body` | `K`, `id`; `P0`, sealed with the key and the associated data of `P1`'s name as `data` |
+
+G13 to G15 are of form 1, so they wait for C2b. If the review changes §4, they are computed again.
+
+**Part P7 of ADR 0067 waited only for C1.** Between C1 and C2a a creation stores a block without a form byte. No user can reach
+that code: `create` joins the list of commands with ADR 0069, after C2a.
+
+No part changes what a user of a release sees, so `CHANGES` gains no line (ADR 0061 §12).
 
 ## Assumptions
 
 Each is my judgement, unless it says otherwise. The owner's choices and decisions are in *Context*. Numbers 6 and
-7 were about the first text of §7, and are replaced. 18 to 25 are of 2026-12-25.
+7 were about the first text of §7, and are replaced. 18 to 25 are of 2026-12-25, and 26 to 29 of 2026-12-29.
 
 1. **The name is that of the bytes before compression** (§1). ADR 0062 §12 asked for the bytes after
    it. It wanted one key for one text, and §4 gives that in another way.
@@ -1017,6 +1117,14 @@ Each is my judgement, unless it says otherwise. The owner's choices and decision
 23. **With `--resume`, the compression is judged last, after the chunk size** (ADR 0067 §6), and the wording of text 23.
 24. **When the warning is due** (§6), and the text for another word after `--compression` (ADR 0067 §6).
 25. **The third rule for a later form** (§3, ADR 0067 §3). It is the session's ruling, after a review.
+26. **Where C2 is cut** (§18). The owner decided that the form byte comes first, with nothing compressed. That properties 22 and
+    25 move from C3 to C2a is mine.
+27. **Form 1 under `deflate` is judged as an unknown form in C2a** (§18). To call it damage would be wrong for a body that C2b
+    makes. No release has this state.
+28. **Nothing tells the user that a filesystem with `deflate` compresses nothing until C2b** (§18). Only builds from `main` have
+    this state.
+29. **The review also judges form 0** (§18). The owner asked for the review of §4. Form 0 is part of §4, and after the tag it can
+    never change.
 
 ## Alternatives considered
 
