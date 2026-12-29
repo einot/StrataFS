@@ -19,6 +19,9 @@ not change.
 tables says what is different there. For format 2 those tables stand. A spec in
 another scheme is refused by every command, whatever the format (ADR 0067 §6);
 §1 and *What this does not decide* say so.
+**Revised:** 2026-12-29 — cross-reference only, for ADR 0076. With a spec that
+names a local directory, `--endpoint`, `--region` and `--path-style` are now
+refused, where §3 ignored them. What §1 returns for a spec did not change.
 **Issue:** #78, #77
 
 ## Context

@@ -22,6 +22,9 @@ Assumption 4 gains a sentence saying so. No decision moved.
 **Revised:** 2026-12-22, cross-reference only, for ADR 0063 §9 (#15). The S3 client now
 keeps up to 128 idle connections, and not Go's default of two. Assumption 8 said that it
 keeps Go's default, and is corrected. No decision moved.
+**Revised:** 2026-12-29, cross-reference only, for ADR 0076. A command refuses a flag for the
+store with a local directory, and an `--endpoint` that is more than a server. §1 says where
+these two checks come in its order.
 
 ## Context
 
@@ -100,7 +103,9 @@ strata --version                 the build
   help to read. For a command it is `Run "strata info --help" to list the flags.`
   For an unknown command it is the mount's, `Run "strata --help" to list the flags.`
 - **A command checks in this order:** its flags, `--help`, the `starting` record,
-  a missing `--bucket`, a wrong `--bucket`. It opens the store only then.
+  a missing `--bucket`, a wrong `--bucket`, and then the two checks of ADR 0076: a flag
+  for the store with a local directory, and a wrong `--endpoint`. It opens the store only
+  then.
 
 These texts come with the commands, each after `strata: `:
 

@@ -83,6 +83,9 @@ stops after the up to 10 s for the running calls, and still before the final con
 57). The layer itself, its table and its tests did not change.
 **Revised:** 2026-12-28 — for ADR 0069 §5. A `Fetch` that fails inside strata now matches a new error, `ErrFault` (§2, §20). Before, no
 other package could tell it from a failure of the store. Part P7b of ADR 0069 brought it. No rule, no table of states and no default changed.
+**Revised:** 2026-12-29 — cross-references only. Compression now comes in four parts, and the first of the three that are left, C2a,
+brings what the layer does with a form that it does not know (§16; ADR 0073 §18). The S3 client no longer speaks HTTP/2, so §9 names no
+exception for it (ADR 0053 §1). The behaviour of the layer, its tests, the tables of states and the defaults did not change.
 **Issue:** #15; with #106, #111, #201, #228 and #278
 
 ## Context
@@ -1114,7 +1117,7 @@ would be closed and opened again, with a new TLS handshake. So `internal/store`'
 keeps up to 128 idle connections. That also matters for the measurements, which would
 otherwise measure handshakes. After a try that ends without a whole reply, the client
 closes its idle connections, so that dead ones do not use up every try. ADR 0054 §5 decides
-this, and states what it does not cover on HTTP/2.
+this. The client speaks only HTTP/1.1, so each request has a connection of its own (ADR 0053 §1).
 
 ### 10. The cache tier, and the counters
 
@@ -1736,8 +1739,10 @@ from here on. It fires `Stored` and writes `block repaired`. Its tests use the n
 | 52 | A logger that panics on `block repaired` changes no result |
 
 With P7 the block layer is complete, but for compression, and so is phase 1 but for what §13
-measures. Every property of §15 is then shown by a test. Compression comes with the three pull requests of
-ADR 0073 §18, which also change some of P6's and P7's tests. These stay open:
+measures. Every property of §15 is then shown by a test. Compression comes with the parts C1, C2a, C2b and C3 of
+ADR 0073 §18, which also change some of P6's and P7's tests. What §2 and §4 say of a form that this release does
+not know, and what §6 says of the copy, is built with C2a. The reservations of §9 for `deflate` and the record of §10
+are built with C3. These stay open:
 
 - what only review can show (§15);
 - the record `block layer counters` and its times (§10), which ADR 0069 wires;

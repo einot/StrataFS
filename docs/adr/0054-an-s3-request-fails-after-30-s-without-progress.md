@@ -10,7 +10,13 @@ two consequences and the open gaps on HTTP/2 are new. §1 and Assumption 3 now n
 on HTTP/2 that the limit does not reach. The limit, the errors, the number of tries and
 the waits did not change. The rule is the architect's decision, after a review
 finding, and not one of the owner's decisions below.
-**Issue:** #226; with #15
+**Revised:** 2026-12-29 — for #255. The client speaks HTTP/1.1 only since then (ADR 0053 §1).
+So no case escapes the limit any more, and a dead connection holds one request. Corrected in
+place: §1, §5, §8 with review check 9, §9 without P12, Assumptions 3, 11 and 14, two
+alternatives, one consequence, and *What this does not decide*, whose open point is settled. The
+sources on HTTP/2 stay as the evidence for that decision. The limit, the errors, the tries, the
+waits, and when the idle connections are closed did not change.
+**Issue:** #226; with #15 and #255
 
 ## Context
 
@@ -46,8 +52,8 @@ A try of a request fails when it makes no progress for the **progress limit**.
 - Zero means 30 s, as before. A negative value means no limit, as before. A positive
   value is the limit.
 - `cmd/strata` sets no `Timeout`, so strata uses 30 s. No flag reaches it.
-- **One case escapes the limit.** On HTTP/2, a blocked write of one request can hold a
-  `GET` on the same connection for longer (§5).
+- **No request can hold another past the limit**, since each has a connection of its own
+  (ADR 0053 §1).
 
 ### 2. What progress is
 
@@ -140,7 +146,7 @@ whole reply**, as this table defines it:
 - **The last try and `PutIfMatch` are included,** for the benefit of the next call. After a
   swap that stalls, that is the read of the root pointer that ADR 0022 needs.
   `PutIfMatch` still gets one try, because closing connections sends no request.
-- **What it gives on HTTP/1.1.** If all idle connections die together, a call normally
+- **What it gives.** If all idle connections die together, a call normally
   loses one try to them. The next try dials, or takes a connection that has just carried a
   reply. This is not guaranteed. If another caller's context ends just as it is given a
   dead connection, the transport can hand that connection to a call that waits for one.
@@ -149,32 +155,11 @@ whole reply**, as this table defines it:
   idle connections once. This is acceptable. Such a try has already failed, and a stalled
   one has cost 30 s. A `5xx` or a `429` closes nothing, so a throttled bucket keeps its
   connections.
-- **What it gives on HTTP/2.** An `https` endpoint can offer HTTP/2. All requests then
-  usually share one connection. If the request that stalled was the only one on it, and it
-  has no write that is blocked, the connection is normally idle after the wait. `do`
-  closes it, and the next try dials. A `GET`, a `HEAD`, a `DELETE` and a small `PUT` fit in
-  the socket's send buffer, so this normally holds for them.
-- **What it does not give on HTTP/2.** A dead connection that is not idle stays, and the
-  next try goes to it again. So it can still use up all four tries, in two cases:
-  - **Another request is on the shared connection.**
-  - **A large `PUT` is blocked in its own write.** This needs a flow-control window of the
-    server that is larger than what the send buffer takes. Go's own server gives 1 MiB by
-    default, and strata's default chunk is 1 MiB. The write has no deadline. `RoundTrip`
-    returns, but the transport keeps the request on the connection while the write is
-    blocked, however long the wait is. No other request is needed, and later calls of any
-    method go to the same connection.
-
-  The next call after a last try can also meet the dead connection, if the transport has
-  not yet removed the failed request from it.
-- **A blocked write can also hold a `GET` without a limit.** The blocked `PUT` holds the
-  connection's write lock. A `GET` on the same connection that still has bytes of its reply
-  to read needs that lock, to tell the server that it can send more. A wait for a lock
-  ignores every context. So the progress limit, or the caller's context, cancels the try,
-  but `do` stays in its read until the write ends or the connection closes. A close of the
-  reply's body can wait in the same way, so `errorFor` and `drain` can too.
-
-  These gaps on HTTP/2 are older than the 128 idle connections, which do not change them
-  (*What this does not decide*).
+- **HTTP/2 is not used** (ADR 0053 §1, since 2026-12-29). Until then, an `https` endpoint could
+  offer it, and all requests then usually shared one connection. This rule could not close that
+  one while a request was on it. So one dead connection could use up all four tries of a call, and
+  a `PUT` that was blocked in its write could hold a `GET` without a limit. *Sources* has the
+  places in Go's source.
 
 ### 6. The limits that stay
 
@@ -228,8 +213,7 @@ This is recorded, not fixed (*What this does not decide*). The tests keep away f
 7. `PutIfMatch` still passes `retry` false.
 8. `do` calls `CloseIdleConnections` in exactly the cases of §5's table, the last try and
    the one try of `PutIfMatch` included.
-9. Before another try, that call comes after the wait and not before it. HTTP/2 needs this
-   (Assumption 11).
+9. Before another try, that call comes after the wait and not before it (Assumption 11).
 10. Nothing else in `internal/store` outside the tests calls `CloseIdleConnections`.
 
 ### 9. What the tests show
@@ -273,8 +257,9 @@ Tests P1 to P6 are in `internal/store/s3_progress_test.go`. They set a short lim
 | P6 | passes: a negative timeout set no limit before either. It guards §1. |
 
 Tests P7 to P16 are in `internal/store/s3_dead_conns_test.go`, for §5's *Dead idle
-connections*. All but P12 run over HTTP/1.1. They first open 8 connections with 8 `Get`s at
-once, and leave them idle. P12 opens one, with one `Get`. The server knows which connection
+connections*. There is no P12 any more: it was about HTTP/2, which the client does not speak
+since ADR 0053 §1. They first open 8 connections with 8 `Get`s at
+once, and leave them idle. The server knows which connection
 each request comes on. A connection that is opened in this way is **old**, and any later
 one is **new**. If this first step makes any other number of requests or connections, the
 test stops with a fixture error, since a late dial would look new. The first step runs with
@@ -297,10 +282,6 @@ a limit of 5 s, so that a slow machine does not fail it. The rest runs with 1 s.
 - **P11. A caller that gives up closes nothing.** The server holds a `Put`, and the caller
   cancels it. The `Put` returns `context.Canceled`. The next `GetWithETag` succeeds, and
   no new connection is opened.
-- **P12. HTTP/2, with one request at a time.** The server offers HTTP/2 over TLS. After
-  one `Get`, it never answers a request on that connection. `Put` succeeds, with one
-  request on the old connection and one on a new one. P12 cannot show §5's blocked write,
-  because its server reads the body.
 - **P13. A reply after a dead connection closes nothing.** The server never answers a
   request on an old connection. It answers the first request on a new connection with an
   empty `503`, and the next with `200`. `Put` succeeds. The server receives one request on
@@ -328,7 +309,6 @@ a limit of 5 s, so that a slow machine does not fail it. The rest runs with 1 s.
 | P9 | fails: the `GetWithETag` stalls on four old connections |
 | P10 | passes: it guards the row on `5xx` and `429` |
 | P11 | passes: it guards the row on the caller's context |
-| P12 | fails: all four tries go to the one old connection |
 | P13 | fails: all four tries take an old connection |
 | P14 | fails: the `GetWithETag` stalls on four old connections |
 | P15 | passes: it guards the row on the caller's context, for the wait |
@@ -350,9 +330,8 @@ Each is my judgement, except the owner's decisions in *Context*.
    wait for the headers is bounded by the limit.
 2. **A piece of the request body that is read is progress**, although its bytes may wait
    in a buffer (§7).
-3. **The timer runs until the body is closed**, so `errorFor` and `drain` are bounded. On
-   HTTP/2 this does not hold while another request's write is blocked on the same
-   connection (§5).
+3. **The timer runs until the body is closed**, so `errorFor` and `drain` are bounded. This
+   holds without an exception since the client speaks HTTP/1.1 only (ADR 0053 §1).
 4. **`S3Config.Timeout` keeps its name,** and zero and a negative value keep their
    meanings. A new name would change every test that sets it, for no gain.
 5. **The words of the error,** `no progress for <limit>`. `%v` prints the limit as Go
@@ -367,22 +346,18 @@ Each is my judgement, except the owner's decisions in *Context*.
 10. **One rule for every `RoundTrip` error** (§5, *Dead idle connections*). Some, such as a
     dial that is refused, say nothing about the idle connections. To tell them apart would
     need the text or type of `net/http`'s errors, and would save little.
-11. **The close comes after the wait.** On HTTP/2, `RoundTrip` returns before the transport
-    has removed the cancelled request from the connection. A close at once can find the
-    connection still in use and leave it. If no write is blocked, I expect the shortest
-    wait, 200 ms, to be long enough, but nothing guarantees it. If the write of a large
-    `PUT` is blocked, no wait is long enough (§5). The price of the wait is that another
-    call can take a dead connection during it, and lose one try.
+11. **The close comes after the wait.** HTTP/2 was the first reason, and it is gone. The order
+    stays, because a connection that dies or becomes idle during the wait is then closed too,
+    and a caller that gives up during the wait closes nothing (P15). The price is that another
+    call can take a dead connection during the wait, and lose one try.
 12. **The last try closes them too.** Until the next request asks for a connection, the
     transport also closes each connection that becomes idle. That can cost a few healthy
     ones.
 13. **Closing takes little time.** It closes the connections one after another, in the
     goroutine of the call. Over TLS each close first writes an alert, with a limit of 5 s
     on HTTP/1.1. An idle connection has nothing left to send, so I expect no write to wait.
-14. **A small race in Go on HTTP/2 is accepted.** A comment in Go's source says that a
-    close can break a request of another caller that has just dialled. If the transport
-    does not send it again itself, that try fails, and §5 applies to it. For `PutIfMatch`
-    the root pointer is in doubt, and one read settles it (ADR 0022).
+14. *Dropped on 2026-12-29.* It was about a race in Go's HTTP/2 client, which strata no longer
+    uses.
 
 ## Alternatives considered
 
@@ -391,11 +366,11 @@ Each is my judgement, except the owner's decisions in *Context*.
   exactly what it would refuse.
 - **A minimum rate.** It needs a number. The owner chose no total limit.
 - **Deadlines on the connection, through a custom dialer.** They apply to a connection,
-  not to a request, and HTTP/2 shares a connection between requests.
+  not to a request. A connection carries one request after another, and waits idle between them.
 - **The transport's `ResponseHeaderTimeout`.** It covers only the wait for the headers.
 - **A flag.** The owner decided on a constant.
 - **Close the idle connections as soon as a try fails** (§5). It spares other calls
-  sooner. On HTTP/2 it can miss the dead connection (Assumption 11).
+  sooner. It misses a connection that dies or becomes idle during the wait (Assumption 11).
 - **Close them after a `5xx` or a `429` too.** The connection has just worked. A throttled
   bucket would then get new handshakes on top of its load.
 - **Keep fewer idle connections, or a shorter idle timeout.** Fewer than four idle
@@ -419,7 +394,7 @@ Each is my judgement, except the owner's decisions in *Context*.
   moves (§7).
 - `strata verify` gives up on a bucket that never answers as before (ADR 0046 Assumption
   4). It does not give up on a bucket that answers slowly but steadily.
-- On HTTP/1.1, idle connections that die together normally cost a call with four tries
+- Idle connections that die together normally cost a call with four tries
   about 30 s, and no longer the call itself (§5). A final commit that meets them once, in
   such a call, can still end within its 60 s. `PutIfMatch` has one try, so a dead
   connection still fails it.
@@ -434,10 +409,9 @@ Each is my judgement, except the owner's decisions in *Context*.
 - **The send buffer of §7.** A fix needs the time that the buffer takes to drain, which
   the transport does not show.
 - **`store.Local`,** which has no time limit.
-- **A dead HTTP/2 connection that is not idle** (§5): one that several requests share, or
-  one on which a large `PUT` is blocked in its write. The second can also hold a `GET` on
-  that connection without a limit. There are three options to weigh later. The first two
-  are settings of `HTTP2Config` that are off by default:
+- **A dead HTTP/2 connection that is not idle.** This was open until 2026-12-29 (#255). There were
+  three options. The third was taken, and ADR 0053 §1 has it. The first two are settings of
+  `HTTP2Config` that are off by default:
   - `SendPingTimeout` tests a silent connection with a ping, and closes it if no answer
     comes. By my reading of the source, it covers all of this. Its cost: a ping that waits
     behind a send buffer that drains slowly can close a live connection after
@@ -446,9 +420,7 @@ Each is my judgement, except the owner's decisions in *Context*.
     only the blocked write, and what that write holds up. Its cost: over TLS the limit is
     for a whole write, so a slow uplink can lose a connection that still moves bytes.
   - HTTP/1.1 only, so that no two requests share a connection. Its cost is more connections
-    and handshakes, and ADR 0053 §1 keeps HTTP/2 today.
-
-  Which of them strata uses, if any, is open.
+    and handshakes.
 
 ## Sources
 

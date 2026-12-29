@@ -2,6 +2,9 @@
 
 **Status:** Accepted
 **Date:** 2026-12-13
+**Revised:** 2026-12-29 — for ADR 0076, which replaces one example of §4. An `--endpoint` that
+is not a URL is now refused with status 2, before anything is opened. So is a flag for the
+store with a local directory. The rules, the letters and the texts of §3 did not change.
 **Issue:** #217
 
 ## Context
@@ -147,7 +150,9 @@ The 4 comes from the constant (§6). 0 still selects the default, 1 MiB.
 **A fault that strata finds later gives 1**, also when the value of a flag is the
 cause. Examples of such values are:
 
-- An `--endpoint` that is not a URL. The S3 client refuses it.
+- An `--endpoint` that is not a URL. The S3 client refuses it. Since ADR 0076 §3, the command
+  line is judged for this before anything is opened, and the status is 2. A `--region` that
+  makes no address of a server still gives 1.
 - A `--listen` address that strata cannot listen on. By then, strata may have
   created the local directory and the filesystem.
 
