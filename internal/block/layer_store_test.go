@@ -285,12 +285,8 @@ func TestStoreRefusesWhatIsInvalid(t *testing.T) {
 		for _, k := range allKinds {
 			t.Run(k.name+"/above the limit", func(t *testing.T) {
 				h := start(t)
-				// An encrypted body has 16 bytes more, and they are no room for plaintext.
-				over := 1
-				if s.Config().Encrypted {
-					over = layerTestTag
-				}
-				for i := 1; i <= over; i++ {
+				// A body has some bytes more, and they are no room for plaintext.
+				for i := 1; i <= layerTestOver(s); i++ {
 					check(h, testRef(k.kind, 1), make([]byte, layerTestLimit(k.kind)+i))
 				}
 			})

@@ -32,7 +32,9 @@ const (
 	layerTestMaxChunk = 4096
 	// layerTestMetaLimit is the limit of a plaintext of every kind but data.
 	layerTestMetaLimit = 65536
-	// layerTestTag is what an encrypted body has beside its plaintext.
+	// layerTestForm is the length of the form, the first byte of each body (ADR 0073 §3).
+	layerTestForm = 1
+	// layerTestTag is what an encrypted body has beside its form and its plaintext.
 	layerTestTag = 16
 )
 
@@ -155,10 +157,20 @@ func layerTestLimit(k seal.Kind) int {
 // layerTestMaxBody is the longest body of kind k in the filesystem of s, with a max-chunk
 // of 4096.
 func layerTestMaxBody(s seal.Sealer, k seal.Kind) int64 {
+	limit := int64(layerTestLimit(k)) + layerTestForm
 	if s.Config().Encrypted {
-		return int64(layerTestLimit(k)) + layerTestTag
+		limit += layerTestTag
 	}
-	return int64(layerTestLimit(k))
+	return limit
+}
+
+// layerTestOver is how many bytes a body can have beside its plaintext. They are no room for
+// a longer plaintext.
+func layerTestOver(s seal.Sealer) int {
+	if s.Config().Encrypted {
+		return layerTestForm + layerTestTag
+	}
+	return layerTestForm
 }
 
 // layerTestBlock is a block that a sealer made.
@@ -198,10 +210,20 @@ func layerTestMakeAll(t *testing.T, s seal.Sealer, k seal.Kind, count, n int) []
 	return blocks
 }
 
-// layerTestFlip returns a copy of b in which byte i is another one.
+// layerTestFlip returns a copy of b in which byte i is another one. Of a body of form 0, a
+// change of byte 0 gives form 1. The filesystems here do not compress, so that is damage too
+// (ADR 0073 §5).
 func layerTestFlip(b []byte, i int) []byte {
 	c := bytes.Clone(b)
 	c[i] ^= 0x01
+	return c
+}
+
+// layerTestNewer returns a copy of a body that a real sealer calls newer: it has form 2, and
+// its last byte is another one too (ADR 0073 §5).
+func layerTestNewer(b []byte) []byte {
+	c := layerTestFlip(b, len(b)-1)
+	c[0] = 2
 	return c
 }
 
@@ -1136,7 +1158,7 @@ func (h *layerTest) wantBare(what string, data []byte, err, want error) {
 // that its row of ADR 0063 §2 names.
 var layerTestSentinels = []error{
 	ErrMissing, ErrDamaged, ErrInvalid, ErrChanged, ErrClosed, ErrFault,
-	seal.ErrCorrupt, seal.ErrNameMismatch, store.ErrNotFound, store.ErrUnsupported,
+	seal.ErrCorrupt, seal.ErrNewer, seal.ErrNameMismatch, store.ErrNotFound, store.ErrUnsupported,
 }
 
 // wantError checks that a Fetch of r returned a nil slice and an *Error. The error must match

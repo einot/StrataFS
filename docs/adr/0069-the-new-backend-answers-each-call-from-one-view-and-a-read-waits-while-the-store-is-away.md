@@ -331,7 +331,7 @@ fill the log. The limit of ADR 0055 alone would let one line pass each 5 s, whic
 
 | Message | Attributes | When |
 |---|---|---|
-| `an object of the filesystem cannot be read` | `inode`, `reason`, and those of `block`, `kind`, `rule` and `version` that the error has | A read or a change gets `vfs.ErrIO` for something lost, or a listing leaves out attributes |
+| `an object of the filesystem cannot be read` | `inode`, `reason`, and those of `block`, `kind`, `rule`, `version` and `form` that the error has | A read or a change gets `vfs.ErrIO` for something lost, or a listing leaves out attributes |
 | `a name does not match its object` | `directory`, `inode`, `reason` | A row of ADR 0066 §9 with a free record, another type or another parent |
 | `a read broke a contract inside strata` | `err`, the text of `point.Fault` | A read or a look meets an `ErrInvalid` or a `block.ErrFault`. For a step `internal/point` has its own line |
 | `a step broke a contract inside strata and changed nothing` | `err`, one of two constant texts | The function of a step asks for the move lock that it has, or returns `vfs.OK` as an error (§6). `internal/point` cannot know that this is a fault. The call gets `vfs.ErrIO` |
@@ -348,6 +348,8 @@ fill the log. The limit of ADR 0055 alone would let one line pass each 5 s, whic
 - **A step writes the first two lines after it has ended**, and never in one of its runs. A run holds a lock, and there can be many of them.
 - `reason` is `missing`, `damaged`, `newer`, `malformed`, `layout` or `record` in the first line, and `free`, `type` or `parent` in the second.
 - No line has the name of a file or the text of an error. `version` meets the duty of ADR 0067, and `rule` that of ADR 0064 §12.
+- **`form`** is the number in a `*seal.FormError`: the block is in a form that this release does not know (ADR 0073 §5). It was added on
+  2026-12-29 with part C2a of ADR 0073. `version` is that of a record or of a node, so one line never has both.
 - strata keeps no list of the places that it has reported.
 - One more line is a Warn: `a name without an object was removed`, with `directory` and `inode` (§8).
 
@@ -636,7 +638,7 @@ short.
    hold at most 512 blocks follows from it, as long as a listing lets go of each block when it has copied its records. No test can see that,
    so review checks it. A store only sees open requests, and `internal/block` allows at most 32 of them.
 8. **Newer data** (ADR 0067): a newer file, a newer directory and a newer leaf. Each gives `vfs.ErrIO`, and one record that names the version. No
-   part of a newer record is used.
+   part of a newer record is used. A block in an unknown form gives `vfs.ErrIO` too, and its record names the form (ADR 0073 §16, property 28).
 9. **What ADR 0068 §14 left to P7:** a whole `REMOVE` and a whole `RENAME` to another directory beside a lost leaf, while another client makes a
    file in the same directory. A `REMOVE` of a missing name and a `GUARDED` `CREATE` of one that is there, while the sets are full. ADR 0068
    lets each of the two get room before the waiting `WRITE`s. Since the look of §6 comes before `Enter`, both need no room, and answer at

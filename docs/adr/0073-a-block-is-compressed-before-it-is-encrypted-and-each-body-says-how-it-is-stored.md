@@ -23,6 +23,9 @@ nothing compressed, and C2b, form 1. C2a comes before the security review of §4
 with a form that strata does not know, which was in C3. §18 says what C2a holds, what a filesystem from that time is, and
 what must hold before the tag of v0.3. §3 says what the byte can still convey. No layout and no byte of a finished format 3
 changed.
+**Revised:** 2026-12-29 — with the review of part C2a. The error for a form that strata does not know has a type, `*seal.FormError`, and
+the log of a mount names the form in an attribute of its own (§5, §14). Property 28 and Assumption 30 are new. No status changed, and
+no text of an error.
 **Issue:** #278; with #15
 
 ## Context
@@ -332,6 +335,10 @@ The text of that error names the kind and the form, here `data` and 2:
 a block of kind data has form 2: a version that this release of strata does not know
 ```
 
+**The error is a `*seal.FormError`** (§14), which holds the kind and the form. The log of a mount never repeats the text of an error
+(ADR 0069 §5), so a text alone would not reach the operator. The block layer passes the error on inside its own `*block.Error`, and
+`errors.As` finds it there.
+
 - **No later form passes the test.** The third rule of ADR 0067 §3 forbids it. So a body that passes is damaged.
 - **What cannot be told apart.** If the first byte and another byte are wrong, strata says newer. An
   object that was overwritten with random bytes has such a first byte in 254 of 256 cases. ADR 0067 §3 says
@@ -349,7 +356,7 @@ a block of kind data has form 2: a version that this release of strata does not 
 |---|---|
 | A higher level, for a writable mount | It refuses at the level, before it reads a block |
 | A new form in the block of record 1, for a read-only mount | `B: the root directory cannot be read: `, and the error above with the key of the block. It matches `ErrNewer` |
-| A new form in another block | `vfs.ErrIO`, and a record that names the form (ADR 0069) |
+| A new form in another block | `vfs.ErrIO`, and the record `an object of the filesystem cannot be read` of ADR 0069 §5. Its `reason` is `newer`, and its attribute `form` has the number of the form |
 | A new form in a block that `strata create` judges | Text 4 of ADR 0067 §6 |
 | An unknown word in `strata-config` | `strata-config` is damaged (§7). No correct release writes one |
 
@@ -747,6 +754,16 @@ type CompressFault struct {
 	Name Name
 }
 
+// FormError is the error of Open for a body in a form that this release does not know. It is
+// returned as a pointer. It wraps ErrNewer, and does not match ErrCorrupt (§5).
+type FormError struct {
+	Kind Kind
+	Form byte // the first byte of the body, and never 0
+}
+
+func (e *FormError) Error() string // the text of §5
+func (e *FormError) Unwrap() error // ErrNewer
+
 type Sealer interface {
 	// ... as before, and:
 
@@ -761,7 +778,9 @@ type Sealer interface {
   is (ADR 0062 §13, invariant 11). `NewKeyedConfig` still judges the key first, then `maxChunk`,
   then the compression. The error for the zero value is `seal: compression(0) is not a compression`.
 - **An unknown word** gives `ErrConfigDamaged` with the part `the compression line`, in each function that
-  decodes the object. No new error value is needed. `ErrNewer` exists since ADR 0067.
+  decodes the object. No new error value is needed for it.
+- **`FormError`** wraps `ErrNewer`, which exists since ADR 0067. It is the only new error type. It holds the kind and the form, and no other
+  byte of the body.
 - **`Open`** returns memory that shares nothing with `body`, in both modes.
 - **`Seal`** keeps its signature. The capacity of the body can be far larger than its length. Whoever
   keeps the body keeps all of it (§10).
@@ -896,7 +915,7 @@ words. §18 says which part brings each one:
 | 7 | `Seal` uses form 0 for each kind and mode where §8 says no, and with `compression none`, also for data that shrinks | metadata that leaks by its length |
 | 8 | `Seal` uses form 1 exactly if the whole body has at most `formLimit` bytes. A test compressor gives streams of the limit and of one byte more | a body that is larger than form 0 |
 | 9 | `Open` accepts form 0 and a hand-made form 1 for each of the four kinds under `deflate`. Under `none` it accepts form 0 only | a block that a later release wrote and this one refuses |
-| 10 | `Open` refuses a body of 0 bytes, a body one byte below each least length, and form 1 under `none`, with `ErrCorrupt`. For each form from 2 to 255: a sound body of a form that the filesystem has, with only the first byte changed to it, gives `ErrCorrupt` and no plaintext. With another byte changed too, or with random bytes after it, or with nothing after it and the name of a plaintext that is not empty, the error matches `ErrNewer` and not `ErrCorrupt`, and has the text of §5. Above `MaxBody` it is `ErrCorrupt` | a read past the end, damage that is called newer, or a newer block that is called damaged |
+| 10 | `Open` refuses a body of 0 bytes, a body one byte below each least length, and form 1 under `none`, with `ErrCorrupt`. For each form from 2 to 255: a sound body of a form that the filesystem has, with only the first byte changed to it, gives `ErrCorrupt` and no plaintext. With another byte changed too, or with random bytes after it, or with nothing after it and the name of a plaintext that is not empty, the error matches `ErrNewer` and not `ErrCorrupt`, has the text of §5, and holds a `*FormError` with exactly this kind and this form. Above `MaxBody` it is `ErrCorrupt` | a read past the end, damage that is called newer, or a newer block that is called damaged |
 | 11 | `Open` refuses a length above the kind's limit, a stream that gives one byte more or fewer, a stream that is cut, and a byte after the stream | a reader without a bound |
 | 12 | A stream that would expand to far more than its length allocates no more than the length and a constant. Encrypted: and the length of the body | a bomb |
 | 13 | Encrypted: a change of any one bit of a small body of form 1 is refused. Plain: it is refused, or gives the same plaintext. No other plaintext is ever returned | altered data that is served |
@@ -918,6 +937,8 @@ words. §18 says which part brings each one:
 | **Creation**, in `internal/volume` | | |
 | 26 | The default, and each given value, with and without `Resume`: the rows from C1 of ADR 0067 §13 | a filesystem that compresses although nobody asked |
 | 27 | A start block in a form that strata does not know gives text 4. One whose body holds another stream is accepted: the row from C2a and C2b of ADR 0067 §13 | a creation that nobody can finish after an upgrade |
+| **The mount**, in `internal/bucketfs` | | |
+| 28 | A call that needs a block in an unknown form gives `vfs.ErrIO`, and one record of ADR 0069 §5 with exactly `inode`, `reason` `newer`, `block`, `kind` and `form`. A newer inode record gives `version` and no `form` | an operator who cannot tell which release a block needs |
 
 **What only review can show:** that `s` is computed over the buffer that is then encrypted; that the
 decoder is not reached before the tag has passed; and that no text of the decoder reaches an error.
@@ -943,7 +964,7 @@ must decide again.
 | PR | What it holds | Waits for |
 |---|---|---|
 | C1 | The `compression` line, `Compression`, the coders with the compressor of §14, and the choice at creation in `internal/volume`. No body changes yet | nothing. It is on `main` since 2026-12-25 (#306) |
-| C2a | The form byte in both sealers, always 0. The refusal of every other form, with the test of an unknown form. In the block layer: what follows from `ErrNewer`, and no copy before `Open` | C1 |
+| C2a | The form byte in both sealers, always 0. The refusal of every other form, with the test of an unknown form. In the block layer: what follows from `ErrNewer`, and no copy before `Open`. `FormError`, and its attribute in the log of `internal/bucketfs` | C1 |
 | C2b | Form 1 in both sealers, `formKey`, the choice of §8, and the count of faults | C2a, and the security review of §4 |
 | C3 | `CompressFaults` in the interface `Sealer`, and the rest of the block layer: the reservations for `deflate`, the count in `Stats` and the record | C2b |
 
@@ -1016,7 +1037,7 @@ count.
 
 | Part | Properties |
 |---|---|
-| C2a | 6. 7, and also that data under `deflate` has form 0, which C2b changes. 9 for form 0. 10, but for what needs a sound body of form 1. 22. 25. The first sentence of 27 |
+| C2a | 6. 7, and also that data under `deflate` has form 0, which C2b changes. 9 for form 0. 10, but for what needs a sound body of form 1. 22. 25. The first sentence of 27. 28 |
 | C2b | 8. 9 for form 1. The rest of 10. 11 to 20 through the sealers. The second sentence of 27 |
 | C3 | 21, 23 and 24 |
 
@@ -1025,7 +1046,7 @@ count.
 | | Code | Tests that change | New tests |
 |---|---|---|---|
 | C1 | `internal/seal`: `config.go`, `seal.go` for comments, and the new `compression.go` and `deflate.go`. `internal/volume`: `create.go` and `judge.go` | `internal/seal`: `helpers_test.go`, `config_test.go`, `derive_test.go`, `golden_test.go`, `dirhash_test.go`, `key_test.go`, `key_concurrent_test.go`, `fips_test.go`, `encrypted_test.go`, `plain_test.go`, `fsinfo_vectors_test.go`. `internal/block`: `layer_fake_test.go`, `layer_test.go`. `internal/dir`: `helpers_test.go`. `internal/volume`: `helpers_test.go`, `helpers_create_test.go`, `helpers_run_test.go`, `create_test.go`, `judge_test.go` | Properties 1 to 5 and 26. For the coders alone: 8, 11, 12, 19 and 20 of §16, in `internal/seal/deflate_internal_test.go` |
-| C2a | `internal/seal`: `seal.go`, `plain.go`, `keyed.go` and `compression.go`. `internal/block`: `fetch.go`; `layer.go`, `store.go` and `knowledge.go` for comments | `internal/seal`: `helpers_test.go`, `derive_test.go`, `golden_test.go`, `encrypted_test.go`, `plain_test.go`, and `config_test.go`, `key_test.go`, `key_material_test.go`, `key_concurrent_test.go` where they hold a body or a `MaxBody`. `internal/block`: `layer_fake_test.go`, `layer_test.go`, `layer_flight_test.go`, and `layer_store_test.go`, `layer_stats_test.go` where they count bytes. `internal/point/bucket_test.go`. `internal/volume`: `helpers_create_test.go`, `judge_test.go` | The row of C2a above. New: `internal/seal/form_test.go` |
+| C2a | `internal/seal`: `seal.go`, `plain.go`, `keyed.go` and `compression.go`. `internal/block`: `fetch.go`; `layer.go`, `store.go` and `knowledge.go` for comments. `internal/bucketfs`: `errors.go` | `internal/bucketfs`: `errors_test.go`. `internal/seal`: `helpers_test.go`, `derive_test.go`, `golden_test.go`, `encrypted_test.go`, `plain_test.go`, and `config_test.go`, `key_test.go`, `key_material_test.go`, `key_concurrent_test.go` where they hold a body or a `MaxBody`. `internal/block`: `layer_fake_test.go`, `layer_test.go`, `layer_flight_test.go`, and `layer_store_test.go`, `layer_stats_test.go` where they count bytes. `internal/point/bucket_test.go`. `internal/volume`: `helpers_create_test.go`, `judge_test.go` | The row of C2a above. New: `internal/seal/form_test.go` |
 | C2b | `internal/seal`: `seal.go`, `plain.go`, `keyed.go`, `compression.go` and `deflate.go` | `internal/seal`: `form_test.go`, `helpers_test.go`, `derive_test.go`, `golden_test.go`, and `key_material_test.go` for `formKey`. `internal/volume`: `judge_test.go` | The row of C2b above |
 | C3 | `internal/seal/seal.go`. `internal/block`: `layer.go`, `fetch.go`, `store.go`, `stats.go`, `knowledge.go` for comments | `internal/block`: the `layer_*_test.go` files that count a reservation | The row of C3 above |
 
@@ -1074,7 +1095,7 @@ No part changes what a user of a release sees, so `CHANGES` gains no line (ADR 0
 ## Assumptions
 
 Each is my judgement, unless it says otherwise. The owner's choices and decisions are in *Context*. Numbers 6 and
-7 were about the first text of §7, and are replaced. 18 to 25 are of 2026-12-25, and 26 to 29 of 2026-12-29.
+7 were about the first text of §7, and are replaced. 18 to 25 are of 2026-12-25, and 26 to 30 of 2026-12-29.
 
 1. **The name is that of the bytes before compression** (§1). ADR 0062 §12 asked for the bytes after
    it. It wanted one key for one text, and §4 gives that in another way.
@@ -1125,6 +1146,11 @@ Each is my judgement, unless it says otherwise. The owner's choices and decision
     this state.
 29. **The review also judges form 0** (§18). The owner asked for the review of §4. Form 0 is part of §4, and after the tag it can
     never change.
+30. **`FormError`, its two fields, and the attribute `form`** (§5, §14). The other way was a record without the form. But the number says
+    which release can read the block, and nothing else in the log has it: the block layer writes no record for a newer block (§16,
+    property 25). `form` is not `version`, because the numbers of the two count different things. A block can have form 2 and
+    hold a node of version 1. The record of `internal/point` for a block that a creation goes on without stays without the form,
+    since no call fails there.
 
 ## Alternatives considered
 

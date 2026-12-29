@@ -34,8 +34,8 @@ func bothSizes(t *testing.T) []sized {
 	}
 }
 
-// limit is the plaintext limit of ADR 0062 §12, which is the body limit too in
-// plain mode.
+// limit is the plaintext limit of ADR 0062 §12. A body can be longer: by its form byte in
+// plain mode, and by that and the tag in encrypted mode.
 func (z sized) limit(k seal.Kind) int {
 	if k == seal.KindData {
 		return z.dataLimit
@@ -130,8 +130,8 @@ func TestPlainRoundTrip(t *testing.T) {
 					t.Errorf("%s: Seal: %v, want a body (ADR 0062 §14, property 1)", what, err)
 					continue
 				}
-				if !bytes.Equal(body, plaintext) {
-					t.Errorf("%s: the body of %d bytes is not the plaintext (ADR 0062 §3)", what, len(body))
+				if !bytes.Equal(body, plainFormZero(plaintext)) {
+					t.Errorf("%s: the body of %d bytes is not the byte 0 and the plaintext (ADR 0062 §3)", what, len(body))
 				}
 				if int64(len(body)) > z.s.MaxBody(k) {
 					t.Errorf("%s: the body has %d bytes, more than MaxBody %d (ADR 0062 §12)", what, len(body), z.s.MaxBody(k))
@@ -151,9 +151,10 @@ func TestPlainRoundTrip(t *testing.T) {
 	}
 }
 
-// One byte above the limit. For Open the name is the true SHA-256 of the body, so
-// only the check of the length can refuse it. The cases include 65537 bytes opened
-// as indirect under a max-chunk of 1 MiB, where a data block could be that long.
+// One byte above the limit. For Open the name is the true SHA-256 of the plaintext, so
+// only the check of the length can refuse it. The cases include a plaintext of 65537
+// bytes opened as indirect under a max-chunk of 1 MiB, where a data block could be that
+// long.
 func TestPlainAboveTheLimit(t *testing.T) {
 	for _, z := range bothSizes(t) {
 		for _, k := range allKinds {
@@ -161,7 +162,7 @@ func TestPlainAboveTheLimit(t *testing.T) {
 			what := fmt.Sprintf("max-chunk %d, %v, %d bytes", z.dataLimit, k, len(long))
 			checkNameRefused(t, what, z.s, k, long)
 			checkSealRefused(t, what+" (§13, invariant 11)", z.s, k, long, plainName(long), mNothing)
-			checkOpenRefused(t, what+" (§3, step 1)", z.s, k, plainName(long), long, mCorrupt)
+			checkOpenRefused(t, what+" (§3, step 1)", z.s, k, plainName(long), plainFormZero(long), mCorrupt)
 		}
 	}
 }
@@ -172,9 +173,9 @@ func TestPlainMaxBodyOverEveryKind(t *testing.T) {
 			var want int64
 			switch {
 			case i == 1:
-				want = int64(z.dataLimit)
+				want = int64(z.dataLimit) + 1
 			case i >= 2 && i <= 4:
-				want = metaLimit
+				want = metaLimit + 1
 			}
 			if got := z.s.MaxBody(seal.Kind(i)); got != want {
 				t.Errorf("max-chunk %d: MaxBody(Kind(%d)) = %d, want %d (ADR 0062 §12, §13)", z.dataLimit, i, got, want)
@@ -212,6 +213,8 @@ func TestPlainSealRefusals(t *testing.T) {
 	}
 }
 
+// A changed bit of byte 0 gives form 1 or one that strata does not know. Both are damage
+// here, since the rest is a sound body (ADR 0073 §5). form_test.go has the other cases.
 func TestPlainOpenRefusals(t *testing.T) {
 	s := g3Sealer(t)
 	plaintext := []byte("strata")
@@ -233,12 +236,12 @@ func TestPlainOpenRefusals(t *testing.T) {
 		checkOpenRefused(t, fmt.Sprintf("%v, one byte longer (§14, property 3)", k), s, k, name, longer, mCorrupt)
 		checkOpenRefused(t, fmt.Sprintf("%v, another name (§14, property 5)", k), s, k, other, body, mCorrupt)
 		checkOpenRefused(t, fmt.Sprintf("%v, the zero name (§13, invariant 11)", k), s, k, seal.Name{}, body, mNothing)
-		checkOpenRefused(t, fmt.Sprintf("%v, the zero name and a body too long (§13, invariant 11)", k), s, k, seal.Name{}, pat(1048577), mNothing)
+		checkOpenRefused(t, fmt.Sprintf("%v, the zero name and a body too long (§13, invariant 11)", k), s, k, seal.Name{}, pat(1048578), mNothing)
 	}
 	for _, k := range invalidKinds {
 		what := fmt.Sprintf("Kind(%d)", uint8(k))
-		checkOpenRefused(t, what+" (§13, invariant 11)", s, k, name, bytes.Clone(plaintext), mNothing)
-		checkOpenRefused(t, what+", another name (§13, invariant 11)", s, k, other, bytes.Clone(plaintext), mNothing)
+		checkOpenRefused(t, what+" (§13, invariant 11)", s, k, name, plainFormZero(plaintext), mNothing)
+		checkOpenRefused(t, what+", another name (§13, invariant 11)", s, k, other, plainFormZero(plaintext), mNothing)
 	}
 }
 
@@ -279,7 +282,7 @@ func TestPlainSealSharesNoMemory(t *testing.T) {
 		plaintext := bytes.Clone(original)
 		body := mustSeal(t, s, k, plaintext)
 		clear(plaintext)
-		if !bytes.Equal(body, original) {
+		if !bytes.Equal(body, plainFormZero(original)) {
 			t.Errorf("%v: a change of the plaintext after Seal changed the body, want no shared memory (ADR 0062 §14, property 15)", k)
 		}
 		plaintext = bytes.Clone(original)
@@ -309,7 +312,7 @@ func TestPlainSealerConcurrentUse(t *testing.T) {
 	s := g3Sealer(t)
 	config := s.Config()
 	plaintext := pat(4096)
-	name := plainName(plaintext)
+	name, body := plainName(plaintext), plainFormZero(plaintext)
 	payload := pat(300)
 	object := unhex(t, g8Object)
 
@@ -328,13 +331,13 @@ func TestPlainSealerConcurrentUse(t *testing.T) {
 				if got, err := s.Name(k, plaintext); err != nil || got != name {
 					t.Errorf("Name(%v) = %x, %v in a goroutine, want %x (ADR 0062 §13)", k, got, err, name)
 				}
-				if got, err := s.Seal(k, plaintext, name); err != nil || !bytes.Equal(got, plaintext) {
-					t.Errorf("Seal(%v) gave %d bytes, %v in a goroutine, want the plaintext (ADR 0062 §13)", k, len(got), err)
+				if got, err := s.Seal(k, plaintext, name); err != nil || !bytes.Equal(got, body) {
+					t.Errorf("Seal(%v) gave %d bytes, %v in a goroutine, want the body (ADR 0062 §13)", k, len(got), err)
 				}
-				if got, err := s.Open(k, name, plaintext); err != nil || !bytes.Equal(got, plaintext) {
+				if got, err := s.Open(k, name, body); err != nil || !bytes.Equal(got, plaintext) {
 					t.Errorf("Open(%v) gave %d bytes, %v in a goroutine, want the plaintext (ADR 0062 §13)", k, len(got), err)
 				}
-				if got := s.MaxBody(k); got < int64(len(plaintext)) {
+				if got := s.MaxBody(k); got < int64(len(body)) {
 					t.Errorf("MaxBody(%v) = %d in a goroutine, want the limit of ADR 0062 §12", k, got)
 				}
 				if got, err := s.SealFsinfo(payload); err != nil || !bytes.Equal(got, object) {
@@ -408,13 +411,18 @@ func TestPlainSealerInsideOtherValuesShowsNoID(t *testing.T) {
 	}
 }
 
-// Invariant 12 of ADR 0062 §13 covers a body and a plaintext too.
+// Invariant 12 of ADR 0062 §13 covers a body and a plaintext too. As a body, the marker
+// begins with M, which is a form that strata does not know (ADR 0073 §5).
 func TestPlainErrorsRepeatNothing(t *testing.T) {
 	s := g3Sealer(t)
 	text := []byte(marker)
 	other := plainName([]byte("another plaintext"))
 	_, err := s.Open(seal.KindData, other, text)
+	checkRepeatsNothing(t, "Open of bytes that nobody sealed", err)
+	checkMatch(t, "Open of bytes that nobody sealed", err, mNewer)
+	_, err = s.Open(seal.KindData, other, plainFormZero(text))
 	checkRepeatsNothing(t, "Open under another name", err)
+	checkMatch(t, "Open under another name", err, mCorrupt)
 	_, err = s.Seal(seal.KindData, text, other)
 	checkRepeatsNothing(t, "Seal under another want", err)
 	_, err = s.Name(0, text)

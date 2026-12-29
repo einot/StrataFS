@@ -302,6 +302,16 @@ func TestJudgeBlocksThatAreNoStartBlock(t *testing.T) {
 			{"no bytes", stored(func([]byte) []byte { return []byte{} })},
 			{"a changed bit", stored(lastBitChanged)},
 			{"a byte too many", stored(func(body []byte) []byte { return append(body, 0) })},
+			// With only the first byte changed, the block is damaged. With another one too, it is
+			// newer (ADR 0073 §5).
+			{"a form that strata does not know, and a sound rest", stored(func(body []byte) []byte {
+				body[0] = 2
+				return body
+			})},
+			{"a form that strata does not know", stored(func(body []byte) []byte {
+				body[0] = 2
+				return lastBitChanged(body)
+			})},
 			{"the content of a directory", dirent(content)},
 		} {
 			f := newFilesystem(t, encrypted)

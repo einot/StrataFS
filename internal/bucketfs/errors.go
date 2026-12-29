@@ -3,7 +3,8 @@ package bucketfs
 // What a call gets for an error of a view, a fetch or a judgement, and what of it goes to the
 // log.
 //
-// Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §5
+// Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §5;
+// docs/adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md §5
 
 import (
 	"context"
@@ -75,6 +76,7 @@ func (f *FS) logLost(n inode.Number, err error) {
 		failed    *block.Error
 		record    *inode.RecordError
 		newer     *inode.VersionError
+		badForm   *seal.FormError
 		badTree   *tree.MalformedError
 		badDir    *dir.MalformedError
 		ref       block.Ref
@@ -125,6 +127,9 @@ func (f *FS) logLost(n inode.Number, err error) {
 	}
 	if isVersion {
 		attrs = append(attrs, "version", version)
+	}
+	if errors.As(err, &badForm) {
+		attrs = append(attrs, "form", badForm.Form)
 	}
 	f.log.Error("an object of the filesystem cannot be read", attrs...)
 }

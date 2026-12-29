@@ -538,11 +538,12 @@ func (b *testBucket) data(first, count int) []tree.Block {
 	return b.blocks(seal.KindData, first, count, 200)
 }
 
-// testBytes is the length of all these blocks.
+// testBytes is the length of the stored bodies of all these blocks. The filesystem is plain, so each body is its form byte and
+// the plaintext (ADR 0073 §3).
 func testBytes(blocks []tree.Block) int64 {
 	sum := int64(0)
 	for _, made := range blocks {
-		sum += int64(len(made.Plaintext))
+		sum += int64(len(made.Plaintext)) + 1
 	}
 	return sum
 }
@@ -587,13 +588,15 @@ func (b *testBucket) refused() int64 {
 	return b.sum(func(s block.PrefixStats) int64 { return s.PrefetchRefused })
 }
 
-// wantObjects checks that the bucket has these blocks with the right bytes.
+// wantObjects checks that the bucket has these blocks with the right bytes: the byte 0, which is the form, and the plaintext
+// (ADR 0073 §3).
 func (b *testBucket) wantObjects(blocks []tree.Block) {
 	b.t.Helper()
 	for i, made := range blocks {
-		if got, ok := b.objects.body(made.Ref.Key()); !ok || !bytes.Equal(got, made.Plaintext) {
+		want := append([]byte{0}, made.Plaintext...)
+		if got, ok := b.objects.body(made.Ref.Key()); !ok || !bytes.Equal(got, want) {
 			b.t.Errorf("block %d of %d is in the bucket: %v, with %d bytes. Want its %d bytes (ADR 0068 §13)", i, len(blocks), ok, len(got),
-				len(made.Plaintext))
+				len(want))
 		}
 	}
 }

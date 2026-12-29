@@ -1,16 +1,18 @@
 package block
 
 // Block knowledge: what this mount believes about the object under one key, as
-// a machine over one table per key. A fetch that found damage, or no object,
-// makes the next store of that block upload it. Only an upload by this mount
-// leaves Suspect, since nothing else puts the right bytes under the key.
+// a machine over one table per key. A fetch that found damage, a form that this
+// release does not know, or no object, makes the next store of that block upload
+// it. Only an upload by this mount leaves Suspect, since nothing else puts the
+// right bytes under the key.
 //
 // Both sets are bounded. Forgetting a Known block costs at most an upload that
 // was not needed. Forgetting a Suspect block could lose its repair, so none is
 // forgotten: failures that find no room are counted instead, and from then on
 // every key without an entry is Suspect.
 //
-// Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §7, §18
+// Spec: docs/adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md §7, §18;
+// docs/adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md §5
 
 import (
 	"container/list"
@@ -26,7 +28,7 @@ type blockState uint8
 const (
 	blockUnknown blockState = iota + 1 // the mount holds no belief about the object
 	blockKnown                         // this mount stored the block, or fetched and verified it, and no fetch has failed since
-	blockSuspect                       // a fetch found damage or no object, or may have done so without a record, and this mount has not stored the block since
+	blockSuspect                       // a fetch found damage, an unknown form or no object, or may have done so without a record, and this mount has not stored the block since
 )
 
 type blockEvent uint8
@@ -34,7 +36,7 @@ type blockEvent uint8
 const (
 	blockStored       blockEvent = iota + 1 // this mount's upload succeeded
 	blockVerified                           // a fetch from the store passed every check
-	blockVerifyFailed                       // a fetch from the store found damage
+	blockVerifyFailed                       // a fetch from the store found damage, or a form that this release does not know (ADR 0073 §5)
 	blockGetNotFound                        // a fetch from the store found no object
 	blockForgotten                          // the Known entry is removed; fired only here
 	blockOverflowed                         // the key has no entry, and failures went unrecorded; fired only here

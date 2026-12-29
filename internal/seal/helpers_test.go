@@ -63,10 +63,8 @@ const g8Object = "5346534900030100a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6
 const g8Len = 404
 
 // goldenLines are the golden vectors of ADR 0062 §14 that encrypted mode needs,
-// line for line, but for the bodies. G2.object is g2Object above.
-//
-// The bodies of G4, G5 and G10 are those without the form byte of ADR 0073 §3. Part C2
-// of ADR 0073 §18 adds that byte to every body, and the ADR shows them so already.
+// line for line. G2.object is g2Object above. Each body begins with its form byte, which
+// is 0 (ADR 0073 §3).
 const goldenLines = `
 G1.PRK 417e7502c38837c356dc6d3f1c84cfac0efea0e929628cb89ce52f74716620ad
 G1.checkKey 36329cdba0a0eda3f52d3a032ed901d6ba26a2eb29b0891832dbb7716561ba26
@@ -82,43 +80,43 @@ G2.len 238
 G4.P0.data.name 855d1428821aa7f391b913e9aa2a702757eec9a796d2060857de0e9a13825e75
 G4.P0.data.A 7374726174612f332f626c6f636b2f646174612f855d1428821aa7f391b913e9aa2a702757eec9a796d2060857de0e9a13825e75
 G4.P0.data.blockKey 3642d6804bd18bdba55816744da9bf70b8eae6f24799ae587e37697343c0ef18
-G4.P0.data.body 04687e769001504480f2d4e733965caa
+G4.P0.data.body 0004687e769001504480f2d4e733965caa
 G4.P0.indirect.name 62ae79c317cdb081281ffe89007097cbeca0ecbff6e29da36bf8867a4ac32c6e
 G4.P0.indirect.A 7374726174612f332f626c6f636b2f696e6469726563742f62ae79c317cdb081281ffe89007097cbeca0ecbff6e29da36bf8867a4ac32c6e
 G4.P0.indirect.blockKey 136e30f9edf9b66e8eb0bd83d6f2980d629039d24af699b4a316460f29761e63
-G4.P0.indirect.body cfc616b69dc759a536a08aed87051b03
+G4.P0.indirect.body 00cfc616b69dc759a536a08aed87051b03
 G4.P0.inode-file.name 553e34861e0edc5263d173834e478ecff9e20227a180da9d622d4eb92c78efef
 G4.P0.inode-file.A 7374726174612f332f626c6f636b2f696e6f64652d66696c652f553e34861e0edc5263d173834e478ecff9e20227a180da9d622d4eb92c78efef
 G4.P0.inode-file.blockKey e9ad102f455fced40d3042e0eabdea3cb54f5772de032d58a634b29522f866c3
-G4.P0.inode-file.body df9b5360e2d1fe0d3003a93d8525052e
+G4.P0.inode-file.body 00df9b5360e2d1fe0d3003a93d8525052e
 G4.P0.dirent.name f07c165e05800f6ad1d30d35db602d7b662bbce8757d19ca7b8c05911d6c839d
 G4.P0.dirent.A 7374726174612f332f626c6f636b2f646972656e742ff07c165e05800f6ad1d30d35db602d7b662bbce8757d19ca7b8c05911d6c839d
 G4.P0.dirent.blockKey 4154abc011edfece00c2e66ac9bfbaecb35281334e64f9e3d5ec9944c7d0f4fb
-G4.P0.dirent.body d4f817a4656feb57380dc932755cf057
+G4.P0.dirent.body 00d4f817a4656feb57380dc932755cf057
 G4.P1.data.name 793816da5bfd2537f747497b8c38a150624c0ae0ed7f20b04a2b600af4fc90dd
 G4.P1.data.A 7374726174612f332f626c6f636b2f646174612f793816da5bfd2537f747497b8c38a150624c0ae0ed7f20b04a2b600af4fc90dd
 G4.P1.data.blockKey b769d2596c60bb1a74aa5f42ca8c0d1cfa35be34bc9c9588001b4259a82d18fb
-G4.P1.data.body 83e2fa429aa4d01899b602fb2d5be8b91cc9ab6b7c7e
+G4.P1.data.body 0083e2fa429aa4d01899b602fb2d5be8b91cc9ab6b7c7e
 G4.P1.indirect.name db07249d2b12948e11992ed9750f48e9d9e79a8877ba4a18fdbd87134512e98e
 G4.P1.indirect.A 7374726174612f332f626c6f636b2f696e6469726563742fdb07249d2b12948e11992ed9750f48e9d9e79a8877ba4a18fdbd87134512e98e
 G4.P1.indirect.blockKey bd2e042d5974db5e5d51d06d695b133030d3a6261befb692254dc63ddd44a332
-G4.P1.indirect.body e6444cc8972c64862975ded5eaa49b75aafd4f117a05
+G4.P1.indirect.body 00e6444cc8972c64862975ded5eaa49b75aafd4f117a05
 G4.P1.inode-file.name de2be2d1cf403f6a62fa4efc97df384445071915cb10e3f424a43c233f447191
 G4.P1.inode-file.A 7374726174612f332f626c6f636b2f696e6f64652d66696c652fde2be2d1cf403f6a62fa4efc97df384445071915cb10e3f424a43c233f447191
 G4.P1.inode-file.blockKey 408f8136ebbed005dcfee27c3558cc6554ccafa8e45538aa0e070a65f72dd957
-G4.P1.inode-file.body ecc9e99d2cab2ef851f7b06c2e8d9a948470da380c18
+G4.P1.inode-file.body 00ecc9e99d2cab2ef851f7b06c2e8d9a948470da380c18
 G4.P1.dirent.name 302646e7de74ef90b3519f85191d9ab8f65ac1aaa5caf845c7afbfa7a20ae840
 G4.P1.dirent.A 7374726174612f332f626c6f636b2f646972656e742f302646e7de74ef90b3519f85191d9ab8f65ac1aaa5caf845c7afbfa7a20ae840
 G4.P1.dirent.blockKey f5f72a3ce311ff82fb935e3ef0db2d054f06b50db5f4e9b6284e66831d1c27e7
-G4.P1.dirent.body f62a569893f65882c6cc19d3f6bbb771a16403fe0a94
+G4.P1.dirent.body 00f62a569893f65882c6cc19d3f6bbb771a16403fe0a94
 G5.P2.indirect.name f34b875001bd9a9c98d9214005f702456f97763a9e30b36710b6b447377e8caa
 G5.P2.indirect.blockKey a49f72e1bbd7868273c249308899923981a1ff2d46465ce3e6b8d0fa65427087
 G5.P2.indirect.tag 96db43d71088d835bfa51e38d3ddee24
-G5.P2.indirect.body-sha256 daed474ab533b3fb092fa3a4008cb06bd764cc340b499b39cc9b44c59d9130db
+G5.P2.indirect.body-sha256 733cb9d55d29b285498b429792d84783c6832f08380c352dc1a6de371d175674
 G5.P3.data.name 17b6b7760ca914d223bb6700b92d6bc7aa387893de00225de9eeeb51f5317860
 G5.P3.data.blockKey fb8df43178f532a64f23971f5b8b55d5ea85e8b01d0fc30882b1fd6b3d92e16f
 G5.P3.data.tag 2fb7270d16f502f3a4711302e2bedf70
-G5.P3.data.body-sha256 29a90379633c80fa3429c44aaf8b9ace40c3e0ea78824c273703c8a07ef1c9e5
+G5.P3.data.body-sha256 7261574005b8c96195d7b66291b60f991ce3420da31c6276cc81379b603056d8
 G7.msgKey 2fb595320dd602395b0a692d626bee7928cc917ad59ad5bffa1f4900203fc4c7
 G7.AD 5346534900030200a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebff86551227f06b3434b7046f472e8b7208bbf603130370daf5f28df89b1151d5cc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf
 G7.object 5346534900030200a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebff86551227f06b3434b7046f472e8b7208bbf603130370daf5f28df89b1151d5cc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf88449bb9868b87c51cb322b0b577a8657c7b5a716bfbd4501941e90d04c6f5e539548e900ffb2d25716a418a2ab1338be602c8815255d9186059cc00c88e6a762252a8fb84421f6d29c12c19beef5993203d407143cb5b304547619ea47b4ee91f1ed5140c039c524a505e6766b55804212a63271aa532a04d0f0e0e449cf29da828a6c8ffc0ae9c550e7b60efdd2d0f31ad02b4bf001cc7d71f8f3dad0955a9502f28748e3e2de1c9765393213587f16046fb5ef9b01ec54fd5e0bcc670a39c9c077cbcd74ad8335c76bb89c5328e71418b46c474f42ca8184b05984bcb9e031466fe17d0c7f4283156274fed4757b529e9a2747fb0ffa8f869fffee6d3b507d192cb6c2f58564dd4753152c486b1f512e71d633079f41d873f6d28a73be225de1ed2e5a302a46dcb768e0851d9fca0b063570d993eeb5ffa0ba9ef
@@ -126,7 +124,7 @@ G7.len 420
 G9.PRK 8dcaa3c5075c39d7951948c3dfcd807f9a3b9738d263846e7443337f2e316d03
 G9.name 0c6bd4fa97fecf76e4e7f13244401a3b1fd94adb0f09871ac7404733bdf7e6c5
 G10.name 793816da5bfd2537f747497b8c38a150624c0ae0ed7f20b04a2b600af4fc90dd
-G10.body 0c2b8b99e8af24c40cc976fcd23722d4
+G10.body 000c2b8b99e8af24c40cc976fcd23722d4
 G10.tag-passes true
 G10.name-matches false
 `
@@ -208,6 +206,9 @@ func unhexName(t testing.TB, s string) seal.Name {
 // plainName is the name that ADR 0062 §3 gives a plaintext in plain mode.
 func plainName(p []byte) seal.Name { return seal.Name(sha256.Sum256(p)) }
 
+// plainFormZero is the body of form 0 that ADR 0062 §3 gives a plaintext in plain mode.
+func plainFormZero(p []byte) []byte { return append([]byte{0}, p...) }
+
 // configLines returns the six lines before the check line, each with its LF. The
 // compression is none; compression_test.go has the other word (ADR 0073 §6).
 func configLines(format, encryption, maxChunk, id string) []string {
@@ -281,6 +282,7 @@ const (
 	mKeySpent
 	mKeyNotUsed
 	mKeyMismatch
+	mNewer
 )
 
 // mNothing is the answer to a wrong argument (ADR 0062 §13, invariant 11).
@@ -295,6 +297,7 @@ func (m match) String() string {
 		"ErrCorrupt", "ErrOtherConfig", "ErrConfigDamaged",
 		"ErrNameMismatch", "*UnknownFormatError", "policy.ErrKeyMissing",
 		"ErrNoKey", "ErrKeySpent", "policy.ErrKeyNotUsed", "policy.ErrKeyMismatch",
+		"ErrNewer",
 	} {
 		if m&(1<<i) != 0 {
 			names = append(names, name)
@@ -325,6 +328,7 @@ func matchOf(err error) match {
 		{seal.ErrKeySpent, mKeySpent},
 		{policy.ErrKeyNotUsed, mKeyNotUsed},
 		{policy.ErrKeyMismatch, mKeyMismatch},
+		{seal.ErrNewer, mNewer},
 	} {
 		if errors.Is(err, c.target) {
 			m |= c.bit

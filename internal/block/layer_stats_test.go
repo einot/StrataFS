@@ -200,10 +200,7 @@ func TestStatsOfAScript(t *testing.T) {
 			mustFire(t, h.l.knowledge, r, blockVerifyFailed)
 		}
 
-		body := int64(statsTestLen)
-		if s.Config().Encrypted {
-			body += layerTestTag
-		}
+		body := int64(statsTestLen + layerTestOver(s))
 		want := Stats{
 			Data: PrefixStats{
 				Gets: 24, GetBytes: 16 * body,

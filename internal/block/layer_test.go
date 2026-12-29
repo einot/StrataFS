@@ -10,6 +10,8 @@ package block
 //   - 3, the half of Store too: the key and the body of a PUT equal G4, G5 and G6;
 //   - 5 to 10, 47 and 50: what is verified, the table of errors, and the kinds.
 //
+// It also covers property 25 of ADR 0073 §16: a body in a form that strata does not know.
+//
 // layer_flight_test.go covers the rest of what P6 shows. layer_store_test.go,
 // layer_join_test.go and layer_stats_test.go cover what P7 shows.
 
@@ -267,12 +269,8 @@ func TestLayerName(t *testing.T) {
 						t.Errorf("ADR 0063 §2: Name of %d bytes = %+v, %v, want the name of the sealer, %x", n, got, err, want)
 					}
 				}
-				// An encrypted body has 16 bytes more, and they are no room for plaintext.
-				over := 1
-				if s.Config().Encrypted {
-					over = layerTestTag
-				}
-				for i := 1; i <= over; i++ {
+				// A body has some bytes more, and they are no room for plaintext.
+				for i := 1; i <= layerTestOver(s); i++ {
 					r, err := h.l.Name(k.kind, make([]byte, limit+i))
 					wantInvalid(t, r, err)
 				}
@@ -368,27 +366,26 @@ func TestLayerRoundTrip(t *testing.T) {
 	})
 }
 
-// The golden vectors of ADR 0062 §14, each copied from its line. The bodies below are those
-// without the form byte of ADR 0073 §3, which part C2 of its §18 adds.
+// The golden vectors of ADR 0062 §14, each copied from its line.
 const (
 	layerTestG2 = "7374726174612066696c6573797374656d20636f6e66696775726174696f6e0a666f726d617420330a656e6372797074696f6e206165732d3235362d67636d0a636f6d7072657373696f6e206e6f6e650a6d61782d6368756e6b20313034383537360a696420613061316132613361346135613661376138613961616162616361646165616662306231623262336234623562366237623862396261626262636264626562660a636865636b20363532346237376134376434353835613033626330633433386539653437323533623861623065636665633966306562353239663137633835636434616531300a"
 	layerTestG3 = "7374726174612066696c6573797374656d20636f6e66696775726174696f6e0a666f726d617420330a656e6372797074696f6e206e6f6e650a636f6d7072657373696f6e206e6f6e650a6d61782d6368756e6b20313034383537360a696420613061316132613361346135613661376138613961616162616361646165616662306231623262336234623562366237623862396261626262636264626562660a636865636b20356638313930653539623235386236663038626464626530646133376265323132636334396430303439656364316363353761633737623639643638383230330a"
 )
 
-// layerTestG4 holds the names and the bodies of G4.
+// layerTestG4 holds the names and the bodies of G4. Each body begins with its form byte, 0.
 var layerTestG4 = []struct {
 	kind         seal.Kind
 	plain        string
 	name, stored string
 }{
-	{seal.KindData, "", "855d1428821aa7f391b913e9aa2a702757eec9a796d2060857de0e9a13825e75", "04687e769001504480f2d4e733965caa"},
-	{seal.KindIndirect, "", "62ae79c317cdb081281ffe89007097cbeca0ecbff6e29da36bf8867a4ac32c6e", "cfc616b69dc759a536a08aed87051b03"},
-	{seal.KindInodeFile, "", "553e34861e0edc5263d173834e478ecff9e20227a180da9d622d4eb92c78efef", "df9b5360e2d1fe0d3003a93d8525052e"},
-	{seal.KindDirent, "", "f07c165e05800f6ad1d30d35db602d7b662bbce8757d19ca7b8c05911d6c839d", "d4f817a4656feb57380dc932755cf057"},
-	{seal.KindData, "strata", "793816da5bfd2537f747497b8c38a150624c0ae0ed7f20b04a2b600af4fc90dd", "83e2fa429aa4d01899b602fb2d5be8b91cc9ab6b7c7e"},
-	{seal.KindIndirect, "strata", "db07249d2b12948e11992ed9750f48e9d9e79a8877ba4a18fdbd87134512e98e", "e6444cc8972c64862975ded5eaa49b75aafd4f117a05"},
-	{seal.KindInodeFile, "strata", "de2be2d1cf403f6a62fa4efc97df384445071915cb10e3f424a43c233f447191", "ecc9e99d2cab2ef851f7b06c2e8d9a948470da380c18"},
-	{seal.KindDirent, "strata", "302646e7de74ef90b3519f85191d9ab8f65ac1aaa5caf845c7afbfa7a20ae840", "f62a569893f65882c6cc19d3f6bbb771a16403fe0a94"},
+	{seal.KindData, "", "855d1428821aa7f391b913e9aa2a702757eec9a796d2060857de0e9a13825e75", "0004687e769001504480f2d4e733965caa"},
+	{seal.KindIndirect, "", "62ae79c317cdb081281ffe89007097cbeca0ecbff6e29da36bf8867a4ac32c6e", "00cfc616b69dc759a536a08aed87051b03"},
+	{seal.KindInodeFile, "", "553e34861e0edc5263d173834e478ecff9e20227a180da9d622d4eb92c78efef", "00df9b5360e2d1fe0d3003a93d8525052e"},
+	{seal.KindDirent, "", "f07c165e05800f6ad1d30d35db602d7b662bbce8757d19ca7b8c05911d6c839d", "00d4f817a4656feb57380dc932755cf057"},
+	{seal.KindData, "strata", "793816da5bfd2537f747497b8c38a150624c0ae0ed7f20b04a2b600af4fc90dd", "0083e2fa429aa4d01899b602fb2d5be8b91cc9ab6b7c7e"},
+	{seal.KindIndirect, "strata", "db07249d2b12948e11992ed9750f48e9d9e79a8877ba4a18fdbd87134512e98e", "00e6444cc8972c64862975ded5eaa49b75aafd4f117a05"},
+	{seal.KindInodeFile, "strata", "de2be2d1cf403f6a62fa4efc97df384445071915cb10e3f424a43c233f447191", "00ecc9e99d2cab2ef851f7b06c2e8d9a948470da380c18"},
+	{seal.KindDirent, "strata", "302646e7de74ef90b3519f85191d9ab8f65ac1aaa5caf845c7afbfa7a20ae840", "00f62a569893f65882c6cc19d3f6bbb771a16403fe0a94"},
 }
 
 func layerTestHex(t *testing.T, s string) []byte {
@@ -461,8 +458,8 @@ func TestLayerGoldenVectors(t *testing.T) {
 			n         int
 			name, sum string
 		}{
-			{seal.KindIndirect, 65536, "f34b875001bd9a9c98d9214005f702456f97763a9e30b36710b6b447377e8caa", "daed474ab533b3fb092fa3a4008cb06bd764cc340b499b39cc9b44c59d9130db"},
-			{seal.KindData, 1048576, "17b6b7760ca914d223bb6700b92d6bc7aa387893de00225de9eeeb51f5317860", "29a90379633c80fa3429c44aaf8b9ace40c3e0ea78824c273703c8a07ef1c9e5"},
+			{seal.KindIndirect, 65536, "f34b875001bd9a9c98d9214005f702456f97763a9e30b36710b6b447377e8caa", "733cb9d55d29b285498b429792d84783c6832f08380c352dc1a6de371d175674"},
+			{seal.KindData, 1048576, "17b6b7760ca914d223bb6700b92d6bc7aa387893de00225de9eeeb51f5317860", "7261574005b8c96195d7b66291b60f991ce3420da31c6276cc81379b603056d8"},
 		} {
 			t.Run(v.kind.String(), func(t *testing.T) {
 				b := layerTestSeal(t, s, v.kind, layerTestPat(v.n))
@@ -490,7 +487,8 @@ func TestLayerGoldenVectors(t *testing.T) {
 		} {
 			for _, k := range v.kinds {
 				t.Run(fmt.Sprintf("%v/%d", k, len(v.plain)), func(t *testing.T) {
-					golden(t, s, layerTestBlock{ref: layerTestGoldenRef(t, k, v.name), plain: v.plain, body: v.plain})
+					body := append([]byte{0}, v.plain...)
+					golden(t, s, layerTestBlock{ref: layerTestGoldenRef(t, k, v.name), plain: v.plain, body: body})
 				})
 			}
 		}
@@ -512,7 +510,7 @@ func (h *layerTest) wantDamaged(what string, r Ref) {
 func TestLayerRefusesAChangedByte(t *testing.T) {
 	const what = "§4, §15 properties 5 and 10"
 	layerTestEach(t, func(t *testing.T, s seal.Sealer) {
-		lengths := []int{1, 64}
+		lengths := []int{0, 1, 64}
 		if s.Config().Encrypted {
 			lengths = []int{0, 1, 48}
 		}
@@ -876,7 +874,7 @@ func TestLayerRefusesABodyWhoseTagPasses(t *testing.T) {
 	const what = "§4, §15 property 47, G10 of ADR 0062 §14"
 	h := layerTestNew(t, layerTestUnlockKeyed(t, layerTestHex(t, layerTestG2)), nil)
 	r := layerTestGoldenRef(t, seal.KindData, "793816da5bfd2537f747497b8c38a150624c0ae0ed7f20b04a2b600af4fc90dd")
-	h.store.set(r.Key(), layerTestReply{body: layerTestHex(t, "0c2b8b99e8af24c40cc976fcd23722d4")})
+	h.store.set(r.Key(), layerTestReply{body: layerTestHex(t, "000c2b8b99e8af24c40cc976fcd23722d4")})
 	h.wantDamaged(what, r)
 	h.wantRecords(what, layerTestLogged(layerTestMsgDamaged, r))
 }
@@ -913,21 +911,168 @@ func TestLayerAnOpenThatFailsForAnotherReasonIsNoDamage(t *testing.T) {
 	})
 }
 
-// L23, the other half: a body from the store in a form that this release does not know is no fault
-// of strata, and no damage. The event VerifyFailed for such a body comes with part C3 of ADR 0073, and
-// is tested there (its test 25). So this test does not check the state.
-func TestLayerANewerBodyIsNoFaultOfStrata(t *testing.T) {
-	const what = "§2, §4, a form that this release does not know"
-	newer := fmt.Errorf("the form 9: %w", seal.ErrNewer)
+// layerTestEachNewer runs f in both modes, with two sealers. The real one judges a body of
+// layerTestNewer itself. The scripted one gives a *seal.FormError of the test for each body of
+// form 2, so the layer is tested also if the real one is wrong.
+//
+// want is what the error of a Fetch must match if the store has a newer body: ErrNewer, and with
+// the scripted sealer its very error too, since the *Error wraps what Open gave (ADR 0063 §2).
+func layerTestEachNewer(t *testing.T, f func(t *testing.T, s seal.Sealer, k seal.Kind, want []error)) {
+	t.Helper()
 	layerTestEach(t, func(t *testing.T, s seal.Sealer) {
-		failing := &layerTestSealer{Sealer: s, open: func(seal.Kind, seal.Name, []byte) ([]byte, error) { return nil, newer }}
-		b := layerTestMake(t, s, seal.KindDirent, 1, 100)
-		h := layerTestNew(t, failing, layerTestWithTier)
-		h.store.serve(b)
-		data, err := h.fetch(what, b.ref)
-		h.wantError(what, b.ref, data, err, newer, seal.ErrNewer)
-		h.wantCalls(what, 0, b.ref, layerTestTierGet, layerTestGet)
+		for _, k := range []seal.Kind{seal.KindData, seal.KindDirent} {
+			own := &seal.FormError{Kind: k, Form: 2}
+			scripted := &layerTestSealer{Sealer: s, open: func(k seal.Kind, name seal.Name, body []byte) ([]byte, error) {
+				if len(body) > 0 && body[0] == 2 {
+					return nil, own
+				}
+				return s.Open(k, name, body)
+			}}
+			t.Run(fmt.Sprintf("real/%v", k), func(t *testing.T) { f(t, s, k, []error{seal.ErrNewer}) })
+			t.Run(fmt.Sprintf("scripted/%v", k), func(t *testing.T) { f(t, scripted, k, []error{own, seal.ErrNewer}) })
+		}
+	})
+}
+
+// wantFormError checks that the error of a Fetch of r still holds the *seal.FormError for a body
+// of layerTestNewer, so that a caller can name the form (ADR 0073 §16, property 25).
+func (h *layerTest) wantFormError(what string, r Ref, err error) {
+	h.t.Helper()
+	var form *seal.FormError
+	if !errors.As(err, &form) {
+		h.t.Errorf("ADR 0063 %s: Fetch of %s returned the error %v, want one that holds a *seal.FormError", what, r.Key(), err)
+		return
+	}
+	if want := (seal.FormError{Kind: r.Kind, Form: 2}); *form != want {
+		h.t.Errorf("ADR 0063 %s: the *seal.FormError for %s is %+v, want %+v", what, r.Key(), *form, want)
+	}
+}
+
+// layerTestNewerOptions is a change of the options for the tests of a newer body: a tier, and
+// HEAD for every kind.
+func layerTestNewerOptions(h *layerTest, o *Options) {
+	o.Tier, o.HeadData, o.HeadMeta = h.tier, true, true
+}
+
+// L23, the other half, and property 25 of ADR 0073 §16: a body from the store in a form that
+// this release does not know is no fault of strata, and no damage. But the object was not
+// verified, so the block becomes Suspect, and the next Store of the content repairs it.
+func TestLayerANewerBodyFromTheStore(t *testing.T) {
+	const what = "§2, §4, §10, ADR 0073 §16 property 25, from the store"
+	layerTestEachNewer(t, func(t *testing.T, s seal.Sealer, k seal.Kind, want []error) {
+		b := layerTestMake(t, s, k, 1, 100)
+		newer := layerTestNewer(b.body)
+		for _, from := range []blockState{blockUnknown, blockKnown} {
+			t.Run(fmt.Sprintf("from %v", from), func(t *testing.T) {
+				h := layerTestNew(t, s, layerTestNewerOptions)
+				h.startIn(b.ref, from)
+				h.store.set(b.ref.Key(), layerTestReply{body: newer})
+
+				data, err := h.fetch(what, b.ref)
+				h.wantError(what, b.ref, data, err, want...)
+				h.wantFormError(what, b.ref, err)
+				h.wantCalls(what+", it is not offered", 0, b.ref, layerTestTierGet, layerTestGet)
+				h.wantState(what, b.ref, blockSuspect)
+				wantCounts(t, h.l.knowledge, 0, 1, 0)
+				h.wantNotCached(what, b.ref)
+				h.wantRecords(what + ", no record")
+				h.wantStats(what+", it is not counted as damage", b.ref,
+					PrefixStats{Gets: 1, GetBytes: int64(len(newer)), CacheMisses: 1, TierMisses: 1})
+
+				// The object has the length of a sound body, so a HEAD would match.
+				first := h.calls.count()
+				h.uploadBlock(what+", the next Store", b)
+				put := h.wantCalls(what+", the next Store asks for no HEAD", first, b.ref, layerTestPut, layerTestTierPut)[0]
+				if !bytes.Equal(put.body, b.body) {
+					t.Errorf("ADR 0063 %s: the next Store puts %d bytes that are not the sealed body of %d", what, len(put.body), len(b.body))
+				}
+				h.wantState(what+", after the next Store", b.ref, blockKnown)
+				h.wantRecords("§10, an upload that removes a Suspect entry is a repair", layerTestLogged(layerTestMsgRepaired, b.ref))
+				h.another().fetchBlock(what+", after the next Store", b)
+			})
+		}
+	})
+}
+
+// Property 25 of ADR 0073 §16, the first overflow. A newer body that causes it writes no
+// record, and then no later failure is the first overflow (ADR 0063 §7).
+func TestLayerANewerBodyThatOverflowsWritesNoRecord(t *testing.T) {
+	const what = "§2, §7, ADR 0073 §16 property 25, the first overflow"
+	layerTestEachNewer(t, func(t *testing.T, s seal.Sealer, k seal.Kind, want []error) {
+		h := layerTestNew(t, s, func(_ *layerTest, o *Options) { o.SuspectEntries = 1 })
+		blocks := layerTestMakeAll(t, s, k, 4, 100)
+		for _, b := range blocks[:2] {
+			h.store.set(b.ref.Key(), layerTestReply{body: layerTestNewer(b.body)})
+			data, err := h.fetch(what, b.ref)
+			h.wantError(what, b.ref, data, err, want...)
+			h.wantFormError(what, b.ref, err)
+			h.wantState(what, b.ref, blockSuspect)
+		}
+		wantCounts(t, h.l.knowledge, 0, 1, 1)
 		h.wantRecords(what + ", no record")
-		h.wantNotCached(what, b.ref)
+
+		damaged := blocks[2]
+		h.store.set(damaged.ref.Key(), layerTestReply{body: layerTestFlip(damaged.body, 0)})
+		h.wantDamaged(what+", damage after it", damaged.ref)
+		wantCounts(t, h.l.knowledge, 0, 1, 2)
+		h.wantRecords(what+", damage after it", layerTestLogged(layerTestMsgDamaged, damaged.ref))
+		h.wantState(what+", a block never seen", blocks[3].ref, blockSuspect)
+	})
+}
+
+// Property 25 of ADR 0073 §16, from the tier: the entry goes, and the store decides.
+func TestLayerANewerBodyFromTheTier(t *testing.T) {
+	const what = "§4, §10, ADR 0073 §16 property 25, from the tier"
+	layerTestEachNewer(t, func(t *testing.T, s seal.Sealer, k seal.Kind, want []error) {
+		b := layerTestMake(t, s, k, 1, 100)
+		n := int64(len(b.body))
+		badTier := layerTestRecord{slog.LevelWarn, layerTestMsgBadTier, b.ref, seal.ErrNewer.Error()}
+		for _, c := range []struct {
+			name    string
+			stored  []byte
+			want    []error // nil for a block that is good in the store
+			state   blockState
+			stats   PrefixStats
+			records []layerTestRecord
+		}{
+			{
+				"the store has a good body", b.body, nil, blockKnown,
+				PrefixStats{Gets: 1, GetBytes: n, CacheMisses: 1, TierDamaged: 1},
+				[]layerTestRecord{badTier},
+			},
+			{
+				"the store has a damaged body", layerTestFlip(b.body, len(b.body)-1), []error{ErrDamaged, seal.ErrCorrupt}, blockSuspect,
+				PrefixStats{Gets: 1, GetBytes: n, CacheMisses: 1, TierDamaged: 1, Damaged: 1},
+				[]layerTestRecord{badTier, layerTestLogged(layerTestMsgDamaged, b.ref)},
+			},
+			{
+				"the store has a newer body too", layerTestNewer(b.body), want, blockSuspect,
+				PrefixStats{Gets: 1, GetBytes: n, CacheMisses: 1, TierDamaged: 1},
+				[]layerTestRecord{badTier},
+			},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				h := layerTestNew(t, s, layerTestNewerOptions)
+				h.tier.set(b.ref, layerTestReply{body: layerTestNewer(b.body)})
+				h.store.set(b.ref.Key(), layerTestReply{body: c.stored})
+
+				data, err := h.fetch(what, b.ref)
+				if c.want == nil {
+					h.wantBlock(what, data, err, b)
+					h.wantCalls(what, 0, b.ref, layerTestTierGet, layerTestDrop, layerTestGet, layerTestTierPut)
+					h.wantCached(what, b)
+				} else {
+					h.wantError(what, b.ref, data, err, c.want...)
+					if c.stored[0] == 2 {
+						h.wantFormError(what, b.ref, err)
+					}
+					h.wantCalls(what, 0, b.ref, layerTestTierGet, layerTestDrop, layerTestGet)
+					h.wantNotCached(what, b.ref)
+				}
+				h.wantState(what, b.ref, c.state)
+				h.wantRecords(what, c.records...)
+				h.wantStats(what, b.ref, c.stats)
+			})
+		}
 	})
 }

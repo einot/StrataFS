@@ -114,7 +114,25 @@ func TestErrors_Table(t *testing.T) {
 	}
 }
 
-// TestErrors_LogOfLostData covers the line of ADR 0069 §5 for each kind of lost data.
+// testErrorsForm gives an object the first byte form, and changes one more byte if isMore is set.
+func testErrorsForm(form byte, isMore bool) func(b *testBucket, key string) (repair func()) {
+	return func(b *testBucket, key string) func() {
+		b.t.Helper()
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		p := slices.Clone(b.objects[key])
+		if len(p) > 0 {
+			p[0] = form
+			if isMore {
+				p[len(p)/2] ^= 0x40
+			}
+		}
+		return b.swap(key, p)
+	}
+}
+
+// TestErrors_LogOfLostData covers the line of ADR 0069 §5 for each kind of lost data. It also covers property 28 of
+// ADR 0073 §16: the line names the form of a block that this release does not know, and no other line has a form.
 func TestErrors_LogOfLostData(t *testing.T) {
 	wrongMode := func(raw []byte) { raw[10], raw[11] = 0xff, 0xff }
 	newer := func(raw []byte) { raw[60] |= 0x10 }
@@ -132,6 +150,8 @@ func TestErrors_LogOfLostData(t *testing.T) {
 		{"damaged", nil, (*testBucket).damage, map[string]string{"reason": "damaged"}},
 		{"a wrong mode", wrongMode, nil, map[string]string{"reason": "record", "rule": "Mode"}},
 		{"a newer record", newer, nil, map[string]string{"reason": "newer", "version": "1"}},
+		{"a block in a form that is not known", nil, testErrorsForm(9, true), map[string]string{"reason": "newer", "form": "9"}},
+		{"a block of which only the form is wrong", nil, testErrorsForm(9, false), map[string]string{"reason": "damaged"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fs := testErrorsOpen(t, tc.patch, nil)

@@ -253,8 +253,8 @@ func TestEncryptedGoldenBlocks(t *testing.T) {
 			t.Errorf("%s: Name = %x, %v, want %x (ADR 0062 §14)", c.name, name, err, want)
 		}
 		body, err := s.Seal(c.kind, c.plaintext, want)
-		if err != nil || len(body) != len(c.plaintext)+tagLen {
-			t.Errorf("%s: Seal gave %d bytes, %v, want %d bytes (ADR 0062 §3)", c.name, len(body), err, len(c.plaintext)+tagLen)
+		if err != nil || len(body) != len(c.plaintext)+keyedExtra {
+			t.Errorf("%s: Seal gave %d bytes, %v, want %d bytes (ADR 0062 §3)", c.name, len(body), err, len(c.plaintext)+keyedExtra)
 			continue
 		}
 		sum := sha256.Sum256(body)

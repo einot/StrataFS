@@ -61,8 +61,8 @@ func TestEncryptedRoundTrip(t *testing.T) {
 				if want := d.nameOf(k, plaintext); name != want {
 					t.Errorf("%s: Name = %x, want %x (ADR 0062 §3)", what, name, want)
 				}
-				if len(body) != n+tagLen {
-					t.Errorf("%s: the body has %d bytes, want %d (ADR 0062 §3)", what, len(body), n+tagLen)
+				if len(body) != n+keyedExtra {
+					t.Errorf("%s: the body has %d bytes, want %d (ADR 0062 §3)", what, len(body), n+keyedExtra)
 				}
 				if !bytes.Equal(body, d.bodyOf(k, plaintext)) {
 					t.Errorf("%s: the body is not the one that this test derives (ADR 0062 §3)", what)
@@ -81,9 +81,9 @@ func TestEncryptedMaxBodyOverEveryKind(t *testing.T) {
 		maxChunk string
 		data     int64
 	}{
-		{"4096", 4112},
-		{defaultChunk, 1048592},
-		{"4294966272", 4294966288},
+		{"4096", 4113},
+		{defaultChunk, 1048593},
+		{"4294966272", 4294966289},
 	} {
 		s := keyedSealer(t, c.maxChunk, goldenID())
 		for i := range 256 {
@@ -92,7 +92,7 @@ func TestEncryptedMaxBodyOverEveryKind(t *testing.T) {
 			case i == 1:
 				want = c.data
 			case i >= 2 && i <= 4:
-				want = 65552
+				want = 65553
 			}
 			if got := s.MaxBody(seal.Kind(i)); got != want {
 				t.Errorf("max-chunk %s: MaxBody(Kind(%d)) = %d, want %d (ADR 0062 §12, §13)", c.maxChunk, i, got, want)
@@ -117,18 +117,22 @@ func TestEncryptedAboveTheLimit(t *testing.T) {
 	}
 }
 
+// The least body of form 0 has 17 bytes: the form byte and a tag (ADR 0073 §3). Each one
+// here begins with the byte 0, but for those of 0 bytes.
 func TestEncryptedBodyShorterThanATag(t *testing.T) {
 	d := goldenKeys()
 	s := g2Sealer(t)
 	for _, k := range allKinds {
 		name, body := d.nameOf(k, nil), d.bodyOf(k, nil)
 		checkOpenRefused(t, k.String()+", a nil body (§3, step 1)", s, k, name, nil, mCorrupt)
-		for n := range tagLen {
+		for n := range keyedExtra {
 			checkOpenRefused(t, fmt.Sprintf("%v, a body of %d bytes (§3, step 1)", k, n), s, k, name, bytes.Clone(body[:n]), mCorrupt)
 		}
 	}
 }
 
+// A changed bit of byte 0 gives form 1 or one that strata does not know. Both are damage
+// here, since the rest is a sound body (ADR 0073 §5). form_test.go has the other cases.
 func TestEncryptedOpenRefusals(t *testing.T) {
 	d := goldenKeys()
 	s := g2Sealer(t)
@@ -172,7 +176,7 @@ func TestEncryptedOpenOfAWrongArgument(t *testing.T) {
 			checkOpenRefused(t, what, z.s, k, seal.Name{}, d.bodyOf(k, []byte("strata")), mNothing)
 			checkOpenRefused(t, what+", a body sealed under it", z.s, k, seal.Name{}, d.sealAs(k, seal.Name{}, []byte("strata")), mNothing)
 			checkOpenRefused(t, what+", a nil body", z.s, k, seal.Name{}, nil, mNothing)
-			checkOpenRefused(t, what+", a body too long", z.s, k, seal.Name{}, make([]byte, z.limit(k)+tagLen+1), mNothing)
+			checkOpenRefused(t, what+", a body too long", z.s, k, seal.Name{}, make([]byte, z.limit(k)+keyedExtra+1), mNothing)
 		}
 	}
 	s := g2Sealer(t)
@@ -182,7 +186,7 @@ func TestEncryptedOpenOfAWrongArgument(t *testing.T) {
 		checkOpenRefused(t, what, s, k, name, d.bodyOf(seal.KindData, []byte("strata")), mNothing)
 		checkOpenRefused(t, what+", the zero name", s, k, seal.Name{}, d.bodyOf(seal.KindData, []byte("strata")), mNothing)
 		checkOpenRefused(t, what+", a nil body", s, k, name, nil, mNothing)
-		checkOpenRefused(t, what+", a body too long", s, k, name, make([]byte, 1048576+tagLen+1), mNothing)
+		checkOpenRefused(t, what+", a body too long", s, k, name, make([]byte, 1048576+keyedExtra+1), mNothing)
 	}
 }
 
@@ -317,16 +321,25 @@ func TestEncryptedSealerKeepsNoReferenceToItsObject(t *testing.T) {
 }
 
 // Invariants 8 and 12 of ADR 0062 §13. K is the plaintext too, so that an error
-// that repeats its input shows it.
+// that repeats its input shows it. As a body, K begins with the byte 0, so it is damaged.
+// The marker begins with M, which is a form that strata does not know (ADR 0073 §5). So
+// each text is opened behind the byte 0 too, and the longer two then reach the tag.
 func TestEncryptedErrorsRepeatNothing(t *testing.T) {
 	s := g2Sealer(t)
 	d := goldenKeys()
 	for _, text := range [][]byte{[]byte(marker), goldenKey(), bytes.Repeat([]byte(marker), 3)} {
+		want := mNewer
+		if text[0] == 0 {
+			want = mCorrupt
+		}
 		for _, k := range allKinds {
 			other := d.nameOf(k, []byte("another plaintext"))
 			_, err := s.Open(k, other, text)
 			checkRepeatsNothing(t, "Open of bytes that nobody sealed", err)
-			checkMatch(t, "Open of bytes that nobody sealed", err, mCorrupt)
+			checkMatch(t, "Open of bytes that nobody sealed", err, want)
+			_, err = s.Open(k, other, append([]byte{0}, text...))
+			checkRepeatsNothing(t, "Open of form 0 that nobody sealed", err)
+			checkMatch(t, "Open of form 0 that nobody sealed", err, mCorrupt)
 			_, err = s.Open(k, other, d.sealAs(k, other, text))
 			checkRepeatsNothing(t, "Open of another plaintext with a right tag", err)
 			checkMatch(t, "Open of another plaintext with a right tag", err, mCorrupt)
