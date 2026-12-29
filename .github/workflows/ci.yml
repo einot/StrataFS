@@ -195,9 +195,9 @@ jobs:
               -H 'x-amz-content-sha256: UNSIGNED-PAYLOAD' \
               "$STRATA_S3_ENDPOINT/$b"
           done
-      - name: strata --check against MinIO
+      - name: strata admin test-store against MinIO
         shell: bash
-        run: go run ./cmd/strata --bucket "s3://$STRATA_S3_BUCKET" --endpoint "$STRATA_S3_ENDPOINT" --path-style --check
+        run: go run ./cmd/strata admin test-store --bucket "s3://$STRATA_S3_BUCKET" --endpoint "$STRATA_S3_ENDPOINT" --path-style
       - name: Live S3 suites (must run, not skip)
         shell: bash
         run: |

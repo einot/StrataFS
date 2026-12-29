@@ -105,89 +105,40 @@ func TestRunWithAWrongChunkSize(t *testing.T) {
 	})
 }
 
-// TestRunWithAWrongCompression covers test 16 of ADR 0067 §13 for a compression that seal
-// refuses (ADR 0073 §14). JudgeCreation does not judge it without Resume. A wrong chunk size
-// is named first.
-func TestRunWithAWrongCompression(t *testing.T) {
-	eachProtection(t, func(t *testing.T, encrypted bool) {
-		for _, wrong := range []seal.Compression{3, 255} {
-			for _, size := range []uint32{maxChunk, 4097} {
-				b := newRunBucket(t, encrypted)
-				what := fmt.Sprintf("Compression(%d) and a chunk size of %d", uint8(wrong), size)
-				c := b.judged(what, false, func(o *volume.CreateOptions) { o.Compression, o.MaxChunk = wrong, size })
-				var want error
-				if encrypted {
-					_, want = seal.NewKeyedConfig(size, wrong, c.newKey())
-				} else {
-					_, want = seal.NewPlainConfig(size, wrong)
-				}
-				if want == nil {
-					t.Fatalf("%s: seal accepts it (ADR 0073 §14)", what)
-				}
-				config, err := c.run(b.ctx)
-				if err == nil || err.Error() != theName+": "+want.Error() || config != (seal.Config{}) {
-					t.Errorf("%s: Run = %+v, %v, want the zero Config and %q (ADR 0067 §6)", what, config, err, theName+": "+want.Error())
-				}
-				c.wantRequests()
-			}
-		}
-	})
-}
-
-// wantCompression checks that the Config of a Run and the stored strata-config have this
-// word (ADR 0073 §6).
-func (c *creation) wantCompression(config seal.Config, want seal.Compression, word string) {
+// wantNoCompression checks that the Config of a Run and the stored strata-config say
+// compression none (ADR 0073 §6, §19).
+func (c *creation) wantNoCompression(config seal.Config) {
 	c.b.t.Helper()
-	if config.Compression != want {
-		c.b.t.Errorf("%s: Run gives the Config %+v, want compression %s (ADR 0067 §12, ADR 0073 §6)", c.what, config, word)
+	if config.Compression != seal.CompressionNone {
+		c.b.t.Errorf("%s: Run gives the Config %+v, want compression none (ADR 0067 §12, ADR 0073 §19)", c.what, config)
 	}
 	object, _, ok := c.b.store.object(configKey)
-	if !ok || !strings.Contains(string(object), "\ncompression "+word+"\n") {
-		c.b.t.Errorf("%s: the stored strata-config is %q, want the line %q (ADR 0073 §6)", c.what, object, "compression "+word)
+	if !ok || !strings.Contains(string(object), "\ncompression none\n") {
+		c.b.t.Errorf("%s: the stored strata-config is %q, want the line %q (ADR 0073 §6, §19)", c.what, object, "compression none")
 	}
 }
 
-// TestRunCompression covers property 26 of ADR 0073 §16 and test 16 of ADR 0067 §13: the
-// default of each mode, and each given word.
+// TestRunCompression covers property 29 of ADR 0073 §19: each creation, plain and encrypted,
+// gives compression none.
 func TestRunCompression(t *testing.T) {
 	eachProtection(t, func(t *testing.T, encrypted bool) {
-		byDefault, defaultWord := seal.CompressionDeflate, "deflate"
-		if encrypted {
-			byDefault, defaultWord = seal.CompressionNone, "none"
-		}
-		for _, tc := range []struct {
-			given, want seal.Compression
-			word        string
-		}{
-			{0, byDefault, defaultWord},
-			{seal.CompressionNone, seal.CompressionNone, "none"},
-			{seal.CompressionDeflate, seal.CompressionDeflate, "deflate"},
-		} {
-			b := newRunBucket(t, encrypted)
-			c := b.judged(fmt.Sprintf("Compression(%d)", uint8(tc.given)), false, func(o *volume.CreateOptions) { o.Compression = tc.given })
-			config := c.wantCreated(createRequests...)
-			c.wantCompression(config, tc.want, tc.word)
-			c.wantContent(config)
-		}
+		b := newRunBucket(t, encrypted)
+		c := b.judged("a creation", false, nil)
+		config := c.wantCreated(createRequests...)
+		c.wantNoCompression(config)
+		c.wantContent(config)
 	})
 }
 
-// TestRunResumesTheCompression covers property 26 of ADR 0073 §16 with Resume: the word of
-// strata-config stays, also if it is not the default of the mode (ADR 0073 §6).
+// TestRunResumesTheCompression covers property 29 of ADR 0073 §19 with Resume: compression
+// none stays. JudgeCreation refuses the other word, which TestJudgeTheCompression covers.
 func TestRunResumesTheCompression(t *testing.T) {
 	eachProtection(t, func(t *testing.T, encrypted bool) {
-		for has, word := range map[seal.Compression]string{seal.CompressionNone: "none", seal.CompressionDeflate: "deflate"} {
-			for _, given := range []seal.Compression{0, has} {
-				b := newRunBucket(t, encrypted)
-				b.store.set(configKey, b.newConfigWith(maxChunk, has))
-				c := b.judged(fmt.Sprintf("--resume with a strata-config of %s, Compression(%d)", word, uint8(given)), true, func(o *volume.CreateOptions) {
-					o.Compression = given
-				})
-				config := c.wantCreated(resumeRequests...)
-				c.wantCompression(config, has, word)
-				c.wantContent(config)
-			}
-		}
+		b := newResumable(t, encrypted)
+		c := b.judged("--resume with a strata-config of compression none", true, nil)
+		config := c.wantCreated(resumeRequests...)
+		c.wantNoCompression(config)
+		c.wantContent(config)
 	})
 }
 

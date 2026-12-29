@@ -1082,10 +1082,8 @@ flags as for every command (ADR 0049 §5). The descriptions of the flags that th
 | `resume` | `finish a creation that was interrupted` |
 | `uid` | ``owner `UID` of the root directory (-1: the user strata runs as)`` |
 
-**Until ADR 0069 no command line reaches `strata create`.** `strata create` and `strata create -h` stay what they are today: status
-2, the text `unknown command "create": the commands are info, snapshots and verify`, and the hint to run `strata --help`.
-`strata help` gives the same for `help`. The help of `strata` does not name `create`. The code is there, and only its tests call it
-(§12).
+**Until part K9 of ADR 0070 no command line reaches `create`.** `strata create`, `strata admin create` and `strata help` give status 2 and the texts of ADR
+0070 §1 and §13 for an unknown command. No help names `create`. The code is there, and only its tests call it (§12).
 
 **`--bucket` refuses a wrong scheme** (#189), for every command. Today `S3://b`, `s3:/b` and `gs://b`
 are taken as paths of a directory, and a mistyped creation would make a filesystem on the local

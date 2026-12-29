@@ -1,7 +1,7 @@
 package main
 
-// The key file: how strata reads one, and how strata create makes one. No error
-// here holds a byte of a key, and every buffer that held one is cleared.
+// The key file: how strata reads one, and how strata admin create makes one. No
+// error here holds a byte of a key, and every buffer that held one is cleared.
 //
 // Spec: docs/adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md §8, §10
 

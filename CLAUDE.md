@@ -11,7 +11,7 @@ constrain the top-level session.
 
 ## Project shape
 
-- `cmd/strata/` — the binary: flags, wiring, the `--check` endpoint probe
+- `cmd/strata/` — the binary: flags, wiring, and the commands under `strata admin`
 - `internal/vfs/` — the filesystem contract the protocol talks to. **This is
   the interface, and `architect` owns it.** In Go the contract is code, so it
   is kept in its own package precisely so ownership can split along a file

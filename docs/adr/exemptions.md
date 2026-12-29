@@ -29,7 +29,7 @@ The rules are ADR 0018 §1's: the state rule, the policy rule and the link.
 | E6 | The XDR reader's sticky error | `xdr.Reader`'s `err`, read through `Err`, in `internal/xdr/xdr.go` | the state rule | ADR 0018 §4, with ADR 0014 §1's reason | in force |
 | E7 | The store's retries | `(*S3).do`, in `internal/store/s3.go` | the state rule | ADR 0018 §4, with ADR 0014 §1's reason | in force |
 | E8 | The flag checks | `chunkSizeBytes`, `cacheBytes`, `commitInterval` and `ownerID`, in `cmd/strata/main.go`; the checks that `runCreate` makes of its command line, in `cmd/strata/create.go`; `judgeMountFlags`, in `cmd/strata/mount.go`, which part K9e of ADR 0069 §25 adds | the policy rule | ADR 0018 §4, which restates ADR 0014 §1's reason; restated by ADR 0067 §10, which adds those of `strata create`; restated by ADR 0069 §17, which adds those of the mount on format 3 | in force |
-| E9 | `--check` | `runCheck` and its probes, in `cmd/strata/check.go` | the state rule | ADR 0018 §4, with ADR 0014 §1's reason | in force |
+| E9 | `strata admin test-store`, which was `--check` | `runCheck` and its probes, in `cmd/strata/check.go` | the state rule | ADR 0018 §4, with ADR 0014 §1's reason | in force |
 | E10 | The `MaxFileSize` clamp | the clamp in `(*FS).Write`, in `internal/blobfs/fs.go` | the policy rule | ADR 0018 §4, with ADR 0014 §1's reason | in force |
 | E11 | The mount gate | `(*FS).mutable`, in `internal/blobfs/fs.go` | the policy rule's "in `internal/policy`" | ADR 0018 §4 | in force |
 | E12 | `ACCESS`'s read-only mask | the mask in `(*FS).Access`, in `internal/blobfs/fs.go` | the policy rule's "in `internal/policy`" | ADR 0018 §4 | revoked by ADR 0027 |

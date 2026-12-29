@@ -28,13 +28,16 @@ const (
 // The texts of ADR 0067 §6 and §7 after the name of the store.
 const (
 	manyText     = ` holds the blocks of more than 16 interrupted creations; use another bucket`
-	noKeyText    = ` already holds a strata-config, so no key file was made; if a creation was interrupted here, finish it with "strata create --resume" and its key file, without --generate-key; if none was, strata-config was copied from another filesystem`
+	noKeyText    = ` already holds a strata-config, so no key file was made; if a creation was interrupted here, finish it with "strata admin create --resume" and its key file, without --generate-key; if none was, strata-config was copied from another filesystem`
 	existsText   = ` already holds a strata filesystem, so nothing was created; mount it to use it`
 	finishedText = ` holds strata-config and fsinfo, so its creation finished; mount it`
 	noResumeText = ` holds nothing, so there is no creation to resume; leave out --resume to make a filesystem`
 	plainText    = ` already holds the strata-config of a filesystem that is not encrypted, so no key file was made`
-	formatTwoAll = ` holds a strata filesystem of bucket format 2, and this release reads format 3; make a new filesystem in another, empty bucket with "strata create", and copy the files into it as the README says`
+	formatTwoAll = ` holds a strata filesystem of bucket format 2, and this release reads format 3; make a new filesystem in another, empty bucket with "strata admin create", and copy the files into it as the README says`
 	noConfigText = ` holds strata data but no strata-config; restore strata-config from your copy`
+
+	// deflateText is text 29. It comes last of all, and only with --resume (ADR 0073 §19).
+	deflateText = `: strata-config has compression deflate, and this release of strata does not compress; finish this creation with the release that began it`
 )
 
 // agreeing is C of ADR 0067 §6.
@@ -47,12 +50,12 @@ func agreeing(encrypted bool) string {
 
 // configOnlyText is text 1.
 func configOnlyText(encrypted bool) string {
-	return " holds " + agreeing(encrypted) + `, and no other object; if a creation was interrupted here, finish it with "strata create --resume", or delete strata-config with a tool of the store and start again; if none was, strata-config was copied from another filesystem`
+	return " holds " + agreeing(encrypted) + `, and no other object; if a creation was interrupted here, finish it with "strata admin create --resume", or delete strata-config with a tool of the store and start again; if none was, strata-config was copied from another filesystem`
 }
 
 // startBlocksText is text 2.
 func startBlocksText(encrypted bool) string {
-	return " holds " + agreeing(encrypted) + `, and blocks of an interrupted creation, but no fsinfo; if a creation was interrupted here, finish it with "strata create --resume"; if none was, these objects were copied from another filesystem`
+	return " holds " + agreeing(encrypted) + `, and blocks of an interrupted creation, but no fsinfo; if a creation was interrupted here, finish it with "strata admin create --resume"; if none was, these objects were copied from another filesystem`
 }
 
 // quotedKey is KEY of ADR 0067 §6 and §7. Of a key longer than 1,024 bytes, only the first
@@ -66,7 +69,7 @@ func quotedKey(key string) string {
 
 // blockText is text 4.
 func blockText(key string) string {
-	return " holds strata-config and the block " + quotedKey(key) + ", which no interrupted creation leaves, but no fsinfo; it may be a filesystem that lost its fsinfo, so strata create does not write to it"
+	return " holds strata-config and the block " + quotedKey(key) + ", which no interrupted creation leaves, but no fsinfo; it may be a filesystem that lost its fsinfo, so strata admin create does not write to it"
 }
 
 // fsinfoText is text 6, or text 7 with --resume.
@@ -80,12 +83,6 @@ func fsinfoText(resume bool) string {
 // chunkText is text 9, for the size that strata-config has and the one that is asked for.
 func chunkText(has, asked uint32) string {
 	return fmt.Sprintf(": strata-config has a chunk size of %d KiB, and --chunk-size asks for %d KiB; leave out --chunk-size to finish this creation", has/1024, asked/1024)
-}
-
-// compressionText is text 23, for the word that strata-config has and the one that is asked
-// for.
-func compressionText(has, asked string) string {
-	return ": strata-config has compression " + has + ", and --compression asks for " + asked + "; leave out --compression to finish this creation"
 }
 
 // changedText is text 11.

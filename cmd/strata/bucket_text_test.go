@@ -3,9 +3,10 @@ package main
 // Clean-room tests of ADR 0051
 // (docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md), written
 // without reading the implementation: what the commands print for a bucket that
-// is refused (section 5), that every error and every row of the --check report
-// is one ASCII line (section 6), and that --check deletes nothing but its own
-// probe objects (section 1).
+// is refused (section 5), that every error and every row of the report of
+// strata admin test-store is one ASCII line (section 6), and that test-store
+// deletes nothing but its own probe objects (section 1). ADR 0070 has the names
+// of the commands.
 //
 // This file uses only names that exist without the fix. The helpers cmd46* are
 // in commands_test.go, flags49* in flags_test.go and ck91* in check_test.go. As
@@ -47,15 +48,14 @@ func bt51Edited(t *testing.T, epoch uint64, from, to string) (string, []byte) {
 }
 
 // bt51WantCommands requires the status 3, the whole of stdout and one error that
-// contains text of each of the three commands. verify prints nothing on stdout.
-func bt51WantCommands(t *testing.T, dir, info, snapshots, text string) {
+// contains text of info and of check. check prints nothing on stdout.
+func bt51WantCommands(t *testing.T, dir, info, text string) {
 	t.Helper()
 	for _, tc := range []struct{ name, stdout string }{
 		{"info", info},
-		{"snapshots", snapshots},
-		{"verify", ""},
+		{"check", ""},
 	} {
-		what := "strata " + tc.name + " (ADR 0051 section 5)"
+		what := "strata admin " + tc.name + " (ADR 0051 section 5)"
 		got := cmd46Run(t, tc.name, dir)
 		cmd46Want(t, what, got, 3, tc.stdout, text)
 		cmd46WantASCII(t, what+" stdout", got.stdout)
@@ -78,22 +78,21 @@ func TestCommandsOnARefusedSnapshot(t *testing.T) {
 			`inode 1 has the entry "../../x", which is not a file name`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, older := cmd46Bucket(t, 6)
+			dir, _ := cmd46Bucket(t, 6)
 			key, stored := bt51Edited(t, 7, tc.from, tc.to)
 			cmd46Put(t, dir, key, stored)
 			cmd46PutRoot(t, dir, 2, 7, 12345, key, "host/1")
 			bt51WantCommands(t, dir,
 				cmd46Head(dir, 2, 12345, 7, "host/1", key, "damaged"),
-				cmd46Line(6, older[0], "no")+cmd46Bad(7, key, "damaged", "yes"),
 				"decode snapshot "+key+": "+tc.text+": "+cmd46Integrity)
 		})
 	}
 }
 
 // TestCommandsOnARootPointerThatIsTooLong is ADR 0051 section 5: info and
-// verify print no line, and snapshots prints every snapshot with current=no.
+// check print no line.
 func TestCommandsOnARootPointerThatIsTooLong(t *testing.T) {
-	dir, keys := cmd46Bucket(t, 6, 7)
+	dir, _ := cmd46Bucket(t, 6, 7)
 	l, err := store.OpenLocal(dir)
 	if err != nil {
 		t.Fatalf("setup: store.OpenLocal(%q): %v", dir, err)
@@ -103,7 +102,7 @@ func TestCommandsOnARootPointerThatIsTooLong(t *testing.T) {
 		t.Fatalf("setup: Get of the root pointer = %d bytes and %v", len(root), err)
 	}
 	cmd46Put(t, dir, "root", append(bytes.Clone(root), bytes.Repeat([]byte(" "), 65537-len(root))...))
-	bt51WantCommands(t, dir, "", cmd46Line(6, keys[0], "no")+cmd46Line(7, keys[1], "no"),
+	bt51WantCommands(t, dir, "",
 		"read root pointer: store: GET root: at least 65537 bytes, which is more than the 65536 allowed: "+cmd46Integrity)
 }
 
@@ -137,8 +136,8 @@ func TestARefusedCommandLinePrintsOneASCIILine(t *testing.T) {
 		{"a letter that is not ASCII", "--x" + string(rune(0xe4))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// --check makes a build that does not refuse end by itself.
-			got := flags49Run(t, tc.flag, "--check")
+			// --version makes a build that does not refuse end by itself.
+			got := flags49Run(t, tc.flag, "--version")
 			what := "an unknown flag with " + tc.name + " (ADR 0051 section 6)"
 			if got.status != 2 || got.stdout != "" {
 				t.Errorf("%s = %d with stdout %q, want 2 and nothing", what, got.status, got.stdout)
@@ -177,9 +176,9 @@ func bt51Quoted(s string) string {
 }
 
 // TestCheckPrintsTheServersTextInASCII is ADR 0051 section 6, "The report of
-// --check": the ETag is cut to its first 12 characters, where a byte that is not
-// UTF-8 counts as one, and is then escaped. The text of an error is escaped too,
-// and so stays on one line.
+// --check", which is now that of strata admin test-store: the ETag is cut to its
+// first 12 characters, where a byte that is not UTF-8 counts as one, and is then
+// escaped. The text of an error is escaped too, and so stays on one line.
 func TestCheckPrintsTheServersTextInASCII(t *testing.T) {
 	const row = "head returns an etag"
 	letters := strings.Repeat("a", 11)
@@ -204,7 +203,7 @@ func TestCheckPrintsTheServersTextInASCII(t *testing.T) {
 			fmt.Sprintf("  [FAIL] %-34s head failed: %s", row, bt51Quoted(failure.Error()))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			what := "--check over a store with " + tc.name + " (ADR 0051 section 6)"
+			what := "runCheck over a store with " + tc.name + " (ADR 0051 section 6)"
 			out, err := ck91Run(t, bt51Head{Local: ck91Local(t), etag: tc.etag, err: tc.err}, false)
 			if failed := err != nil; failed != (tc.err != nil) {
 				t.Errorf("%s = %v, want an error: %v. The report:\n%q", what, err, tc.err != nil, out)
@@ -232,9 +231,10 @@ func (s bt51AnyPrefix) List(ctx context.Context, _, after string, max int) ([]st
 	return s.Local.List(ctx, "", after, max)
 }
 
-// TestCheckDeletesOnlyItsProbeObjects is ADR 0051 section 1: cleanup in --check
-// deletes only keys that begin with its own prefix, also if the backend lists
-// others. Whether --check passes on such a backend is not judged here.
+// TestCheckDeletesOnlyItsProbeObjects is ADR 0051 section 1: the removal at the
+// end of runCheck deletes only keys that begin with its own prefix, also if the
+// backend lists others. Whether runCheck passes on such a backend is not judged
+// here.
 func TestCheckDeletesOnlyItsProbeObjects(t *testing.T) {
 	ctx := t.Context()
 	local := ck91Local(t)
@@ -254,7 +254,7 @@ func TestCheckDeletesOnlyItsProbeObjects(t *testing.T) {
 	out, _ := ck91Run(t, bt51AnyPrefix{local}, false)
 	for key, want := range objects {
 		if got, err := local.Get(ctx, key); err != nil || !bytes.Equal(got, want) {
-			t.Errorf("after --check over a store whose List ignores its prefix, Get(%q) = %d bytes and %v, want the object as "+
+			t.Errorf("after runCheck over a store whose List ignores its prefix, Get(%q) = %d bytes and %v, want the object as "+
 				"it was (ADR 0051 section 1). The report:\n%s", key, len(got), err, out)
 		}
 	}

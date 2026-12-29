@@ -87,7 +87,7 @@ hardest — conditional writes on PUT, which make the consistency point atomic �
 is exactly the kind of thing implementations differ on.
 
 **This was confirmed on the target cluster in September 2026.** `strata --check`,
-from an earlier build than v0.1.0, was run against a live ECS endpoint and passed all ten probes, including the one that
+which is now `strata admin test-store`, from an earlier build than v0.1.0, was run against a live ECS endpoint and passed all ten probes, including the one that
 matters: a PUT conditioned on a superseded ETag is *rejected*. The
 compare-and-swap this design commits through is therefore sound there, and a
 second writer is detected rather than silently overwriting the first. The
@@ -95,7 +95,7 @@ SigV4 signer was accepted too, which makes ECS the third independent
 implementation it has been validated against, after AWS's published test vector
 and MinIO.
 
-That result is specific to one cluster, so `--check` remains the thing to run
+That result is specific to one cluster, so `strata admin test-store` remains the thing to run
 against any new endpoint rather than assuming this generalises.
 
 Where conditional writes are unavailable, strata does not fall back on its
@@ -355,11 +355,11 @@ encoding of the values it parsed, so one configuration has one encoding.
 only an encrypted filesystem whose `check` matches. Without one, it opens only a
 plain filesystem. Any mismatch is refused, with nothing written.
 
-`strata create` refuses a bucket that already holds `strata-config`, unless the
+`strata admin create` refuses a bucket that already holds `strata-config`, unless the
 operator gives `--resume`. With `--resume`, the bucket may also hold blocks that an
 interrupted creation left, and nothing else
 ([ADR 0067](adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md)
-§6). `strata create` writes `fsinfo` last. The operator keeps a copy of `strata-config`
+§6). `strata admin create` writes `fsinfo` last. The operator keeps a copy of `strata-config`
 as well as the key file.
 
 ### The `fsinfo` envelope

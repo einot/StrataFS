@@ -235,21 +235,15 @@ func newRunBucket(t *testing.T, encrypted bool) *runBucket {
 // newConfig is a new strata-config with compression none, which nobody stored.
 func (b *runBucket) newConfig(size uint32) []byte {
 	b.t.Helper()
-	return b.newConfigWith(size, seal.CompressionNone)
-}
-
-// newConfigWith is newConfig with this compression.
-func (b *runBucket) newConfigWith(size uint32, compression seal.Compression) []byte {
-	b.t.Helper()
 	var object []byte
 	var err error
 	if b.key != nil {
-		object, err = seal.NewKeyedConfig(size, compression, newKey(b.t, b.key))
+		object, err = seal.NewKeyedConfig(size, seal.CompressionNone, newKey(b.t, b.key))
 	} else {
-		object, err = seal.NewPlainConfig(size, compression)
+		object, err = seal.NewPlainConfig(size, seal.CompressionNone)
 	}
 	if err != nil {
-		b.t.Fatalf("a strata-config with a max-chunk of %d and compression %v: %v, want an object (ADR 0062 §6)", size, compression, err)
+		b.t.Fatalf("a strata-config with a max-chunk of %d: %v, want an object (ADR 0062 §6)", size, err)
 	}
 	return object
 }
@@ -336,7 +330,7 @@ func (b *runBucket) wantOpens(what string, want seal.Config) {
 	}
 }
 
-// creation is a run of strata create: its options, its own store, and the Creation once
+// creation is a run of strata admin create: its options, its own store, and the Creation once
 // the bucket was accepted.
 type creation struct {
 	b    *runBucket
@@ -504,17 +498,17 @@ type runStop struct {
 
 // stopTexts are the texts 12 to 22 of ADR 0067 §6 without E.
 var stopTexts = map[int]string{
-	12: `: another run of strata create has written strata-config, so this run stopped and wrote nothing; if no other run is active, finish that creation with "strata create --resume", and for an encrypted filesystem with the key file of that run`,
+	12: `: another run of strata admin create has written strata-config, so this run stopped and wrote nothing; if no other run is active, finish that creation with "strata admin create --resume", and for an encrypted filesystem with the key file of that run`,
 	13: `: strata-config was not stored; run the command again`,
-	14: `: it is not known whether strata-config was stored; run "strata create --resume", and if that finds nothing, run this command again`,
+	14: `: it is not known whether strata-config was stored; run "strata admin create --resume", and if that finds nothing, run this command again`,
 	15: `: it is not known whether strata-config was stored, and that write can still replace a later strata-config; make the filesystem in another, empty bucket`,
-	16: `: the store does not support conditional writes, so nothing was written; see "strata --check" and --allow-unconditional-root`,
-	17: `: the first block was not stored; run "strata create --resume" to finish the creation`,
+	16: `: the store does not support conditional writes, so nothing was written; see "strata admin test-store" and --allow-unconditional-root`,
+	17: `: the first block was not stored; run "strata admin create --resume" to finish the creation`,
 	18: `: the filesystem was created, by this run or by another; mount it, and keep a copy of strata-config, and of the key file if the filesystem is encrypted`,
-	19: `: fsinfo was not stored; run "strata create --resume" to finish the creation`,
-	20: `: it is not known whether fsinfo was stored; run "strata create --resume", which finishes the creation or says to mount the filesystem`,
+	19: `: fsinfo was not stored; run "strata admin create --resume" to finish the creation`,
+	20: `: it is not known whether fsinfo was stored; run "strata admin create --resume", which finishes the creation or says to mount the filesystem`,
 	21: `: it is not known whether fsinfo was stored, and that write can still replace a later fsinfo; make the filesystem in another, empty bucket`,
-	22: `: the store does not support conditional writes, so fsinfo was not stored; to finish the creation, run "strata create --resume --allow-unconditional-root"`,
+	22: `: the store does not support conditional writes, so fsinfo was not stored; to finish the creation, run "strata admin create --resume --allow-unconditional-root"`,
 }
 
 // stopMatches are the errors that each of these texts matches besides those in its E.
