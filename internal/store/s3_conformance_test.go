@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -257,12 +258,17 @@ const condPutSends = 3
 // server closed a kept connection in good order just as the PUT took it. To
 // settle it is safe, because the PUT is sent again only after a read shows that
 // it did not take effect (ADR 0022).
+//
+// net.ErrClosed is the same case seen later: the client's own side closed the
+// kept connection while the PUT was being written to it. To settle it is safe
+// for the same reason.
 func condPutNoReply(err error) bool {
 	if err == nil {
 		return false
 	}
 	return errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
 		strings.Contains(err.Error(), "http: server closed idle connection")
 }
 
@@ -438,10 +444,13 @@ func TestCondPutNoReply(t *testing.T) {
 		{"EOF", wrap(io.EOF), true},
 		{"ErrUnexpectedEOF", wrap(io.ErrUnexpectedEOF), true},
 		{"idle connection closed", wrap(errors.New("http: server closed idle connection")), true},
+		{"connection closed on the client's side", wrap(&net.OpError{Op: "readfrom", Net: "tcp",
+			Err: &net.OpError{Op: "write", Net: "tcp", Err: net.ErrClosed}}), true},
 		{"nil", nil, false},
 		{"ErrPrecondition", wrap(ErrPrecondition), false},
 		{"ErrUnsupported", wrap(ErrUnsupported), false},
 		{"DeadlineExceeded", wrap(context.DeadlineExceeded), false},
+		{"I/O timeout", wrap(&net.OpError{Op: "write", Net: "tcp", Err: os.ErrDeadlineExceeded}), false},
 		{"Canceled", wrap(context.Canceled), false},
 		{"HTTP 403", errors.New("store: PUT k: HTTP 403 Forbidden"), false},
 	} {
@@ -547,6 +556,94 @@ func TestConditionalWriteIsSettled(t *testing.T) {
 			}
 			if !bytes.Equal(c.body, tc.wantBody) {
 				t.Errorf("the object holds %q at the end, want %q", c.body, tc.wantBody)
+			}
+		})
+	}
+}
+
+// condPutClosedConn is a connection that fails with net.ErrClosed, as one does
+// that the client's own side has closed. With afterReply false, each write fails
+// and sends nothing. With afterReply true, the request goes out, and the read
+// fails once the reply has come, so the server has handled the request by then.
+type condPutClosedConn struct {
+	net.Conn
+	afterReply bool
+	failed     *atomic.Bool // set when the connection fails in this way
+}
+
+func (c *condPutClosedConn) Write(p []byte) (int, error) {
+	if c.afterReply {
+		return c.Conn.Write(p)
+	}
+	c.failed.Store(true)
+	return 0, &net.OpError{Op: "write", Net: "tcp", Err: net.ErrClosed}
+}
+
+func (c *condPutClosedConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if c.afterReply && n > 0 {
+		c.failed.Store(true)
+		return 0, &net.OpError{Op: "read", Net: "tcp", Err: net.ErrClosed}
+	}
+	return n, err
+}
+
+// TestConditionalWriteOnClosedConnIsSettled shows that condPutSettled settles an
+// update whose connection the client's own side closed (ADR 0022, #261). The
+// first connection, which carries the first send, fails with net.ErrClosed. An
+// update that took effect is not sent again, and one that did not is. The server
+// receives one PUT in both cases, because a failed write sends nothing.
+//
+// Without net.ErrClosed in condPutNoReply both cases FAIL: the error is returned
+// after the first send.
+func TestConditionalWriteOnClosedConnIsSettled(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		afterReply bool
+	}{
+		{"did not take effect", false},
+		{"took effect", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			before, data := []byte("condPut-before"), []byte("condPut-data")
+			c := &condPutServer{t: t}
+			c.store(before)
+			s := npNew(t, npServe(t, c.handle).URL, 5*time.Second)
+
+			var (
+				dials  atomic.Int64
+				failed atomic.Bool
+				dialer net.Dialer
+			)
+			s.transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := dialer.DialContext(ctx, network, addr)
+				if err != nil || dials.Add(1) > 1 {
+					return conn, err
+				}
+				return &condPutClosedConn{Conn: conn, afterReply: tc.afterReply, failed: &failed}, nil
+			}
+
+			etag, err := condPutSettled(erCtx(t), s, t.Logf, "k", data, before, "v1")
+
+			if !failed.Load() {
+				t.Fatal("fixture: the first connection did not fail with net.ErrClosed")
+			}
+			if err != nil {
+				t.Errorf("condPutSettled = %v, want a nil error (ADR 0022)", err)
+			}
+			if etag != "v2" {
+				t.Errorf("condPutSettled returned the ETag %q, want %q", etag, "v2")
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.puts != 1 {
+				t.Errorf("the server received %d PUT(s), want exactly 1: only a PUT that did not take effect is sent again "+
+					"(ADR 0022)", c.puts)
+			}
+			if !bytes.Equal(c.body, data) {
+				t.Errorf("the object holds %q at the end, want %q", c.body, data)
 			}
 		})
 	}
