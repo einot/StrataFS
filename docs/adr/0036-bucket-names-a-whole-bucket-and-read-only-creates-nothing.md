@@ -22,6 +22,9 @@ another scheme is refused by every command, whatever the format (ADR 0067 §6);
 **Revised:** 2026-12-29 — cross-reference only, for ADR 0076. With a spec that
 names a local directory, `--endpoint`, `--region` and `--path-style` are now
 refused, where §3 ignored them. What §1 returns for a spec did not change.
+**Revised:** 2026-12-29 — cross-reference only, for ADR 0070. `-check` becomes
+`strata admin test-store` with its part K8, so §2's refusal ends then. That
+command creates no local directory.
 **Issue:** #78, #77
 
 ## Context

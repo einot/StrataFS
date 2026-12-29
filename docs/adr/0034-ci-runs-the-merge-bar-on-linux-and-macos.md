@@ -36,6 +36,13 @@ stays: CI still runs the merge bar's commands on both platforms.
 a third live suite, `TestBucketfsOverS3` in `internal/bucketfs`, on a bucket of its own.
 §6 changes: the buckets, the command and the environment. *Context* and *Alternatives
 considered* each say what is new since then. No job, check name, runner or timeout moved.
+**Revised:** 2026-12-29 — cross-reference only, for ADR 0075 §12, which adds the job
+`mounttest (linux/amd64)` to `ci.yml`, with a limit of 50 minutes. From the pull request that
+adds the job on, §1, the table of §3 and §10 have it too, and the list in §14, step 6,
+has eight jobs. §4 then lets that job use `sudo` too, to install the two packages, mount,
+unmount and read the kernel's log. §8 has two more tripwires in `lint`: the job stays, and
+`mounttest/` depends on nothing. A crash under a mount, which *What this does not decide*
+names, is part K10 of ADR 0075.
 **Issue:** #11
 
 ## Context

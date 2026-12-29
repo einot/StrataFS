@@ -131,7 +131,7 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0043](0043-a-claim-to-be-root-is-squashed-unless-the-operator-allows-it.md) | A client's claim to be root is squashed to nobody unless the operator allows it with `-allow-root`, and peer credentials are not checked | Accepted |
 | [0044](0044-a-credential-past-rfc-5531s-bounds-is-refused-and-mount-keeps-no-table.md) | A credential or verifier past RFC 5531's bounds is refused, and MOUNT keeps no table of clients | Accepted |
 | [0045](0045-a-breaking-change-is-marked-and-an-unknown-format-is-refused.md) | A breaking change is marked, and an unknown bucket format is refused | Accepted |
-| [0046](0046-admin-commands-read-the-bucket-and-never-write-it.md) | Admin commands read the bucket and never write it | Accepted |
+| [0046](0046-admin-commands-read-the-bucket-and-never-write-it.md) | Admin commands read the bucket and never write it | Superseded by 0070 |
 | [0047](0047-a-name-that-is-not-valid-utf-8-is-refused.md) | A name or link target that is not valid UTF-8 is refused | Accepted |
 | [0048](0048-a-write-stores-again-a-chunk-that-a-fetch-found-missing.md) | A write stores again a chunk that a fetch found missing | Accepted |
 | [0049](0049-a-long-flag-takes-two-dashes-and-a-one-letter-flag-takes-one.md) | A long flag takes two dashes, and a one-letter flag takes one | Accepted |
@@ -155,7 +155,9 @@ long flag now takes two (ADR 0049). Their text stays as the record.
 | [0067](0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md) | A filesystem has a level that only rises, and `strata create` writes `fsinfo` last | Accepted |
 | [0068](0068-a-call-that-must-be-durable-waits-for-a-consistency-point-that-it-shares.md) | A call that must be durable waits for a consistency point that it shares | Accepted |
 | [0069](0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md) | The new backend answers each call from one view, and a read waits while the store is away | Accepted |
+| [0070](0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md) | `strata` only mounts, and `strata admin` describes and checks a filesystem | Accepted |
 | [0073](0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) | A block is compressed before it is encrypted, and each body says how it is stored | Accepted |
 | [0074](0074-a-write-cache-on-a-local-disk-is-reserved-in-fsinfo-and-only-its-holder-writes.md) | A write cache on a local disk is reserved in `fsinfo`, and only its holder writes | Accepted |
+| [0075](0075-a-suite-outside-the-release-tests-strata-only-through-its-mount-point.md) | A suite outside the release tests strata only through its mount point | Accepted |
 | [0076](0076-a-flag-for-the-store-needs-an-s3-bucket-and-an-endpoint-names-only-a-server.md) | A flag for the store needs an S3 bucket, and an endpoint names only a server | Accepted |
 | [0077](0077-a-create-that-opens-an-existing-file-is-judged-as-that-open.md) | A create that opens an existing file is judged as that open | Accepted |

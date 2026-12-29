@@ -373,13 +373,13 @@ Every change goes through one helper, and that through `internal/point`:
 **Why the helper tells it:** `internal/change` does not say whether the call has the lock. A note of an earlier run would be wrong. `Step` can run
 the function many times, and a run that lacked a block does not come back to the helper. If the function asks for the lock again although it has
 it, the call gets `vfs.ErrIO`, and §5 has the line.
-- It also notes which object the call changes, for a block that is lost after the function has returned. That is the object that the call named,
-  unless the function gives a size to another one.
 
 **What the steps share is in one type, `stepRun`**, in `internal/bucketfs/step.go`. The helper makes a new one for each run of the function:
 
 - It has the `*change.Step` of the run, whether the call has the move lock, and the one reading of the clock.
 - It notes the object of each look-up, for the log (§5). So no function of a step has to do that.
+- It also notes which object the call changes, for a block that is lost after the function has returned. That is the object that the call named,
+  unless the function gives a size to another one.
 - It resolves a handle, and gives an object in the form that the reads use. A free record of the root directory is damage there too.
 - It compares an entry with its object by the rules of `Lookup`. A difference is an error of this package, which has the two numbers and the
   `reason`. The helper logs it once after the step. A step does not call `Avoid`, since that takes the gate, which a run holds already.
@@ -744,7 +744,7 @@ It comes as a revision of this ADR, after P7g:
   `strata/`. The owner decided both.
 - `NfsDurability_AnsweredBeforeCommit` in `docs/tla/` flips to `MustHold`.
 - What the other ADRs of v0.3 leave to the cutover: the README on encryption (ADR 0062 §6), on versioned buckets (ADR 0063 §17) and on the
-  largest chunk (ADR 0064), whether `--check` gets short probes (ADR 0063 §13), and test 47 of ADR 0067 §13. ADR 0070 comes before it.
+  largest chunk (ADR 0064), whether `--check` gets short probes (ADR 0070 §2 says no), and test 47 of ADR 0067 §13. ADR 0070 comes before it.
 
 ## The owner's decisions
 
