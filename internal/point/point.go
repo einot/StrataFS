@@ -4,8 +4,8 @@
 // all steps from the sealed set to the end: the new blocks and the new root, the uploads,
 // the swap, the end of a doubt, and the giving back. One goroutine for each mount, the
 // driver, starts the points, tries them again, and makes the last one. Between them it
-// looks for another writer, and moves the view of a read-only mount. Nothing uses the
-// package yet.
+// looks for another writer, and moves the view of a read-only mount. internal/bucketfs
+// uses the package.
 //
 // A call takes its permit first, then its room, then the move lock, and then the gate of
 // internal/change. It holds no lock while it waits for room, for a block, for a point or

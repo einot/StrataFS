@@ -3,6 +3,7 @@ package nfs
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"strata/internal/policy"
 	"strata/internal/sunrpc"
@@ -17,6 +18,9 @@ const (
 	maxWriteSize = 1 << 20
 	dirPrefSize  = 64 << 10
 )
+
+// attrTime is how long a reply waits for attributes that it can leave out.
+const attrTime = time.Second
 
 // Server implements the NFSv3 program over a vfs.FS.
 type Server struct {
@@ -84,10 +88,17 @@ func (s *Server) callerFrom(c sunrpc.Cred) vfs.Caller {
 
 // attrOf fetches attributes for a post_op_attr, returning nil if unavailable.
 // A missing post_op_attr is always legal, so errors here are not fatal.
+//
+// Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §3
 func (s *Server) attrOf(ctx context.Context, h vfs.Handle) *vfs.Attr {
 	if h == nil {
 		return nil
 	}
+	// A change is answered within a limited time, since a client may send it again after
+	// 180 s and would then make it twice. A GetAttr that waits for a store that is away must
+	// not use that time up. The procedure GETATTR calls GetAttr itself, and has no time-out.
+	ctx, cancel := context.WithTimeout(ctx, attrTime)
+	defer cancel()
 	a, err := s.fs.GetAttr(ctx, h)
 	if err != nil {
 		return nil
