@@ -84,6 +84,9 @@ URL, and what was taken from it.
 ADRs older than 0049, except 0046, write a flag with one dash, as `-bucket`. A
 long flag now takes two (ADR 0049). Their text stays as the record.
 
+The numbers 0071 and 0072 are kept for reading ahead and for the local flash cache.
+Both come with the release after v0.3, and so does the compression of ADR 0073.
+
 | ADR | Title | Status |
 |---|---|---|
 | [0001](0001-file-trees-carry-chunk-spans.md) | File trees carry chunk spans | Accepted |

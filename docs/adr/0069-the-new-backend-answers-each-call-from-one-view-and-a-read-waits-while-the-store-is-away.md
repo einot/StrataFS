@@ -35,6 +35,9 @@ needs `s3:ListBucket` (§22), and Assumptions 47 to 50. No answer of the owner a
 Corrected: a key of format 2 is named before every other foreign key, and a missing `fsinfo` has a row of its own (§20). §21 lists all that no model
 covers after K11, and its source check has a seventh rule and a narrower fifth one. The texts for users say that a plain write can wait too (§22). In
 §25, `coder` has `scripts/demo.sh` and the lines `TLA+:` of K9f, and part K9a is done. Assumption 51 is new. No rule of §1 to §19 changed.
+**Revised:** 2026-12-29 — for the owner's decision of that day that compression, reading ahead and the flash cache leave v0.3 (ADR 0061 §1). The table of
+memory has one column (§18), and §22 and *What this does not decide* say that all three come later. No rule, no text for users and no part changed.
+**Revised:** 2026-12-29 — Assumption 41 names six more forms that the source check of §21 does not see. No rule changed.
 **Issue:** #250 and #151. #286 has the README of the cutover.
 
 ## Context
@@ -890,15 +893,15 @@ The two flags do not depend on each other. strata does not compare their sum wit
 **What an operator counts with**, in MiB, for the defaults and chunks of up to 1 MiB. ADRs 0063 and 0068 derived or measured each part. The sum is
 derived, and nobody has measured the process:
 
-| Part | `compression none` | `deflate`, without encryption |
-|---|---|---|
-| `--cache` | 256 | 256 |
-| `--max-dirty`, and a quarter more | 320 | 320 |
-| The constant of ADR 0068 §8 | 110 | 180 |
-| 32 fetches at once | 64 | 68 |
-| What is remembered of blocks | 57 | 57 |
-| **Live memory** | **about 807** | **about 881** |
-| **The process**, since Go lets the heap grow to about twice the live memory | **about 1.6 GiB** | **about 1.7 GiB** |
+| Part | Memory |
+|---|---|
+| `--cache` | 256 |
+| `--max-dirty`, and a quarter more | 320 |
+| The constant of ADR 0068 §8 | 110 |
+| 32 fetches at once | 64 |
+| What is remembered of blocks | 57 |
+| **Live memory** | **about 807** |
+| **The process**, since Go lets the heap grow to about twice the live memory | **about 1.6 GiB** |
 
 - **The sum is no bound.** The requests and the replies of running calls come on top. After many small blocks, the cache can keep about a third more
   than its budget (ADR 0063 §6).
@@ -1220,7 +1223,7 @@ current snapshot is wrong*, and *Honest limitations*. Five passages are pinned:
 
 > A program that reads, that writes more than strata can hold, or that calls fsync or close after it wrote, waits while the store does not answer, also if the access keys are wrong, where before it got an I/O error; the log says why, and a read now gives an I/O error only for data that is missing or damaged.
 
-**Compression has no line here.** Until part C3 of ADR 0073, strata compresses nothing.
+**Compression, reading ahead and the flash cache have no line here.** v0.3 has none of them (ADR 0061 §1).
 
 ### 23. The rules that only a test of `blobfs` held
 
@@ -1446,7 +1449,16 @@ only mounts.
 40. The list of old ADRs that get a note (§21) comes from their titles and the index. `architect` reads each one before it writes the note.
 41. The seven rules of the source check (§21). It finds a decision by the names of the fields. At least these forms get past it: an id or a mode that is
     copied into another variable first, one that is put into a literal outside a call, and a whole record that is handed to a function of another
-    package. So review stays.
+    package. These get past it too:
+    - a method value of a policy, such as `check := policy.Unix().Check`, which is called later;
+    - the package `policy` or `vfs` under another import name;
+    - a method that is called on the field itself and whose result decides, such as `if o.record.Mode.mayWrite() { … }`;
+    - an id or a mode as a bound of a slice expression;
+    - a helper that returns the field, whose result is then compared;
+    - a function literal in an argument that is called at once, such as `mayWrite(func() uint32 { return o.record.Mode }())`. Rule 5 leaves a function
+      literal out, and does not ask if it is called there.
+
+    So review stays.
 42. The size of 1 GiB, the factor of 3 and the 10 minutes in the comparison (§24). It runs on a local disk, so it
     shows the cost of strata and not that of a store. The factor is wide, because machines of CI differ from run to run.
 43. The comparison builds v0.2.3 from its tag, and not the parent commit. A tag stays, and v0.2.3 is what a user compares with.
@@ -1527,8 +1539,8 @@ The cutover half changes these:
 ## What this does not decide
 
 - The write cache and the emergency directory, which come after v0.3 (ADR 0074).
-- Compression, which begins with part C3 of ADR 0073.
-- Read-ahead (ADR 0071) and the flash cache (ADR 0072). Both change what is cached, and no answer of §3.
+- Compression, which comes with the next release (ADR 0073 §19). The memory that it needs is in §10 there.
+- Read-ahead (ADR 0071) and the flash cache (ADR 0072), which come with the next release too. Both change what is cached, and no answer of §3.
 - A way to end the wait of a program from strata, for a store that never comes back.
 - The questions that the comments of `internal/vfs` leave open, such as the status of a rename of a directory into itself. §8 only says what this
   backend gives.

@@ -259,12 +259,13 @@ key = HKDF-Expand(PRK, info = label, L = 32)
 The `3` is the bucket format. The kinds are the words of the table above: `data`,
 `indirect`, `inode-file` and `dirent`.
 
-**A block** is named from its plaintext, then compressed if that saves enough, then
-encrypted in an encrypted filesystem. The name is SHA-256(`P`) in a plain filesystem, and
+**A block** is named from its plaintext, and then encrypted in an encrypted filesystem. From the
+release after v0.3 on, it can be compressed between the two steps. The name is SHA-256(`P`) in a plain filesystem, and
 HMAC-SHA-256(`nameKey[kind]`, `P`) in an encrypted one.
 
 **The body begins with one byte, the block version.** One number describes the whole layout. `T` is the
-length of `P` in 4 bytes and then `P` compressed with raw deflate (RFC 1951):
+length of `P` in 4 bytes and then `P` compressed with raw deflate (RFC 1951). **v0.3 has versions 0
+and 1.** Versions 2 and 3 are the design for the next release, and come with a new level:
 
 | Block version | Name | Body | A filesystem that can hold it |
 |---|---|---|---|
@@ -299,8 +300,11 @@ gives the reasons, and what a reader accepts:
 - **The configuration object says which block versions a filesystem can hold**, and never the byte. No key
   protects the byte. A known version that the filesystem cannot hold is damage, and nothing after the
   byte is read. So an encrypted filesystem refuses a regular block.
-- **A filesystem compresses or not from its creation**, as the configuration object says. Part C2b of
-  ADR 0073 brings versions 2 and 3, after a security review of version 3.
+- **v0.3 compresses nothing.** Every filesystem that it creates says `compression none`. A compressed
+  block is only ever stored in a filesystem of a level above 1. So the level keeps v0.3 from writing
+  to such a filesystem, and v0.3 can still read what is not compressed. The next release decides if a
+  filesystem that v0.3 made can switch compression on (ADR 0073 §19). The last three points of this
+  list are the design for that release.
 - **A block version that strata does not know is newer, and not damage** (*The level of a filesystem*
   below). There is one exception. If the rest of the body is sound as a version that the filesystem
   can hold, only the first byte is wrong, and that is damage.
@@ -339,7 +343,7 @@ check <64 lowercase hex characters>
 |---|---|
 | `format` | The bucket format. Every later format keeps the first two lines, so that a release can name a format it does not know |
 | `encryption` | `aes-256-gcm` or `none` |
-| `compression` | `none` or `deflate`. A new plain filesystem gets `deflate` unless the operator asks for `none`. An encrypted one gets `none` unless the operator asks for `deflate`, and a warning then comes first. There is never a third word: a later method is a new block version, and comes with a new level ([ADR 0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) §6, §7) |
+| `compression` | `none` or `deflate`. v0.3 always writes `none`, and reads both. There is never a third word: a method is a new block version, and comes with a new level ([ADR 0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) §7, §19) |
 | `max-chunk` | The largest plaintext of a `data` block in bytes, a multiple of 1,024 from 4,096 to 4,294,966,272. In a plain object it is at most 16,777,216, because no key protects the value there ([ADR 0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) §9) |
 | `id` | 32 random bytes, in both modes |
 | `check` | Encrypted: HMAC-SHA-256(`checkKey`, `C`). Plain: SHA-256(`C`). `C` is every byte before this line |
@@ -451,7 +455,7 @@ other fields keep their place and their meaning at every level.
 **What a release does not know is an error, and never wrong data or damage.** Each later
 change that an older reader would misread carries a new version. An inode record and a
 block of a tree hold one. The first byte of a body is the block version, and an unknown
-one does the same. Level 1 has the block versions 0 to 3. A later one keeps that byte in its place, and its body is never longer
+one does the same. Level 1 has the block versions 0 and 1. A later one keeps that byte in its place, and its body is never longer
 than the largest body of its kind at level 1. What follows the byte is never what follows it in
 a sound body of an earlier block version for the same name, since an older reader would call that damage.
 An object with such a version or block version gives `NFS3ERR_IO`.
@@ -1240,7 +1244,7 @@ Reads that need one block at the same time share one fetch. A fetch that a reade
 waits for always starts before a prefetch, and prefetch holds at most half of the
 fetch slots
 ([ADR 0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md)
-§9).
+§9). v0.3 does not prefetch. Reading ahead comes with the next release.
 
 A read sees the file at one instant. Holding what orders it against writes to
 the file and against a consistency point's swap, it decides which blocks of its
@@ -1473,7 +1477,7 @@ Encryption does not hide or prevent these
   difference between two `dirent` blocks
   ([ADR 0066](adr/0066-a-directory-is-sorted-by-a-keyed-hash-and-cut-by-halving-so-equal-entries-give-an-equal-tree.md)
   §10).
-- **How well data shrinks**, if the filesystem compresses. The size of a compressed block
+- **How well data shrinks**, if the filesystem compresses. None does in v0.3. The size of a compressed block
   helps to tell what a file holds. If a file mixes a secret with text from outsiders, it can
   help them to guess the secret. So an encrypted filesystem compresses only if the operator
   asks for it at creation, after a warning
@@ -1501,7 +1505,7 @@ the cutover, one conformance suite tests both backends against the `vfs.FS` cont
 ([ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md)
 §10).
 
-1. **Block layer.** Typed blocks, hashing, compression, encryption, prefix routing, cache,
+1. **Block layer.** Typed blocks, hashing, encryption, prefix routing, cache,
    bounded block knowledge, the upload decision and the fetch scheduler — section
    3's four rules, over opaque bodies
    ([ADR 0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md)).
@@ -1512,7 +1516,7 @@ the cutover, one conformance suite tests both backends against the `vfs.FS` cont
    verify a body that does not hash to its key is rejected rather than served.
    ADR 0063 §15 has the whole list, and
    [ADR 0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md)
-   §16 the list for compression.
+   §16 the list for the block version, and for the compression of the next release.
 2. **File trees.** Indirect walking over the span-carrying format of section 4,
    read/write/truncate at arbitrary offsets, sparse holes, growing and shrinking
    `depth`.
@@ -1545,7 +1549,8 @@ the cutover, one conformance suite tests both backends against the `vfs.FS` cont
 **Releases.** v0.3 ships phases 1 to 4, with client-side encryption designed
 into phase 1, on bucket format 3. v0.4 ships phases 5 and 6
 ([ADR 0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md)
-§1).
+§1). Compression, reading ahead and the local flash cache are not in v0.3. They come
+with the next release.
 
 Phases 1 to 4 are not strictly better than the PoC. They are better in commit
 cost, memory, mount time and large directories (section 11). They are worse in
@@ -1777,7 +1782,7 @@ section 14 names are the exception.
 | [0050](adr/0050-a-get-whose-body-breaks-off-is-tried-again.md) | A GET whose body breaks off is tried again: the S3 client reads the body of a `GET` inside the try, so a body that is cut or stalls counts towards the same four tries as a request with no reply; the bytes and the ETag come from one reply, and `List` fetches only the broken page again; a conditional write is still sent once | none — it constrains `internal/store`, which section 14 carries over unchanged |
 | [0051](adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md) | What a bucket says is checked before it is used: a listed key outside the prefix or start asked for is refused, and a prune pass deletes only snapshots; a read carries a size limit in its context; a snapshot may decompress to at most 64 MiB or 100 times its size, whichever is more; a chunk size, a chunk reference and an entry's name that no build could write are refused; an error at exit is one ASCII line; the commands find accidental damage, not a deliberate change | none — `internal/store` and `cmd/strata`, which section 14 carries over unchanged, and `internal/blobfs`, which it replaces; the replacement has to bound and check what it reads too |
 | [0061](adr/0061-the-foundations-of-v0-3-phases-1-to-4-on-format-3-no-block-deleted-and-migration-by-copy.md) | v0.3 is phases 1 to 4 with client-side encryption, on bucket format 3; it deletes no block; it refuses a format-2 bucket by name, and users copy their files through two mounts; format 3 holds 16 retained roots, a window W of 24 hours, an empty snapshot table and the name `.snapshot` refused in the root directory, for v0.4; the owner's decisions of 2026-11-05 are recorded; the reclaim draft is harvested, and its open findings are the v0.4 sweeper's entry criteria | 11, 14, 15 — and, through the ADRs its §9 names, 3, 4, 5, 7, 9 and 13; 8 through the v0.4 sweeper ADR |
-| [0062](adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md) | A filesystem is plain or encrypted from its creation; every key comes from a 32-byte key file and the filesystem's random id through HKDF; each kind of block has its own name key, a block's name is the HMAC of its plaintext, and its body is AES-256-GCM with a zero nonce under a key derived from its kind and name; `fsinfo` is sealed under a key derived for each sealing from 32 random bytes, and bound to the configuration object; the create-only object `strata-config` holds the format, the mode, the largest chunk, the id and a check of the key; the operator's key decides the mode, never the bucket, through `policy.OpenFilesystem`; nothing is padded, and ADR 0073 adds compression | 3, 13 — and 4, whose hashes are the names of section 3; ADRs 0063, 0064, 0066, 0067, 0070 and 0072 build on it |
+| [0062](adr/0062-client-side-encryption-derives-every-key-from-one-key-file-and-a-configuration-object-says-how-to-open-the-bucket.md) | A filesystem is plain or encrypted from its creation; every key comes from a 32-byte key file and the filesystem's random id through HKDF; each kind of block has its own name key, a block's name is the HMAC of its plaintext, and its body is AES-256-GCM with a zero nonce under a key derived from its kind and name; `fsinfo` is sealed under a key derived for each sealing from 32 random bytes, and bound to the configuration object; the create-only object `strata-config` holds the format, the mode, the largest chunk, the id and a check of the key; the operator's key decides the mode, never the bucket, through `policy.OpenFilesystem`; nothing is padded, and ADR 0073 adds the block version, and compression after v0.3 | 3, 13 — and 4, whose hashes are the names of section 3; ADRs 0063, 0064, 0066, 0067, 0070 and 0072 build on it |
 | [0063](adr/0063-the-block-layer-checks-every-fetch-bounds-what-it-holds-and-decides-every-upload.md) | `internal/block` is the one way to a block: it verifies every fetch, with no option to turn that off; it refuses a body above its kind's largest size, and a metadata block decodes into at most 8 times its plaintext plus 4 KiB; the cache is keyed by kind and name, and metadata has a share of it; block knowledge is bounded, and a damaged block is never forgotten; `Store` alone decides to upload or to skip, with an unconditional `PUT` by default; concurrent fetches of a block share one `GET`, demand goes before prefetch, and memory is reserved before a `GET`; a local cache is never evidence that a block is in the bucket | 3, 5, 7, 14 — ADRs 0064 to 0072 build on it |
 | [0064](adr/0064-a-file-tree-is-a-doubling-grid-so-equal-bytes-give-an-equal-tree.md) | A node of a file's tree covers the longest range whose entries fit in it, and the lengths of ranges double, so a sparse file has few nodes and a write to one chunk makes at most 9 new nodes, about 192 KiB; equal bytes give an equal tree; an all-zero chunk is a hole; an entry above level 0 also holds the `used`, the number of entries and the two ends of its child; a tree has at most 3 levels of nodes, and a file at most 2^31 chunks; each new tree is checked against the old tree and the change before it is stored; the `max-chunk` of a plain filesystem is at most 16 MiB; `internal/tree` reads, changes, checks and walks trees, holds no state and stores nothing | 3, 4, 5, 7, 8, 12, 14, 15 — ADRs 0065 to 0071 build on it |
 | [0065](adr/0065-a-handle-is-a-number-and-a-random-generation-and-a-new-inode-goes-near-its-directory.md) | A handle is 17 bytes, a form, the inode number and a generation of 64 random bits; damage and a failed fetch never give a stale handle; a free record is zero, and its number is used again only where strata already sees it, and only after a stored consistency point holds the removal; every record is judged alone; a new inode goes into its directory's block, else into a block that the directory uses or freed records in, else into a shared or another known block with room, and only then into a new block; the inode file consists of whole blocks; its own record is only in `fsinfo` and holds the totals for FSSTAT; a directory's record holds its parent; every record has its creation time, and reserved space for the hash of a block of attributes, so a file of up to 108 bytes is inline; `internal/inode` holds the codec, the life of a record and the placement | 4, 15 — ADRs 0066 to 0070 build on it |
@@ -1786,7 +1791,7 @@ section 14 names are the exception.
 | [0068](adr/0068-a-call-that-must-be-durable-waits-for-a-consistency-point-that-it-shares.md) | A call that must be durable waits for a consistency point, which every waiting call shares: the namespace procedures, `SETATTR`, `COMMIT` and a stable `WRITE`, where `--async-namespace` opts out the first two; changes live in a live and a sealed set, and a write during a point copies a sealed chunk and never waits for the point; a call gets every old block that its point will need before it changes anything, so a lost block refuses the calls that need it, and a point fetches nothing and leaves nothing out; a set is as large as about 12 seconds of upload, within `--max-dirty`, of which 0 or less is refused; while the store does not answer, a call that has changed nothing gets `vfs.ErrJukebox` after 30 seconds, and one that has made a change gets `vfs.ErrIO` after 2 minutes, but a `COMMIT` or a stable `WRITE` gets `vfs.ErrJukebox`; a fault of strata in a point halts the mount, which then only reads | 5, 9, 11, 12, 14, 15 — ADRs 0069 and 0071 build on it, and ADR 0074 stands behind the interface of its §15 |
 | [0069](adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md) | `internal/bucketfs` is the first `vfs.FS` on format 3; each call answers from one view of the changes and the stored root under it; a read that cannot reach the store waits, by `vfs.ErrJukebox`, and only a missing or damaged block gives `vfs.ErrIO`; only a read that misses the cache takes a permit, and gives it back at its end; a listing keeps `max` exactly; the totals for FSSTAT follow each change in memory. Its second half is the cutover: a mount opens format 3 and creates nothing, `--cache 0` means no cache, `internal/blobfs` goes, and only the last of six parts changes what a user sees. The code of that half is open | 4, 5, 14, 16 |
 | [0070](adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md) | `strata` only mounts, and `create`, `info`, `check` and `test-store` are under `strata admin`; `check` reads one state of format 3, walks its files once, and compares the names of the chunks with a listing, or fetches them all; one number bounds its memory, and a listing is repeated if the names do not fit; a block that is gone is damage only if the newest state still names it, and else the check is incomplete; status 0 says that everything was looked at. Its code is open | 14 |
-| [0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) | A block is named, then compressed with deflate, then encrypted; each stored body begins with its block version, one byte that describes the whole layout (0 regular, 1 encrypted, 2 compressed, 3 compressed and encrypted), so that another algorithm can come later; `strata-config` says which versions a filesystem can hold, and an encrypted one refuses a regular block; a compressed block's key also depends on a keyed hash of the exact bytes that are encrypted; `compression none` or `deflate` in `strata-config` is fixed at creation, `deflate` by default without encryption and `none` with it, with a warning before `deflate` in an encrypted filesystem; another method comes with a new block version and a new level, and a block version that a release does not know is newer, and not damage; an encrypted filesystem compresses only `data`; a block is compressed only if it saves an eighth, and is expanded and compared before it is stored; sizes that a user sees count bytes before compression | 3, 4, 13 — ADRs 0067, 0069, 0070 and 0072 build on it |
+| [0073](adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md) | v0.3 has only the block versions 0 and 1 and compresses nothing, and the rest comes with the next release, at a level above 1. A block is named, then compressed with deflate, then encrypted; each stored body begins with its block version, one byte that describes the whole layout (0 regular, 1 encrypted, 2 compressed, 3 compressed and encrypted), so that another algorithm can come later; `strata-config` says which versions a filesystem can hold, and an encrypted one refuses a regular block; a compressed block's key also depends on a keyed hash of the exact bytes that are encrypted; `compression none` or `deflate` in `strata-config` is fixed at creation, `deflate` by default without encryption and `none` with it, with a warning before `deflate` in an encrypted filesystem; another method comes with a new block version and a new level, and a block version that a release does not know is newer, and not damage; an encrypted filesystem compresses only `data`; a block is compressed only if it saves an eighth, and is expanded and compared before it is stored; sizes that a user sees count bytes before compression | 3, 4, 13 — ADRs 0067, 0069, 0070 and 0072 build on it |
 | [0074](adr/0074-a-write-cache-on-a-local-disk-is-reserved-in-fsinfo-and-only-its-holder-writes.md) | An optional write cache on a local disk comes right after v0.3, and its full design is still to come: a consistency point is stored on the disk first and uploaded behind the answer, so an answered call survives a crash of the machine if the disk survives; the client reserves the filesystem in `fsinfo` with a random id, and no other client writes while the reservation stands; it goes only when everything is in the bucket, or when an administrator removes it by a command and gives up what was not uploaded, after which the first client never writes its cached data; level 1 of format 3 has the reservation from the start, and v0.3 only refuses to write past one | 3, 9 |
 | [0075](adr/0075-a-suite-outside-the-release-tests-strata-only-through-its-mount-point.md) | `mounttest/` is a Go module of its own that tests strata only through its mount point and is in no release; random histories of one process are compared with a model whose every rule names a document, and a case that no document settles is left out; each call has a time limit in a child process; after a crash nothing may be lost while the client lives, and after a lost client the state must be that of one moment, with all that was confirmed; builds with a fault, made from patches on a copy, must be found; the suite runs only where it is told that the machine may be lost | none — it constrains no code of strata, and tests what sections 4, 5 and 9 promise |
 | [0077](adr/0077-a-create-that-opens-an-existing-file-is-judged-as-that-open.md) | A `CREATE` that is not exclusive and finds a regular file is judged by the mode of that file, as the open it stands for; its owner passes unless the call changes the size; the size is applied in the same step; search permission on the directory is enough, and any other object gives `EEXIST` | 4 |

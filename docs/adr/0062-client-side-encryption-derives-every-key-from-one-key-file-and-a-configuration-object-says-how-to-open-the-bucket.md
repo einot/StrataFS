@@ -63,6 +63,10 @@ the owner changed.
 version: 0 for a regular block and 1 for an encrypted one. So each encrypted body begins with `01` in place of `00` (§3, §14). The key of
 compressed blocks has a new name and a new label (§2). No code had it. §14 says which golden vectors changed and which are computed again for
 the compressed blocks. No key that the code has, no name, no nonce and no `A` changed. The note of 2026-12-25 still says *form byte*.
+**Revised:** 2026-12-29 — for the owner's decision of that day that compression leaves v0.3 (ADR 0073, *Context*). What this ADR says of versions 2 and 3, of
+`textKey` and of how well data shrinks is for the next release. v0.3 creates only filesystems with `compression none`, and compresses nothing (ADR 0073
+§19). §4 now names the audit before the release for the question on version 1. The missing golden vectors are computed for the next release (§14). No byte,
+no key and no label changed.
 **Issue:** #17 and #54; with #15 and #278
 
 ## Context
@@ -323,7 +327,7 @@ the same inputs, and gives the same bytes.
 
 In version 3 the text that is encrypted is not the plaintext of the block, but its length and its
 compressed bytes. The name does not fix them. So that key also depends on a keyed hash of the exact
-text, and ADR 0073 §4 shows that the invariant holds. ADR 0073 §4 also asks the security review if the version byte
+text, and ADR 0073 §4 shows that the invariant holds. v0.3 has no version 3. ADR 0073 §4 also asks the audit before v0.3 if the version byte
 may stay outside the label of version 1, as it does here. The label is in `A`, so it is in the key and in the
 associated data. The associated data may never change without the key (case 2 below).
 
@@ -457,7 +461,7 @@ check <64 lowercase hex characters>
 |---|---|
 | `format` | The bucket format, the same number as in `fsinfo`. There is no separate version of this object |
 | `encryption` | `aes-256-gcm`, which names all of §2 to §5, or `none` |
-| `compression` | `none` or `deflate`. ADR 0073 §6 gives the defaults and the warning. There is never a third word: a later method comes with a new level (ADR 0073 §7) |
+| `compression` | `none` or `deflate`. v0.3 writes only `none`, and reads both (ADR 0073 §19). ADR 0073 §6 gives the defaults and the warning of the next release. There is never a third word: a later method comes with a new level (ADR 0073 §7) |
 | `max-chunk` | The largest plaintext of a `data` block, in bytes. v0.3's fixed chunker cuts at it. A multiple of 1,024 from 4,096 to 4,294,966,272, which are the values that `--chunk-size` takes today. In a plain object it is also at most a cap, by the owner's decision R3. ADR 0064 proposes the cap's value |
 | `id` | The 32 bytes of §2 as 64 lowercase hex characters. A plain filesystem has one too, so that `fsinfo` is bound to its configuration object in both modes |
 | `check` | Encrypted: `HMAC-SHA-256(checkKey, C)`. Plain: `SHA-256(C)`. `C` is every byte before the `check` line, the line feed of the `id` line included |
@@ -472,7 +476,7 @@ change `max-chunk` without failing the check.
 
 **The same holds for `compression`.** The `check` of a plain object, and the digest in a plain
 `fsinfo`, are bare SHA-256. So W can change `none` to `deflate` in a plain filesystem and compute both
-again. Then strata expands bodies that W wrote. So `compression none` guards a plain filesystem
+again. Then a release that compresses expands bodies that W wrote. So `compression none` guards a plain filesystem
 against accidents only. What bounds W there is the reader's limits, and the fuzz test (ADR 0073 §5).
 In an encrypted filesystem the key protects the line.
 
@@ -1333,7 +1337,7 @@ that a later release writes the same format.
 - **The plain bodies of G13 and G15.** `G13.Z1.plain-body`, `G13.Z2.plain-body` and `G15.plain-body` begin with `02` in place of `01`. The
   bytes after it did not change. They follow from the inputs and need no program.
 - **28 lines are gone, and 88 are left.** The session computes the missing ones with two programs, after the security review of ADR 0073 §4 and
-  before part C2b. These are gone:
+  before part C2b. Both come with the next release, so v0.3 has the 88. These are gone:
   - `G1.formKey`, and all lines of G13 to G15 about an encrypted block, but for `G14.data.name`. The key, the label and the first byte of a
     compressed and encrypted block changed.
   - `G14.plain-body-sha256`. It is of a plain compressed body, whose first byte changed too. A new digest needs a program.
@@ -1360,7 +1364,7 @@ save nothing. `Open` accepts them (ADR 0073 §5).
 
 | Vector | What is computed |
 |---|---|
-| G1 | `PRK` and the keys of §2 except `orderKey`, for `K` and `id`. The vector of `orderKey` is K1 in ADR 0066 §12. That of `textKey` comes with C2b |
+| G1 | `PRK` and the keys of §2 except `orderKey`, for `K` and `id`. The vector of `orderKey` is K1 in ADR 0066 §12. That of `textKey` comes with C2b, in the next release |
 | G2 | The encrypted configuration object with `compression none`, all 238 bytes, its `check` and its SHA-256 |
 | G3 | The plain configuration object with `compression none`, all 231 bytes, its `check` and its SHA-256 |
 | G4 | For `P0` and `P1` as each of the four kinds: the name, `A`, `blockKey` and the body of version 1 |
