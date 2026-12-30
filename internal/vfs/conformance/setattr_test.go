@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -146,6 +147,7 @@ func testSetAttrTimeOutOfRange(t *testing.T, b backend) {
 	h := e.create(callerOwner, e.root(), "file", 0o644)
 	before := e.getAttr(h)
 	bad := vfs.SetTime{How: 3, Time: chosenMTime}
+	largest := vfs.SetTime{How: math.MaxUint32, Time: chosenMTime}
 	tooBig := e.fs.MaxFileSize() + 1
 	cases := []struct {
 		name string
@@ -154,6 +156,10 @@ func testSetAttrTimeOutOfRange(t *testing.T, b backend) {
 		{"an atime out of range and a mode", vfs.SetAttr{Mode: ptr(uint32(0o600)), ATime: bad}},
 		{"an mtime out of range and a mode", vfs.SetAttr{Mode: ptr(uint32(0o600)), MTime: bad}},
 		{"an mtime out of range and a size above the limit", vfs.SetAttr{Size: &tooBig, MTime: bad}},
+		{"an atime of How 3 alone (ADR 0031 section 4)", vfs.SetAttr{ATime: bad}},
+		{"an mtime of How 3 alone (ADR 0031 section 4)", vfs.SetAttr{MTime: bad}},
+		{"an atime of the largest How (ADR 0031 section 4)", vfs.SetAttr{ATime: largest}},
+		{"an mtime of the largest How (ADR 0031 section 4)", vfs.SetAttr{MTime: largest}},
 	}
 	for _, tc := range cases {
 		_, err := e.fs.SetAttr(e.ctx, callerOwner, h, tc.sa)
@@ -245,6 +251,68 @@ func testWhoMaySetTimes(t *testing.T, b backend) {
 	_, err := e.fs.SetAttr(e.ctx, callerOther, link, server)
 	wantStatus(t, "another sets both times of a symbolic link of mode 0777 to the server's", err, vfs.ErrAcces)
 	e.wantAttr("after the refused call on a symbolic link", link, before)
+
+	// Only the owner and root may set a client's time of a symbolic link.
+	const ref = " (ADR 0031 section 2)"
+	for _, c := range []vfs.Caller{callerOwner, callerRoot} {
+		what := fmt.Sprintf("uid %d sets client times of a symbolic link%s", c.UID, ref)
+		sa := client
+		if c.UID == callerRoot.UID {
+			sa = vfs.SetAttr{ATime: clientTime(chosenMTime), MTime: clientTime(chosenATime)}
+		}
+		a, err := e.fs.SetAttr(e.ctx, c, link, sa)
+		if err != nil {
+			t.Errorf("%s: %v, want no error", what, err)
+			continue
+		}
+		wantTime(t, what+": atime", a.ATime, sa.ATime, before.ATime, a.CTime)
+		wantTime(t, what+": mtime", a.MTime, sa.MTime, before.MTime, a.CTime)
+		e.wantAttr("after "+what+", GetAttr against what SetAttr returned", link, a)
+	}
+	before = e.getAttr(link)
+	_, err = e.fs.SetAttr(e.ctx, callerOther, link, client)
+	wantStatus(t, "another sets client times of a symbolic link of mode 0777"+ref, err, vfs.ErrPerm)
+	e.wantAttr("after another's refused client times of a symbolic link"+ref, link, before)
+
+	// The group's write permission counts too, and a size may come with the server's times.
+	data := []byte("0123456789")
+	shared := e.createWith(callerOwner, root, "shared", 0o664, data)
+	for _, tc := range []struct {
+		name string
+		c    vfs.Caller
+		mode uint32
+		sa   vfs.SetAttr
+		want vfs.Status
+	}{
+		{"a member of the group sets both to the server's time", callerMember, 0o664, server, vfs.OK},
+		{"a member of the group sets both to its own times", callerMember, 0o664, client, vfs.ErrPerm},
+		{"another sets a size and both to the server's time", callerOther, 0o666,
+			vfs.SetAttr{Size: ptr(uint64(6)), ATime: serverTime(), MTime: serverTime()}, vfs.OK},
+		{"another sets a size and its own times", callerOther, 0o666,
+			vfs.SetAttr{Size: ptr(uint64(2)), ATime: clientTime(chosenATime), MTime: clientTime(chosenMTime)}, vfs.ErrPerm},
+	} {
+		what := fmt.Sprintf("%s of a file of mode %#o%s", tc.name, tc.mode, ref)
+		e.chmod(shared, tc.mode)
+		before := e.getAttr(shared)
+		a, err := e.fs.SetAttr(e.ctx, tc.c, shared, tc.sa)
+		if tc.want != vfs.OK {
+			wantStatus(t, what, err, tc.want)
+			e.wantAttr("after "+what, shared, before)
+			e.wantContents("after "+what, shared, data)
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v, want no error", what, err)
+			continue
+		}
+		if tc.sa.Size != nil {
+			data = resized(data, *tc.sa.Size)
+		}
+		wantTime(t, what+": atime", a.ATime, tc.sa.ATime, before.ATime, a.CTime)
+		wantTime(t, what+": mtime", a.MTime, tc.sa.MTime, before.MTime, a.CTime)
+		e.wantAttr("after "+what+", GetAttr against what SetAttr returned", shared, a)
+		e.wantContents("after "+what, shared, data)
+	}
 }
 
 // wantTime requires got to be what set asks for, given the time before the call
@@ -301,6 +369,44 @@ func testSetAttrGuard(t *testing.T, b backend) {
 		t.Errorf("a SetAttr whose guard matches left size %d, want 2", a.Size)
 	}
 	e.wantContents("after a guarded change of size", h, data[:2])
+
+	// Each call sets several attributes, and its guard is in another time zone.
+	now := data[:2]
+	for _, tc := range []struct {
+		name string
+		sa   vfs.SetAttr
+	}{
+		{"a size and a mode", vfs.SetAttr{Size: ptr(uint64(5)), Mode: ptr(uint32(0o640))}},
+		{"both client times", vfs.SetAttr{ATime: clientTime(chosenATime), MTime: clientTime(chosenMTime)}},
+		{"a size, a mode and both client times", vfs.SetAttr{Size: ptr(uint64(3)), Mode: ptr(uint32(0o604)),
+			ATime: clientTime(chosenMTime), MTime: clientTime(chosenATime)}},
+	} {
+		what := "SetAttr of " + tc.name + ", with a guard that matches (ADR 0030 section 1)"
+		want := e.getAttr(h)
+		guard := want.CTime.In(time.FixedZone("elsewhere", -7200))
+		tc.sa.Guard = &guard
+		a, err := e.fs.SetAttr(e.ctx, callerOwner, h, tc.sa)
+		if err != nil {
+			t.Errorf("%s: %v, want no error", what, err)
+			continue
+		}
+		want.CTime = a.CTime
+		if tc.sa.Mode != nil {
+			want.Mode = *tc.sa.Mode
+		}
+		if tc.sa.Size != nil {
+			want.Size, want.MTime = *tc.sa.Size, a.CTime
+			now = resized(now, *tc.sa.Size)
+		}
+		if tc.sa.MTime.How == vfs.SetToClientTime {
+			want.ATime, want.MTime = tc.sa.ATime.Time, tc.sa.MTime.Time
+		}
+		if d := attrDiff(a, want); d != "" {
+			t.Errorf("%s did not set all of it: %s", what, d)
+		}
+		e.wantAttr("after "+what, h, want)
+		e.wantContents("after "+what, h, now)
+	}
 }
 
 // testGuardComesLast: ErrNotSync "comes after every other refusal: a call that
@@ -335,6 +441,12 @@ func testGuardComesLast(t *testing.T, b backend) {
 		{"a size on a directory", callerOwner, dir, size, vfs.ErrIsDir},
 		{"a size on a symbolic link", callerOwner, link, size, vfs.ErrInval},
 		{"a mode on a removed file", callerOwner, gone, mode, vfs.ErrStale},
+		{"another owner by the owner", callerOwner, file, vfs.SetAttr{UID: ptr(uint32(2000)), Guard: &stale}, vfs.ErrPerm},
+		{"a group that the owner is not in", callerOwner, file, vfs.SetAttr{GID: ptr(uint32(2000)), Guard: &stale}, vfs.ErrPerm},
+		{"client times by a caller who is not the owner", callerOther, file, vfs.SetAttr{ATime: clientTime(chosenATime),
+			MTime: clientTime(chosenMTime), Guard: &stale}, vfs.ErrPerm},
+		{"both server times by a caller who may not write", callerOther, file, vfs.SetAttr{ATime: serverTime(),
+			MTime: serverTime(), Guard: &stale}, vfs.ErrAcces},
 		{"a mode by the owner, which nothing else refuses", callerOwner, file, mode, vfs.ErrNotSync},
 	}
 	for _, tc := range cases {

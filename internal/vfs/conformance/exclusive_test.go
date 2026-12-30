@@ -1,8 +1,10 @@
 package conformance
 
 import (
+	"bytes"
 	"errors"
 	"testing"
+	"time"
 
 	"strata/internal/vfs"
 )
@@ -14,6 +16,7 @@ var createExclusiveTests = []conformanceTest{
 	{"RefusesAsCreateDoes", testCreateExclusiveRefusesAsCreateDoes},
 	{"WhatClearsTheVerifier", testWhatClearsTheVerifier},
 	{"RenameKeepsTheVerifier", testRenameKeepsTheVerifier},
+	{"VerifierOfARemovedFile", testVerifierOfARemovedFile},
 	{"VerifierSurvivesACrash", testVerifierSurvivesACrash},
 }
 
@@ -219,6 +222,27 @@ func testWhatClearsTheVerifier(t *testing.T, b backend) {
 			e.must("Write of no bytes", err)
 		}},
 		{"Commit", false, func(e *env, h vfs.Handle) { e.commit() }},
+		{"SetAttr with a guard that differs", false, func(e *env, h vfs.Handle) {
+			sa := vfs.SetAttr{Mode: ptr(uint32(0o600)), Guard: ptr(e.getAttr(h).CTime.Add(-time.Hour))}
+			_, err := e.fs.SetAttr(e.ctx, callerOwner, h, sa)
+			wantStatus(e.t, "SetAttr with a guard that differs (ADR 0041 section 3)", err, vfs.ErrNotSync)
+		}},
+		{"a refused Write", false, func(e *env, h vfs.Handle) {
+			_, _, err := e.fs.Write(e.ctx, callerOther, h, 0, []byte("x"), vfs.Unstable)
+			wantStatus(e.t, "Write by another user (ADR 0041 section 3)", err, vfs.ErrAcces)
+		}},
+		{"Read", false, func(e *env, h vfs.Handle) {
+			_, _, err := e.fs.Read(e.ctx, callerOwner, h, 0, 10)
+			e.must("Read of the file (ADR 0041 section 3)", err)
+		}},
+		{"Access", false, func(e *env, h vfs.Handle) {
+			_, err := e.fs.Access(e.ctx, callerOwner, h, accessAll)
+			e.must("Access of the file (ADR 0041 section 3)", err)
+		}},
+		{"Create with excl", false, func(e *env, h vfs.Handle) {
+			_, _, err := e.fs.Create(e.ctx, callerOwner, e.root(), "file", vfs.SetAttr{Mode: ptr(uint32(0o600))}, true)
+			wantStatus(e.t, "Create with excl of the file (ADR 0041 section 3)", err, vfs.ErrExist)
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,6 +272,29 @@ func testRenameKeepsTheVerifier(t *testing.T, b backend) {
 	if _, a := e.createExclusive(callerOwner, root, "old", verfA); a.FileID == made.FileID {
 		t.Errorf("after a Rename, CreateExclusive of the old name answered with the renamed file")
 	}
+}
+
+// testVerifierOfARemovedFile: the verifier "lasts exactly as long as the file does".
+// So once the file is removed, the same call makes another file, and the old handle
+// does not reach it.
+//
+// Source: the CreateExclusive, Remove and Handle doc comments; ADR 0041 sections 1
+// and 4; ADR 0017 section 1.
+func testVerifierOfARemovedFile(t *testing.T, b backend) {
+	const ref = " (ADR 0041 section 4)"
+	e := newEnv(t, b)
+	root := e.root()
+	old, _ := e.createExclusive(callerOwner, root, "file", verfA)
+	e.must("Remove", e.fs.Remove(e.ctx, callerOwner, root, "file"))
+	h, a := e.createExclusive(callerOwner, root, "file", verfA)
+	if bytes.Equal(h, old) {
+		t.Errorf("after a Remove, CreateExclusive with the same verifier returned the handle of the removed file, %x%s", old, ref)
+	}
+	e.wantGone("the removed file"+ref, old, vfs.TypeReg)
+	found, _ := e.lookup(root, "file")
+	wantSame(t, "Lookup after the second CreateExclusive"+ref, found, h)
+	e.wantAttr("the second file, after the calls with the old handle"+ref, h, a)
+	e.wantMatch("the second file"+ref, root, "file", verfA, h)
 }
 
 // testVerifierSurvivesACrash: "The verifier is stored in the same change that

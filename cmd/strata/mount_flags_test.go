@@ -400,6 +400,7 @@ func TestMt69Options(t *testing.T) {
 		{[]string{"--key-file", keyPath}, mt69Values(true, false, false, false, mib256, mib256, 5*time.Second)},
 		{[]string{"--cache", "0"}, mt69Values(false, false, false, false, 0, mib256, 5*time.Second)},
 		{[]string{"--commit-interval", "0"}, mt69Values(false, false, false, false, mib256, mib256, 0)},
+		{[]string{"--commit-interval", "7s"}, mt69Values(false, false, false, false, mib256, mib256, 7*time.Second)},
 	} {
 		args := append([]string{"--bucket", base + "/b"}, tc.extra...)
 		plan := mt69Plan(t, args...)

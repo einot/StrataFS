@@ -624,11 +624,16 @@ func (b *testBucket) begin(ctx context.Context, blocks []tree.Block) <-chan test
 	return done
 }
 
-// until waits for cond while a Put runs that must not end before.
+// until waits for cond while a Put runs that must not end before. The look at cond that ends the wait decides. A second one could
+// give false while Put still runs, and the receive from done would then hang.
 func (b *testBucket) until(what string, done <-chan testPutResult, cond func() bool) {
 	b.t.Helper()
-	testUntil(b.t, what, func() bool { return cond() || len(done) > 0 })
-	if !cond() {
+	var isMet bool
+	testUntil(b.t, what, func() bool {
+		isMet = cond()
+		return isMet || len(done) > 0
+	})
+	if !isMet {
 		r := <-done
 		b.t.Fatalf("Put ended before this happened: %s. It returned: %v, with the error %v and the panic %v (ADR 0068 §13)", what, r.returned, r.err,
 			r.panicked)
@@ -929,8 +934,13 @@ func TestPutAndTheEndOfTheContext(t *testing.T) {
 		first := b.objects.count()
 		done := b.begin(ctx, blocks)
 		b.until("all uploads have begun, and only the last one still runs", done, func() bool {
+			// The number of the requests comes first. Once all have begun, running can only fall, so a 1 after that stays until the
+			// gate opens. In the other order, more uploads could begin between the two looks.
+			if len(b.puts(first)) != len(blocks) {
+				return false
+			}
 			running, _ := b.objects.atOnce()
-			return gate.entered.Load() == 1 && running == 1 && len(b.puts(first)) == len(blocks)
+			return gate.entered.Load() == 1 && running == 1
 		})
 		cancel()
 		gate.open()

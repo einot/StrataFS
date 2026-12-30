@@ -2,6 +2,8 @@ package conformance
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,6 +18,8 @@ var nameTests = []conformanceTest{
 	{"OrderOfRefusalsOnAReadOnlyMount", testNameRefusalsOnAReadOnlyMount},
 	{"CallsThatAddNoNameReportItAbsent", testInvalidUTF8NameIsAbsent},
 	{"NamesAndTargetsAreKeptByteForByte", testNamesAndTargetsAreKept},
+	{"EachNameNamesItsOwnFile", testEachNameNamesItsOwnFile},
+	{"NameOver255BytesIsRefused", testNameOver255BytesIsRefused},
 	{"SnapshotNameIsRefusedInTheRoot", testSnapshotNameIsRefusedInTheRoot},
 	{"SnapshotNameWorksElsewhere", testSnapshotNameWorksElsewhere},
 }
@@ -156,8 +160,10 @@ func testSnapshotNameWorksElsewhere(t *testing.T, b backend) {
 }
 
 // invalidNames are not valid UTF-8, as utf8.ValidString judges it: a lone byte,
-// Latin-1, a sequence cut short, an overlong form and an encoded surrogate.
-var invalidNames = []string{"\xff", "caf\xe9", "a\xc3", "\xc0\xaf", "\xed\xa0\x80"}
+// Latin-1, a sequence cut short, an overlong form, an encoded surrogate, a lone
+// continuation byte, a value above U+10FFFF, and a bad byte after a sound U+FFFD.
+var invalidNames = []string{"\xff", "caf\xe9", "a\xc3", "\xc0\xaf", "\xed\xa0\x80", "a\x80", "a\xf4\x90\x80\x80",
+	"\uFFFD\xff"}
 
 // testInvalidUTF8NameIsRefused: "Create, CreateExclusive, Mkdir, Symlink and
 // Rename's toName otherwise fail with ErrInval and change nothing", and "the
@@ -169,8 +175,9 @@ func testInvalidUTF8NameIsRefused(t *testing.T, b backend) {
 	root := e.root()
 	e.chmod(root, 0o755)
 	src := e.create(callerOwner, root, "source", 0o644)
+	srcDir := e.mkdir(callerOwner, root, "source-dir", 0o755)
 	before := e.dirState(root)
-	srcBefore := e.getAttr(src)
+	srcBefore, srcDirBefore := e.getAttr(src), e.getAttr(srcDir)
 
 	for _, name := range invalidNames {
 		for _, c := range []vfs.Caller{callerOwner, callerOther} {
@@ -198,12 +205,16 @@ func testInvalidUTF8NameIsRefused(t *testing.T, b backend) {
 				{"Rename", func() error {
 					return e.fs.Rename(e.ctx, c, root, "source", root, name)
 				}},
+				{"Rename of a directory (ADR 0047 section 1)", func() error {
+					return e.fs.Rename(e.ctx, c, root, "source-dir", root, name)
+				}},
 			}
 			for _, nc := range calls {
 				what := fmt.Sprintf("%s to the name %q by uid %d", nc.name, name, c.UID)
 				wantStatus(t, what, nc.call(), vfs.ErrInval)
 				e.wantDir("after "+what, root, before)
 				e.wantAttr("after "+what+": the source", src, srcBefore)
+				e.wantAttr("after "+what+": the source directory", srcDir, srcDirBefore)
 			}
 		}
 	}
@@ -324,11 +335,22 @@ func testInvalidUTF8NameIsAbsent(t *testing.T, b backend) {
 			e.wantDir("after "+what, root, before)
 		}
 	}
+
+	// The name that such a call would add is refused before the old one is looked for.
+	for i, name := range invalidNames {
+		for _, to := range []string{name, invalidNames[(i+1)%len(invalidNames)]} {
+			what := fmt.Sprintf("Rename from the name %q to the name %q (ADR 0047 section 1)", name, to)
+			wantStatus(t, what, e.fs.Rename(e.ctx, callerOwner, root, name, root, to), vfs.ErrInval)
+			e.wantDir("after "+what, root, before)
+		}
+	}
 }
 
 // keptNames are valid UTF-8 that a careless store would change: both
 // normalisation forms of one word, scripts of two, three and four bytes, the
-// characters that an encoder escapes, and U+FFFD.
+// characters that an encoder escapes, U+FFFD, two names that differ only in case,
+// spaces at both ends, control characters, line separators, a byte order mark,
+// noncharacters, and an escape sequence as text.
 var keptNames = []string{
 	"plain",
 	"caf\u00e9",
@@ -337,6 +359,125 @@ var keptNames = []string{
 	"\U00010348",
 	"\"\\<>&\u2028\t\x01",
 	"\uFFFD",
+	"Case",
+	"case",
+	" spaces at both ends ",
+	"\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f" +
+		"\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f",
+	"\u0085",
+	"\u2029",
+	"\uFEFF",
+	"\uFFFF",
+	"\U0010FFFF",
+	`\u0041`,
+}
+
+// testEachNameNamesItsOwnFile: every name of keptNames as it is, and two names of 255
+// bytes that differ in their last character alone, stand in one directory. Each finds
+// the file that a call gave it, by a Create or by a Rename onto the name of another
+// file, and nothing else is listed. The 255 bytes are 85 characters of 3 bytes. That
+// each is accepted shows that the limit is not below 255 bytes. That they stay two
+// names shows that neither is cut, nor stored with a length counted in characters.
+// That the limit is not above 255 bytes is for testNameOver255BytesIsRefused.
+//
+// Source: the vfs.FS doc comment; ADR 0047 section 3; the Rename and Commit doc
+// comments.
+func testEachNameNamesItsOwnFile(t *testing.T, b backend) {
+	const ref = " (ADR 0047 section 3)"
+	e := newEnv(t, b)
+	long := strings.Repeat("\u65e5", 84)
+	names := slices.Concat(keptNames, []string{long + "\u65e5", long + "\u672c"})
+	dirs := []string{"created", "replaced"}
+	want := make(map[string]map[string]uint64)
+	for _, in := range dirs {
+		dir := e.mkdir(callerOwner, e.root(), in, 0o755)
+		want[in] = make(map[string]uint64)
+		for _, name := range names {
+			h := e.create(callerOwner, dir, name, 0o644)
+			if in == "replaced" {
+				h = e.create(callerOwner, dir, "source", 0o644)
+				e.must(fmt.Sprintf("Rename onto the name %q, which exists%s", name, ref),
+					e.fs.Rename(e.ctx, callerOwner, dir, "source", dir, name))
+			}
+			want[in][name] = e.getAttr(h).FileID
+		}
+	}
+
+	check := func(when string) {
+		t.Helper()
+		for _, in := range dirs {
+			dir, _ := e.lookup(e.root(), in)
+			if got := e.entries(dir); !maps.Equal(got, want[in]) {
+				t.Errorf("%s: the directory %q lists\n  %#v\nwant\n  %#v%s", when, in, got, want[in], ref)
+			}
+			for _, name := range names {
+				_, a, err := e.fs.Lookup(e.ctx, callerOwner, dir, name)
+				if err != nil {
+					t.Errorf("%s: Lookup of %q in %q: %v, want no error%s", when, name, in, err, ref)
+				} else if a.FileID != want[in][name] {
+					t.Errorf("%s: %q in %q has file id %d, want %d%s", when, name, in, a.FileID, want[in][name], ref)
+				}
+			}
+		}
+	}
+	check("before the Commit")
+	e.commit()
+	e.crash()
+	e.openWritable()
+	check("after a Commit, a crash and a new mount")
+}
+
+// testNameOver255BytesIsRefused: a name of 86 characters of 3 bytes is valid UTF-8 of
+// 258 bytes. Each call that adds a name refuses it with ErrNameTooLong and changes
+// nothing. It has fewer than 255 characters, so a limit counted in characters does
+// not pass.
+//
+// Source: ADR 0047 section 4, "a name over 255 bytes still answers
+// NFS3ERR_NAMETOOLONG"; the vfs.FS doc comment for the calls that add a name.
+func testNameOver255BytesIsRefused(t *testing.T, b backend) {
+	e := newEnv(t, b)
+	root := e.root()
+	src := e.create(callerOwner, root, "source", 0o644)
+	srcDir := e.mkdir(callerOwner, root, "source-dir", 0o755)
+	before := e.dirState(root)
+	srcBefore, srcDirBefore := e.getAttr(src), e.getAttr(srcDir)
+
+	name := strings.Repeat("\u65e5", 86)
+	calls := []namedCall{
+		{"Create", func() error {
+			_, _, err := e.fs.Create(e.ctx, callerOwner, root, name, vfs.SetAttr{}, false)
+			return err
+		}},
+		{"exclusive Create", func() error {
+			_, _, err := e.fs.Create(e.ctx, callerOwner, root, name, vfs.SetAttr{}, true)
+			return err
+		}},
+		{"CreateExclusive", func() error {
+			_, _, err := e.fs.CreateExclusive(e.ctx, callerOwner, root, name, verfA)
+			return err
+		}},
+		{"Mkdir", func() error {
+			_, _, err := e.fs.Mkdir(e.ctx, callerOwner, root, name, vfs.SetAttr{})
+			return err
+		}},
+		{"Symlink", func() error {
+			_, _, err := e.fs.Symlink(e.ctx, callerOwner, root, name, "target", vfs.SetAttr{})
+			return err
+		}},
+		{"Rename of a file", func() error {
+			return e.fs.Rename(e.ctx, callerOwner, root, "source", root, name)
+		}},
+		{"Rename of a directory", func() error {
+			return e.fs.Rename(e.ctx, callerOwner, root, "source-dir", root, name)
+		}},
+	}
+	for _, nc := range calls {
+		what := fmt.Sprintf("%s to a name of 86 characters and %d bytes (ADR 0047 section 4)", nc.name, len(name))
+		wantStatus(t, what, nc.call(), vfs.ErrNameTooLong)
+		e.wantDir("after "+what, root, before)
+		e.wantAttr("after "+what+": the source", src, srcBefore)
+		e.wantAttr("after "+what+": the source directory", srcDir, srcDirBefore)
+	}
 }
 
 // testNamesAndTargetsAreKept: "A name that one of those calls returned nil for

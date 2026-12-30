@@ -13,6 +13,7 @@ import (
 var readWriteTests = []conformanceTest{
 	{"AreForARegularFile", testReadWriteAreForARegularFile},
 	{"OwnerWhateverTheMode", testOwnerReadsAndWritesWhateverTheMode},
+	{"OwnerActsWhateverTheMode", testOwnerActsWhateverTheMode},
 	{"ReadWithExecutePermission", testReadWithExecutePermission},
 	{"BytesAndHoles", testBytesAndHoles},
 	{"ShrinkThenGrow", testShrinkThenGrow},
@@ -169,6 +170,80 @@ func testOwnerReadsAndWritesWhateverTheMode(t *testing.T, b backend) {
 	_, _, err = e.fs.Write(e.ctx, callerOther, h, 0, []byte("x"), vfs.Unstable)
 	wantStatus(t, "another user's Write to a file of mode 0000", err, vfs.ErrAcces)
 	e.wantContents("after the refused Write", h, data)
+}
+
+// testOwnerActsWhateverTheMode: the owner of a regular file reads it, writes it and
+// sets its size whatever its mode, also in one call with a new mode. For a member of
+// the file's group the group's bits decide, and not those of the others. Both hold
+// after a restart too.
+//
+// Source: ADR 0025 section 1; the SetAttr doc comment; the Access doc comment for
+// which bits are a caller's; the Commit doc comment.
+func testOwnerActsWhateverTheMode(t *testing.T, b backend) {
+	const ref = " (ADR 0025 section 1)"
+	e := newEnv(t, b)
+	data := []byte("0123456789")
+	ownModes, closedModes := []uint32{0o444, 0, 0o200}, []uint32{0o604, 0}
+	own := func(mode uint32) string { return fmt.Sprintf("own-%o", mode) }
+	closed := func(mode uint32) string { return fmt.Sprintf("closed-%o", mode) }
+	for _, mode := range ownModes {
+		e.createWith(callerOwner, e.root(), own(mode), mode, data)
+	}
+	for _, mode := range closedModes {
+		e.createWith(callerOwner, e.root(), closed(mode), mode, data)
+	}
+
+	act := func(when string) {
+		t.Helper()
+		for _, mode := range ownModes {
+			what := fmt.Sprintf("%s, the owner of a file of mode %#o", when, mode)
+			h, a := e.lookup(e.root(), own(mode))
+			if a.Mode != mode {
+				t.Errorf("%s: the mode is %#o, want %#o%s", what, a.Mode, mode, ref)
+			}
+			got, err := readAll(e.ctx, e.fs, callerOwner, h, 0, len(data))
+			if err != nil || !bytes.Equal(got, data) {
+				t.Errorf("%s: reads %q and gets %v, want %q and no error%s", what, got, err, data, ref)
+			}
+			sa := vfs.SetAttr{Size: ptr(uint64(4)), Mode: ptr(uint32(0o400))}
+			a, err = e.fs.SetAttr(e.ctx, callerOwner, h, sa)
+			if err != nil {
+				t.Errorf("%s: SetAttr of a size and the mode 0400: %v, want no error%s", what, err, ref)
+				continue
+			}
+			if a.Size != 4 || a.Mode != 0o400 {
+				t.Errorf("%s: SetAttr returned size %d and mode %#o, want 4 and 0400%s", what, a.Size, a.Mode, ref)
+			}
+			e.wantContents(what+": after SetAttr"+ref, h, data[:4])
+			if err := writeAll(e.ctx, e.fs, callerOwner, h, 0, data, vfs.Unstable); err != nil {
+				t.Errorf("%s: then of mode 0400: %v, want no error%s", what, err, ref)
+				continue
+			}
+			got, err = readAll(e.ctx, e.fs, callerOwner, h, 0, len(data))
+			if err != nil || !bytes.Equal(got, data) {
+				t.Errorf("%s: reads %q after its Write and gets %v, want %q and no error%s", what, got, err, data, ref)
+			}
+			e.chmod(h, mode)
+		}
+		for _, mode := range closedModes {
+			what := fmt.Sprintf("%s, a member of the group of a file of mode %#o%s", when, mode, ref)
+			h, before := e.lookup(e.root(), closed(mode))
+			_, _, err := e.fs.Read(e.ctx, callerMember, h, 0, 10)
+			wantStatus(t, what+": Read", err, vfs.ErrAcces)
+			for _, how := range []vfs.Stability{vfs.Unstable, vfs.FileSync} {
+				_, _, err = e.fs.Write(e.ctx, callerMember, h, 0, []byte("x"), how)
+				wantStatus(t, what+": Write", err, vfs.ErrAcces)
+			}
+			e.wantAttr(what+": after the refused calls", h, before)
+			e.wantContents(what+": after the refused calls", h, data)
+		}
+	}
+
+	act("before a restart")
+	e.commit()
+	e.close()
+	e.openWritable()
+	act("after a Commit and a restart")
 }
 
 // testReadWithExecutePermission: a caller with execute permission may read a
