@@ -3,11 +3,13 @@ package harness_test
 // The parts of the harness that need neither Linux nor a mount.
 //
 // Spec: ADR 0075 §2 (the variables), §3 (the mount command, what is mounted
-// below a directory), §7 (the written bytes, the file of a history)
+// below a directory), §7 (the written bytes, the file of a history), §8 (a crash
+// is a step of a history)
 
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,9 +17,44 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"stratafs.test/mounttest/harness"
 )
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// failureOf gives the failure in err, which must be of the given class.
+func failureOf(t *testing.T, err error, class harness.Class) *harness.Failure {
+	t.Helper()
+	var f *harness.Failure
+	if !errors.As(err, &f) || f == nil {
+		t.Fatalf("got %v, want a failure of the class %s", err, class)
+	}
+	if f.Class != class {
+		t.Fatalf("got a failure of the class %s, want %s: %s", f.Class, class, f.Text)
+	}
+	return f
+}
+
+// within gives the error of do. It ends the test if do takes longer than limit.
+func within(t *testing.T, limit time.Duration, what string, do func() error) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- do() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(limit):
+		t.Fatalf("%s has not ended after %s", what, limit)
+		return nil
+	}
+}
 
 // fillByte is the formula of Fill for one place, written a second time.
 func fillByte(fill uint64, o int64) byte {
@@ -75,6 +112,28 @@ func lineOf(t *testing.T, s harness.Step) string {
 	return string(b) + "\n"
 }
 
+// The names of the fields stay, since fixed tests keep old histories.
+func TestTheFieldsOfACrash(t *testing.T) {
+	fieldsOf := func(op harness.Op) map[string]any {
+		t.Helper()
+		b, err := json.Marshal(op)
+		must(t, err)
+		var fields map[string]any
+		must(t, json.Unmarshal(b, &fields))
+		return fields
+	}
+	crash := fieldsOf(harness.Op{Kind: harness.OpCrash, Signal: "KILL", Lost: true, During: true, Delay: 1500})
+	plain := fieldsOf(harness.Op{Kind: harness.OpMkdir, Path: "d", Mode: 0o755})
+	for name, want := range map[string]any{"signal": "KILL", "lost": true, "during": true, "delay": 1500.0} {
+		if got := crash[name]; got != want {
+			t.Errorf("a crash has %q: %v, want %v", name, got, want)
+		}
+		if got, isThere := plain[name]; isThere {
+			t.Errorf("a mkdir has %q: %v, want no such field", name, got)
+		}
+	}
+}
+
 func TestReadHistory(t *testing.T) {
 	ops := []harness.Op{
 		{Kind: harness.OpMkdir, Path: "a b/ö", Mode: 0o755},
@@ -82,6 +141,7 @@ func TestReadHistory(t *testing.T) {
 		{Kind: harness.OpWrite, Slot: 7, Off: 4095, Len: 65537, Fill: 1<<64 - 1},
 		{Kind: harness.OpRestart},
 		{Kind: harness.OpRename, Path: "f", To: "g"},
+		{Kind: harness.OpCrash, Signal: "KILL", Lost: true, During: true, Delay: 1<<53 + 1},
 	}
 	var sent, done []string
 	for i, op := range ops {
@@ -118,6 +178,10 @@ func TestReadHistory(t *testing.T) {
 			}
 			if len(got) != len(c.want) || (len(got) > 0 && !reflect.DeepEqual(got, c.want)) {
 				t.Errorf("got %+v, want %+v", got, c.want)
+			}
+			// It compares with ==, which the suite needs for steps.
+			if !slices.Equal(got, c.want) {
+				t.Errorf("by ==: got %+v, want %+v", got, c.want)
 			}
 		})
 	}

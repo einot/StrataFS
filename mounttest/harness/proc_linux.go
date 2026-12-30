@@ -8,19 +8,16 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"regexp"
-	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
 )
 
-// The limits of ADR 0075 §4. No wait is without one.
+// The limits of ADR 0075 §4, beside goneLimit. No wait is without one.
 const (
 	startLimit   = 60 * time.Second  // strata starts and serves
 	stopLimit    = 90 * time.Second  // a clean stop
 	callLimit    = 180 * time.Second // a call on the mount, unless the worker has another
-	goneLimit    = 10 * time.Second  // a process is gone after a signal, or the worker after its last call
 	sudoLimit    = 75 * time.Second  // sudo with timeout, which itself needs up to 70 s
 	versionLimit = 10 * time.Second  // strata --version
 	endedLimit   = time.Second       // the worker is gone after strata ended, so that the step ends within 2 s
@@ -123,18 +120,6 @@ func (p *proc) quit() bool {
 // ownGroup keeps the signals of a terminal away from a process.
 func ownGroup() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setpgid: true} }
 
-// environment gives PATH, HOME and extra, and nothing else of the environment
-// of the suite, so that no credential reaches a child.
-func environment(extra ...string) []string {
-	var env []string
-	for _, name := range []string{"PATH", "HOME"} {
-		if value, ok := os.LookupEnv(name); ok {
-			env = append(env, name+"="+value)
-		}
-	}
-	return append(env, extra...)
-}
-
 // sudo is one command that ran, or still runs, as root.
 type sudo struct {
 	*proc
@@ -199,40 +184,4 @@ func readLog(f *os.File) (string, error) {
 	}
 	text, err := io.ReadAll(io.NewSectionReader(f, 0, info.Size()))
 	return string(text), err
-}
-
-// tail gives the last lines of a log, without the name of the machine.
-func tail(f *os.File, lines int) string {
-	const most = 4 << 20
-	info, err := f.Stat()
-	if err != nil {
-		return fmt.Sprintf("(the log cannot be read: %v)", err)
-	}
-	start := max(0, info.Size()-most)
-	text, err := io.ReadAll(io.NewSectionReader(f, start, info.Size()-start))
-	if err != nil {
-		return fmt.Sprintf("(the log cannot be read: %v)", err)
-	}
-	all := strings.Split(strings.TrimRight(string(text), "\n"), "\n")
-	if len(all) > lines {
-		all = all[len(all)-lines:]
-	}
-	return withoutHost(strings.Join(all, "\n"))
-}
-
-// withoutHost replaces the name of the machine, which sudo prints in some of
-// its errors, and which no report may contain.
-func withoutHost(text string) string {
-	host, err := os.Hostname()
-	if err != nil || host == "" || host == "localhost" {
-		return text
-	}
-	short, _, _ := strings.Cut(host, ".")
-	for _, name := range []string{host, short} {
-		if name == "" {
-			continue
-		}
-		text = regexp.MustCompile(`\b`+regexp.QuoteMeta(name)+`\b`).ReplaceAllString(text, "MACHINE")
-	}
-	return text
 }

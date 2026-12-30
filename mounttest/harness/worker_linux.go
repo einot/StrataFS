@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -47,8 +49,21 @@ type Worker struct {
 	answers chan answer // closed when the worker sends no more
 
 	mu     sync.Mutex // one call at a time
-	broken bool       // the harness killed it, or it ended by itself
+	sent   *sentCall  // the call of Send, until its Wait has returned
 	closed bool
+
+	// Without mu, since LoseClient does not wait for a call that has it.
+	broken atomic.Bool // the harness killed it, or it ended by itself
+	lost   atomic.Bool // LoseClient killed it, and nobody else waits for it
+}
+
+// sentCall is a call whose result Wait has not given yet.
+type sentCall struct {
+	op      Op
+	step    int
+	limit   time.Duration
+	at      time.Time
+	waiting bool // a Wait waits for it
 }
 
 // NewLocalWorker makes a worker on a directory of a local disk, without strata.
@@ -152,41 +167,18 @@ func (w *Worker) Do(op Op) (Result, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	limit := w.Limit
-	if w.closed || w.broken {
-		return Result{}, broken("the worker has ended, so it makes no call")
+	step, line, err := w.begin(op)
+	if err != nil {
+		return Result{}, err
 	}
-
-	step := -1
 	var ended <-chan struct{}
 	if w.run != nil {
-		if err := w.run.fits(true); err != nil {
-			return Result{}, err
-		}
-		// Without the mount, the calls would go to the local disk below it.
-		if _, err := w.run.mounted(); err != nil {
-			return Result{}, err
-		}
-		n, err := w.run.record(op)
-		if err != nil {
-			return Result{}, err
-		}
-		step = n
 		ended = w.run.strataEnds()
-	}
-	fail := func(format string, args ...any) error {
-		return &Failure{Class: ClassHarness, Step: step, Text: fmt.Sprintf(format, args...)}
-	}
-
-	line, err := json.Marshal(op)
-	if err != nil {
-		return Result{}, fail("the call cannot be sent: %v", err)
 	}
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
-	_ = w.in.SetWriteDeadline(time.Now().Add(goneLimit))
-	if _, err := w.in.Write(append(line, '\n')); err != nil {
-		w.end(goneLimit)
-		return Result{}, fail("the call cannot be sent to the worker: %v; the last lines of its log:\n%s", err, tail(w.p.out, 20))
+	if err := w.write(step, line); err != nil {
+		return Result{}, err
 	}
 
 	var a answer
@@ -204,7 +196,7 @@ func (w *Worker) Do(op Op) (Result, error) {
 			if err := w.run.ended(step); err != nil {
 				return Result{}, err
 			}
-			return Result{}, fail("strata was stopped during the call %s", op.Kind)
+			return Result{}, brokenAt(step, "strata was stopped during the call %s", op.Kind)
 		}
 	case <-timer.C:
 		select {
@@ -215,6 +207,130 @@ func (w *Worker) Do(op Op) (Result, error) {
 			return Result{}, w.hang(step, op, limit)
 		}
 	}
+	return w.take(step, op, a, answered)
+}
+
+// Send sends one call and does not wait for its result. It makes the checks of
+// Do. After it comes Wait or LoseClient, and no other call.
+func (w *Worker) Send(op Op) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	limit := w.Limit
+	step, line, err := w.begin(op)
+	if err != nil {
+		return err
+	}
+	at := time.Now()
+	if err := w.write(step, line); err != nil {
+		return err
+	}
+	w.sent = &sentCall{op: op, step: step, limit: limit, at: at}
+	return nil
+}
+
+// Wait waits for the result of the call of Send, for at most Limit since Send.
+// An End does not end the wait, and neither does a new Start. If strata ends
+// without being asked, that is a failure of ClassEnded.
+//
+// It does not hold the lock of the worker while it waits.
+func (w *Worker) Wait() (Result, error) {
+	w.mu.Lock()
+	sent := w.sent
+	if sent == nil || sent.waiting {
+		w.mu.Unlock()
+		return Result{}, broken("no call was sent whose result nobody waits for")
+	}
+	sent.waiting = true
+	w.mu.Unlock()
+	defer func() {
+		w.mu.Lock()
+		w.sent = nil
+		w.mu.Unlock()
+	}()
+
+	timer := time.NewTimer(max(0, time.Until(sent.at.Add(sent.limit))))
+	defer timer.Stop()
+	// It asks again and again, since the strata that should run can change while
+	// it waits.
+	var tick <-chan time.Time
+	if w.run != nil {
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		tick = ticker.C
+	}
+	for {
+		isLate := false
+		select {
+		case a, answered := <-w.answers:
+			return w.take(sent.step, sent.op, a, answered)
+		case <-timer.C:
+			isLate = true
+		case <-tick:
+			if !w.run.hasEndedUnasked() {
+				continue
+			}
+		}
+		// The answer can have come at the same moment, or long before this Wait,
+		// and then it counts.
+		select {
+		case a, answered := <-w.answers:
+			return w.take(sent.step, sent.op, a, answered)
+		default:
+		}
+		if w.run != nil {
+			if err := w.run.ended(sent.step); err != nil {
+				w.end(endedLimit)
+				return Result{}, err
+			}
+		}
+		if isLate {
+			return Result{}, w.hang(sent.step, sent.op, sent.limit)
+		}
+	}
+}
+
+// begin checks whether a call may be made, puts it into the history, and gives
+// its step and the line for the worker. The caller holds w.mu.
+func (w *Worker) begin(op Op) (step int, line []byte, err error) {
+	if w.closed || w.broken.Load() {
+		return -1, nil, broken("the worker has ended, so it makes no call")
+	}
+	if w.sent != nil {
+		return -1, nil, broken("the call %s was sent, and no Wait has returned since", w.sent.op.Kind)
+	}
+	step = -1
+	if w.run != nil {
+		if err := w.run.fits(true); err != nil {
+			return -1, nil, err
+		}
+		// Without the mount, the calls would go to the local disk below it.
+		if _, err := w.run.mounted(); err != nil {
+			return -1, nil, err
+		}
+		if step, err = w.run.record(op); err != nil {
+			return -1, nil, err
+		}
+	}
+	line, err = json.Marshal(op)
+	if err != nil {
+		return step, nil, brokenAt(step, "the call cannot be sent: %v", err)
+	}
+	return step, append(line, '\n'), nil
+}
+
+// write sends a line of begin to the worker.
+func (w *Worker) write(step int, line []byte) error {
+	_ = w.in.SetWriteDeadline(time.Now().Add(goneLimit))
+	if _, err := w.in.Write(line); err != nil {
+		w.end(goneLimit)
+		return brokenAt(step, "the call cannot be sent to the worker: %v; the last lines of its log:\n%s", err, tail(w.p.out, 20))
+	}
+	return nil
+}
+
+// take makes the result of a call from what the worker sent. answered is false
+// if it sends no more.
+func (w *Worker) take(step int, op Op, a answer, answered bool) (Result, error) {
 	if !answered {
 		w.end(goneLimit)
 		if w.run != nil {
@@ -222,10 +338,13 @@ func (w *Worker) Do(op Op) (Result, error) {
 				return Result{}, err
 			}
 		}
-		return Result{}, fail("the worker ended without an answer; the last lines of its log:\n%s", tail(w.p.out, 20))
+		if w.lost.Load() {
+			return Result{}, brokenAt(step, "the client was lost during the call %s", op.Kind)
+		}
+		return Result{}, brokenAt(step, "the worker ended without an answer; the last lines of its log:\n%s", tail(w.p.out, 20))
 	}
 	if a.Refused != "" {
-		return Result{}, fail("%s: %s", op.Kind, a.Refused)
+		return Result{}, brokenAt(step, "%s: %s", op.Kind, a.Refused)
 	}
 	if w.run != nil {
 		if err := w.run.answered(step, a.Result); err != nil {
@@ -233,6 +352,11 @@ func (w *Worker) Do(op Op) (Result, error) {
 		}
 	}
 	return a.Result, nil
+}
+
+// brokenAt is broken for a call that is in the history.
+func brokenAt(step int, format string, args ...any) error {
+	return &Failure{Class: ClassHarness, Step: step, Text: fmt.Sprintf(format, args...)}
 }
 
 // hang does what ADR 0075 §4 asks for after a call that passed its limit: the
@@ -249,9 +373,21 @@ func (w *Worker) hang(step int, op Op, limit time.Duration) error {
 	return err
 }
 
+// lose kills the worker and does not wait for it: it closes its files, and that
+// can wait in the kernel for a server that is dead.
+func (w *Worker) lose() {
+	w.lost.Store(true)
+	w.broken.Store(true)
+	w.p.asked.Store(true)
+	_ = w.p.cmd.Process.Signal(syscall.SIGKILL)
+}
+
 // end kills the worker and says whether it is gone.
 func (w *Worker) end(limit time.Duration) bool {
-	w.broken = true
+	w.broken.Store(true)
+	if w.lost.Load() {
+		return true // LoseClient has killed it, waits for it, and names it if it stays
+	}
 	gone := w.p.kill(limit)
 	w.in.Close()
 	w.out.Close()
@@ -278,7 +414,7 @@ func (w *Worker) close(force bool) error {
 		defer w.p.out.Close()
 	}
 
-	if w.broken || force {
+	if w.broken.Load() || force {
 		if !w.end(goneLimit) && w.run != nil {
 			w.run.leave(w.p)
 		}

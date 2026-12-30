@@ -31,6 +31,12 @@ func (r *Run) Start() error { return broken(onlyLinux) }
 // Stop gives an error.
 func (r *Run) Stop() error { return broken(onlyLinux) }
 
+// End gives an error.
+func (r *Run) End(signal string) error { return broken(onlyLinux) }
+
+// LoseClient gives an error.
+func (r *Run) LoseClient() error { return broken(onlyLinux) }
+
 // Mount gives an error.
 func (r *Run) Mount() error { return broken(onlyLinux) }
 
@@ -65,6 +71,12 @@ func NewLocalWorker(dir string) (*Worker, error) { return nil, broken(onlyLinux)
 
 // Do gives an error.
 func (w *Worker) Do(op Op) (Result, error) { return Result{}, broken(onlyLinux) }
+
+// Send gives an error.
+func (w *Worker) Send(op Op) error { return broken(onlyLinux) }
+
+// Wait gives an error.
+func (w *Worker) Wait() (Result, error) { return Result{}, broken(onlyLinux) }
 
 // Close gives an error.
 func (w *Worker) Close() error { return broken(onlyLinux) }

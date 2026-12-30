@@ -176,6 +176,21 @@ func (m *model) isOpen(n *node) bool {
 	return slices.Contains(m.slots[:], n)
 }
 
+// movesOpenFile says whether a call renames an open file, or a directory with an
+// open file in it (ADR 0075 §8).
+func (m *model) movesOpenFile(op harness.Op) bool {
+	if op.Kind != harness.OpRename || op.Path == op.To {
+		return false
+	}
+	return slices.ContainsFunc(m.slots[:], func(n *node) bool {
+		if n == nil {
+			return false
+		}
+		path := m.pathOf(n)
+		return path == op.Path || strings.HasPrefix(path, op.Path+"/")
+	})
+}
+
 func (m *model) isFree(slot int) bool {
 	return slot >= 0 && slot < harness.Slots && m.slots[slot] == nil
 }

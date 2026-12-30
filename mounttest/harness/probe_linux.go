@@ -21,7 +21,7 @@ func (r *Run) Probe() Facts {
 	if p := r.current(); p != nil {
 		f.Lives = !p.hasEnded()
 	}
-	conn, err := net.DialTimeout("tcp4", address(r.port), probeLimit)
+	conn, err := net.DialTimeout("tcp4", address(r.portNow()), probeLimit)
 	if err != nil {
 		return f
 	}

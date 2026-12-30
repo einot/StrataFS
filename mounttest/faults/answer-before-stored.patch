@@ -1,0 +1,9 @@
+--- a/internal/bucketfs/mutate.go
++++ b/internal/bucketfs/mutate.go
+@@ -34,5 +34,5 @@
+ // namespaceCall is the Call of a change of names or attributes. The client cannot send such a
+ // call again after its change, since the second one would find what the first one did.
+ func (f *FS) namespaceCall() point.Call {
+-	return point.Call{Waits: !f.asyncNamespace}
++	return point.Call{Waits: false}
+ }

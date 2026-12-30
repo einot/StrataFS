@@ -7,7 +7,7 @@
 // harness remembers. So a step first asks mountinfo, the process of strata and
 // the lock of the run whether it fits, and gives an error if it does not.
 //
-// Spec: ADR 0075 §2, §3, §4, §7, §11.
+// Spec: ADR 0075 §2, §3, §4, §7, §8, §9, §11.
 package harness
 
 import (
@@ -157,30 +157,32 @@ type Config struct {
 // OpKind names a call, or a step that the suite does itself.
 type OpKind string
 
-// The calls that a worker makes, and the two steps of the suite.
+// The calls that a worker makes, and the three steps of the suite.
 const (
-	OpCreate    OpKind = "create"
-	OpOpen      OpKind = "open"
-	OpOpenTrunc OpKind = "opentrunc"
-	OpClose     OpKind = "close"
-	OpWrite     OpKind = "write"
-	OpRead      OpKind = "read"
-	OpAppend    OpKind = "append"
-	OpFsync     OpKind = "fsync"
-	OpFtruncate OpKind = "ftruncate"
-	OpTruncate  OpKind = "truncate"
-	OpMkdir     OpKind = "mkdir"
-	OpRmdir     OpKind = "rmdir"
-	OpUnlink    OpKind = "unlink"
-	OpRename    OpKind = "rename"
-	OpSymlink   OpKind = "symlink"
-	OpReadlink  OpKind = "readlink"
-	OpChmod     OpKind = "chmod"
-	OpLstat     OpKind = "lstat"
-	OpList      OpKind = "list"
-	OpReadAll   OpKind = "readall"
-	OpRestart   OpKind = "restart" // a step of the suite; no worker accepts it
-	OpRemount   OpKind = "remount" // the same
+	OpCreate     OpKind = "create"
+	OpOpen       OpKind = "open"
+	OpOpenTrunc  OpKind = "opentrunc"
+	OpOpenCreate OpKind = "opencreate" // open with O_CREAT alone
+	OpClose      OpKind = "close"
+	OpWrite      OpKind = "write"
+	OpRead       OpKind = "read"
+	OpAppend     OpKind = "append"
+	OpFsync      OpKind = "fsync"
+	OpFtruncate  OpKind = "ftruncate"
+	OpTruncate   OpKind = "truncate"
+	OpMkdir      OpKind = "mkdir"
+	OpRmdir      OpKind = "rmdir"
+	OpUnlink     OpKind = "unlink"
+	OpRename     OpKind = "rename"
+	OpSymlink    OpKind = "symlink"
+	OpReadlink   OpKind = "readlink"
+	OpChmod      OpKind = "chmod"
+	OpLstat      OpKind = "lstat"
+	OpList       OpKind = "list"
+	OpReadAll    OpKind = "readall"
+	OpRestart    OpKind = "restart" // a step of the suite; no worker accepts it
+	OpRemount    OpKind = "remount" // the same
+	OpCrash      OpKind = "crash"   // the same
 )
 
 // Slots is the number of files that a worker can hold open: slots 0 to 7.
@@ -196,6 +198,13 @@ type Op struct {
 	Len  int64  `json:"len,omitempty"` // bytes, or the new size of a truncate
 	Fill uint64 `json:"fill,omitempty"`
 	Mode uint32 `json:"mode,omitempty"`
+
+	// Only of OpCrash. The suite does what they say, and the harness only keeps
+	// them in the history.
+	Signal string `json:"signal,omitempty"` // "KILL", "HUP", "QUIT", "ABRT", "TERM" or "INT"
+	Lost   bool   `json:"lost,omitempty"`   // the client is lost too
+	During bool   `json:"during,omitempty"` // the next call of the history is in flight
+	Delay  int64  `json:"delay,omitempty"`  // with During: microseconds from sending that call to the signal
 }
 
 // Entry is one name in a directory.

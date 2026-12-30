@@ -4,13 +4,14 @@ package mounttest
 // need no mount.
 //
 // Spec: ADR 0075 §4 (files are closed by calls of the history), §7 (every part
-// of a history is a history), §12 (the budget of time)
+// of a history is a history), §8 (a crash is a step), §12 (the budget of time)
 
 import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,6 +29,10 @@ type device interface {
 	Do(op harness.Op) (harness.Result, error)
 	Restart() error
 	Remount() error
+	// Crash ends strata as op says, while call runs if it is not nil, and starts
+	// it again. If the client stays, it gives the result of call. If the client is
+	// lost, there is a new mount afterwards, and no result.
+	Crash(op harness.Op, call *harness.Op) (harness.Result, error)
 }
 
 // attempt is what came of one run of a history.
@@ -65,11 +70,15 @@ func (a attempt) other() *harness.Failure {
 	return nil
 }
 
-// hasFailedRestart says that the clean stop of a restart was wrong. Then no
-// strata runs.
+// hasFailedRestart says that the clean stop of a restart or of a crash was
+// wrong. Then no strata runs.
 func (a attempt) hasFailedRestart() bool {
 	f := a.Failure
-	return f != nil && f.Step >= 0 && f.Step < len(a.Steps) && a.Steps[f.Step].Op.Kind == harness.OpRestart
+	if f == nil || f.Step < 0 || f.Step >= len(a.Steps) {
+		return false
+	}
+	kind := a.Steps[f.Step].Op.Kind
+	return kind == harness.OpRestart || kind == harness.OpCrash
 }
 
 // ending is what ends a run on a mount.
@@ -88,7 +97,7 @@ func openSlots(steps []harness.Step) []int {
 	var isOpen [harness.Slots]bool
 	for _, s := range steps {
 		switch s.Op.Kind {
-		case harness.OpCreate, harness.OpOpen, harness.OpOpenTrunc:
+		case harness.OpCreate, harness.OpOpen, harness.OpOpenTrunc, harness.OpOpenCreate:
 			if s.Result != nil && s.Result.Errno == "" {
 				isOpen[s.Op.Slot] = true
 			}
@@ -97,6 +106,12 @@ func openSlots(steps []harness.Step) []int {
 			isOpen[s.Op.Slot] = false
 		case harness.OpRemount:
 			isOpen = [harness.Slots]bool{} // a new worker
+		case harness.OpCrash:
+			// The next step can be the call in flight, whose file went with the client.
+			// After it, the history only reads.
+			if s.Op.Lost {
+				return nil
+			}
 		}
 	}
 	var slots []int
@@ -216,17 +231,32 @@ type runner struct {
 	// n is the number of the next step in the history that the harness keeps.
 	n   int
 	out attempt
+
+	// isAsync says that an answered change of the namespace may be lost (§5).
+	isAsync bool
+	// waiting is a crash that waits for the call that it comes into.
+	waiting *harness.Op
+	// past has each answered step, so its index is the number of the step.
+	past []harness.Op
 }
 
 // runHistory runs the steps on d and judges each result. It looks at isLate
-// before every step.
+// before every step. d stores each change at once.
 func runHistory(d device, ops []harness.Op, isLate func() bool) attempt {
-	r := &runner{d: d, m: newModel(), isLate: isLate}
+	return runHistoryOf(d, ops, false, isLate)
+}
+
+// runHistoryOf is runHistory for a device that stores at once or not.
+func runHistoryOf(d device, ops []harness.Op, isAsync bool, isLate func() bool) attempt {
+	r := &runner{d: d, m: newModel(), isLate: isLate, isAsync: isAsync}
 	r.out.end = r.m
 	for _, op := range ops {
 		if !r.step(op) {
 			return r.out
 		}
+	}
+	if !r.crashNow() {
+		return r.out
 	}
 	r.closeAll()
 	return r.out
@@ -236,6 +266,18 @@ func runHistory(d device, ops []harness.Op, isLate func() bool) attempt {
 
 func (r *runner) step(op harness.Op) bool {
 	switch op.Kind {
+	case harness.OpRestart, harness.OpRemount, harness.OpCrash:
+		if !r.crashNow() {
+			return false
+		}
+	}
+	switch op.Kind {
+	case harness.OpCrash:
+		if op.During {
+			r.waiting = &op
+			return true
+		}
+		return r.crash(op, nil)
 	case harness.OpRestart:
 		if r.isOver() {
 			return false
@@ -247,6 +289,7 @@ func (r *runner) step(op harness.Op) bool {
 			return r.fail(atStep(n, asFailure(err)))
 		}
 		r.m.after("M7")
+		r.past = append(r.past, op)
 		return true
 	case harness.OpRemount:
 		if r.isOver() {
@@ -264,10 +307,20 @@ func (r *runner) step(op harness.Op) bool {
 			return r.fail(atStep(n, asFailure(err)))
 		}
 		r.m.after("M8")
+		r.past = append(r.past, op)
 		return r.readTree()
 	}
 	if _, ok := r.m.expect(op); !ok {
 		return true
+	}
+	if crash := r.waiting; crash != nil {
+		// After ENOENT for it, a client that stays has no name for a file that can
+		// still have unsent data. So this is never the call in flight.
+		if !crash.Lost && r.m.movesOpenFile(op) {
+			return true
+		}
+		r.waiting = nil
+		return r.crash(*crash, &op)
 	}
 	if r.isOver() {
 		return false
@@ -294,7 +347,26 @@ func (r *runner) call(op harness.Op) bool {
 		f.Step = n
 		return r.fail(f)
 	}
+	r.past = append(r.past, op)
 	return true
+}
+
+// longestDelay is the longest delay of a crash that is run again, in µs.
+const longestDelay = 1000000
+
+// replayFault judges a history before it is run again (ADR 0075 §7). It gives ""
+// if that can be done, and otherwise what is wrong with the first bad step.
+func replayFault(ops []harness.Op) string {
+	for i, op := range ops {
+		switch {
+		case op.Kind == harness.OpOpenCreate:
+			// The model does not know this call, so the runner would skip it.
+			return fmt.Sprintf("step %d is opencreate, which only TestOpenByCreate has: run that test again", i)
+		case op.Kind == harness.OpCrash && (op.Delay < 0 || op.Delay > longestDelay):
+			return fmt.Sprintf("step %d has the delay %d, want 0 to %d µs", i, op.Delay, longestDelay)
+		}
+	}
+	return ""
 }
 
 func (r *runner) fail(f *harness.Failure) bool {
@@ -360,6 +432,14 @@ func (d *memory) Do(op harness.Op) (harness.Result, error) {
 func (d *memory) Restart() error { return nil }
 func (d *memory) Remount() error { return nil }
 
+// Crash loses nothing, and the call in flight is made.
+func (d *memory) Crash(_ harness.Op, call *harness.Op) (harness.Result, error) {
+	if call == nil {
+		return harness.Result{}, nil
+	}
+	return d.Do(*call)
+}
+
 func TestEveryPartOfAHistoryIsAHistory(t *testing.T) {
 	const parts = 20
 	hasSkipped := false
@@ -399,7 +479,7 @@ func TestEveryPartOfAHistoryIsAHistory(t *testing.T) {
 type recorder struct {
 	device
 	calls []harness.Op
-	// before is called before each call, restart and new mount.
+	// before is called before each call, restart, new mount and crash.
 	before func()
 }
 
@@ -425,6 +505,18 @@ func (d *recorder) Remount() error {
 		d.before()
 	}
 	return d.device.Remount()
+}
+
+// Crash keeps the crash, and the call in flight after it.
+func (d *recorder) Crash(op harness.Op, call *harness.Op) (harness.Result, error) {
+	d.calls = append(d.calls, op)
+	if call != nil {
+		d.calls = append(d.calls, *call)
+	}
+	if d.before != nil {
+		d.before()
+	}
+	return d.device.Crash(op, call)
 }
 
 func kindsOf(ops []harness.Op) []harness.OpKind {
@@ -475,7 +567,7 @@ func TestALostCutIsFoundBeforeTheNewMount(t *testing.T) {
 	}
 }
 
-// broken is a device on which a restart and a new mount fail.
+// broken is a device on which a restart, a new mount and a crash fail.
 type broken struct {
 	device
 	err error
@@ -483,6 +575,10 @@ type broken struct {
 
 func (d *broken) Restart() error { return d.err }
 func (d *broken) Remount() error { return d.err }
+
+func (d *broken) Crash(harness.Op, *harness.Op) (harness.Result, error) {
+	return harness.Result{}, d.err
+}
 
 func TestAFailedRestartOrNewMountNamesItsStep(t *testing.T) {
 	restart, remount := harness.Op{Kind: harness.OpRestart}, harness.Op{Kind: harness.OpRemount}
@@ -690,11 +786,19 @@ func TestOpenSlots(t *testing.T) {
 	openTrunc := harness.Op{Kind: harness.OpOpenTrunc, Path: "g", Slot: 2, Mode: 0o600}
 	restart := harness.Step{Op: harness.Op{Kind: harness.OpRestart}}
 	remount := harness.Step{Op: harness.Op{Kind: harness.OpRemount}}
+	stays := harness.Step{Op: doCrash("KILL", false, false)}
+	lost := harness.Step{Op: doCrash("KILL", true, false)}
+	lostDuring := harness.Step{Op: doCrash("KILL", true, true)}
+	openCreate := harness.Op{Kind: harness.OpOpenCreate, Path: "f", Slot: 4, Mode: 0o600}
 	cases := []struct {
 		name  string
 		steps []harness.Step
 		want  []int
 	}{
+		{"open with O_CREAT", stepsOf(answered(openCreate, "")), []int{4}},
+		{"a crash, and the client stays", stepsOf(answered(doOpen(1), ""), stays), []int{1}},
+		{"a crash, and the client is lost", stepsOf(answered(doOpen(1), ""), lost, answered(doPath(harness.OpList, ""), "")), nil},
+		{"an open in flight, and the client is lost", stepsOf(answered(doOpen(1), ""), lostDuring, answered(doOpen(2), "")), nil},
 		{"no step", nil, nil},
 		{"each kind of open", stepsOf(answered(doCreate("f", 7), ""), answered(doOpen(0), ""), answered(openTrunc, "")), []int{0, 2, 7}},
 		{"an open that failed", stepsOf(answered(doOpen(1), "ENOENT")), nil},
@@ -767,6 +871,40 @@ func TestNothingIsClosedAfterAFailedRestart(t *testing.T) {
 	a := endRun(e, first, never, noLog(t))
 	if len(e.calls) != 0 || a.Failure != first.Failure || !reflect.DeepEqual(a, first) {
 		t.Errorf("got the calls %v and %+v", e.calls, a)
+	}
+}
+
+func TestAReplayIsJudgedBeforeItRuns(t *testing.T) {
+	rows := crashRows["format3"]
+	at := slices.IndexFunc(rows, func(row crashRow) bool { return row.isDuring })
+	if at < 0 {
+		t.Fatal("format3 has no crash during a call")
+	}
+	delayed := func(delay int64) []harness.Op {
+		crash := doCrash("KILL", false, true)
+		crash.Delay = delay
+		return ops(doMkdir("a"), crash, doMkdir("b"))
+	}
+	openCreate := harness.Op{Kind: harness.OpOpenCreate, Path: "f", Mode: 0o600}
+	const openText = "step 3 is opencreate, which only TestOpenByCreate has: run that test again"
+	cases := []struct {
+		name string
+		ops  []harness.Op
+		want string
+	}{
+		{"a drawn crash", drawCrash(rows[at].seed, rows[at]), ""},
+		{"no delay", delayed(0), ""},
+		{"the longest delay", delayed(1000000), ""},
+		{"a delay below 0", delayed(-1), "step 1 has the delay -1, want 0 to 1000000 µs"},
+		{"a delay that is too long", delayed(1000001), "step 1 has the delay 1000001, want 0 to 1000000 µs"},
+		{"a delay of 50 minutes", delayed(3000000000), "step 1 has the delay 3000000000, want 0 to 1000000 µs"},
+		{"opencreate", concat(touch("f"), ops(doMkdir("a"), openCreate, doClose(0))), openText},
+		{"opencreate, and then a bad delay", concat(touch("f"), ops(doMkdir("a"), openCreate), delayed(-1)), openText},
+	}
+	for _, c := range cases {
+		if got := replayFault(c.ops); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

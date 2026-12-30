@@ -43,6 +43,8 @@ has eight jobs. §4 then lets that job use `sudo` too, to install the two packag
 unmount and read the kernel's log. §8 has two more tripwires in `lint`: the job stays, and
 `mounttest/` depends on nothing. A crash under a mount, which *What this does not decide*
 names, is part K10 of ADR 0075.
+**Revised:** 2026-12-30 — cross-reference only, for part K10 of ADR 0075: the limit of the
+job `mounttest (linux/amd64)` goes from 50 to 70 minutes, for a second kind of mount.
 **Issue:** #11
 
 ## Context

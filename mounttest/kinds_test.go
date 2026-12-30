@@ -24,6 +24,14 @@ type kind struct {
 
 var kinds = []kind{
 	{name: "format3", create: [][]string{{"admin", "create", "--bucket", "{bucket}", "--no-encryption", "--chunk-size", "4"}}},
+	{name: "format3-async", create: [][]string{{"admin", "create", "--bucket", "{bucket}", "--no-encryption", "--chunk-size", "4"}},
+		flags: []string{"--async-namespace"}},
+}
+
+// isAsync says that an answered change of the namespace is durable only after a
+// later write that fsync or close confirmed (ADR 0075 §5).
+func (k kind) isAsync() bool {
+	return slices.Contains(k.flags, "--async-namespace")
 }
 
 func kindOf(name string) (kind, error) {
@@ -40,17 +48,22 @@ func (k kind) config(binary string) harness.Config {
 }
 
 func TestKinds(t *testing.T) {
-	if len(kinds) != 1 {
-		t.Errorf("the table has %d kinds, want only format3: %+v", len(kinds), kinds)
+	if len(kinds) != 2 {
+		t.Errorf("the table has %d kinds, want only format3 and format3-async: %+v", len(kinds), kinds)
 	}
-	k, err := kindOf("format3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := k.config("/bin/strata")
 	create := [][]string{{"admin", "create", "--bucket", "{bucket}", "--no-encryption", "--chunk-size", "4"}}
-	if c.Binary != "/bin/strata" || !slices.EqualFunc(c.Create, create, slices.Equal[[]string]) || len(c.Flags) != 0 {
-		t.Errorf("the config of format3 is %+v, want the commands %q and no flags", c, create)
+	for name, flags := range map[string][]string{"format3": nil, "format3-async": {"--async-namespace"}} {
+		k, err := kindOf(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := k.config("/bin/strata")
+		if c.Binary != "/bin/strata" || !slices.EqualFunc(c.Create, create, slices.Equal[[]string]) || !slices.Equal(c.Flags, flags) {
+			t.Errorf("the config of %s is %+v, want the commands %q and the flags %q", name, c, create, flags)
+		}
+		if want := name == "format3-async"; k.isAsync() != want {
+			t.Errorf("%s stores the namespace later: %v, want %v", name, k.isAsync(), want)
+		}
 	}
 	for _, name := range []string{"", "format", "FORMAT3", "blobfs"} {
 		if _, err := kindOf(name); err == nil {

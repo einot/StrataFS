@@ -1,0 +1,10 @@
+--- a/internal/bucketfs/setattr.go
++++ b/internal/bucketfs/setattr.go
+@@ -67,6 +67,6 @@
+ 	// Resize only notes a cut. The old chunk is asked for after the run, and a Create has asked
+ 	// about the directory.
+ 	s.changes = o.number
+-	if sa.Size != nil {
++	if sa.Size != nil && *sa.Size >= o.size {
+ 		if err := s.Resize(o.number, *sa.Size); err != nil {
+ 			return object{}, err

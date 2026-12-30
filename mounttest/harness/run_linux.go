@@ -37,7 +37,6 @@ const (
 type Run struct {
 	dir, bucket, mnt string
 	config           Config
-	port             int
 	began            time.Time
 	version          string // what strata --version printed
 
@@ -49,6 +48,8 @@ type Run struct {
 
 	mu        sync.Mutex
 	closed    bool
+	port      int      // the same for each Start, until LoseClient takes another
+	keepsPort bool     // a mount of port was removed by force, so no other run may have it
 	hung      bool     // some step passed its limit
 	reported  bool     // a step said already that strata ended
 	strata    *proc    // nil if none should run
@@ -186,6 +187,31 @@ func givePort(port int) {
 	delete(ports.taken, port)
 }
 
+func (r *Run) portNow() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.port
+}
+
+// keepPort is called before a mount is removed by force. The kernel can still
+// hold that mount and try its port again and again, and no strata of another
+// run may be there then.
+func (r *Run) keepPort() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.keepsPort = true
+}
+
+// letPortGo gives the port back, unless keepPort was called for it.
+func (r *Run) letPortGo() {
+	r.mu.Lock()
+	port, keeps := r.port, r.keepsPort
+	r.mu.Unlock()
+	if !keeps {
+		givePort(port)
+	}
+}
+
 // keptLocks has the locked marks of the runs that Close(true) kept. Go closes a
 // file that nothing refers to, and that would let go of the lock. Then a clean-up
 // could delete the report while the suite still needs it.
@@ -238,6 +264,13 @@ func (r *Run) strataEnds() <-chan struct{} {
 	return nil
 }
 
+// hasEndedUnasked says whether the strata that should run now has ended by
+// itself. Unlike ended, it does not count as a report of that.
+func (r *Run) hasEndedUnasked() bool {
+	p := r.current()
+	return p != nil && p.hasEnded() && !p.asked.Load()
+}
+
 // ended gives a failure if strata has ended without being asked, else nil.
 func (r *Run) ended(step int) error {
 	p := r.current()
@@ -271,7 +304,10 @@ func (r *Run) endedUnseen() error {
 func (r *Run) leave(p *proc) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.left = append(r.left, fmt.Sprintf("%s (process %d) was still there after SIGKILL", p.name, p.pid()))
+	text := fmt.Sprintf("%s (process %d) was still there after SIGKILL", p.name, p.pid())
+	if !slices.Contains(r.left, text) {
+		r.left = append(r.left, text)
+	}
 }
 
 // hang makes the failure of a step that passed its limit. If there is a
@@ -408,7 +444,8 @@ func (r *Run) once(name string, limit time.Duration, args []string) (*proc, erro
 
 var servingLine = regexp.MustCompile(`(?m)^strata is serving NFSv3 on (\S+)$`)
 
-// Start starts strata, always at the same port, and waits until it serves.
+// Start starts strata, at the same port until LoseClient takes another, and
+// waits until it serves.
 func (r *Run) Start() error {
 	if err := r.fits(false); err != nil {
 		return err
@@ -429,7 +466,7 @@ func (r *Run) Start() error {
 		}
 	}
 
-	args := append([]string{"--bucket", r.bucket, "--listen", address(r.port)}, r.config.Flags...)
+	args := append([]string{"--bucket", r.bucket, "--listen", address(r.portNow())}, r.config.Flags...)
 	p, err := r.startStrata("strata", args)
 	if err != nil {
 		return err
@@ -474,15 +511,16 @@ func (r *Run) Start() error {
 // takeOptions takes the mount options from the output of strata, if it serves
 // at the port of the run.
 func (r *Run) takeOptions(served, output string) error {
-	if served != address(r.port) {
-		return fmt.Errorf("strata serves on %s and not on %s", served, address(r.port))
+	want := r.portNow()
+	if served != address(want) {
+		return fmt.Errorf("strata serves on %s and not on %s", served, address(want))
 	}
 	options, port, err := ParseMountLine(output)
 	if err != nil {
 		return err
 	}
-	if port != r.port {
-		return fmt.Errorf("the mount command of strata has the port %d and not %d", port, r.port)
+	if port != want {
+		return fmt.Errorf("the mount command of strata has the port %d and not %d", port, want)
 	}
 	r.mu.Lock()
 	r.options = options
@@ -492,24 +530,83 @@ func (r *Run) takeOptions(served, output string) error {
 
 // Stop stops strata with SIGTERM. A clean stop has the status 0 and the record
 // "clean shutdown".
-func (r *Run) Stop() error {
+func (r *Run) Stop() error { return r.End("TERM") }
+
+// endSignals are the signals of End.
+var endSignals = map[string]syscall.Signal{
+	"KILL": syscall.SIGKILL,
+	"HUP":  syscall.SIGHUP,
+	"QUIT": syscall.SIGQUIT,
+	"ABRT": syscall.SIGABRT,
+	"TERM": syscall.SIGTERM,
+	"INT":  syscall.SIGINT,
+}
+
+// End sends the signal "KILL", "HUP", "QUIT", "ABRT", "TERM" or "INT" to strata
+// and waits until it has ended. "TERM" and "INT" are a clean stop: it needs the
+// status 0 and the record "clean shutdown", and has the limits, the failures
+// and the rule M7 of Stop. For the other four, strata must be gone within 10 s.
+// How it ended is not judged, but for KILL: if another thing ended strata
+// first, that is a failure of ClassEnded.
+func (r *Run) End(signal string) error {
+	if _, ok := endSignals[signal]; !ok {
+		return broken("%q is no signal that ends strata here", signal)
+	}
 	if err := r.fits(true); err != nil {
 		return err
 	}
-	return r.stop(r.current())
+	if signal == "TERM" || signal == "INT" {
+		return r.stop(r.current(), signal)
+	}
+	return r.crash(r.current(), signal)
 }
 
-func (r *Run) stop(p *proc) error {
-	p.asked.Store(true)
-	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		if errors.Is(err, os.ErrProcessDone) && p.wait(goneLimit, nil) == hasExited {
-			p.asked.Store(false) // it had ended before
-			return r.ended(-1)
+// ask sends one of endSignals to strata.
+func (r *Run) ask(p *proc, signal string) error {
+	p.asked.Store(true) // before the signal, so that no Wait takes the end for one unasked
+	err := p.cmd.Process.Signal(endSignals[signal])
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, os.ErrProcessDone) && p.wait(goneLimit, nil) == hasExited {
+		return r.endedBefore(p)
+	}
+	return broken("send SIG%s to strata: %v", signal, err)
+}
+
+// endedBefore gives the failure of a strata that had ended before the signal
+// that was to end it.
+func (r *Run) endedBefore(p *proc) error {
+	p.asked.Store(false)
+	return r.ended(-1)
+}
+
+func (r *Run) crash(p *proc, signal string) error {
+	if err := r.ask(p, signal); err != nil {
+		return err
+	}
+	if p.wait(goneLimit, nil) != hasExited {
+		if !p.kill(goneLimit) {
+			r.leave(p)
 		}
-		return broken("send SIGTERM to strata: %v", err)
+		r.drop()
+		return broken("strata had not ended %v after SIG%s; was the suite started with this signal ignored?", goneLimit, signal)
+	}
+	// Only SIGKILL leaves a status that nothing in strata gives.
+	if signal == "KILL" && p.status() != 128+int(syscall.SIGKILL) {
+		return r.endedBefore(p)
+	}
+	r.drop()
+	return nil
+}
+
+// stop ends strata with "TERM" or "INT" and judges its clean stop.
+func (r *Run) stop(p *proc, signal string) error {
+	if err := r.ask(p, signal); err != nil {
+		return err
 	}
 	if p.wait(stopLimit, nil) != hasExited {
-		return r.hang(-1, fmt.Sprintf("strata had not ended %v after SIGTERM", stopLimit))
+		return r.hang(-1, fmt.Sprintf("strata had not ended %v after SIG%s", stopLimit, signal))
 	}
 	r.drop()
 
@@ -520,9 +617,9 @@ func (r *Run) stop(p *proc) error {
 	var wrong string
 	switch {
 	case p.status() != 0:
-		wrong = fmt.Sprintf("strata ended with %s after SIGTERM, and a clean stop has the status 0", p.how())
+		wrong = fmt.Sprintf("strata ended with %s after SIG%s, and a clean stop has the status 0", p.how(), signal)
 	case !strings.Contains(text, `msg="clean shutdown"`):
-		wrong = `strata ended after SIGTERM without the record "clean shutdown"`
+		wrong = fmt.Sprintf(`strata ended after SIG%s without the record "clean shutdown"`, signal)
 	default:
 		return nil
 	}
@@ -595,9 +692,63 @@ func (r *Run) Unmount() error {
 	err := r.unmount()
 	var f *Failure
 	if errors.As(err, &f) && f.Class == ClassHang {
+		r.keepPort()
 		_, _ = forceUnmount(r.dir) // the hang is the failure; Close tries again
 	}
 	return err
+}
+
+// LoseClient takes the client away for good: it kills the workers, removes the
+// mount by force, and takes another port for the next Start. No strata may run.
+// After it come Start, Mount and NewWorker.
+//
+// It waits for no worker before the mount is gone, since only that ends the
+// calls that wait in the kernel for the dead server.
+func (r *Run) LoseClient() error {
+	if err := r.fits(false); err != nil {
+		return err
+	}
+	if r.current() != nil {
+		return broken("strata still runs, so its client is not taken away")
+	}
+	r.mu.Lock()
+	mounting := r.mounting
+	r.mu.Unlock()
+	if mounting != nil && !mounting.hasEnded() {
+		return broken("an earlier mount command still runs")
+	}
+	// First, so that a run without another port still has its client. The old
+	// port stays taken, so this one differs.
+	port, err := takePort()
+	if err != nil {
+		return err
+	}
+
+	r.mu.Lock()
+	workers := r.workers
+	r.workers = nil // Close does not wait for them again
+	r.keepsPort = true
+	r.mu.Unlock()
+	for _, w := range workers {
+		w.lose()
+	}
+	_, err = forceUnmount(r.dir) // a passed limit counts only if the mount stays
+	for _, w := range workers {
+		if w.p.wait(goneLimit, nil) != hasExited {
+			r.leave(w.p)
+		}
+		w.in.Close()
+		w.out.Close()
+	}
+	if err != nil {
+		givePort(port)
+		return broken("remove the mount of the lost client: %v", err)
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.port, r.keepsPort = port, false
+	return nil
 }
 
 // unmount runs a plain umount, which needs a strata that answers.
@@ -694,9 +845,10 @@ func (r *Run) NewWorker() (*Worker, error) {
 	return w, nil
 }
 
-// Note puts OpRestart or OpRemount into the history, before the suite does it.
+// Note puts OpRestart, OpRemount or OpCrash into the history, before the suite
+// does it.
 func (r *Run) Note(op Op) error {
-	if op.Kind != OpRestart && op.Kind != OpRemount {
+	if op.Kind != OpRestart && op.Kind != OpRemount && op.Kind != OpCrash {
 		return broken("%q is no step of the suite", op.Kind)
 	}
 	if err := r.fits(false); err != nil {
@@ -780,7 +932,7 @@ func (r *Run) Close(keep bool) error {
 	r.closed = true
 	workers, mounting := r.workers, r.mounting
 	r.mu.Unlock()
-	defer givePort(r.port)
+	defer r.letPortGo()
 
 	var first error
 	note := func(err error) {
@@ -804,6 +956,7 @@ func (r *Run) Close(keep bool) error {
 
 	info, err := readMounts()
 	if err != nil {
+		r.keepPort() // a mount can still be there
 		note(broken("read the mounts: %v", err))
 	}
 	if err == nil && len(MountsBelow(info, r.dir)) > 0 {
@@ -814,6 +967,7 @@ func (r *Run) Close(keep bool) error {
 			}
 		}
 		if force {
+			r.keepPort()
 			passed, err := forceUnmount(r.dir)
 			if passed {
 				note(r.hang(-1, "umount by force passed its limit of 60 s"))
@@ -833,11 +987,12 @@ func (r *Run) Close(keep bool) error {
 			}
 			r.drop()
 		} else {
-			note(r.stop(p))
+			note(r.stop(p, "TERM"))
 		}
 	}
 
 	if mounting != nil && !mounting.hasEnded() {
+		r.keepPort() // it can still mount
 		note(broken("nothing was deleted in %s: a mount command still runs", r.dir))
 	} else if keep {
 		if err := deleteIn(r.dir, r.lock, bucketName, mountName); err != nil {
