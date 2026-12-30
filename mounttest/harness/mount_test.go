@@ -420,7 +420,7 @@ func TestHangUnderMount(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	rep := harness.Report{Seed: 987654321, Kind: "blobfs", Failure: f, Steps: r.Steps()}
+	rep := harness.Report{Seed: 987654321, Kind: "made-up", Failure: f, Steps: r.Steps()}
 	if err := r.WriteReport(&out, rep); err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +430,7 @@ func TestHangUnderMount(t *testing.T) {
 	host, err := os.Hostname()
 	must(t, err)
 	for name, text := range map[string]string{"the output": out.String(), "report.txt": string(file)} {
-		for _, part := range []string{"987654321", "blobfs", string(harness.ClassHang)} {
+		for _, part := range []string{"987654321", "made-up", string(harness.ClassHang)} {
 			if !strings.Contains(text, part) {
 				t.Errorf("%s does not have %q", name, part)
 			}
@@ -545,6 +545,9 @@ func TestACallOverACrash(t *testing.T) {
 			}
 			must(t, w.Send(mkdir(path)))
 			end(t, r, "KILL")
+			if path == "still" && w.HasAnswer() {
+				t.Error("strata stood still until it was killed, and the answer to the call is there")
+			}
 			_, err := w.Do(harness.Op{Kind: harness.OpLstat, Path: "before"})
 			failureOf(t, err, harness.ClassHarness)
 			failureOf(t, w.Send(mkdir("second")), harness.ClassHarness)
@@ -657,7 +660,18 @@ func TestTheClientIsLost(t *testing.T) {
 
 	// The client still holds the bytes, and nobody is there to take them.
 	end(t, r, "KILL")
+	if left := r.Left(); len(left) > 0 {
+		t.Errorf("before LoseClient, these were still there after SIGKILL: %q", left)
+	}
 	must(t, loseClient())
+	// A worker can wait in the kernel for a server that is dead, so there may be
+	// one, and there need not be.
+	for _, text := range r.Left() {
+		name, isWhole := strings.CutSuffix(text, "was still there after SIGKILL")
+		if !isWhole || strings.TrimSpace(name) == "" {
+			t.Errorf("after LoseClient, Left gives %q, want a process and the words \"was still there after SIGKILL\"", text)
+		}
+	}
 	if left := mountsBelow(t, r.Dir()); len(left) > 0 {
 		t.Fatalf("still mounted after LoseClient: %q", left)
 	}

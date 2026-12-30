@@ -228,6 +228,10 @@ func (w *Worker) Send(op Op) error {
 	return nil
 }
 
+// HasAnswer says whether the answer to the call of Send is here, and Wait has
+// not taken it. It waits for nothing.
+func (w *Worker) HasAnswer() bool { return len(w.answers) > 0 }
+
 // Wait waits for the result of the call of Send, for at most Limit since Send.
 // An End does not end the wait, and neither does a new Start. If strata ends
 // without being asked, that is a failure of ClassEnded.

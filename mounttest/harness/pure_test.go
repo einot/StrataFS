@@ -307,7 +307,7 @@ func goodVars(t *testing.T, dir string) map[string]string {
 	return map[string]string{
 		harness.EnvMachine: "throwaway",
 		harness.EnvBinary:  exe,
-		harness.EnvKind:    "blobfs",
+		harness.EnvKind:    "made-up",
 		harness.EnvDir:     dir,
 	}
 }
@@ -408,8 +408,8 @@ func TestFromEnvResolves(t *testing.T) {
 		if s.Dir != dir {
 			t.Errorf("%q gives the directory %q, want %q", spelling, s.Dir, dir)
 		}
-		if s.HasSeed || s.Replay != "" || s.Kind != "blobfs" {
-			t.Errorf("%q gives %+v, want no seed, no history and the kind blobfs", spelling, s)
+		if s.HasSeed || s.Replay != "" || s.Kind != "made-up" {
+			t.Errorf("%q gives %+v, want no seed, no history and the kind made-up", spelling, s)
 		}
 	}
 

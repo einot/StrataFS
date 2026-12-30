@@ -476,7 +476,7 @@ jobs:
           MOUNTTEST_DIR: ${{ runner.temp }}
         run: |
           go test -race -count=1 -v -timeout 14m . | tee "$RUNNER_TEMP/mounttest.out"
-          for t in TestLocalDirectory TestMount TestCrash TestFaults TestOpenByCreate; do
+          for t in TestLocalDirectory TestMount TestCrash TestFaults TestACallStoredAndNotAnswered TestOpenByCreate; do
             if ! grep -Eq "^--- PASS: $t \(" "$RUNNER_TEMP/mounttest.out"; then
               echo "$t did not report PASS"
               exit 1

@@ -47,6 +47,9 @@ type attempt struct {
 	Ran []harness.Op
 	// CutOff says that the time was over. Then the run neither passed nor failed.
 	CutOff bool
+	// HasCut says that the crash cut off the call that was in flight: its answer
+	// was not there once strata had ended. Only a run on a mount sets it.
+	HasCut bool
 	// Steps is what the harness has written down, if there was a mount.
 	Steps []harness.Step
 
@@ -910,15 +913,15 @@ func TestAReplayIsJudgedBeforeItRuns(t *testing.T) {
 
 func TestReportOf(t *testing.T) {
 	a := wrongRun(2, "M2")
-	r := reportOf(4711, "blobfs", a)
-	if r.Seed != 4711 || r.Kind != "blobfs" || len(r.Steps) != len(a.Steps) {
+	r := reportOf(4711, "made-up", a)
+	if r.Seed != 4711 || r.Kind != "made-up" || len(r.Steps) != len(a.Steps) {
 		t.Errorf("got %+v", r)
 	}
 	if r.Failure != a.Failure || r.Other != nil || r.First != nil {
 		t.Errorf("without a second failure: got %v, %v and %v", r.Failure, r.Other, r.First)
 	}
 	a.Second = &harness.Failure{Class: harness.ClassHang, Step: -1, Text: "umount hangs"}
-	r = reportOf(4711, "blobfs", a)
+	r = reportOf(4711, "made-up", a)
 	if r.Failure != a.Second || r.Other != a.Failure || r.First != nil {
 		t.Errorf("with a second failure: got %v, %v and %v", r.Failure, r.Other, r.First)
 	}

@@ -16,6 +16,10 @@ the harness offers for it, which crashes run, and how the tree is judged after a
 does not move `b`, a `fsync` after a cut that is not durable confirms less, and a new port is never the old one again. §9 has the two patches, and
 judges them by a fixed history. §12 has a second step for `format3-async` and a limit of 70 minutes. §14 says what became of test 9 of ADR 0077 §9.
 Assumptions 11 and 13 changed, and 25 to 37 are new.
+**Revised:** 2026-12-30 — after the first run of K10 in CI, in which the drawn crashes probably cut off no call. The crashes with a call in flight now come
+in three rows each, with shorter delays, and the log says which calls were cut off (§8). A strata that answers late gives the state "stored, and not
+answered" for certain (§9). The log names a worker that outlived the lost client (§4, §8). §12 has measured times. Assumptions 13, 27, 31 and 37 changed,
+and 38 to 42 are new.
 **Issue:** #326, the first four parts of #325
 
 ## Context
@@ -133,7 +137,8 @@ umask to 0, and reports each error by its name, such as `ENOENT`.
 | A call on the mount | 180 s | The longest answer of strata is about 152 s (ADR 0068 §9) |
 | strata or the worker is gone after `SIGKILL`, and the worker after its last call | 10 s | A process that waits in the kernel can outlive the signal |
 
-**No wait is without a limit.** If a process is still there 10 s after `SIGKILL`, the harness goes on without it and names it in the report. What the
+**No wait is without a limit.** If a process is still there 10 s after `SIGKILL`, the harness goes on without it and names it in the report. After a lost
+client the log of the test names it too (§8). What the
 processes print goes to files, so that no pipe keeps the harness waiting. After a hang, the mount is removed by force at once.
 
 The limit of `umount` is that of one command. A clean-up after dead runs can need several, and has no limit for all of them together.
@@ -204,7 +209,7 @@ A table in the tests has one row for each kind of mount. `MOUNTTEST_KIND` picks 
 | Crashes are tested | all of §8 | the lost client of §8, and the clean stop with either client |
 
 The kind `blobfs` was the filesystem of format 2. It ended with the switch to format 3 (part K9f of ADR 0069 §25), since no binary of `main` mounts format
-2 any more. The word is still in some tests as the text of a report, and part K11 takes it out.
+2 any more.
 
 Small chunks give a small file many of them. A later mount, such as one by FUSE, is one more column.
 
@@ -348,6 +353,8 @@ these fields:
 | `during` | The next call of the history is in flight when the signal comes |
 | `delay` | With `during`: the microseconds between the sending of that call and the signal |
 
+- **The suite waits out a `delay` without sleeping.** On Linux a sleep of less than 1 ms can last 1 ms in Go (*Sources*), and a local bucket has often
+  answered by then. So the suite asks the clock again and again. Of a longer `delay`, it may sleep all but the last 2 ms.
 - **With `during`, the crash waits for the next step that is possible**, and that call is sent. If a restart, a new mount or the end of the history comes
   first, the signal is sent without a call in flight. So shrinking can take any step away. Such a crash is written down without `during` and `delay`, so
   that a replay does the same.
@@ -373,13 +380,25 @@ func (w *Worker) Send(op Op) error
 // Wait waits for the result of the call of Send, for at most Limit since Send. An End does not end the wait, and
 // neither does a new Start. If strata ends without being asked, that is a failure of ClassEnded.
 func (w *Worker) Wait() (Result, error)
+
+// HasAnswer says whether the answer to the call of Send is here, and Wait has not taken it. It waits for nothing.
+func (w *Worker) HasAnswer() bool
+
+// Left names each process of the run that was still there after SIGKILL, with the words of the report.
+func (r *Run) Left() []string
 ```
 
 - **The order of a crash** is: `Note` with the step, `Send` if a call is to be in flight, `End`, `LoseClient` if the client is lost, `Start`, and then
   either `Wait` or `Mount` and `NewWorker`. `Do` stays as it is. If a clean stop is wrong, the failure names the step of the crash, also with a call in
   flight.
 - **`LoseClient` does not wait for a worker before the mount is gone.** A worker that is killed closes its files, and that can wait in the kernel for a
-  server that is dead. `umount -f` ends such calls. A worker that is still there 10 s after the `umount` is named in the report, and is no failure (§4).
+  server that is dead. `umount -f` ends such calls. A worker that is still there 10 s after the `umount` is no failure (§4). The log of the test and the
+  report name it.
+- **Such a worker is expected now and then, and does no harm.** `umount -f` ends the calls that wait at that moment. A worker with more unsent data then
+  begins the next call, and that one waits for ever (Assumption 41). It holds a little memory until the machine ends. It can only ask the old port, which
+  this process gives to no strata again. A crash with such a worker takes 10 s longer.
+- **After `End`, the log says whether the call was cut off**: it was, if `HasAnswer` is false then. This is only for the reader and for the rule below the
+  table of rows. The judgement does not use it.
 - **If a signal of a crash does not end strata within 10 s**, that is an error of the harness. A process that was started with `SIGHUP` ignored keeps
   ignoring it, so the way the suite was started can be the reason.
 
@@ -407,6 +426,12 @@ func (w *Worker) Wait() (Result, error)
 | `TERM` | stays | yes | yes | yes |
 | `TERM` | lost | no | yes | yes |
 | `INT` | stays | no | yes | yes |
+
+- **Each line with a call in flight stands for three rows**, with a longest `delay` of 0, 300 and 1,000 µs. The `delay` is drawn from 0 to that number. So
+  `format3` has 20 rows, and `format3-async` has 14.
+- **At least one row must have cut off a call.** If none did, `TestCrash` fails, because its rows did not test what their names say. With a `delay` of 0
+  the signal comes long before an answer can, so this does not depend on luck (Assumption 38).
+- **These rows do not show for certain that a call was stored and not answered.** The build `late-answer` of §9 does.
 
 **Three rules hold after a crash**, in addition to those of §6. Each is explained below:
 
@@ -519,6 +544,32 @@ Part K10 builds this section too. A suite that never fails proves nothing. So it
 
 The third of #325, a `rename` that is not atomic, waits for v0.5.
 
+**One patch makes no fault: `late-answer`.** A crash between the storing of a change and its answer is the case for which the second results of §8 exist. On
+a local bucket that moment is too short to hit by a `delay`. So this strata waits 1 s before it answers a call that waited for its point. All else is as in
+the release, and it promises `format3`.
+
+- **The patch** is in `internal/bucketfs/mutate.go`, `applyThen`: a sleep of 1 s directly after `f.points.Wait`.
+- **`TestACallStoredAndNotAnswered` runs these fixed histories.** Each has a crash by `KILL` with a `delay` of 500,000 µs. A call before the crash makes
+  what the call in flight needs. If the client stays, a new mount ends the history:
+
+  | Client | Before | The call in flight | What shows that it was stored |
+  |---|---|---|---|
+  | stays | nothing | `mkdir d` | its result is `EEXIST` |
+  | stays | nothing | `symlink l` | its result is `EEXIST` |
+  | stays | `mkdir d` | `rmdir d` | its result is `ENOENT` |
+  | stays | `symlink l` | `unlink l` | its result is `ENOENT` |
+  | stays | `symlink l` | `rename l` to `m` | its result is `ENOENT` |
+  | stays | nothing | make the file `f` with `O_EXCL` | nothing: its result is success in both states |
+  | lost | nothing | `mkdir d` | the root lists `d` |
+  | lost | `symlink l` | `unlink l` | the root does not list `l` |
+  | lost | nothing | make the file `f` with `O_EXCL` | the root lists `f` |
+
+- **Each history must be legal, its call must be cut off, and the last column must be true.** A result that is not legal fails the test at once. If only
+  one of the other two is missing, the history runs again, up to 3 times in all. If it is still missing then, the test fails. For the file with a client
+  that stays, a cut call and success are enough.
+- **So the suite accepts a second result because it is right, and CI shows it on each pull request.** This also tries Assumption 13 on a real client: the
+  new mount and the reading before it compare the names after `EEXIST` and `ENOENT`.
+
 ### 10. Known differences
 
 `known_test.go` has a list. An entry names the test, the kind of mount, and the open issue. The test runs as always:
@@ -574,7 +625,9 @@ The job `mounttest (linux/amd64)` runs on each pull request and each push to `ma
 `-timeout 14m`, and **starts no step in the last 7 minutes of them**. So each step that it starts has its full limit. A call that hangs takes 3 minutes,
 and the facts, the forced unmount, the stop and the report take less than 4 more.
 
-- A run that passes thus ends within about 7 minutes, and the job within the 10 that #325 sets. The rest is only for a failure.
+- **A run that passes needs far less.** In the first run of all parts, on 2026-12-30, the step of the harness took 41 s, that of the suite 53 s, and that of
+  `format3-async` 9 s. The whole job took 2 min 19 s. The rows and the build that came after that run add 1 to 2 minutes by my calculation. So the job
+  stays within the 10 minutes that #325 sets. The rest of the limits is only for a failure.
 - If the time is over in the middle of a seed, that is an error of the harness, so that nobody takes fewer steps for a pass. A repeat or a try to shrink
   that is not finished by then does not count.
 - The tests of the harness itself run before, by a command of their own, which has `-timeout 14m` too. Each of them that mounts makes its run only if 8
@@ -589,7 +642,8 @@ and the facts, the forced unmount, the stop and the report take less than 4 more
 1. The histories of the seeds 1, 2 and 3 on the runner's own disk (§6).
 2. The histories of the seeds 1, 2 and 3, and of one new seed, on a mount. Each has a clean stop and a new start under the mount after step 200, and at
    its end a new mount. The whole tree is compared directly before that mount and after it.
-3. From K10 on: one crash with a fixed seed for each row of §8, one with the new seed, the builds of §9, and the fixed test of §14.
+3. From K10 on: one crash with a fixed seed for each row of §8, one with the new seed, the builds of §9, and the fixed test of §14. The build `late-answer`
+   runs here too, with the kind `format3`.
 4. From K10 on, a second step of the job with `MOUNTTEST_KIND=format3-async` and a budget of its own. It runs `TestLocalDirectory`, `TestMount` and
    `TestCrash`, and names them with `-run`, so that no test skips.
 
@@ -632,7 +686,8 @@ on the Mac, with `go vet` for both systems, since most of the harness is compile
 |---|---|---|
 | K7, done | §1 to §7, §10 to §13, against `blobfs` | this ADR |
 | K9, done | The kind `format3` in place of `blobfs` in the job | K7, and the cutover |
-| K10 | §8, §9, the kind `format3-async`, and `TestOpenByCreate` | K9 |
+| K10, done | §8, §9, the kind `format3-async`, and `TestOpenByCreate` | K9 |
+| K10b | The rows with three delays, `HasAnswer`, `Left`, and the build `late-answer` | K10 |
 
 ## Assumptions
 
@@ -657,8 +712,9 @@ Each is mine, unless it says otherwise.
     remembers, and no document says what a program then sees. `blobfs`, for which this was written first, is gone (§5).
 12. **No artifact is uploaded.** ADR 0034 §4 permits two actions, and the report is short enough for the log.
 13. **After `EEXIST` or `ENOENT` for a call that was in flight, the client shows the new names at once** (§8). The source of version 6.12 reads so: it drops
-    what it knew of the name after such an error, and takes the new attributes of the directories from the reply (*Sources*). The runner's kernel is newer,
-    and nobody has tried it. If the first runs of K10 show an old name for a while, this ADR decides again, and the suite does not simply wait.
+    what it knew of the name after such an error, and takes the new attributes of the directories from the reply (*Sources*). The runner's kernel is newer.
+    The first run of K10 did not try it, since it probably cut off no call. `TestACallStoredAndNotAnswered` does (§9). If it shows an old name for a while,
+    this ADR decides again, and the suite does not simply wait.
 14. **The last event names the rule** (§6). A fault can still get another name if the 2 minutes to shrink are over before the step that does not matter is
     gone. Then the report says too little, and the run fails all the same.
 15. **The tree is read twice around a new mount.** That is at most 129 calls more in a history of at most 64 objects. If the seeds do not fit into the 7
@@ -686,14 +742,17 @@ Each is mine, unless it says otherwise.
     find little more, since strata does not tell the signals of a crash apart.
 26. **A history ends after a lost client.** To go on, the model would have to take over what it read, and a later failure would be hard to read.
 27. **A call in flight can take some seconds.** The client waits 3 s before it connects again to a server that has closed the connection, and longer after
-    each try that fails. So a crash with a call in flight takes about 3 to 9 s. That is my estimate.
+    each try that fails. In the first run, two crashes in one test of the harness took 6.1 s together, so about 3 s each. A whole history whose crash cuts
+    off no call takes about 0.7 s.
 28. **The restart at the same port works at once**, though connections of the old process are still in the state `TIME_WAIT`. Go sets `SO_REUSEADDR` for a
     listener, and Linux then refuses only a port with an active listener. Every history of `TestMount` has such a restart today.
 29. **A port whose client was lost is not used again** by the same process (§3). Another process could draw it, one time in 9,500. The handles that the old
     client then sends have a random generation, so strata refuses them.
 30. **A disk that stands still for a minute fails a clean stop.** strata then ends with the status 1, which is right (ADR 0068 §6), and the suite calls it M7.
     The log of strata shows it, by `a consistency point has run for 30 s`. No rule was made for this, since a milder one would hide a stop that hangs.
-31. **A crash is tried with `delay` from 0 to 3 ms.** An answer on a local bucket is expected to take about that long. Nobody has measured it.
+31. **A crash is drawn with a `delay` of at most 1 ms** (§8). The first run had up to 3 ms, and slept. Its four crashes in `format3` and `format3-async`
+    with a call in flight and a client that stays had delays of 232, 910, 1,120 and 2,566 µs. None took the 3 s of Assumption 27, so each call was
+    probably answered first. An answer on the runner thus seems to take less than about 1 ms. Nobody has measured it directly.
 32. **One run in a thousand of `answer-before-stored` passes** (§9). It is my estimate: a few milliseconds out of the 5 s between two points.
 33. **`SIGKILL` alone is checked for its cause** (§8). After `SIGQUIT` and `SIGABRT` a Go program ends with a dump, as it does after a panic, so the two
     look alike.
@@ -708,8 +767,21 @@ Each is mine, unless it says otherwise.
     does not truncate. The client does not take the smaller size of the reply while the file has unsent data. What the suite loses is small. For strata a
     `rename` is the same with an open file as with a closed one. A crash directly after the answer to such a `rename` still runs, and so does one with a
     lost client while it is in flight.
-37. **A `delay` of at most 1 s in a history that is replayed** (§7). A drawn one is at most 3 ms. The limit only stops a mistake in a file that was edited
-    by hand, since §4 allows no wait without a limit.
+37. **A `delay` of at most 1 s in a history that is replayed** (§7). A drawn one is at most 1 ms, and those of §9 are 500 ms. The limit only stops a
+    mistake in a file that was edited by hand, since §4 allows no wait without a limit.
+38. **The limits 0, 300 and 1,000 µs** (§8). At 0, the signal follows the call within some tens of microseconds, and an answer needs a request over TCP and
+    a new object `fsinfo`. The other two are there to hit the time between. `format3` has five rows with 0, and `format3-async` has three. That all of
+    them miss would need a runner that stops the suite each time between two lines of code.
+39. **The numbers of `late-answer`** (§9): 1 s, 500 ms and 3 tries. The point must be stored within 500 ms, and the harness must not stand still for another
+    500 ms. On the runner a point takes about a millisecond. Two more tries cover a runner that is slow for a moment.
+40. **A call is cut off if its answer is not there once strata is gone** (§8). An answer that strata sent in its last microseconds could still be on its
+    way to the harness. Then the log says "cut off" for a call that was answered. In §9 there are 500 ms between the two, so this cannot happen there.
+41. **Why a killed worker can stay** (§8). `KILL lost` of the first run took 10.8 s, and every other lost client less than 1 s. The time fits the 10 s for
+    which the harness waits for a worker. The client's source says that a forced unmount ends the calls that wait (*Sources*). That a worker begins new ones
+    afterwards is my reading, and nobody has looked at such a process. Another `umount -f` in a loop could shorten it. It was not chosen, since the
+    worker does no harm and the job has the time.
+42. **What `late-answer` does not cover** (§9). A `chmod` or a cut that was stored and not answered gives success in both states, so it shows nothing. The
+    drawn rows can still hit one. A clean stop is not tried with this build, since strata answers what it has begun.
 
 ## Alternatives considered
 
@@ -723,12 +795,17 @@ Each is mine, unless it says otherwise.
   have no fault, and the suite would not show that it judges a mount without the flag.
 - **A call of the harness that does a whole crash.** It would hide the order of the steps from the history and from the tests. Four small functions show it.
 - **To read the tree directly after a crash with a client that stays.** See §8.
+- **To watch the bucket and send the signal when `fsinfo` changes.** It would hit the moment before the answer only sometimes, and the suite would have to
+  know the format of the bucket.
+- **To repeat a drawn crash until it cut off a call.** The `delay` of a history would then not say what happened, and a replay would do something else.
+- **To stop strata with `SIGSTOP` before the call.** A test of the harness does it. Such a strata has never stored the call, so it cannot give the state
+  that matters.
 - **To import `internal/fsm` by a `replace` line.** Go refuses an internal package of another module, and the owner wants none.
 
 ## Consequences
 
 - A fault in the order of plain calls is found on the pull request that makes it, with a short history.
-- Each pull request has one more job of about 10 minutes, beside the others. A failure can take up to 70.
+- Each pull request has one more job of about 3 to 5 minutes, beside the others (§12). A failure can take up to 70.
 - Whoever changes what a call through the mount gives must change the model too, and name the document.
 - From K10 on, a change to the code of a cut or of an answer can break a patch, and then the patch must be renewed.
 - A change to the mount command or to the records of start and stop must be made in the harness too, as in the job `mount`.
@@ -742,8 +819,8 @@ Each is mine, unless it says otherwise.
 
 ## Sources
 
-Read on 2026-12-29, through a tool that summarises, and quotes in part. Read on 2026-12-30: the last five entries, `fs/namei.c`, and `nfs_update_inode`
-in `fs/nfs/inode.c`.
+Read on 2026-12-29, through a tool that summarises, and quotes in part. Read on 2026-12-30: the last six entries, `fs/namei.c`, `nfs_update_inode` in
+`fs/nfs/inode.c`, and `nfs_umount_begin` in `fs/nfs/super.c`.
 
 - **nfs(5)**, <https://man7.org/linux/man-pages/man5/nfs.5.html>. Of the caches: the client checks a file at `open` and sends its changes at `close`. Of
   `hard`: it retries for ever. (M1, M7) Of `acregmin`: "The minimum time (in seconds) that the NFS client caches attributes of a regular file before it
@@ -786,7 +863,8 @@ in `fs/nfs/inode.c`.
 - **Linux 6.12, `fs/nfs/nfs3proc.c`**, <https://raw.githubusercontent.com/torvalds/linux/v6.12/fs/nfs/nfs3proc.c>: a `SETATTR` follows an exclusive
   `CREATE`, and the wait after `JUKEBOX` ends only for a fatal signal. (§8, Assumption 8)
 - **Linux 6.12, `fs/nfs/super.c`**, <https://raw.githubusercontent.com/torvalds/linux/v6.12/fs/nfs/super.c>: `nfs_compare_super_address` compares the
-  ports, and two mounts share only if they are equal. (§8, Assumption 7)
+  ports, and two mounts share only if they are equal. (§8, Assumption 7) `nfs_umount_begin` ends the calls that are pending at that moment, with the
+  comment "-EIO all pending I/O". (§8, Assumption 41)
 - **Linux 6.12, `fs/nfs/file.c` and `fs/nfs/write.c`**, <https://raw.githubusercontent.com/torvalds/linux/v6.12/fs/nfs/file.c> and
   <https://raw.githubusercontent.com/torvalds/linux/v6.12/fs/nfs/write.c>: `close` calls `nfs_wb_all`, which writes and then calls `nfs_commit_inode`.
   (Assumption 6)
@@ -808,3 +886,5 @@ in `fs/nfs/inode.c`.
   a stack dump". Of a program started with `SIGHUP` or `SIGINT` ignored: "they will remain ignored." (§8, Assumption 33)
 - **git-apply(1)**, <https://git-scm.com/docs/git-apply>: "When running from a subdirectory in a repository, patched paths outside the directory are
   ignored." And it "by default fails the whole patch and does not touch the working tree when some of the hunks do not apply." (§9)
+- **Go 1.24, `runtime/netpoll_epoll.go`**, <https://raw.githubusercontent.com/golang/go/go1.24.0/src/runtime/netpoll_epoll.go>: `netpoll` turns a wait of
+  less than 1 ms into `waitms = 1`, so a program that has nothing else to do wakes up after 1 ms. (§8)
