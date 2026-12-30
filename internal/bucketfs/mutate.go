@@ -86,6 +86,8 @@ func (f *FS) apply(ctx context.Context, n inode.Number, c point.Call, step func(
 //
 // changed can be nil. It is called once, in the goroutine of the caller, after the Pass has
 // ended and before the wait. It is not called if the step has failed.
+//
+// TLA+: docs/tla/NfsDurability.tla OwnCommit, OwnCommitFails
 func (f *FS) applyThen(ctx context.Context, n inode.Number, c point.Call, step func(s *stepRun) error, changed func()) error {
 	ticket, about, err := f.enterAndStep(ctx, n, c, step)
 	if err == nil && changed != nil {
@@ -129,6 +131,8 @@ func (f *FS) logBrokenStep(fault string) {
 // last run. If that run returned nil, only the judgement after it needs the block. Then about
 // is the object that the call changes: n, unless the step has named another one in changes.
 // All runs are in the goroutine of the caller, so about needs no lock.
+//
+// TLA+: docs/tla/NfsDurability.tla Apply
 func (f *FS) enterAndStep(ctx context.Context, n inode.Number, c point.Call, step func(s *stepRun) error) (ticket point.Ticket, about inode.Number, err error) {
 	about = n
 	pass, err := f.points.Enter(ctx, c)

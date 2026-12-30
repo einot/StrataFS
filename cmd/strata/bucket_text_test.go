@@ -1,25 +1,27 @@
+//go:build unix
+
 package main
 
 // Clean-room tests of ADR 0051
 // (docs/adr/0051-what-a-bucket-says-is-checked-before-it-is-used.md), written
-// without reading the implementation: what the commands print for a bucket that
-// is refused (section 5), that every error and every row of the report of
-// strata admin test-store is one ASCII line (section 6), and that test-store
-// deletes nothing but its own probe objects (section 1). ADR 0070 has the names
-// of the commands.
+// without reading the implementation: that every error and every row of the
+// report of strata admin test-store is one ASCII line (section 6), and that
+// test-store deletes nothing but its own probe objects (section 1). ADR 0070 has
+// the names of the commands, and ADR 0067 section 7 what is said of a bucket that
+// holds a key which strata did not write.
 //
-// This file uses only names that exist without the fix. The helpers cmd46* are
-// in commands_test.go, flags49* in flags_test.go and ck91* in check_test.go. As
-// in flags_test.go, no command line here may be able to serve: the one mount is
-// of a bucket whose snapshot is absent.
+// The helpers cmd46* are in commands_test.go, flags49* in flags_test.go and ck91*
+// in check_test.go. As in flags_test.go, no command line here may be able to
+// serve: the one mount is of a bucket that holds no filesystem.
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
-	"io"
+	"maps"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,104 +29,44 @@ import (
 	"strata/internal/store"
 )
 
-// bt51Edited is the fixture's snapshot at epoch with from replaced by to in its
-// JSON: its key, which names the right digest, and its stored bytes.
-func bt51Edited(t *testing.T, epoch uint64, from, to string) (string, []byte) {
-	t.Helper()
-	_, stored := cmd46Stored(t, epoch)
-	zr, err := gzip.NewReader(bytes.NewReader(stored))
-	if err != nil {
-		t.Fatalf("setup: gunzip: %v", err)
-	}
-	plain, err := io.ReadAll(zr)
-	if err != nil {
-		t.Fatalf("setup: gunzip: %v", err)
-	}
-	if n := strings.Count(string(plain), from); n != 1 {
-		t.Fatalf("setup: the fixture's JSON holds %q %d times, want once", from, n)
-	}
-	edited := cmd46Gzip(t, strings.Replace(string(plain), from, to, 1))
-	return cmd46Key(epoch, edited), edited
-}
-
-// bt51WantCommands requires the status 3, the whole of stdout and one error that
-// contains text of info and of check. check prints nothing on stdout.
-func bt51WantCommands(t *testing.T, dir, info, text string) {
-	t.Helper()
-	for _, tc := range []struct{ name, stdout string }{
-		{"info", info},
-		{"check", ""},
-	} {
-		what := "strata admin " + tc.name + " (ADR 0051 section 5)"
-		got := cmd46Run(t, tc.name, dir)
-		cmd46Want(t, what, got, 3, tc.stdout, text)
-		cmd46WantASCII(t, what+" stdout", got.stdout)
-		for _, line := range cmd46Errors(t, what, got.stderr) {
-			cmd46WantASCII(t, what+" error", line)
-		}
-	}
-}
-
-// TestCommandsOnARefusedSnapshot is ADR 0051 section 5 for a current snapshot
-// that section 4 refuses.
-func TestCommandsOnARefusedSnapshot(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		from, to string
-		text     string
-	}{
-		{"a chunk size of 0", `"chunk_size":4096`, `"chunk_size":0`, "chunk size 0 is below the minimum of 4096"},
-		{"a name that is a path", `"e":{"a":2,`, `"e":{"../../x":2,`,
-			`inode 1 has the entry "../../x", which is not a file name`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir, _ := cmd46Bucket(t, 6)
-			key, stored := bt51Edited(t, 7, tc.from, tc.to)
-			cmd46Put(t, dir, key, stored)
-			cmd46PutRoot(t, dir, 2, 7, 12345, key, "host/1")
-			bt51WantCommands(t, dir,
-				cmd46Head(dir, 2, 12345, 7, "host/1", key, "damaged"),
-				"decode snapshot "+key+": "+tc.text+": "+cmd46Integrity)
-		})
-	}
-}
-
-// TestCommandsOnARootPointerThatIsTooLong is ADR 0051 section 5: info and
-// check print no line.
-func TestCommandsOnARootPointerThatIsTooLong(t *testing.T) {
-	dir, _ := cmd46Bucket(t, 6, 7)
-	l, err := store.OpenLocal(dir)
-	if err != nil {
-		t.Fatalf("setup: store.OpenLocal(%q): %v", dir, err)
-	}
-	root, err := l.Get(context.Background(), "root")
-	if err != nil || len(root) > 65537 {
-		t.Fatalf("setup: Get of the root pointer = %d bytes and %v", len(root), err)
-	}
-	cmd46Put(t, dir, "root", append(bytes.Clone(root), bytes.Repeat([]byte(" "), 65537-len(root))...))
-	bt51WantCommands(t, dir, "",
-		"read root pointer: store: GET root: at least 65537 bytes, which is more than the 65536 allowed: "+cmd46Integrity)
-}
-
-// TestAMountThatFailsPrintsOneASCIILine is ADR 0051 section 6 for a mount: the
-// key of a snapshot, which a format-1 root pointer can hold with any characters,
-// reaches the terminal only as Go escapes. Log records are not judged here.
+// TestAMountThatFailsPrintsOneASCIILine is ADR 0051 section 6 for the mount and for
+// each command that names a key of the bucket: a key with any characters reaches the
+// terminal only as Go escapes, and nothing in the bucket changes. Log records are not
+// judged here.
 func TestAMountThatFailsPrintsOneASCIILine(t *testing.T) {
 	odd := string(rune(0x1b)) + "[31m" + string(rune('\n')) + string(rune(0xe4))
 	dir := cmd46Empty(t)
-	cmd46PutRoot(t, dir, 1, 3, 12345, "snapshots/"+odd, "host/1")
-	got := flags49Run(t, "--read-only", "--listen", "127.0.0.1:0", "--bucket", dir)
-	const what = "a mount whose root pointer names an odd key (ADR 0051 section 6)"
-	if got.status != 1 {
-		t.Errorf("%s = %d, want 1. Its stderr:\n%q", what, got.status, got.stderr)
+	if err := os.WriteFile(filepath.Join(dir, odd), []byte("x"), 0o644); err != nil {
+		t.Fatalf("setup: WriteFile: %v", err)
 	}
-	errs := cmd46Errors(t, what, got.stderr)
-	if len(errs) != 1 {
-		t.Fatalf("%s printed the errors %q, want exactly one. Its stderr:\n%q", what, errs, got.stderr)
-	}
-	cmd46WantASCII(t, what+" error", errs[0])
-	if want := "snapshots/" + strings.Trim(strconv.QuoteToASCII(odd), `"`); !strings.Contains(errs[0], want) {
-		t.Errorf("%s printed the error %q, want it to name the key as %s", what, errs[0], want)
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"a mount", []string{"--read-only", "--listen", "127.0.0.1:0", "--bucket", dir}},
+		{"create", []string{"admin", "create", "--bucket", dir, "--no-encryption"}},
+		{"info", []string{"admin", "info", "--bucket", dir}},
+		{"check", []string{"admin", "check", "--bucket", dir}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := cmd46Tree(t, dir)
+			got := flags49Run(t, tc.args...)
+			what := tc.name + " of a bucket that holds an odd key (ADR 0051 section 6)"
+			if after := cmd46Tree(t, dir); !maps.Equal(after, before) {
+				t.Errorf("%s changed the bucket\n  from %q\n  to   %q\nwant nothing changed", what, before, after)
+			}
+			if got.status != 1 || got.stdout != "" {
+				t.Errorf("%s = %d with stdout %q, want 1 and nothing. Its stderr:\n%q", what, got.status, got.stdout, got.stderr)
+			}
+			errs := cmd46Errors(t, what, got.stderr)
+			if len(errs) != 1 {
+				t.Fatalf("%s printed the errors %q, want exactly one. Its stderr:\n%q", what, errs, got.stderr)
+			}
+			cmd46WantASCII(t, what+" error", errs[0])
+			if want := strconv.QuoteToASCII(odd); !strings.Contains(errs[0], want) {
+				t.Errorf("%s printed the error %q, want it to name the key as %s", what, errs[0], want)
+			}
+		})
 	}
 }
 

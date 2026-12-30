@@ -1,23 +1,20 @@
 package nfs
 
-// Clean-room wire test for ADR 0025, "A regular file's owner may read, write
-// and truncate it whatever its mode, execute permission is enough to read it,
-// and ACCESS reports the mode alone"
-// (docs/adr/0025-a-files-owner-may-read-and-write-it-whatever-its-mode.md),
-// as revised on 2026-11-15. It is A10 of that ADR's §6, written from §1 ("What
-// a client can observe"), §4 ("One path asks no ACCESS first") and §6, and from
-// ADR 0007 §5 (the encodings of sattr3, fattr3, SETATTR, CREATE and their
-// replies) and its Assumption 9, without reading the implementation.
+// Clean-room wire test for ADR 0077, "A create that opens an existing file is
+// judged as that open"
+// (docs/adr/0077-a-create-that-opens-an-existing-file-is-judged-as-that-open.md),
+// written from §1, §2 and §6, and from ADR 0007 §5 (the encodings of sattr3,
+// fattr3, SETATTR, CREATE and their replies), without reading the
+// implementation. It began as A10 of ADR 0025 §6. ADR 0077 §2 changed the rule
+// for the CREATE, and ADR 0025 §1 still holds for the owner's WRITE.
 //
 // The path: a client that takes a name to be absent opens it by sending an
-// UNCHECKED CREATE, and asks no ACCESS first. If the name is the caller's own
-// regular file, the handler makes one call of Create. Create of blobfs finds
-// the file and then applies the CREATE's size in a second step of its own, as a
-// size change by the caller. It drops a refusal of it, so the answer is NFS3_OK
-// either way (ADR 0007 §5 and Assumption 9; ADR 0077 §7). Since ADR 0025 §1 a
-// regular file's owner may truncate and write it whatever its mode, so that
-// size truncates the owner's read-only file and the owner's WRITE then lands; a
-// caller the mode denies gains nothing.
+// UNCHECKED CREATE, and asks no ACCESS first. If the name is that of a regular
+// file, Create judges the caller by the mode of the file, as an open would. A
+// CREATE with another size than the file has needs write permission, also from
+// the owner. For the size that the file has, the owner needs none, since the
+// call can be the one that made the file, sent again (ADR 0077 §2). The owner's
+// WRITE then lands whatever the mode (ADR 0025 §1).
 //
 // It drives the server over a real TCP socket with startServer, as
 // max_file_size_test.go does: no sleeps, no COMMIT, and no ACCESS anywhere,
@@ -85,26 +82,26 @@ func oaGetAttr(t *testing.T, c *rpcClient, fh []byte, what string) (mode uint32,
 	return mode, size
 }
 
-// TestNFSUncheckedCreateWithASizeTruncatesItsOwnersReadOnlyFile pins ADR 0025
-// §6's A10 (§1, "What a client can observe"; §4, "One path asks no ACCESS
-// first"). The owner, uid 501, creates ro.bin with a GUARDED CREATE, writes 100
-// bytes to it, and with SETATTR sets its mode to 0o444 and the root
+// TestNFSUncheckedCreateWithASizeIsJudgedByTheFilesMode pins ADR 0077 §2 and §6
+// on the wire. The owner, uid 501, creates ro.bin with a GUARDED CREATE, writes
+// 100 bytes to it, and with SETATTR sets its mode to 0o444 and the root
 // directory's to 0o777, so that the setup does not rest on the override and
 // another caller may add a name in the root. Then:
 //
 //   - a client sending uid 502 and gid 30 sends an UNCHECKED CREATE of ro.bin
-//     with size 0. Its status is not pinned, since Create of blobfs applies the
-//     size in a second step of its own, and drops a refusal of it (ADR 0007,
-//     Assumption 9; ADR 0077 §7); GETATTR still reports size 100 and mode
-//     0o444, since the size is refused to a caller the mode denies;
-//   - the owner sends the same CREATE. It answers NFS3_OK with attributes whose
-//     size is 0, and GETATTR of the handle the first CREATE returned reports
-//     size 0 and mode 0o444;
-//   - the owner's WRITE of 10 bytes at 0 to that handle answers NFS3_OK with
-//     count 10, and GETATTR reports size 10 and mode 0o444.
+//     with size 0. It answers NFS3ERR_ACCES, 13, and GETATTR still reports size
+//     100 and mode 0o444;
+//   - the owner sends the same CREATE. It answers NFS3ERR_ACCES too, and
+//     GETATTR reports the same;
+//   - the owner sends it with size 100, the size that the file has. It answers
+//     NFS3_OK, with the handle of the first CREATE and attributes whose size is
+//     100;
+//   - the owner's WRITE of 10 other bytes at 0 to that handle answers NFS3_OK
+//     with count 10, GETATTR reports size 100 and mode 0o444, and the owner's
+//     READ returns those 10 bytes and then the 90 old ones.
 //
 // No call the test makes is an ACCESS, which is the path.
-func TestNFSUncheckedCreateWithASizeTruncatesItsOwnersReadOnlyFile(t *testing.T) {
+func TestNFSUncheckedCreateWithASizeIsJudgedByTheFilesMode(t *testing.T) {
 	addr, _, _ := startServer(t)
 	c := dial(t, addr)
 	root := mountRoot(t, c)
@@ -130,7 +127,7 @@ func TestNFSUncheckedCreateWithASizeTruncatesItsOwnersReadOnlyFile(t *testing.T)
 		t.Fatalf("setup: GETATTR of ro.bin = mode %#o, size %d, want mode 0o444, size 100", mode, size)
 	}
 
-	// Another caller, whom the mode denies write: the size is refused to it.
+	// Another caller, whom the mode denies write.
 	c2 := dial(t, addr)
 	c2.uid, c2.gid = 502, 30
 	if rep := nmfsCreate(t, c2, root, "other.bin", nmfsGuarded, 0); rep.status != nmfsOK {
@@ -138,44 +135,63 @@ func TestNFSUncheckedCreateWithASizeTruncatesItsOwnersReadOnlyFile(t *testing.T)
 			"502:30 status = %d, want NFS3_OK: without it, 502's UNCHECKED CREATE of ro.bin could "+
 			"be refused at the directory and never reach the size", rep.status)
 	}
-	rep2 := nmfsCreate(t, c2, root, "ro.bin", nmfsUnchecked, 0)
-	t.Logf("UNCHECKED CREATE of ro.bin with size 0 by 502:30: status %d, attributes %v, size %d "+
-		"(the status is not pinned: ADR 0007, Assumption 9)", rep2.status, rep2.hasAttr, rep2.size)
+	if rep := nmfsCreate(t, c2, root, "ro.bin", nmfsUnchecked, 0); rep.status != stkAcces {
+		t.Errorf("an UNCHECKED CREATE of ro.bin, of mode 0o444 and 100 bytes, with size 0 by 502:30 status = %d, "+
+			"want NFS3ERR_ACCES, %d: another size than the file has needs write permission by its mode (ADR "+
+			"0077 §2, line 7, and §6)", rep.status, stkAcces)
+	}
 	if mode, size := oaGetAttr(t, c, fh, "ro.bin after 502's CREATE"); mode != 0o444 || size != 100 {
 		t.Errorf("after an UNCHECKED CREATE of ro.bin with size 0 by 502:30, neither its owner nor in "+
-			"its group, GETATTR of ro.bin = mode %#o, size %d, want mode 0o444, size 100: the size is "+
-			"refused to a caller the mode denies, and the override is the owner's alone (ADR 0025 §1, "+
-			"§6 A10)", mode, size)
+			"its group, GETATTR of ro.bin = mode %#o, size %d, want mode 0o444, size 100: a refusal "+
+			"changes nothing (ADR 0077 §3)", mode, size)
 	}
 
-	// The owner: the CREATE's size truncates its own read-only file.
-	rep := nmfsCreate(t, c, root, "ro.bin", nmfsUnchecked, 0)
-	if rep.status != nmfsOK {
-		t.Errorf("the owner's UNCHECKED CREATE of its existing ro.bin, of mode 0o444, with size 0 "+
-			"status = %d, want NFS3_OK (ADR 0025 §1, §6 A10; ADR 0007 §5)", rep.status)
-	} else if !rep.hasAttr || rep.size != 0 {
-		t.Errorf("the owner's UNCHECKED CREATE of its existing ro.bin, of mode 0o444, with size 0: "+
-			"obj_attributes present %v, size %d, want attributes with size 0: the size is applied "+
-			"as a size change by the file's owner, which the owner override allows (ADR 0025 §1, "+
-			"§4, §6 A10)", rep.hasAttr, rep.size)
+	// The owner, whom the mode denies write too: another size is refused.
+	if rep := nmfsCreate(t, c, root, "ro.bin", nmfsUnchecked, 0); rep.status != stkAcces {
+		t.Errorf("the owner's UNCHECKED CREATE of its existing ro.bin, of mode 0o444 and 100 bytes, with size 0 "+
+			"status = %d, want NFS3ERR_ACCES, %d: the owner needs write permission by the mode for another "+
+			"size than the file has (ADR 0077 §2, lines 4 and 7, and §6)", rep.status, stkAcces)
 	}
-	if mode, size := oaGetAttr(t, c, fh, "ro.bin after its owner's CREATE"); mode != 0o444 || size != 0 {
-		t.Errorf("after its owner's UNCHECKED CREATE of ro.bin with size 0, GETATTR of the handle "+
-			"the first CREATE returned = mode %#o, size %d, want mode 0o444, size 0: the size "+
-			"truncates the owner's read-only file, and the mode is as it was (ADR 0025 §1, §4, "+
-			"§6 A10)", mode, size)
+	if mode, size := oaGetAttr(t, c, fh, "ro.bin after its owner's refused CREATE"); mode != 0o444 || size != 100 {
+		t.Errorf("after its owner's UNCHECKED CREATE of ro.bin with size 0, GETATTR of ro.bin = mode %#o, "+
+			"size %d, want mode 0o444, size 100: a refusal changes nothing (ADR 0077 §3)", mode, size)
+	}
+
+	// The owner, with the size that the file has.
+	rep := nmfsCreate(t, c, root, "ro.bin", nmfsUnchecked, 100)
+	if rep.status != nmfsOK {
+		t.Errorf("the owner's UNCHECKED CREATE of its existing ro.bin, of mode 0o444, with size 100, the size "+
+			"that it has, status = %d, want NFS3_OK: the call can be the one that made the file, sent again "+
+			"(ADR 0077 §2, line 4)", rep.status)
+	} else {
+		if !bytes.Equal(rep.fh, fh) {
+			t.Errorf("the owner's UNCHECKED CREATE of its existing ro.bin with size 100 returned the handle %x, "+
+				"want that of the first CREATE, %x: it opens the file that is there (ADR 0077 §3, §6)", rep.fh, fh)
+		}
+		if !rep.hasAttr || rep.size != 100 {
+			t.Errorf("the owner's UNCHECKED CREATE of its existing ro.bin with size 100: obj_attributes present "+
+				"%v, size %d, want attributes with size 100 (ADR 0077 §6)", rep.hasAttr, rep.size)
+		}
 	}
 
 	// The owner's WRITE through the same handle, as the descriptor a client
-	// holds after the creating open would send it.
-	wrep := nmfsWrite(t, c, fh, 0, data[:10])
+	// holds after the creating open would send it. Its bytes differ from those
+	// that the file has, so that a WRITE without effect shows in the READ below.
+	fresh := []byte("new bytes!")
+	wrep := nmfsWrite(t, c, fh, 0, fresh)
 	if wrep.status != nmfsOK || wrep.count != 10 {
 		t.Errorf("the owner's WRITE of 10 bytes at 0 to ro.bin, of mode 0o444, = status %d, count %d, "+
 			"want NFS3_OK with count 10: the owner of a regular file may write it whatever its mode "+
-			"(ADR 0025 §1, §4, §6 A10)", wrep.status, wrep.count)
+			"(ADR 0025 §1; ADR 0077 §2)", wrep.status, wrep.count)
 	}
-	if mode, size := oaGetAttr(t, c, fh, "ro.bin after its owner's WRITE"); mode != 0o444 || size != 10 {
+	if mode, size := oaGetAttr(t, c, fh, "ro.bin after its owner's WRITE"); mode != 0o444 || size != 100 {
 		t.Errorf("after its owner's WRITE of 10 bytes at 0, GETATTR of ro.bin = mode %#o, size %d, "+
-			"want mode 0o444, size 10 (ADR 0025 §1, §6 A10)", mode, size)
+			"want mode 0o444, size 100: the bytes are inside the file, which no CREATE has cut", mode, size)
+	}
+	want := append(bytes.Clone(fresh), data[len(fresh):]...)
+	if st, got := rsRead(t, c, fh, "ro.bin after its owner's WRITE"); st != nmfsOK || !bytes.Equal(got, want) {
+		t.Errorf("after its owner's WRITE of %q at 0, the owner's READ of ro.bin = status %d, %q, want NFS3_OK, %q: "+
+			"the 10 bytes written and then the 90 old ones, since a WRITE answered NFS3_OK has taken effect and no "+
+			"CREATE has cut the file (ADR 0025 §1; ADR 0077 §2, §3)", fresh, st, got, want)
 	}
 }

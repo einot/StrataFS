@@ -2,6 +2,11 @@
 
 - **Status:** Accepted
 - **Date:** 2026-09-22
+- **Note:** 2026-12-30 — with the cutover (part K9f of ADR 0069), a `--max-dirty`
+  of 0 or less is refused, and so is one below the least value of the
+  filesystem, where §1 took 0 or less as no limit (ADR 0069 §17). What is
+  charged and how a call waits is in ADR 0068 §8 and §9. The rest of this ADR
+  binds `internal/blobfs` alone, which strata no longer mounts.
 - **Revised:** 2026-09-22 — §2 is rewritten to account `cap(v)` rather than
   `len(v)` over each open file's `dirty` map. The buffers are allocated at full
   chunk capacity, so a `len`-shaped charge does not bound resident memory,

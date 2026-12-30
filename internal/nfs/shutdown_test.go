@@ -8,8 +8,10 @@ package nfs
 //
 // Covered:
 //   - E1: TestShutdownAnswersNoCallAfterTheFinalCommit.
+//   - ADR 0069 §19, the stop, step 1, that points go on during the drain:
+//     TestShutdownAnswersACreateThatWaitsForItsPoint.
 //
-// It samples NfsDurability's AnsweredAfterFinal and LateDispatch against the
+// E1 samples NfsDurability's AnsweredAfterFinal and LateDispatch against the
 // code at 37be4f6: a CREATE sent after shutdown began must be neither
 // executed nor answered, so the final commit holds every change that was
 // answered.
@@ -30,13 +32,12 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"strata/internal/blobfs"
+	"strata/internal/bucketfs"
 	"strata/internal/store"
 	"strata/internal/sunrpc"
 	"strata/internal/vfs"
@@ -234,24 +235,21 @@ func e1Do[T any](t *testing.T, what string, fn func() T) T {
 // still unread when the server closes the connection, so the close may reset
 // it and drop the first reply, which Assumption 11 accepts and this test only
 // logs.
+//
+// The mount does not wait for a namespace change to be stored (ADR 0068 §6,
+// --async-namespace), and its interval is an hour. So the CREATE is answered
+// from memory, and only the last point, that of Close, stores it.
 func TestShutdownAnswersNoCallAfterTheFinalCommit(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "bucket")
-	st, err := store.NewLocal(dir)
-	if err != nil {
-		t.Fatalf("setup: store.NewLocal: %v", err)
-	}
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	fs, err := blobfs.New(context.Background(), blobfs.Config{
-		Store:          st,
-		ChunkSize:      8192,
-		OwnerUID:       501,
-		OwnerGID:       20,
-		CommitInterval: time.Hour, // no tick: only Close commits
-		Log:            log,
+	dir, st := createTestFilesystem(t)
+	fs := openTestFilesystem(t, st, func(o *bucketfs.Options) { o.AsyncNamespace = true })
+	// For a test that ends early: a second Close returns what the first did (ADR
+	// 0069 §1). This cleanup runs after the server's.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), e1Bound)
+		defer cancel()
+		_ = fs.Close(ctx)
 	})
-	if err != nil {
-		t.Fatalf("setup: blobfs.New: %v", err)
-	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	h := &e1Handler{
 		inner:   NewServer(fs, fs.WriteVerf(), log),
@@ -361,22 +359,18 @@ func TestShutdownAnswersNoCallAfterTheFinalCommit(t *testing.T) {
 	}
 
 	// A later process mounts the bucket.
-	st2, err := store.NewLocal(dir)
+	st2, err := store.OpenLocal(dir)
 	if err != nil {
-		t.Fatalf("store.NewLocal over the same directory: %v", err)
+		t.Fatalf("store.OpenLocal over the same directory: %v", err)
 	}
-	fs2, err := blobfs.New(context.Background(), blobfs.Config{
-		Store:          st2,
-		ChunkSize:      8192,
-		OwnerUID:       501,
-		OwnerGID:       20,
-		CommitInterval: time.Hour,
-		ReadOnly:       true,
-		Log:            log,
+	fs2 := openTestFilesystem(t, st2, func(o *bucketfs.Options) { o.ReadOnly = true })
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), e1Bound)
+		defer cancel()
+		if err := fs2.Close(ctx); err != nil {
+			t.Errorf("closing the read-only mount = %v, want nil", err)
+		}
 	})
-	if err != nil {
-		t.Fatalf("blobfs.New, read-only, over the bucket the final commit wrote: %v", err)
-	}
 	caller := vfs.Caller{UID: 501, GID: 20}
 	lookupErr := func(name string) error {
 		return e1Do(t, "Lookup "+name, func() error {
@@ -392,5 +386,182 @@ func TestShutdownAnswersNoCallAfterTheFinalCommit(t *testing.T) {
 	if err := lookupErr("b"); !errors.Is(err, vfs.ErrNoEnt) {
 		t.Errorf("Lookup of %q after the restart = %v, want vfs.ErrNoEnt: the CREATE sent after shutdown began "+
 			"was never executed (ADR 0033 §1; §10, E1)", "b", err)
+	}
+}
+
+// e1DrainStore is a bucket that holds each Put until the test releases it. A
+// point stores its blocks with Put, and then fsinfo with PutIfMatch. So while a
+// Put is held, no point can end.
+type e1DrainStore struct {
+	*store.Local
+	enter   sync.Once
+	entered chan struct{} // closed when the first Put is held
+	free    sync.Once
+	release chan struct{}
+}
+
+func (s *e1DrainStore) Put(ctx context.Context, key string, data []byte) error {
+	s.enter.Do(func() { close(s.entered) })
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return s.Local.Put(ctx, key, data)
+}
+
+// open releases every Put. It may be called more than once.
+func (s *e1DrainStore) open() {
+	s.free.Do(func() { close(s.release) })
+}
+
+// e1DrainHandler notes a CREATE that returned before the store was released.
+type e1DrainHandler struct {
+	sunrpc.Handler
+	release <-chan struct{}
+	isEarly atomic.Bool
+}
+
+func (h *e1DrainHandler) Call(ctx context.Context, proc uint32, cred sunrpc.Cred, args *xdr.Reader, res *xdr.Writer) error {
+	err := h.Handler.Call(ctx, proc, cred, args, res)
+	if proc == e1ProcCreate {
+		select {
+		case <-h.release:
+		default:
+			h.isEarly.Store(true)
+		}
+	}
+	return err
+}
+
+// TestShutdownAnswersACreateThatWaitsForItsPoint is ADR 0069 §19, the stop,
+// step 1: consistency points go on while the calls that run are drained, so a
+// call that waits for one still gets its answer. The mount has the default
+// mode, in which a CREATE waits until it is stored (ADR 0068 §6).
+//
+// The order of the events:
+//  1. The point of the CREATE holds in its first upload.
+//  2. Shutdown begins, which the end of an idle connection shows.
+//  3. The store is released, so the rest of the point runs during the drain.
+//  4. The reply is read, and Shutdown returns.
+//  5. Only then is Close called.
+//
+// The release comes after the beginning of Shutdown. So a CREATE that did not
+// return before the release was still running when Shutdown began. One that did
+// return before it makes the test fail, since it would show nothing.
+//
+// The connection carries one call alone. A second record that nobody reads
+// could reset it and drop the reply (ADR 0033, Assumption 11).
+func TestShutdownAnswersACreateThatWaitsForItsPoint(t *testing.T) {
+	dir, local := createTestFilesystem(t)
+	held := &e1DrainStore{Local: local, entered: make(chan struct{}), release: make(chan struct{})}
+	fs := openTestFilesystem(t, local, func(o *bucketfs.Options) { o.Objects = held })
+	closeFS := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), e1Bound)
+		defer cancel()
+		return fs.Close(ctx)
+	}
+	// For a test that ends early: a second Close returns what the first did (ADR
+	// 0069 §1). This cleanup runs after the server's, which releases the store.
+	t.Cleanup(func() { _ = closeFS() })
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := &e1DrainHandler{Handler: NewServer(fs, fs.WriteVerf(), log), release: held.release}
+	rpc := sunrpc.NewServer(log)
+	rpc.Register(ProgramNFS, VersionNFS, h)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("setup: listen: %v", err)
+	}
+	serveCtx, cancelServe := context.WithCancel(context.Background())
+	go rpc.Serve(serveCtx, ln)
+	t.Cleanup(func() {
+		held.open()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = rpc.Shutdown(ctx)
+		cancelServe()
+		ln.Close()
+	})
+
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	idle, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatalf("dial the idle connection: %v", err)
+	}
+	t.Cleanup(func() { idle.Close() })
+
+	const xid uint32 = 0x3391
+	e1Send(t, conn, e1CreateRecord(xid, []byte(fs.Root()), "a"), "CREATE a")
+	select {
+	case <-held.entered:
+	case <-time.After(e1Bound):
+		t.Fatalf("no point began to store the CREATE within %v, want one, since the CREATE waits for it (ADR 0068 §6)", e1Bound)
+	}
+
+	shut := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), e1Bound)
+		defer cancel()
+		shut <- rpc.Shutdown(ctx)
+	}()
+	e1ExpectClosed(t, idle, e1Bound, "an idle connection closes once shutdown begins (ADR 0033 §1, §4)")
+	if t.Failed() {
+		t.Fatal("it is not known that Shutdown has begun, so the rest of the test would show nothing")
+	}
+	if h.isEarly.Load() {
+		t.Fatal("the CREATE returned while its point was held, so it did not wait when Shutdown began, and the test shows nothing")
+	}
+
+	held.open()
+
+	rec, err := e1ReadRecord(conn, e1Bound)
+	if err != nil {
+		t.Fatalf("the CREATE got no reply: %v, want NFS3_OK: points go on during the drain, so a call that waits for one "+
+			"gets its answer (ADR 0069 §19, the stop, step 1)", err)
+	}
+	if status := testReplyStatus(t, rec, xid); status != uint32(vfs.OK) {
+		t.Errorf("the CREATE answered status %d, want NFS3_OK (ADR 0069 §19, the stop, step 1)", status)
+	}
+	// The handler returned before the reply was written, so this is its last word.
+	if h.isEarly.Load() {
+		t.Fatal("the CREATE returned before the store was released, so it did not wait for its point, and the test shows nothing")
+	}
+	select {
+	case err := <-shut:
+		if err != nil {
+			t.Errorf("Shutdown = %v, want nil: the only call was answered (ADR 0033 §4)", err)
+		}
+	case <-time.After(e1Bound):
+		t.Fatalf("Shutdown has not returned within %v after the reply (ADR 0033 §4)", e1Bound)
+	}
+
+	if err := e1Do(t, "fs.Close", closeFS); err != nil {
+		t.Fatalf("fs.Close = %v, want nil (ADR 0069 §19, the stop, step 2)", err)
+	}
+
+	// A later process mounts the bucket.
+	later, err := store.OpenLocal(dir)
+	if err != nil {
+		t.Fatalf("store.OpenLocal over the same directory: %v", err)
+	}
+	fs2 := openTestFilesystem(t, later, func(o *bucketfs.Options) { o.ReadOnly = true })
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), e1Bound)
+		defer cancel()
+		if err := fs2.Close(ctx); err != nil {
+			t.Errorf("closing the read-only mount = %v, want nil", err)
+		}
+	})
+	err = e1Do(t, "Lookup a", func() error {
+		_, _, err := fs2.Lookup(context.Background(), vfs.Caller{UID: 501, GID: 20}, fs2.Root(), "a")
+		return err
+	})
+	if err != nil {
+		t.Errorf("Lookup of %q in a new mount = %v, want nil: its CREATE was answered with NFS3_OK (ADR 0068 §6)", "a", err)
 	}
 }

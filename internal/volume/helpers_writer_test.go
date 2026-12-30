@@ -37,7 +37,7 @@ const (
 	msgUnchanged = "fsinfo is still the one this mount holds, so the doubt is over; the next point uses the ETag just read"
 	msgEarlier   = "an earlier write of fsinfo by this mount was stored late; the next point follows it"
 	msgOlder     = "fsinfo is older than the one this mount holds; the mount stores nothing until a read shows something else"
-	msgTheirs    = "another writer has written this bucket; mount it again to go on"
+	msgTheirs    = "another writer has written this bucket; copy what this mount has not stored before you stop it, and stop the other writer before you mount again"
 	msgGone      = "fsinfo is gone; this mount stores nothing more"
 	msgLevel     = "the level of the filesystem was raised; this mount stores nothing more"
 	msgUndecided = "fsinfo is in doubt, and the read that would settle it decided nothing"

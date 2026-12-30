@@ -76,16 +76,13 @@ This file says what the directory holds, how to read it and how to run it.
   twin without one (*Configuration files*).
 - **`NfsDurability.tla`**: two slices of the module ADR 0013 §1 names, which
   the owner's decision of 2026-12-06 put second (ADR 0013's `Revised` line of
-  that date). It is checked against `5ec6b73`, coder's commit for ADR 0060, for
-  the two rows that name `FS.syncCommit`, which that commit changed; against
-  `5a50d84`, coder's commit for ADR 0059, for the row that names `run`, which
-  that commit changed; against `e94beb9`, coder's commit for ADR 0058, for the
-  six rows that name `Server.serveConn`; against `5967457`, coder's commit for
-  ADR 0056, for the two rows that name `Server.admit`; against `b9a0685`, the
-  commit for ADR 0046, for the five other rows that name functions of
-  `cmd/strata/main.go`; against `0863080` for the
-  rows that name `FS.createEntry` and `FS.Rename`, which ADR 0047 changed; and
-  against `a78089a`, read whole, for every other row.
+  that date). Since 2026-12-29 its rows follow the mount of format 3 (part K9f
+  of ADR 0069). It is checked against `1b0cfcd` and the code of part K9e of
+  ADR 0069 on top of it, for the rows of `cmd/strata`, `internal/bucketfs`,
+  `internal/change` and `internal/point`; against `e94beb9`, coder's commit for
+  ADR 0058, for the six rows that name `Server.serveConn`; against `5967457`,
+  coder's commit for ADR 0056, for the two rows that name `Server.admit`; and
+  against `a78089a` for the rows that name `Server.Shutdown`.
   - The shutdown slice: what a clean shutdown does to the calls strata is
     serving and to the commits around them, for #82. It was written against
     `37be4f6`, the code before the fix, and checked against `eaad27e`,
@@ -96,17 +93,23 @@ This file says what the directory holds, how to read it and how to run it.
     states in about a second; the four that named #82 flip with the fix, and
     are calibrated again (*MustHold and MustFail*).
   - The slice for the synchronous procedures, for #83, by ADR 0042: the
-    property `SyncOpsDurable`, which today's design violates, a gap that ADR
-    accepts until the redesign, and the member `CommitBeforeReply`, the
-    redesign's, which no code has and with which the property holds. It adds
+    property `SyncOpsDurable`, and the member `CommitBeforeReply`, with which
+    it holds. The mount of format 2 had no such member, a gap that ADR 0042
+    accepted until the redesign. The mount of format 3 has it, unless
+    `--async-namespace` is given (ADR 0068 §6). The slice adds
     no variable and no action, so the eleven rows above keep their outcomes
     and their states: the session ran them before and after it, and each had
-    the same exit status, generated count and distinct-state count. Its two
-    rows were calibrated from the session's runs of 2026-12-12:
-    `NfsDurability_AnsweredBeforeCommit` fails by `Admit`, `Apply`, `Reply`,
-    and `NfsDurability_CommitBeforeReply` finds 540 distinct states.
-- **Its 13 configurations**, `NfsDurability.cfg` and `NfsDurability_*.cfg`:
-  seven MustHold and six MustFail. `NfsDurability` and
+    the same exit status, generated count and distinct-state count. Its first
+    two rows were calibrated from the session's runs of 2026-12-12:
+    `NfsDurability_AnsweredBeforeCommit` failed by `Admit`, `Apply`, `Reply`,
+    and `NfsDurability_CommitBeforeReply` finds 540 distinct states. The first
+    has flipped since, and `NfsDurability_NoCommitBeforeReply` is new. Both
+    rows were calibrated from the session's runs of 2026-12-30, for part K9f of
+    ADR 0069. `NfsDurability_AnsweredBeforeCommit` now holds, with 540 distinct
+    states. `NfsDurability_NoCommitBeforeReply` fails by `Admit`, `Apply`,
+    `Reply`, as the other one did before it flipped.
+- **Its 14 configurations**, `NfsDurability.cfg` and `NfsDurability_*.cfg`:
+  eight MustHold and six MustFail. `NfsDurability` and
   `NfsDurability_TwoConns` hold ADR 0033's whole fix and list every property
   of the shutdown slice.
   Four, `NfsDurability_AnsweredAfterFinal`, `NfsDurability_LateDispatch`,
@@ -115,11 +118,13 @@ This file says what the directory holds, how to read it and how to run it.
   MustHold with all six when ADR 0033's code landed, keeping their two
   invariants. Five remove one member each from `NfsDurability`.
   `OneFinalCommit` has none, for the reason the module's J7 gives.
-  `NfsDurability_AnsweredBeforeCommit` is `NfsDurability`'s constants, so
-  today's design, with `SyncOpsDurable`, and shows #83's gap: it must fail
-  until the redesign's commit before the reply lands and flips it.
-  `NfsDurability_CommitBeforeReply` adds that member and lists every
-  property of the module.
+  `NfsDurability_AnsweredBeforeCommit` showed #83's gap, and flipped to
+  MustHold when strata began to mount format 3 alone, with `CommitBeforeReply`
+  added. It keeps its two invariants. `NfsDurability_NoCommitBeforeReply`
+  removes the member, and shows what `--async-namespace` gives up.
+  `NfsDurability_CommitBeforeReply` has the member and lists every
+  property of the module. Its comment says that no code has the member yet.
+  It is from before the code, and stays, as those of `FsinfoSwap` do.
 - **`FsinfoSwap.tla`**: how `fsinfo`, the one mutable object of format 3, is
   created, swapped, settled after a doubt and read again (ADR 0067 §11). It
   came before its code, `internal/volume`, and is checked against `615b79d`.
@@ -283,16 +288,18 @@ comments only, two for ADR 0039's fix of #79, which creates a
 filesystem only in an empty bucket, the second from its review, and one each
 for ADR 0046, ADR 0050, ADR 0051, ADR 0053 with ADR 0054, and ADR 0060, which
 changed comments only.
-`NfsDurability.tla` has ten:
+`NfsDurability.tla` has eleven:
 
 - one for ADR 0033's code, which six of its members describe;
 - one for ADR 0042's slice for the synchronous procedures;
 - two each for ADR 0056 and ADR 0058, one for the ways a connection can close
   and one for the trace pass at coder's commit;
 - one each for the trace passes at the commits for ADR 0046, ADR 0055,
-  ADR 0059 and ADR 0060.
+  ADR 0059 and ADR 0060;
+- one for the mount of format 3, which moved most rows of the trace to other
+  code, flipped one configuration and brought one.
 
-All but the first two changed comments only.
+All but the first two and the last changed comments only.
 `FsinfoSwap.tla` has four: one for the reservation of ADR 0074, and three for
 trace passes, which changed comments only: the first one, the one at part C1 of
 ADR 0073, and the one at part F2 of ADR 0067.
@@ -327,8 +334,8 @@ comment, apart from its `Spec:` line, for example:
   A MustFail configuration either removes, from `Fixes`, a fix the code has,
   which shows that the fix is needed, or names an open defect's issue, which
   shows the defect in the model. A defect an ADR accepts and documents is
-  open in this sense, as #83 is in `NfsDurability_AnsweredBeforeCommit`
-  (ADR 0042 §5).
+  open in this sense, as #83 was in `NfsDurability_AnsweredBeforeCommit`
+  until 2026-12-29 (ADR 0042 §5). No configuration shows an open defect now.
 
 When a fix lands, its defect's configuration flips to MustHold, with the fix
 added to its `Fixes`, and a MustFail configuration that removes the fix is
@@ -398,8 +405,10 @@ all three:
   ADR 0023 added, is listed by `CommitProtocol_Unlocked` and its three
   siblings, and holds in every older configuration, where the member it
   guards is absent (the module's J22). `SyncOpsDurable`, which ADR 0042
-  added, is listed by that ADR's two configurations alone, and would fail in
-  every older one of `NfsDurability`'s, since none has `CommitBeforeReply`.
+  added, is listed by that ADR's two configurations and by
+  `NfsDurability_NoCommitBeforeReply`. It would fail in every older one of
+  `NfsDurability`'s but `NfsDurability_CancelledCall`, since none has
+  `CommitBeforeReply`. That one has a single call, which commits by itself.
   `ReservedIsRefused`, which ADR 0067 got with ADR 0074, is listed by
   `FsinfoSwap_Reserve` alone among the MustHold ones. It holds in every older
   one, where nobody takes a reservation (the module's J16).

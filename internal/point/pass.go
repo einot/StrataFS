@@ -240,6 +240,7 @@ type try struct {
 // panic of step, it has let go of all.
 //
 // TLA+: docs/tla/ConsistencyPoint.tla Look, Apply
+// TLA+: docs/tla/NfsDurability.tla Apply
 func (a *Pass) try(step func(*change.Step) error) (t try, err error) {
 	giveBack, err := a.holdMoves()
 	if err != nil {

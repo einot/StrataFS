@@ -17,13 +17,13 @@ import (
 type kind struct {
 	name string
 	// create holds the arguments of each command that makes the filesystem.
-	// With none, the first mount makes it.
+	// They run before the first mount, which needs a filesystem.
 	create [][]string
 	flags  []string
 }
 
 var kinds = []kind{
-	{name: "blobfs", flags: []string{"--chunk-size", "4"}},
+	{name: "format3", create: [][]string{{"admin", "create", "--bucket", "{bucket}", "--no-encryption", "--chunk-size", "4"}}},
 }
 
 func kindOf(name string) (kind, error) {
@@ -40,15 +40,19 @@ func (k kind) config(binary string) harness.Config {
 }
 
 func TestKinds(t *testing.T) {
-	k, err := kindOf("blobfs")
+	if len(kinds) != 1 {
+		t.Errorf("the table has %d kinds, want only format3: %+v", len(kinds), kinds)
+	}
+	k, err := kindOf("format3")
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := k.config("/bin/strata")
-	if c.Binary != "/bin/strata" || len(c.Create) != 0 || !slices.Equal(c.Flags, []string{"--chunk-size", "4"}) {
-		t.Errorf("the config of blobfs is %+v", c)
+	create := [][]string{{"admin", "create", "--bucket", "{bucket}", "--no-encryption", "--chunk-size", "4"}}
+	if c.Binary != "/bin/strata" || !slices.EqualFunc(c.Create, create, slices.Equal[[]string]) || len(c.Flags) != 0 {
+		t.Errorf("the config of format3 is %+v, want the commands %q and no flags", c, create)
 	}
-	for _, name := range []string{"", "blob", "BLOBFS", "format3"} {
+	for _, name := range []string{"", "format", "FORMAT3", "blobfs"} {
 		if _, err := kindOf(name); err == nil {
 			t.Errorf("the kind %q is not in the table, and gave no error", name)
 		}

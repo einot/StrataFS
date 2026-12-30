@@ -74,7 +74,7 @@ type CheckOptions struct {
 
 	Memory   int64 // bytes that the run plans for: 1<<30. Below 1<<29 or above 1<<36 it is ErrMemory
 	Workers  int   // requests at once: 32
-	MaxNames int   // names of chunks held at once: Memory/16. A larger one is ErrMemory
+	MaxNames int   // names of chunks at once: Memory/16, at most math.MaxInt/32+1. Above Memory/16 it is ErrMemory
 	MaxTable int64 // bytes for what is known of objects: Memory/2. A larger one is ErrMemory
 	MaxLists int   // passes of StepList: 64
 }
@@ -177,8 +177,8 @@ func (r Result) Damaged() bool {
 }
 
 var (
-	// ErrMemory is for a Memory that is too small or too large, and for a MaxNames or a MaxTable above
-	// its default. No request was made.
+	// ErrMemory is for a Memory that is too small or too large, for a MaxNames above Memory/16, and for a
+	// MaxTable above Memory/2. No request was made.
 	ErrMemory = errors.New("a check needs from 512 MiB to 64 GiB of memory")
 	// ErrIncomplete is returned if the run got to its end and a part was not checked.
 	ErrIncomplete = errors.New("a part of the filesystem could not be checked; the report says which")

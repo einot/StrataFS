@@ -60,7 +60,7 @@ func TestLogOfAWritableMount(t *testing.T) {
 				"our_epoch", "5", "their_epoch", "4", "writer", "writer/4"),
 		}},
 		{"Theirs, an fsinfo", false, after(writeRefused, theirs), []record{
-			line(slog.LevelError, "another writer has written this bucket; mount it again to go on",
+			line(slog.LevelError, "another writer has written this bucket; copy what this mount has not stored before you stop it, and stop the other writer before you mount again",
 				"our_epoch", "5", "their_epoch", "6", "writer", "writer/6"),
 		}},
 		{"Theirs, no object", false, func(m *mount) {

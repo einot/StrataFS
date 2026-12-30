@@ -1,13 +1,16 @@
+//go:build unix
+
 package main
 
 // Clean-room tests of the refusal of a --bucket that begins like a URL of another
 // scheme, issue #189, written without reading the implementation, from
 // docs/adr/0067-a-filesystem-has-a-level-that-only-rises-and-strata-create-writes-fsinfo-last.md:
 // the last part of section 6, and test 32 of section 13. The rows that ADR 0036
-// section 1 pins are in bucket_spec_test.go.
+// section 1 pins are in bucket_spec_test.go. The helpers cmd46*, cr67* and sf76* are
+// in files that are only for unix, and so is this one.
 //
 // As in flags_test.go, no command line here may be able to serve: a mount carries
-// --chunk-size 1, which is refused before anything is opened (ADR 0049 section 4), or
+// --cache -1, which is refused before anything is opened (ADR 0069 section 17), or
 // --read-only with a directory that does not exist.
 
 import (
@@ -91,12 +94,13 @@ type bs67Line struct {
 }
 
 // bs67Lines are the mount's command lines and one for each command. A mount without
-// --chunk-size 1 is not here, since a build that takes the spec for a path would serve
+// --cache -1 is not here, since a build that takes the spec for a path would serve
 // where the directory exists.
 func bs67Lines() []bs67Line {
 	lines := []bs67Line{
-		{"mount", func(spec string) []string { return []string{"--bucket", spec, "--chunk-size", "1"} }, flags49Hint},
-		{"mount, with the letter", func(spec string) []string { return []string{"-b", spec, "--chunk-size", "1"} }, flags49Hint},
+		{"mount", func(spec string) []string { return []string{"--bucket", spec, "--cache", "-1"} }, flags49Hint},
+		{"mount, with the letter", func(spec string) []string { return []string{"-b", spec, "--cache", "-1"} }, flags49Hint},
+		{"create", func(spec string) []string { return []string{"admin", "create", "--bucket", spec, "--no-encryption"} }, cr67Hint},
 	}
 	for _, name := range cmd46Names {
 		lines = append(lines, bs67Line{name, func(spec string) []string { return []string{"admin", name, "--bucket", spec} },
@@ -168,13 +172,9 @@ func TestEveryCommandRefusesAnotherSchemeBesideSuchADirectory(t *testing.T) {
 		t.Run(line.name, func(t *testing.T) {
 			bs67Workdir(t)
 			dir := "./" + spec
-			key, stored := cmd46Stored(t, 7)
-			cmd46Put(t, dir, key, stored)
-			cmd46PutRoot(t, dir, 2, 7, 12345, key, "host/1")
+			cr67Make(t, dir, "")
 			bs67WantRefusal(t, line.args(spec), line.hint, bs67Text(spec))
-
-			cmd46Want(t, "strata admin info of "+dir, cmd46Run(t, "info", dir), 0,
-				cmd46Head(dir, 2, 12345, 7, "host/1", key, "ok")+cmd46Tail(1), "")
+			sf76WantSound(t, dir)
 		})
 	}
 }
@@ -183,8 +183,9 @@ func TestEveryCommandRefusesAnotherSchemeBesideSuchADirectory(t *testing.T) {
 // repeats the spec twice, once without quotes: the error is one ASCII line.
 func TestARefusedSchemePrintsOneASCIILine(t *testing.T) {
 	spec := "S3://b\n" + string(rune(0x1b)) + "[31m" + string(rune(0xe4))
-	text := "--bucket " + strconv.QuoteToASCII(spec) + " begins like a URL, and strata knows only s3:// and file://; " +
-		"for a directory with such a name, give ./" + bt51Quoted(spec)
+	quoted := strconv.QuoteToASCII(spec)
+	text := "--bucket " + quoted + " begins like a URL, and strata knows only s3:// and file://; " +
+		"for a directory with such a name, give ./" + quoted[1:len(quoted)-1]
 	for _, line := range bs67Lines() {
 		t.Run(line.name, func(t *testing.T) {
 			bs67Workdir(t)

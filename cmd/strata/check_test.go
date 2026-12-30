@@ -24,14 +24,16 @@ package main
 //
 // The command is "strata admin test-store", which was --check, since part K8 of
 // docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md.
-// The two tests at the end are of section 2 of that ADR: the row "list with
-// prefix", and what the report says of objects that stay. That the flag reaches
+// The three tests at the end are of section 2 of that ADR: the row "list with
+// prefix", that every probe object lies below strata-check/, and what the report
+// says of objects that stay. That the flag reaches
 // runCheck is in admin_command_test.go.
 //
-// Not covered, on purpose: that run passes --allow-unconditional-root to
-// blobfs.Config, and that runCheck's severity turns on store.ErrUnsupported
-// from any of the three probes, with the probes skipped after it, and on
-// nothing else, which ADR 0021 section 6 leaves to review.
+// Not covered here, on purpose: that the mount passes --allow-unconditional-root
+// to bucketfs.Options, which mount_flags_test.go tests, and that runCheck's
+// severity turns on store.ErrUnsupported from any of the three probes, with the
+// probes skipped after it, and on nothing else, which ADR 0021 section 6 leaves
+// to review.
 
 import (
 	"bytes"
@@ -338,6 +340,79 @@ func TestCheckSaysWhatComparesTheListing(t *testing.T) {
 	want := fmt.Sprintf("  [ok  ] %-34s %s", "list with prefix", "strata admin check compares what it lists with what the files name")
 	if got, _ := ck91Line(out, "list with prefix"); got != want {
 		t.Errorf("the row of the listing\n  got  %q\n  want %q\n(ADR 0070 section 2). The report:\n%s", got, want, out)
+	}
+}
+
+// ck70Keys is a store that notes the key of each write and each removal, whether it
+// succeeds or not, and the prefix of each listing.
+type ck70Keys struct {
+	store.Store
+	writes, deletes, lists []string
+}
+
+func (s *ck70Keys) Put(ctx context.Context, key string, data []byte) error {
+	s.writes = append(s.writes, key)
+	return s.Store.Put(ctx, key, data)
+}
+
+func (s *ck70Keys) PutIfMatch(ctx context.Context, key string, data []byte, etag string) (string, error) {
+	s.writes = append(s.writes, key)
+	return s.Store.PutIfMatch(ctx, key, data, etag)
+}
+
+func (s *ck70Keys) Delete(ctx context.Context, key string) error {
+	s.deletes = append(s.deletes, key)
+	return s.Store.Delete(ctx, key)
+}
+
+func (s *ck70Keys) List(ctx context.Context, prefix, after string, max int) ([]store.ObjectInfo, error) {
+	s.lists = append(s.lists, prefix)
+	return s.Store.List(ctx, prefix, after, max)
+}
+
+// TestCheckStaysBelowItsPrefix pins ADR 0070 sections 2 and 10, and ADR 0069 section
+// 25: everything that runCheck writes, deletes or lists lies below strata-check/. The
+// command also runs on a bucket that holds a filesystem, whose objects are elsewhere.
+func TestCheckStaysBelowItsPrefix(t *testing.T) {
+	const (
+		ref    = "ADR 0070 sections 2 and 10; ADR 0069 section 25"
+		prefix = "strata-check/"
+	)
+	for _, tc := range []struct {
+		name  string
+		noCAS bool // the store has no conditional writes, so a required probe fails
+	}{
+		{"every probe succeeds", false},
+		{"a required probe fails", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local := ck91Local(t)
+			s := &ck70Keys{Store: local}
+			if tc.noCAS {
+				s.Store = &ck91NoCAS{inner: local}
+			}
+			out, err := ck91Run(t, s, false)
+			if (err != nil) != tc.noCAS {
+				t.Errorf("runCheck = %v, want an error: %v (ADR 0021 section 2). The report:\n%s", err, tc.noCAS, out)
+			}
+			for _, calls := range []struct {
+				what string
+				keys []string
+			}{
+				{"wrote", s.writes},
+				{"deleted", s.deletes},
+				{"listed", s.lists},
+			} {
+				if len(calls.keys) == 0 {
+					t.Errorf("runCheck %s nothing, want at least one call, or this test proves nothing (%s). The report:\n%s", calls.what, ref, out)
+				}
+				for _, key := range calls.keys {
+					if !strings.HasPrefix(key, prefix) {
+						t.Errorf("runCheck %s %q, want only what begins with %q (%s)", calls.what, key, prefix, ref)
+					}
+				}
+			}
+		})
 	}
 }
 

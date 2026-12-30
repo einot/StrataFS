@@ -9,10 +9,10 @@
 // again. Only data that is missing or damaged, or that this release cannot read, gives
 // vfs.ErrIO. One function, (*FS).judge, decides between the two for each error.
 //
-// The package logs an outage of the store, an object that cannot be read, a name that does
-// not match its object, a fault of strata, and the counters of the block layer. No line has
-// the name of a file. Only the line for an outage has the text of an error, and that is the
-// text of the store.
+// The package logs the start, as "filesystem opened", an outage of the store, an object that
+// cannot be read, a name that does not match its object, a fault of strata, and the counters
+// of the block layer. No line has the name of a file. Only the line for an outage has the
+// text of an error, and that is the text of the store.
 //
 // Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §1, §2, §3, §4, §5, §6
 package bucketfs
@@ -97,6 +97,8 @@ var _ vfs.FS = (*FS)(nil)
 
 // Close stores the last changes and ends the mount. ctx needs a deadline (ADR 0068, O7). Its error is that of
 // point.Points.Stop. A second call returns what the first did.
+//
+// TLA+: docs/tla/NfsDurability.tla FinalCommit
 func (f *FS) Close(ctx context.Context) error {
 	f.closeOnce.Do(func() {
 		f.closeErr = f.points.Stop(ctx)

@@ -122,6 +122,8 @@ func (p *Points) answer(number uint64) {
 }
 
 // shut is the end of a clean stop. One hold fires Stop of the phase, if that is not Stopped, and Close of the mode.
+//
+// TLA+: docs/tla/NfsDurability.tla FinalCommit
 func (p *Points) shut() {
 	p.mu.Lock()
 	defer p.mu.Unlock()

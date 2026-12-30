@@ -25,6 +25,10 @@ refused, where §3 ignored them. What §1 returns for a spec did not change.
 **Revised:** 2026-12-29 — cross-reference only, for ADR 0070. `-check` becomes
 `strata admin test-store` with its part K8, so §2's refusal ends then. That
 command creates no local directory.
+**Revised:** 2026-12-30 — cross-reference only, for part K9f of ADR 0069. No
+mount creates a directory any more, so `openStore` and its table in §3 end
+there. `openExisting` opens every bucket, and calls `openS3` for S3. The text
+that began with `--read-only needs an existing directory` is gone (ADR 0069 §20).
 **Issue:** #78, #77
 
 ## Context

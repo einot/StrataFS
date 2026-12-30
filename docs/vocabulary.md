@@ -604,15 +604,9 @@ ADR 0013 §8 has a change of behaviour go spec first, and was checked against
 `eaad27e`, coder's commit for ADR 0033, the lifecycle ADR. Its second slice,
 the synchronous procedures (#83), is ADR 0042's, and uses two names the
 first does not: the property `SyncOpsDurable` and the member
-`CommitBeforeReply`. The module is checked against `5ec6b73`, coder's commit
-for ADR 0060, for the two rows of `trace.tsv` that name `syncCommit`, which that
-commit changed; against `5a50d84`, coder's commit for ADR 0059, for the row of
-`trace.tsv` that names `run`, which that commit changed; against `e94beb9`,
-coder's commit for ADR 0058, for the six rows of `trace.tsv` that name
-`Server.serveConn`; against `5967457`, coder's commit for ADR 0056, for the two
-rows of `trace.tsv` that name `Server.admit`; against `b9a0685`, the commit for ADR 0046, for the five other rows of
-`trace.tsv` that name functions of `cmd/strata/main.go`; against `0863080` for the rows that name `createEntry` and
-`Rename`, which ADR 0047 changed; and against `a78089a` for the rest. Every entry
+`CommitBeforeReply`. Since 2026-12-29 the module follows the mount of format 3
+(part K9f of ADR 0069), and the header of the module says against which commits
+the rows of `trace.tsv` were read. Every entry
 with a Go name, the two machines' states and events, their Go types, tables
 and fields, and the six `Fixes` members of ADR 0033 exist, as of `eaad27e`,
 where ADR 0033 §4 and §5 pin them; and `FreshVerifier` exists. Every name
@@ -653,8 +647,9 @@ keeps for each connection. TLA+ `connState[c]`.
 
 **Actions.** All reserved, ADR 0013. The Go column is indicative, and
 records the code at `37be4f6`, before the fix; `trace.tsv` gives each
-action's symbols as of `eaad27e`, among them `Server.Shutdown`,
-`Server.admit`, `FS.Close`, `FS.syncCommit` and `stopServing` (rule 7).
+action's symbols in the mount of format 3, among them `Server.Shutdown`,
+`Server.admit`, `runMount`, `Sets.Apply`, `driver.run` and `FS.Close` of
+`internal/bucketfs` (rule 7).
 
 | Action | Go at `37be4f6` | Meaning |
 |---|---|---|
@@ -687,11 +682,11 @@ module's J2); and `ClientResend`.
 
 | Variable | Go | Meaning |
 |---|---|---|
-| `committer` | none: Run's committer goroutine | `"Running"` or `"Stopped"`. A goroutine's life, which run waits for, and no machine's states, as `pruning[m]`'s strings are none (V3) |
+| `committer` | `driver.stopCtx`, whether it is still nil | `"Running"` or `"Stopped"`. The periodic work of the driver, which ends when it hears of the stop (the module's J7), and no machine's states, as `pruning[m]`'s strings are none (V3) |
 | `callPc[x]` | none | where call `x` has got to, as one of the strings below |
 | `ctxLive` | the context the calls run under, `serveCtx` at `37be4f6` | whether it is not cancelled |
-| `mem` | `FS.inodes` and the open files' buffers | the calls whose change is in memory |
-| `committed` | the snapshot the root pointer names | the calls whose change it holds |
+| `mem` | the live and the sealed set of `change.Sets`, and the stored root under them | the calls whose change is in memory |
+| `committed` | the root that `fsinfo` holds | the calls whose change it holds |
 | `lateAdmits` | none: a ghost | the calls admitted after shutdown began |
 | `finalDone` | none: a ghost | the final commit has been made |
 | `lateCommit` | none: a ghost | a commit took effect after the final one |
@@ -712,8 +707,8 @@ and refused.
 connection's calls, by number, are sync calls; and `Fixes`.
 
 **Definitions.** All reserved, ADR 0013: `Calls`, `ConnOf`, `IsSync`,
-`CallPcs`, `InFlightPcs`, `Pending`, `AnsweredCalls`, `Dirty` (Go
-`FS.dirty`: `mem # committed`), `AllFixes`, `LifeVars`, `CallVars`,
+`CallPcs`, `InFlightPcs`, `Pending`, `AnsweredCalls`, `Dirty` (a set of
+`change.Sets` has a change: `mem # committed`), `AllFixes`, `LifeVars`, `CallVars`,
 `GhostVars`, `Vars`, `Next` and `Spec`; and the events `Halt` (above) and
 `Close` (V1), operators the actions conjoin.
 
@@ -724,8 +719,9 @@ record read after shutdown began was executed; `ShutdownFailsNoCall`, no call
 was answered with an error shutdown caused; and `FinalIsLast`, no commit took
 effect after the final one. And one for #83, reserved, ADR 0013, and defined
 by ADR 0042 §5: `SyncOpsDurable`, in every state, every call answered with
-success is in the bucket, so that a crash undoes none. Today's design
-violates it. *Later slice:* `StableWritesDurable`.
+success is in the bucket, so that a crash undoes none. It holds with
+`CommitBeforeReply`, and `--async-namespace` gives it up for the calls that
+the flag names (ADR 0068 §6). *Later slice:* `StableWritesDurable`.
 
 **Fixes.**
 
@@ -736,9 +732,9 @@ violates it. *Later slice:* `StableWritesDurable`.
 | `CallCtxAtBound` | calls run under a context of their own, cancelled when the drain ends, not when shutdown begins | exists, as of `eaad27e` |
 | `DrainFirst` | the final commit waits for the drain to end: every connection closed, or the bound | exists, as of `eaad27e` |
 | `CloseAtBound` | at the drain's bound every connection is closed, so a call still running is never answered | exists, as of `eaad27e` |
-| `OneFinalCommit` | Run's committer stops without a commit of its own, and the final commit waits until it has stopped | exists, as of `eaad27e` |
-| `CloseAfterFinal` | the final commit and the mount mode's `Close` are made in one hold of `FS.commitMu`, and `Sync` refuses a `Closed` mount, so no commit follows the final one | exists, as of `eaad27e` |
-| `CommitBeforeReply` | every call waits, between its change and its reply, for a commit that holds the change: the redesign's commit before the reply (ADR 0042 §4) | reserved, ADR 0042 |
+| `OneFinalCommit` | the committer stops without a commit of its own, and the final commit waits until it has stopped. In format 3 one goroutine, the driver, does both (the module's J7) | exists, as of `eaad27e` |
+| `CloseAfterFinal` | nothing can commit between the final commit and the mount mode's `Close`, or after it, so no commit follows the final one. In format 3 the driver makes the last point and then fires `Close`, and it alone starts points (the module's R6) | exists, as of `eaad27e` |
+| `CommitBeforeReply` | every call waits, between its change and its reply, for a commit that holds the change: the redesign's commit before the reply (ADR 0042 §4) | exists since part K9f of ADR 0069 in the mount that strata makes, unless `--async-namespace` is given (ADR 0068 §6) |
 
 **Checked against rule 1.** ADR 0042's slice added one bare name,
 `CommitBeforeReply`: UpperCamel ASCII letters, equal to no operator of the

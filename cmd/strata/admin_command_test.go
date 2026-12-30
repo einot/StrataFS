@@ -5,8 +5,7 @@ package main
 // Clean-room tests of the group "strata admin", of the old forms that it replaces, and
 // of "strata admin test-store", written without reading the implementation, from
 // docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md:
-// sections 1 and 2, and part K8 of section 13. Until part K9 no text names create, and
-// info and check read a filesystem of format 2.
+// sections 1 and 2, and part K9 of section 13, with which every list names create.
 //
 // The helpers flags49* are in flags_test.go, cmd46* in commands_test.go, ck91* in
 // check_test.go, bs67* in bucket_scheme_test.go and cr67* in create_helpers_test.go. That
@@ -62,7 +61,7 @@ func ad70WantRefusal(t *testing.T, args []string, text, hint string) {
 	}
 }
 
-// TestRefusedForms pins each row of ADR 0070 section 1's table, as part K8 has it. An
+// TestRefusedForms pins each row of ADR 0070 section 1's table, as part K9 has it. An
 // old form is judged before anything else, so what follows it changes nothing.
 func TestRefusedForms(t *testing.T) {
 	type form struct {
@@ -81,13 +80,14 @@ func TestRefusedForms(t *testing.T) {
 		first := func(text string, words ...string) { add(text, ad70Hint, slices.Concat(words, tail)...) }
 		first(`"strata info" is now "strata admin info"`, "info")
 		first(`"strata verify" is now "strata admin check"`, "verify")
+		first(`"strata create" is now "strata admin create"`, "create")
 		first(ad70Snapshots, "snapshots")
-		for _, word := range []string{"x", "", "create", "check", "test-store", "help", "Info", odd} {
+		for _, word := range []string{"x", "", "check", "test-store", "help", "Info", "Create", odd} {
 			first("unknown command "+strconv.QuoteToASCII(word)+
 				`: strata mounts a bucket, and all other commands are under "strata admin"`, word)
 		}
-		for _, word := range []string{"x", "", "create", "verify", "snapshots", "help", "admin", "Info", odd} {
-			first("unknown command "+strconv.QuoteToASCII("admin "+word)+": the commands are info, check and test-store", "admin", word)
+		for _, word := range []string{"x", "", "verify", "snapshots", "help", "admin", "Info", "Create", odd} {
+			first("unknown command "+strconv.QuoteToASCII("admin "+word)+": the commands are create, info, check and test-store", "admin", word)
 		}
 
 		// After a flag of the mount.
@@ -96,18 +96,19 @@ func TestRefusedForms(t *testing.T) {
 			"info":       "info",
 			"admin":      "info",
 			"verify":     "check",
+			"create":     "create",
 			"check":      "check",
 			"test-store": "test-store",
 		} {
 			after(`unexpected argument "`+word+`": a command comes first, as in "strata admin `+command+` --bucket BUCKET"`, ad70Hint, word)
 		}
 		after(`unexpected argument "snapshots": `+ad70Snapshots, ad70Hint, "snapshots")
-		for _, word := range []string{"create", "x", "help", "", "Info", odd} {
+		for _, word := range []string{"x", "help", "", "Info", "Create", odd} {
 			after("unexpected argument "+strconv.QuoteToASCII(word)+": strata takes only flags", flags49Hint, word)
 		}
 	}
 
-	add(`"strata admin" needs a command: info, check or test-store`, ad70Hint, "admin")
+	add(`"strata admin" needs a command: create, info, check or test-store`, ad70Hint, "admin")
 	for _, rest := range [][]string{
 		{"--bucket", "missing", "--read-only", "info"},
 		{"-b", "missing", "--read-only", "info"},
@@ -171,38 +172,68 @@ func TestHelpBeforeAnOldForm(t *testing.T) {
 	}
 }
 
+// TestAdminCreateIsACommand: strata admin create is reached from the command line. It
+// refuses a command line with its own hint, and makes a filesystem that info describes.
+func TestAdminCreateIsACommand(t *testing.T) {
+	const ref = "ADR 0070 section 1; section 13, part K9"
+	args := []string{"admin", "create", "--no-encryption"}
+	got := flags49Run(t, args...)
+	if got.status != 2 || got.stdout != "" || !strings.HasSuffix(got.stderr, "\nstrata: --bucket is required\n"+cmd46Hint("create")) {
+		t.Errorf("runMain(%q) = %d with stdout %q and stderr\n%s\nwant 2, nothing, and at the end that --bucket is required, with the hint of "+
+			"create (%s)", args, got.status, got.stdout, got.stderr, ref)
+	}
+	if help := cmd46WantHelp(t, []string{"admin", "create", "--help"}); !strings.HasPrefix(help, "strata admin create - ") {
+		t.Errorf("strata admin create --help printed\n%s\nwant the help of create (%s)", help, ref)
+	}
+
+	dir := t.TempDir() + "/bucket"
+	args = []string{"admin", "create", "--bucket", dir, "--no-encryption"}
+	got = flags49Run(t, args...)
+	if want := "created bucket=" + strconv.QuoteToASCII(dir) + " format=3 "; got.status != 0 || !strings.HasPrefix(got.stdout, want) {
+		t.Fatalf("runMain(%q) = %d with stdout %q, want 0 and a line that begins with %q (%s). Its stderr:\n%s", args, got.status, got.stdout,
+			want, ref, got.stderr)
+	}
+	if info := cmd46Run(t, "info", dir); info.status != 0 {
+		t.Errorf("strata admin info of the filesystem that create made = %d, want 0 (%s). Its stderr:\n%s", info.status, ref, info.stderr)
+	}
+}
+
 // TestAValueIsNoOldForm: a value that has the name of a command is a value. Such a mount
 // comes as far as its directory, which does not exist.
 func TestAValueIsNoOldForm(t *testing.T) {
-	for _, args := range [][]string{
-		{"--read-only", "--bucket", "info"},
-		{"--read-only", "-b", "admin"},
-		{"--read-only", "--bucket=--check"},
+	for _, tc := range []struct {
+		dir  string
+		args []string
+	}{
+		{"info", []string{"--read-only", "--bucket", "info"}},
+		{"admin", []string{"--read-only", "-b", "admin"}},
+		{"--check", []string{"--read-only", "--bucket=--check"}},
 	} {
 		bs67Workdir(t)
-		got := flags49Run(t, args...)
-		if got.status != 1 || got.stdout != "" || !strings.Contains(got.stderr, "--read-only needs an existing directory") {
-			t.Errorf("runMain(%q) = %d with stdout %q, want 1, nothing, and that the directory must exist (ADR 0049 section 1). Its stderr:\n%s",
-				args, got.status, got.stdout, got.stderr)
-		}
+		got := flags49Run(t, tc.args...)
+		cmd46Want(t, fmt.Sprintf("runMain(%q)", tc.args), got, 1, "", `the directory "`+tc.dir+
+			`" of the bucket does not exist; check the path, or make a filesystem there with "strata admin create"`)
+		flags49WantAbsent(t, tc.args, tc.dir)
 	}
 }
 
 // TestAdminHelp pins the whole help of the group, whatever follows, and status 1 if it
 // cannot be printed.
 func TestAdminHelp(t *testing.T) {
-	const want = `strata admin - describe and check a filesystem, and test a store
+	const want = `strata admin - make, describe and check a filesystem, and test a store
 
 Usage:
   strata admin COMMAND --bucket BUCKET [flags]
 
 Commands:
+  create       make a filesystem in an empty bucket
   info         show the filesystem in a bucket
-  check        check the files in a bucket for lost or damaged chunks
+  check        check a filesystem for lost or damaged blocks
   test-store   test whether a store supports what strata needs
 
-info and check read the bucket and write nothing. test-store writes probe
-objects under strata-check/, and deletes them at the end.
+create writes a new filesystem, and refuses a bucket that already holds
+something. info and check read the bucket and write nothing. test-store writes
+probe objects under strata-check/, and deletes them at the end.
 Run "strata admin COMMAND --help" for a command's flags.
 `
 	for _, help := range []string{"--help", "-h"} {
@@ -216,28 +247,6 @@ Run "strata admin COMMAND --help" for a command's flags.
 		if status := runMain([]string{"admin", help}, cmd46NoWriter{}, &stderr); status != 1 {
 			t.Errorf("strata admin %s with a stdout that cannot be written = %d, want 1 (ADR 0070 section 1). Its stderr:\n%s", help, status,
 				stderr.String())
-		}
-	}
-}
-
-// TestReadersOnFormat3 pins part K8 of ADR 0070 section 13: until part K9, info and check
-// do not know a filesystem of format 3. They write nothing there.
-func TestReadersOnFormat3(t *testing.T) {
-	const text = "blobfs: the bucket holds no filesystem"
-	for _, encrypted := range []bool{false, true} {
-		base := t.TempDir()
-		dir, key := base+"/bucket", ""
-		if encrypted {
-			key = cr67PutKey(t, base+"/key", "format 3")
-		}
-		cr67Make(t, dir, key)
-		for _, name := range cmd46Readers {
-			what := fmt.Sprintf("strata admin %s of a filesystem of format 3, encrypted %v", name, encrypted)
-			got := cmd46Run(t, name, dir)
-			cmd46Want(t, what, got, 1, "", text)
-			if !strings.HasSuffix(got.stderr, "\nstrata: "+text+"\n") {
-				t.Errorf("%s: stderr = %q, want its last line to be exactly %q", what, got.stderr, "strata: "+text)
-			}
 		}
 	}
 }
@@ -317,6 +326,63 @@ func TestTestStoreMakesNoDirectory(t *testing.T) {
 			t.Errorf("after runMain(%q), %q holds %v, want it empty (ADR 0070 section 1)", args, base, entries)
 		}
 	}
+}
+
+// TestCommandsRefuseABucketThatIsTwoDirectories pins ADR 0070 section 1: info, check and
+// test-store refuse a --bucket whose ".." can lead to two directories, also without a key
+// file. T/link leads to T/other/sub, so T/link/../b is T/other/b for the system and T/b as
+// text. Nothing is made: without the rule, test-store makes T/b where only T/other/b
+// exists. A flag for the store is judged before the directory.
+func TestCommandsRefuseABucketThatIsTwoDirectories(t *testing.T) {
+	const ref = "ADR 0070 section 1"
+	for _, name := range cmd46Names {
+		for _, tc := range []struct {
+			name string
+			dirs []string
+		}{
+			{"both exist", []string{"/b", "/other/b"}},
+			{"only the one of the text exists", []string{"/b"}},
+			{"only the one of the system exists", []string{"/other/b"}},
+			{"neither exists", nil},
+		} {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				base := t.TempDir()
+				cr67Link(t, cr67Mkdir(t, base+"/other/sub"), base+"/link")
+				for _, dir := range tc.dirs {
+					cr67Mkdir(t, base+dir)
+				}
+				bucket := cr67Dots(t, base+"/link/../b")
+				before := cr67Tree(t, base)
+				in70WantUsage(t, name, flags49Run(t, "admin", name, "--bucket", bucket), cr67TwoDirectories(bucket))
+				cr67WantSame(t, "strata admin "+name+" of T/link/../b where "+tc.name, ref, base, before)
+			})
+		}
+	}
+
+	t.Run("test-store, a flag for the store first", func(t *testing.T) {
+		base := t.TempDir()
+		bucket := mt69TwoDirectories(t, base)
+		before := cr67Tree(t, base)
+		got := flags49Run(t, "admin", "test-store", "--bucket", bucket, "--region", "x")
+		in70WantUsage(t, "test-store", got, sf76Text(bucket, false, "--region"))
+		cr67WantSame(t, "strata admin test-store --region x of T/link/../b", ref, base, before)
+	})
+}
+
+// TestCommandsAcceptABucketWithDotsThatIsOneDirectory is the other side of that rule: T/real
+// is a directory, so T/real/../b is T/b for the system and as text.
+func TestCommandsAcceptABucketWithDotsThatIsOneDirectory(t *testing.T) {
+	base := t.TempDir()
+	cr67Mkdir(t, base+"/real")
+	bucket := cr67Dots(t, base+"/real/../b")
+
+	cr67Mkdir(t, base+"/b")
+	ad70WantReport(t, "strata admin test-store of T/real/../b", flags49Run(t, "admin", "test-store", "--bucket", bucket), 0)
+
+	// A new directory, so that nothing of test-store is in the way of the creation.
+	cr67Remove(t, base+"/b")
+	cr67Make(t, base+"/b", "")
+	sf76WantSound(t, bucket) // info and check
 }
 
 // ad70S3 is an S3 endpoint with the bucket strata-test, which answers each conditional

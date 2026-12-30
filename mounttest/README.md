@@ -7,7 +7,7 @@ This suite tests strata only through its mount point. ADR 0075 describes it. No 
 1. Install `nfs-common` and `netbase`.
 2. Build strata: `go build -o /tmp/strata ./cmd/strata`.
 3. Run the suite:
-   `MOUNTTEST_MACHINE=throwaway MOUNTTEST_STRATA=/tmp/strata MOUNTTEST_KIND=blobfs go test -C mounttest -race -count=1 -v -p 1 -timeout 14m ./...`
+   `MOUNTTEST_MACHINE=throwaway MOUNTTEST_STRATA=/tmp/strata MOUNTTEST_KIND=format3 go test -C mounttest -race -count=1 -v -p 1 -timeout 14m ./...`
 4. Make sure that no test failed and that no test was skipped.
 
 Without `MOUNTTEST_MACHINE`, `go test ./...` runs only the tests that need no mount.

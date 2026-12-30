@@ -104,7 +104,7 @@ CommitProtocol	PruneList	internal/blobfs/commit.go	prunable	none: a pure functio
 CommitProtocol	PruneDelete	internal/blobfs/commit.go	FS.pruneSnapshots	none	README.md How a commit works; ADR 0019 section 2
 CommitProtocol	PruneEnd	internal/blobfs/commit.go	FS.schedulePrune	FS.mu (write), the goroutine's final hold	README.md How a commit works
 CommitProtocol	Crash	internal/blobfs/fs.go	New	none (the restart)	ADR 0013 section 4
-NfsDurability	Init	cmd/strata/main.go	run	none: run makes the server and starts Run before its deferred final commit, and then serves	ADR 0016 section 2; ADR 0033 section 6
+NfsDurability	Init	cmd/strata/mount.go	runMount	none: bucketfs.Open has started the driver when it returns, and runMount then makes the server, defers the stop and serves	ADR 0016 section 2; ADR 0033 section 6; ADR 0069 section 16
 NfsDurability	StopDispatch	internal/sunrpc/rpc.go	Server.Shutdown	Server.lifeMu, in which it fires serverStopDispatch and takes the registered connections	ADR 0033 section 4
 NfsDurability	StopDispatch	cmd/strata/main.go	stopServing	none: it cancels serveCtx and then calls Shutdown	ADR 0033 section 3; ADR 0033 section 6
 NfsDurability	Admit	internal/sunrpc/rpc.go	Server.admit	Server.lifeMu, in which it reads serverState and adds the call to the connection's WaitGroup	ADR 0033 section 4; ADR 0033 section 7
@@ -113,32 +113,31 @@ NfsDurability	Refuse	internal/sunrpc/rpc.go	Server.admit	Server.lifeMu, in which
 NfsDurability	Refuse	internal/sunrpc/rpc.go	Server.serveConn	none when it drops the record and ends its read loop; rpcConn.writeMu for the Fire of connStopRead after it	ADR 0033 section 1; ADR 0033 section 4
 NfsDurability	StopRead	internal/sunrpc/rpc.go	Server.serveConn	rpcConn.writeMu, for the Fire of connStopRead once its read loop has ended	ADR 0033 section 4
 NfsDurability	StopRead	internal/sunrpc/rpc.go	Server.Shutdown	none: it sets each connection's read deadline after releasing Server.lifeMu	ADR 0033 section 4
-NfsDurability	Apply	internal/blobfs/fs.go	FS.SetAttr	FS.mu (write)	ADR 0024 section 2; ADR 0030 section 2
-NfsDurability	Apply	internal/blobfs/fs.go	FS.createEntry	FS.mu (write)	ADR 0028 section 3
-NfsDurability	Apply	internal/blobfs/fs.go	FS.unlink	FS.mu (write)	ADR 0024 section 3
-NfsDurability	Apply	internal/blobfs/fs.go	FS.Rename	FS.mu (write)	-
-NfsDurability	Apply	internal/blobfs/fs.go	FS.bufferWrite	openFile.mu, then FS.mu (write)	ADR 0032 section 2
-NfsDurability	Apply	internal/blobfs/fs.go	FS.truncate	commitGate (read), openFile.mu, FS.mu (write)	ADR 0012 section 2; ADR 0024 section 2
-NfsDurability	OwnCommit	internal/blobfs/fs.go	FS.Commit	none of its own: FS.Sync takes commitMu	-
-NfsDurability	OwnCommit	internal/blobfs/fs.go	FS.syncFileAndNamespace	none of its own: FS.Sync takes commitMu	-
-NfsDurability	OwnCommit	internal/blobfs/commit.go	FS.Sync	commitMu, from after its first pass until it returns, around syncCommit	ADR 0023 section 2
-NfsDurability	OwnCommit	internal/blobfs/commit.go	FS.syncCommit	commitMu, held by Sync	ADR 0023 section 2; ADR 0033 section 5
-NfsDurability	OwnCommitFails	internal/blobfs/fs.go	FS.Commit	none of its own: FS.Sync takes commitMu	-
-NfsDurability	OwnCommitFails	internal/blobfs/fs.go	FS.syncFileAndNamespace	none of its own: FS.Sync takes commitMu	-
-NfsDurability	OwnCommitFails	internal/blobfs/commit.go	FS.Sync	none for its refusal of a Closed mount at its top; commitMu, from after its first pass until it returns, around syncCommit	ADR 0023 section 2; ADR 0033 section 5
-NfsDurability	OwnCommitFails	internal/blobfs/commit.go	FS.syncCommit	commitMu, held by Sync, under which it refuses a Closed mount before it reads FS.dirty	ADR 0033 section 5
+NfsDurability	Apply	internal/change/step.go	Sets.Apply	Sets.gate (write), for the last look and the change together	ADR 0068 section 3
+NfsDurability	Apply	internal/point/pass.go	Pass.try	the move lock, if LockMoves was called; Sets.gate (write) inside it, in Sets.Apply, in which it asks the clock and the gate for changes	ADR 0068 section 3; ADR 0068 section 10
+NfsDurability	Apply	internal/bucketfs/mutate.go	FS.enterAndStep	none of its own: every call that changes something comes through it, and Pass.Step takes the locks	ADR 0069 section 6
+NfsDurability	OwnCommit	internal/bucketfs/mutate.go	FS.applyThen	none: it waits in Points.Wait, after its Pass has ended and has given every lock and the room back	ADR 0068 section 6; ADR 0069 section 6
+NfsDurability	OwnCommit	internal/bucketfs/commit.go	FS.Commit	none: it waits in Points.Flush	ADR 0068 section 6; ADR 0069 section 7
+NfsDurability	OwnCommit	internal/point/wait.go	wait.look	Points.mu, in Points.look, for the durable set and the mode together	ADR 0068 section 6; ADR 0068 section 13
+NfsDurability	OwnCommit	internal/point/driver.go	driver.afterPoint	the point lock; Points.mu in Points.answer, to note the set that is durable and to wake the calls	ADR 0068 section 6; ADR 0068 section 13
+NfsDurability	OwnCommitFails	internal/bucketfs/mutate.go	FS.applyThen	none: it waits in Points.Wait, after its Pass has ended and has given every lock and the room back	ADR 0068 section 9; ADR 0069 section 6
+NfsDurability	OwnCommitFails	internal/bucketfs/commit.go	FS.Commit	none: it waits in Points.Flush	ADR 0068 section 9; ADR 0069 section 7
+NfsDurability	OwnCommitFails	internal/point/wait.go	wait.look	Points.mu, in Points.look, for the durable set and the mode together; the context of the call is read after it	ADR 0068 section 9; ADR 0068 section 13
 NfsDurability	Reply	internal/sunrpc/rpc.go	Server.serveConn	rpcConn.writeMu, in the goroutine serveConn starts for the call, which drops the reply if connState is Closed	ADR 0033 section 4
 NfsDurability	Hangup	internal/sunrpc/rpc.go	Server.serveConn	rpcConn.writeMu, after its WaitGroup's Wait, in which it closes the socket and fires connHangup unless connState is Closed	ADR 0033 section 4
 NfsDurability	Hangup	internal/sunrpc/rpc.go	Server.Shutdown	rpcConn.writeMu, after it closes the socket, at the drain's bound	ADR 0033 section 2; ADR 0033 section 4
 NfsDurability	DrainCalls	internal/sunrpc/rpc.go	Server.Shutdown	Server.lifeMu, for the Fire of serverHalt once drained is closed; the calls' context is cancelled after it	ADR 0033 section 4
 NfsDurability	DrainCalls	internal/sunrpc/rpc.go	Server.serveConn	Server.lifeMu, in which the last connection to unregister during a drain closes drained	ADR 0033 section 4
 NfsDurability	DrainTimeout	internal/sunrpc/rpc.go	Server.Shutdown	rpcConn.writeMu for each connection's Hangup, after its socket is closed; then Server.lifeMu for the Fire of serverHalt; the calls' context is cancelled after it	ADR 0033 section 2; ADR 0033 section 4
-NfsDurability	Tick	internal/blobfs/commit.go	FS.committer	none of its own: FS.Sync takes commitMu	-
-NfsDurability	CommitterStop	internal/blobfs/commit.go	FS.committer	none: it returns on ctx done, without a Sync	ADR 0033 section 5
-NfsDurability	CommitterStop	cmd/strata/main.go	stopServing	none: it waits for ran, within its bound	ADR 0033 section 3; ADR 0033 section 6
-NfsDurability	FinalCommit	internal/blobfs/commit.go	FS.Close	commitMu, from after its first pass until it returns, around syncCommit and, holding FS.mu (write), the Fire of mountClose	ADR 0033 section 5
-NfsDurability	FinalCommit	cmd/strata/main.go	finalCommit	none of its own: FS.Close takes commitMu	ADR 0016 section 3; ADR 0033 section 6
-NfsDurability	FinalCommit	cmd/strata/main.go	stopServing	none: it returns once the drain has ended and the committer has stopped, or at its bound, before finalCommit calls FS.Close	ADR 0033 section 3; ADR 0033 section 6
+NfsDurability	Tick	internal/point/driver.go	driver.startPoint	the point lock; Sets.gate (write) in Sets.Seal, and after it Points.mu for the Fire of phaseSeal	ADR 0068 section 4; ADR 0068 section 10
+NfsDurability	Tick	internal/point/driver.go	driver.afterPoint	the point lock; Points.mu for the Fire of phaseEnd, and again in Points.answer	ADR 0068 section 4; ADR 0068 section 10
+NfsDurability	CommitterStop	internal/point/driver.go	driver.await	none: it takes the context of Stop from a channel, and every point after that is one of the stop	ADR 0033 section 5; ADR 0068 section 6
+NfsDurability	FinalCommit	internal/point/driver.go	driver.run	the point lock: it makes the last point as every other, and calls Points.shut once no change is left	ADR 0068 section 6; ADR 0068 section 10
+NfsDurability	FinalCommit	internal/point/mount.go	Points.shut	Points.mu, for the Fire of phaseStop and of mountClose together	ADR 0033 section 5; ADR 0068 section 10
+NfsDurability	FinalCommit	internal/point/driver.go	Points.stopOnce	none: it waits until the driver has ended, and then closes the Store	ADR 0068 section 6
+NfsDurability	FinalCommit	internal/bucketfs/fs.go	FS.Close	none of its own: only its first call does something, and it calls Points.Stop	ADR 0068 section 6; ADR 0069 section 1
+NfsDurability	FinalCommit	cmd/strata/main.go	finalCommit	none of its own: it calls FS.Close after stopServing	ADR 0016 section 3; ADR 0033 section 6
+NfsDurability	FinalCommit	cmd/strata/main.go	stopServing	none: it returns once the drain has ended, or at its bound, before finalCommit calls FS.Close	ADR 0033 section 3; ADR 0033 section 6; ADR 0069 section 19
 NfsDurability	Exit	cmd/strata/main.go	main	none	ADR 0016 section 2
 FsinfoSwap	PutConfig	internal/volume/judge.go	JudgeCreation	none: it shares nothing with another call	ADR 0067 section 6
 FsinfoSwap	PutConfig	internal/volume/create.go	Creation.storeConfig	none: a Creation never changes	ADR 0067 section 6

@@ -3,9 +3,9 @@
 **Status:** Accepted for the backend half, with the merge of #328 that brought it (ADR 0061 §9): the package `internal/bucketfs`, which is the
 first `vfs.FS` on format 3. The owner decided O9 on 2026-12-28, and accepted the three readings of it on 2026-12-29. All parts of §13 are
 written, P7a to P7g.
-**The cutover half is accepted too** (§16 to §25), by the owner's answers of 2026-12-29 and the judgements in Assumptions 29 to 51. Its code is
-open. Until part K9f of §25, no command line reaches the new backend. Assumptions 52 to 57 are judgements that came later, with the briefs of parts K9d
-and K9e.
+**The cutover half is accepted too** (§16 to §25), by the owner's answers of 2026-12-29 and the judgements in Assumptions 29 to 51. Parts K9a to K9e
+of §25 are written. With part K9f, strata mounts format 3 and refuses format 2. Parts K10 to K12 are open. Assumptions 52 to 61 are judgements that came
+later, with the briefs of parts K9d, K9e and K9f.
 **Date:** 2026-12-28
 **Revised:** 2026-12-29 — with the owner's answer on the three readings of O9, and with what the briefs of P7c and their review found. §1 says
 more of the errors of `Open` and of the attributes of the counters. The largest file of §3 is 2^62 bytes, as ADR 0064 §9 says. Both lines of an
@@ -42,7 +42,12 @@ memory has one column (§18), and §22 and *What this does not decide* say that 
 **Revised:** 2026-12-29 — for the briefs of parts K9d and K9e. Now said: how the errors of the start begin (§16), that a mount takes `SIGPIPE` (§19), when
 an error matches `store.ErrForbidden` and which texts get the hint (§20), and what K9e does beside today's mount (§25). Assumptions 52 to 57 are new. The
 rule on `SIGPIPE` and exemption E35 are new. No other rule changed.
-**Issue:** #250 and #151. #286 has the README of the cutover.
+**Revised:** 2026-12-29 — for part K9f. **One record is new:** `filesystem opened`, at the start of each mount (§1, §19). §22 has one more line for
+`CHANGES`, on a stop whose log has no reader any more. §25 names the functions that get the lines `TLA+:`, and says what a command of K9f can do to a
+bucket of format 2. Assumptions 58 to 61 are new. No other rule changed.
+**Revised:** 2026-12-30 — after the review of part K9f. A mount refuses a local bucket whose path can lead to two directories also without `--key-file` (§17).
+ADR 0070 §1 decides that for every command (its Assumption 30). The order of the refusals and the text did not change.
+**Issue:** #250 and #151. #286 has the README of the cutover. #352 has the stop whose log has no reader.
 
 ## Context
 
@@ -129,6 +134,27 @@ step 5, and `Root` gives it from memory.
 `Clock` it logs the record at Debug, if a count has changed. `Close` logs it at Info after `Stop` has returned. Its attributes are the fields
 of `block.Stats` in snake_case, those of each prefix in a group `data` or `meta`. The part of ADR 0073 that adds `CompressFaults` adds it here
 too.
+
+**The record `filesystem opened`**: `Open` logs it once, at Info, as its last act before it returns without an error. So it is the last line of a
+start in this package, and an `Open` that fails never logs it. Its attributes are these, in this order. All but the last two are those of the `fsinfo`
+that step 2 read, and not of one that a point has stored since:
+
+| Attribute | Kind of its `slog.Value` | Value |
+|---|---|---|
+| `level` | `KindUint64` | `Info.Level` |
+| `epoch` | `KindUint64` | `Info.Epoch` |
+| `stored` | `KindString` | `Info.Time` in UTC, in whole seconds, by the layout `2006-01-02T15:04:05Z`. `strata admin info` prints its `stored` in the same form |
+| `writer` | `KindString` | `Info.Label` as it is, the label of the mount or creation that stored it |
+| `encrypted` | `KindBool` | `Options.Encrypted`. `volume.Open` has made sure that the filesystem agrees |
+| `read_only` | `KindBool` | `Options.ReadOnly` |
+
+- **`writer` comes from the bucket, and is safe in a log.** The decoder of `fsinfo` refuses a label above 64 bytes, and one with a byte outside 0x20 to
+  0x7e (ADR 0067 §4). So it has no line break and no escape sequence. The text handler of slog quotes a value that has a space, a `"` or a `=`, so a label
+  cannot look like another attribute. The package does not quote it itself, since the handler would then quote the quotes.
+- **A filesystem that was just created** has `epoch=1`. `stored` and `writer` are those of `strata admin create`.
+- **The older roots do not change the record.** If a retained root breaks a rule of ADR 0067 §4, `volume.Open` refuses the whole `fsinfo`, and nothing is
+  logged. If blocks that only an older root needs are damaged or gone, `Open` does not read them. The record is then the same as without the damage, and
+  says nothing about it. `strata admin check` does not look at older roots either (ADR 0070 §5).
 
 ### 2. A view, and what a call makes of it
 
@@ -846,7 +872,7 @@ The others follow in this order, after the bucket and the flags for the store. T
 | `--max-dirty` of 0 or less | `--max-dirty 0 would hold unsaved changes without a limit: give a size in MiB, at least 10` |
 | `--commit-interval` below 0 | As today |
 | `--key-file` that ends in a separator | As in `strata admin create` |
-| `--key-file`, and a local bucket whose path can lead to two directories | As in `strata admin create` |
+| A local bucket whose path can lead to two directories, also without `--key-file` (ADR 0070 §1) | As in `strata admin create` |
 | `--key-file` inside the directory of a local bucket | As in `strata admin create` |
 
 - **A flag that moved or went is refused where it stands**, as `--check` is, whatever its value. The same text comes for it with one dash.
@@ -878,7 +904,10 @@ strata turns the `*MaxDirtyError` into this text, with status 1. The least value
 | `--commit-interval` | ``how often to store changes that no call waits for, as a `DURATION` such as 5s`` |
 | `--key-file` | ``the key of an encrypted filesystem: the file at `PATH`, which holds exactly 32 random bytes`` |
 | `--async-namespace` | `answer a call that creates, removes or renames a name, or changes attributes, before the change is in the bucket; a crash can then undo it` |
-| `--allow-unconditional-root` | `if the store answers a conditional write with HTTP 501, write fsinfo without a condition; nothing else may then write to the bucket, and a second mount goes undetected` |
+| `--allow-unconditional-root` | `if the store answers a conditional write with HTTP 501, write fsinfo without a condition; nothing else may then write to the bucket, and a second mount goes undetected. A write that got no reply can still land later, and can put an older state back` |
+
+The second sentence of the last text comes with K9f. The help of `strata admin create` has the same warning (ADR 0067 §6), and the mount has the same risk
+for as long as it runs.
 
 **The policy rule.** These checks judge if an input is fit to run with, and not who may act. So E8 covers them.
 
@@ -963,6 +992,7 @@ K9f, since the mount of format 2 needs it until then. In K9e, `runMount` gives i
 |---|---|---|
 | The start | Info | `starting`, with the build |
 | The start, if it applies | Warn | The warnings of ADR 0067 §7 on the level and on a reservation |
+| The start | Info | `filesystem opened`, with `level`, `epoch`, `stored`, `writer`, `encrypted` and `read_only` (§1) |
 | The start | Info or Warn | The record about root squash (ADR 0043 §3) |
 | The start | | `strata is serving NFSv3 on HOST:PORT`, and the mount command |
 | The store is away, and a program reads | Warn | `the store does not answer reads; programs that need it wait`, at most every 5 minutes (§5) |
@@ -978,6 +1008,9 @@ K9f, since the mount of format 2 needs it until then. In K9e, `runMount` gives i
 | The end, if all is stored | Info | `clean shutdown`, without attributes |
 | The end, if not | | `strata: final commit: `, and the error of `Points.Stop`, which says how many changes are lost or not known to be stored. The status is 1 |
 
+- **Why `filesystem opened`.** The mount of format 2 logged `mounted existing filesystem`, with `epoch`, `inodes` and `chunk_size`. An operator who looks
+  into a loss asks from which state a mount went on, and who had stored that state. `fsinfo` keeps only 16 older roots, so a busy mount has written over
+  the answer after a minute or two. Only the log still has it then. `strata admin info` shows the number of objects and the largest chunk at any time.
 - **`clean shutdown` loses `epoch`, `inodes`, `cache_hits` and `cache_misses`.** The record of the counters before it has the last two in more detail.
 - **A mount that stores nothing more does not end by itself**, so programs can go on reading. Its stop does not wait. It gives status 1 if a change was
   lost or is not known to be stored.
@@ -1005,14 +1038,16 @@ Each is one line after `strata: `, with status 1. *B* is the name of the store. 
 | `strata-config is damaged`, `no strata-config` | Restores `strata-config` from the copy |
 | `strata-config and nothing else` | If a creation was interrupted here, runs `strata admin create --resume`. If none was, checks the name of the bucket |
 | `strata-config and blocks but no fsinfo` | If a creation was interrupted here and the filesystem was never mounted, runs `strata admin create --resume`. If not, `fsinfo` was lost. Does not empty the bucket. Restores `fsinfo` from an older version or a backup. What was stored after that version is lost |
-| `fsinfo` is damaged, too long, or of another filesystem | Writes nothing to the bucket, and runs `strata admin check`. If the bucket has versions, restores an older version of `fsinfo`. What was stored after that version is lost |
+| `fsinfo belongs to another configuration object` | Finds out first if `strata-config` is that of this filesystem, and restores it from the copy if not. Only if it is, goes on as in the next row. An older `fsinfo` does not help when `strata-config` is the wrong object, and it can replace a good one |
+| `fsinfo` is damaged or too long | Writes nothing else to the bucket. Restores an older version of `fsinfo`, from a backup or an older version of the object. What was stored after that version is lost. `strata admin check` gives only the same error |
 | A level that this release does not know | Uses a newer release, or `--read-only` |
 | A format of `strata-config` or `fsinfo`, or a record of the active root, that this release does not know | Uses a newer release. `--read-only` does not help |
 | `returned no ETag for fsinfo` | Uses another store, or removes the proxy that drops the ETag. strata cannot work without it |
 | A reservation | Unmounts on the machine that is named, or uses `--read-only` |
 | `K cannot be read`, `the objects cannot be listed` | Looks at the error of the store: the address, the keys, the permissions |
 | `the store answers "not found" to a listing` | Checks the name of the bucket and `--endpoint` |
-| `the root directory cannot be read` | Runs `strata admin check` |
+| `the root directory cannot be read`, and an error of the store | Looks at that error: the address, the keys, the permissions |
+| `the root directory cannot be read`, and a block that is missing or damaged | Deletes nothing. Copies the files out if a mount still runs. Restores the object that the error names, or an older version of `fsinfo`, from a backup or an older version of the object. `strata admin check` gives only the same error (ADR 0070 §7) |
 
 **Four texts are new or longer.** They are pinned:
 
@@ -1180,8 +1215,12 @@ current snapshot is wrong*, and *Honest limitations*. Five passages are pinned:
 > **While the store is away.** Programs wait until the store answers again, also if the access keys are wrong. A program waits when it reads, lists or
 > looks at a file. It waits in `fsync`, and in `close` after it wrote. It also waits when it creates, removes or renames a name, or changes attributes. A
 > program that writes can go on for a while. Then it waits too, once strata holds as many unsaved changes as `--max-dirty` permits, or needs data from the
-> store. There is no limit. The log of strata says why. Look there first if a program hangs. To end the wait, stop the program, or stop strata and unmount
-> with `sudo umount -f`.
+> store. There is no limit. The log of strata says why. Look there first if a program hangs. If you can, wait until the store answers again.
+>
+> **Caution:** If you stop strata while the store is away, the changes that are not stored yet are lost. strata tries to store them for up to 60 s, and then
+> says how many are lost.
+>
+> To end the wait all the same, stop the program, or stop strata and unmount with `sudo umount -f`.
 
 > **When a program gets an I/O error.** A read gets one only for data that is missing or damaged. A call that creates, removes or renames a name, or that
 > changes attributes, can get one when the store goes away during the call. strata had then made the change, and could not store it within 2 minutes. It
@@ -1221,7 +1260,7 @@ current snapshot is wrong*, and *Honest limitations*. Five passages are pinned:
 
 > BREAKING: a mount creates nothing and refuses an empty bucket and a local directory that does not exist, where before a writable mount made a filesystem there; run "strata admin create" once before the first mount.
 
-> BREAKING: the mount refuses --chunk-size, --uid and --gid, which are now flags of "strata admin create", and --snapshot-retention and --verify-chunks, which are gone because strata keeps the last 16 states and checks every block that it fetches; remove them from the command line of the mount.
+> BREAKING: the mount refuses --chunk-size, --uid and --gid, which are now flags of "strata admin create", and --snapshot-retention and --verify-chunks, which are gone because strata deletes no older state and checks every block that it fetches; remove them from the command line of the mount.
 
 > BREAKING: --cache 0 means no cache and a negative --cache is refused, where before both meant the default of 256 MiB; leave the flag out for the default.
 
@@ -1235,11 +1274,23 @@ current snapshot is wrong*, and *Honest limitations*. Five passages are pinned:
 
 > BREAKING: every mount of an S3 bucket needs the permission s3:ListBucket, also a read-only one, where before a mount of an existing filesystem started without it; add it to the policy of the access keys. If the store denies access, the refusal names the permissions that strata needs.
 
+> BREAKING: a read-only mount shows what another mount has stored, usually within about a minute, where before it showed the state of its start until it was restarted; files can change while you copy them, so for a consistent copy stop the writing mount cleanly, and then start a new read-only mount and copy from it.
+
 > strata can encrypt a filesystem before anything leaves the machine: "strata admin create --key-file PATH --generate-key" makes the key and the filesystem, and the mount takes --key-file; without the key file nobody can read the data again, so keep a copy of it.
 
 > A call that creates, removes or renames a name, or that changes attributes, returns only once the change is in the bucket, where before a crash could undo what it had answered; such calls take longer, wait while the store does not answer, and end with an I/O error if strata made the change but could not store it within 2 minutes; --async-namespace answers them early as before.
 
 > A program that reads, that writes more than strata can hold, or that calls fsync or close after it wrote, waits while the store does not answer, also if the access keys are wrong, where before it got an I/O error; the log says why, and a read now gives an I/O error only for data that is missing or damaged.
+
+> strata deletes nothing from the bucket, so the bucket grows with each change that is stored: the chunks of deleted files stay as before, and now the metadata of every older state stays too, where before a mount deleted all but the last 10 snapshots by default; a later release brings a command that removes what is no longer needed.
+
+> A file can be up to 2^31 chunks long, which is 2 PiB at the default chunk size, where before the limit was 2^20 chunks, or 1 TiB.
+
+> If another program writes to the bucket, a mount refuses changes with "Read-only file system", and calls that wait for the bucket, such as fsync and close, end with an I/O error, where before changes failed with "Stale file handle"; reads go on.
+
+This line follows the two of ADR 0077 §10. It is for #352, and is pinned too:
+
+> A stop by Ctrl-C or SIGTERM stores the last changes also if the program that reads the log has ended first, as in "strata … 2>&1 | tee log", where before the next log line could end strata without its last commit.
 
 **Compression, reading ahead and the flash cache have no line here.** v0.3 has none of them (ADR 0061 §1).
 
@@ -1344,14 +1395,47 @@ func runMount(ctx context.Context, p mountPlan, stderr io.Writer, log *slog.Logg
 
 | Who | Files |
 |---|---|
-| `coder` | The files of `cmd/strata` that are no tests. `run` calls `runMount`, `create` joins the commands, `info` and `check` use `internal/inspect`, and `--key-file` and `--memory` come. The least chunk size becomes a constant there, so that nothing imports `blobfs`. Also `scripts/demo.sh`, and `mounttest/README.md`, which names the kind. In `internal/bucketfs`, `internal/change` and `internal/point`, only the lines `TLA+: docs/tla/NfsDurability.tla` (below) |
-| `test-author` | The tests of `cmd/strata`, test 47 of ADR 0067 §13 among them, which now wants `create` to be reachable. The kind `format3` in the tests of `mounttest/`, those of the harness included. The row of this kind fills the field `Config.Create` of the harness, which K7 brings, with `admin create` and `--chunk-size 4` (ADR 0075 §5). So no code of the harness changes |
-| `architect` | `README.md`, `CHANGES`, `docs/DESIGN.md`, `docs/tla/` with the new configuration of §21 and the new rows of `trace.tsv` |
+| `coder` | The files of `cmd/strata` that are no tests. `run` calls `runMount`, `create` joins the commands, `info` and `check` use `internal/inspect`, and `--key-file` and `--memory` come. The least chunk size becomes a constant there, so that nothing imports `blobfs`. Also `scripts/demo.sh`, and `mounttest/README.md`, which names the kind. In `internal/bucketfs`, `internal/change` and `internal/point`, only the lines `TLA+: docs/tla/NfsDurability.tla` (below), and in `internal/bucketfs/open.go` the record `filesystem opened` (§1) |
+| `test-author` | The tests of `cmd/strata`, test 47 of ADR 0067 §13 among them, which now wants `create` to be reachable. The kind `format3` in the tests of `mounttest/`, those of the harness included. The row of this kind fills the field `Config.Create` of the harness, which K7 brings, with `admin create` and `--chunk-size 4` (ADR 0075 §5). So no code of the harness changes. A test of `filesystem opened` in `internal/bucketfs` (§1): its attributes and its place in a writable and in a read-only mount, and that an `Open` that fails does not log it |
+| `architect` | `README.md`, `CHANGES`, `docs/DESIGN.md`, `docs/vocabulary.md`, `docs/strata-measure.md`, notes in ADRs 0003, 0008 and 0042, and `docs/tla/` with the new configuration of §21 and the new rows of `trace.tsv` |
 | the session | `.github/workflows/ci.yml`. It deletes the files of `cmd/strata` that have no use any more, such as `verify.go`, which the two workers name in their reports. It calibrates the new configuration, and runs all models |
 
 **The lines `TLA+:` of `NfsDurability`.** ADR 0013 §6 asks for such a line in each function that a pull request traces for the first time. The rows of
-`trace.tsv` for `Apply`, `OwnCommit`, `OwnCommitFails`, `Tick`, `CommitterStop` and `FinalCommit` name functions of `internal/blobfs` today. With K9f they
-name functions of the three packages above. `architect` chooses these functions first, and the brief of `coder` lists each with its actions.
+`trace.tsv` for `Apply`, `OwnCommit`, `OwnCommitFails`, `Tick`, `CommitterStop` and `FinalCommit` named functions of `internal/blobfs` before. With K9f they
+name functions of the three packages above, and `runMount`:
+
+| File | Function | Its line gives |
+|---|---|---|
+| `cmd/strata/mount.go` | `runMount` | `Init`. `run` loses it |
+| `cmd/strata/main.go` | `stopServing` | `StopDispatch, FinalCommit`. It loses `CommitterStop` |
+| `internal/bucketfs/fs.go` | `(*FS).Close` | `FinalCommit` |
+| `internal/bucketfs/commit.go` | `(*FS).Commit` | `OwnCommit, OwnCommitFails` |
+| `internal/bucketfs/mutate.go` | `(*FS).applyThen` | `OwnCommit, OwnCommitFails` |
+| `internal/bucketfs/mutate.go` | `(*FS).enterAndStep` | `Apply` |
+| `internal/change/step.go` | `(*Sets).Apply` | `Apply` |
+| `internal/point/pass.go` | `(*Pass).try` | `Apply` |
+| `internal/point/wait.go` | `(*wait).look` | `OwnCommit, OwnCommitFails` |
+| `internal/point/mount.go` | `(*Points).shut` | `FinalCommit` |
+| `internal/point/driver.go` | `(*Points).stopOnce` | `FinalCommit` |
+| `internal/point/driver.go` | `(*driver).run` | `FinalCommit` |
+| `internal/point/driver.go` | `(*driver).await` | `CommitterStop` |
+| `internal/point/driver.go` | `(*driver).startPoint` | `Tick` |
+| `internal/point/driver.go` | `(*driver).afterPoint` | `OwnCommit, Tick` |
+
+`finalCommit` and `main` keep theirs.
+
+**No command of K9f changes a filesystem of format 2.** Each row says why:
+
+| Command | What it can do to a bucket of format 2 |
+|---|---|
+| The mount, with any flag | Nothing. `volume.Open` finds the object `root`, or a key of format 2 without it (§20), and refuses. A mount has written nothing before that, and `--allow-unconditional-root` changes only how `fsinfo` is written later |
+| `strata admin create`, with any flag, `--resume` too | Nothing. `JudgeCreation` lists the bucket and refuses before the first write (ADR 0067 §6) |
+| `strata admin info` and `strata admin check` | Nothing. `internal/inspect` gets a `Bucket`, which has no method that writes (ADR 0070 §3) |
+| `strata admin test-store` | It writes and deletes only objects whose keys begin with `strata-check/` and the time of the run, as `--check` always did. It reads no other object, so it does not know what the bucket holds. No key of format 2 begins with `strata-check/`. v0.2.3 passes over such objects |
+
+A test of `cmd/strata` runs each command with each flag that could lead to a write, on a local bucket of format 2 with its `root` and on one without. It
+compares every file of the bucket before and after. For `test-store` it compares every object that is not under `strata-check/`, and finds none there
+at the end.
 
 **`scripts/demo.sh`** makes an empty directory and mounts it, which a mount refuses from K9f on. So it changes in two ways:
 
@@ -1521,6 +1605,21 @@ only mounts.
 56. The list of what no test of K9e sees (§25). A test of the last two would need a listener that fails or a store that is away for 60 s.
 57. `runMount` gets an exemption from the state rule, E35 (§25). The other way was to say that the rule does not reach a straight line. E9 and E19 are
     straight lines too, and have an entry.
+58. The record `filesystem opened`, its attributes and its place (§1, §19). The other way was to log it in `cmd/strata`, which would need a new method of
+    `FS` for one line. That a user of the machine who can read the log sees the label of the last writer is no new exposure: the log already names the
+    bucket.
+59. The two functions for the stop of the committer and the last point (§25). In the model they are two processes, and in the code one goroutine. The
+    header of the module says how its steps map to the code (its J7 and R6). The other way was to change the module, which would need new
+    configurations for no new property.
+60. The line of `CHANGES` for #352 (§22). It has no `BREAKING:`, since nobody has to act.
+61. `strata admin test-store` accepts a bucket that holds a filesystem, of any format (§25). To refuse one would make it useless for the store that an
+    operator already uses. It was so before.
+62. The kinds of the values in `filesystem opened`, and `stored` as text in whole seconds (§1). A `slog` time would show milliseconds, and an operator could
+    then not compare the line with that of `strata admin info` by eye.
+63. The line of `CHANGES` on a read-only mount has `BREAKING:` (§22). No document promised a view that stands still. But the same command line now gives a
+    copy that can mix two moments, without an error, to someone who backs up from a read-only mount beside a writer. ADR 0045 counts a command line that no
+    longer works as before. The README tells the reader to start a new read-only mount for a consistent copy, and not to wait for a running one: a move to
+    a newer root logs nothing (ADR 0067 §9), so there is no sure sign that a running one has caught up.
 
 ## Alternatives considered
 
@@ -1572,6 +1671,7 @@ The cutover half changes these:
 - **ADR 0013 §7:** a module goes with its configurations when the code that it models is removed (§21).
 - **ADR 0033 §3 and §6:** `stopServing` waits for no committer (§19), with part K9f. A note in its header says so.
 - **ADR 0008 §3** on `--cache`, and **ADR 0003 §1** on a `--max-dirty` without a limit: §17, with part K9f.
+- **ADR 0042:** its gap is closed for the calls that wait (§21), with part K9f. A note in its header says so.
 - **`docs/adr/exemptions.md`:** E8 now names the checks of the mount, and E35 is new (§25). The revocations of §21 come with K11.
 - **`docs/vocabulary.md`** gains no entry, because the cutover adds no machine and no policy.
 - **The ADRs of the table in §21**, with K11.

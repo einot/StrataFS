@@ -1,8 +1,8 @@
 package main
 
-// strata admin create makes a filesystem of bucket format 3. Nothing can mount one yet, so
-// no command line reaches it: only tests call runCreate. It makes no filesystem with
-// compression, since this release does not compress (ADR 0070 §13).
+// strata admin create makes a filesystem of bucket format 3, which runMount mounts. runAdmin
+// calls it. It makes no filesystem with compression, since this release does not compress
+// (ADR 0070 §13).
 //
 // The run is a straight line, and its state is in the bucket. So there is no machine for it
 // (ADR 0067 §10, exemption E19). The checks of its flags judge whether an input is fit to
@@ -202,18 +202,16 @@ func judgeCreateFlags(given createFlags) (createPlan, error) {
 	if encrypted && os.IsPathSeparator(keyFile[len(keyFile)-1]) {
 		return createPlan{}, usageErrorf("--key-file %s names a directory; give the path of a file", strconv.QuoteToASCII(keyFile))
 	}
-	if ref.localDir != "" {
-		if leadsToTwoDirectories(ref.localDir) {
-			return createPlan{}, usageErrorf(`--bucket %s has a ".." that can lead to two different directories; give the path of the directory without ".."`, strconv.QuoteToASCII(bucket))
+	if err := judgeBucketPath(ref, bucket); err != nil {
+		return createPlan{}, err
+	}
+	if ref.localDir != "" && encrypted {
+		inside, err := keyFileInBucket(ref.localDir, keyFile, *given.generateKey)
+		if err != nil {
+			return createPlan{}, fmt.Errorf("strata cannot tell whether --key-file %s is inside the directory of the bucket, so nothing was created: %w", strconv.QuoteToASCII(keyFile), err)
 		}
-		if encrypted {
-			inside, err := keyFileInBucket(ref.localDir, keyFile, *given.generateKey)
-			if err != nil {
-				return createPlan{}, fmt.Errorf("strata cannot tell whether --key-file %s is inside the directory of the bucket, so nothing was created: %w", strconv.QuoteToASCII(keyFile), err)
-			}
-			if inside {
-				return createPlan{}, usageErrorf("--key-file %s is inside the directory of the bucket, so whoever can read the bucket would have the key; choose another place", strconv.QuoteToASCII(keyFile))
-			}
+		if inside {
+			return createPlan{}, usageErrorf("--key-file %s is inside the directory of the bucket, so whoever can read the bucket would have the key; choose another place", strconv.QuoteToASCII(keyFile))
 		}
 	}
 
@@ -262,6 +260,20 @@ func createChunkSize(kib int, encrypted bool) (uint32, error) {
 func createLabel() string {
 	host, _ := os.Hostname()
 	return host + "/" + strconv.Itoa(os.Getpid())
+}
+
+// judgeBucketPath refuses a local bucket whose path can lead to two directories. The mount
+// and every command call it before they open the bucket, since they could otherwise read or
+// write in one directory and list the other. ref is what parseBucketSpec made of bucket,
+// which is --bucket. It judges whether an input is fit to run with, and not who may act, so
+// it is no policy (exemption E8).
+//
+// Spec: docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §1
+func judgeBucketPath(ref bucketRef, bucket string) error {
+	if ref.localDir != "" && leadsToTwoDirectories(ref.localDir) {
+		return usageErrorf(`--bucket %s has a ".." that can lead to two different directories; give the path of the directory without ".."`, strconv.QuoteToASCII(bucket))
+	}
+	return nil
 }
 
 // leadsToTwoDirectories says whether dir, the directory of a local bucket, has a ".." that

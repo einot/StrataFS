@@ -4,7 +4,8 @@
 this repository and is **not released**. `CHANGES` and the README do not name it.
 
 ADR 0063 §13 is the decision behind it. By the owner's decision O2 of 2026-12-21, the
-probes of §13 live in this program and not in `--check`. This document specifies the
+probes of §13 live in this program and not in `strata admin test-store`, which was
+`strata --check` up to v0.2.3. This document specifies the
 program in full: its command line, its output, and the package that does the work.
 
 The swap probe is not part of §13. It measures the time of a conditional `PUT`, on which
@@ -832,8 +833,8 @@ measurement (§3.6).
 | Ignores the condition and writes the object | Every sample is OK, and nothing shows the fault |
 
 > **Caution:** In the last case, the times are those of a `PUT` without a condition. This
-> program does not test whether the store obeys the condition. `strata --check` does, in its
-> row `stale If-Match is REJECTED`.
+> program does not test whether the store obeys the condition. `strata admin test-store`
+> does, in its row `stale If-Match is REJECTED`.
 
 ## 8. The output
 

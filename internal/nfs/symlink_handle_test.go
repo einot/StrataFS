@@ -13,7 +13,8 @@ package nfs
 // SETATTR that sets a size, of a symlink's handle, answer NFS3ERR_INVAL, 22,
 // from the owner and from another caller alike; ACCESS still reports the
 // symlink's mode; and an UNCHECKED CREATE that carries a size and names the
-// symlink leaves it as it was.
+// symlink answers NFS3ERR_EXIST, 17, and leaves it as it was (ADR 0077 section
+// 5).
 //
 // It drives the server over a real TCP socket with startServer, as
 // sticky_test.go does, and reuses startServer, dial, mountRoot, rpcClient and
@@ -45,6 +46,9 @@ const nrTarget = "dir/target.txt"
 
 // nrInval is NFS3ERR_INVAL (RFC 1813 section 2.6; ADR 0029 section 9).
 const nrInval uint32 = 22
+
+// nrExist is NFS3ERR_EXIST (RFC 1813 section 2.6; ADR 0077 sections 5 and 6).
+const nrExist uint32 = 17
 
 // nrProcReadlink is READLINK's procedure number (RFC 1813 section 3.3.5; ADR
 // 0029 section 9).
@@ -156,11 +160,9 @@ func nrLinkProblems(t *testing.T, c *rpcClient, fh []byte, when string) string {
 //
 // After each, GETATTR still reports type 5 and size 14 and READLINK still
 // returns the target. Then the owner sends an UNCHECKED CREATE of ln that
-// carries size 0. Whatever it answers, GETATTR of the symlink's handle still
-// reports type 5 and size 14, and READLINK the target. The status is not
-// pinned, since Create of blobfs applies the size in a second step of its own,
-// and drops the refusal of it (ADR 0007, Assumption 9; ADR 0029 section 2, "The
-// three ways in"; ADR 0077 section 7).
+// carries size 0. It answers 17, NFS3ERR_EXIST, since the name is that of an
+// object that is no regular file. GETATTR of the symlink's handle still reports
+// type 5 and size 14, and READLINK the target (ADR 0077 sections 3 and 5).
 func TestNFSASymlinksHandleIsRefusedWithNFS3ERRINVAL(t *testing.T) {
 	const why = "a WRITE, a READ and a SETATTR that sets a size are for a regular file, and of a symlink are " +
 		"answered NFS3ERR_INVAL, 22, for every caller (ADR 0029 sections 1 and 2)"
@@ -231,9 +233,12 @@ func TestNFSASymlinksHandleIsRefusedWithNFS3ERRINVAL(t *testing.T) {
 
 	what = "the owner's UNCHECKED CREATE of ln with size 0"
 	rep := nmfsCreate(t, owner, root, "ln", nmfsUnchecked, 0)
+	if rep.status != nrExist {
+		t.Errorf("%s = status %d, want %d, NFS3ERR_EXIST: the name is that of an object that is no regular file, and a "+
+			"handle of a symlink is no opened file (ADR 0077 section 5)", what, rep.status, nrExist)
+	}
 	if p := nrLinkProblems(t, owner, ln, "after "+what); p != "" {
-		t.Errorf("after %s, which answered status %d, %s: Create of blobfs finds the symlink, and the size that it "+
-			"applies in a second step of its own is refused, so the symlink is as it was; the status is not pinned "+
-			"(ADR 0029 section 2, \"The three ways in\"; ADR 0077 section 7)", what, rep.status, p)
+		t.Errorf("after %s, which answered status %d, %s: a refused CREATE changes nothing, so the symlink is as it was "+
+			"(ADR 0077 sections 3 and 5)", what, rep.status, p)
 	}
 }

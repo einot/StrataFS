@@ -372,6 +372,9 @@ func TestOneFailingObject(t *testing.T) {
 
 // TestManyFetchesWithoutAnAnswer has fewer than 64 different blocks that fail, and more than 2,048 fetches in a row without
 // an answer. The run ends then too (ADR 0070 §6).
+//
+// Two nodes are answered, and each answer ends the row. If the second one came when most places of the first file had
+// failed, too few would be left for a row of 2,048. So no node is answered before two were asked for.
 func TestManyFetchesWithoutAnAnswer(t *testing.T) {
 	t.Parallel()
 	const files = 4
@@ -397,9 +400,27 @@ func TestManyFetchesWithoutAnAnswer(t *testing.T) {
 	f := b.open()
 	var mu sync.Mutex
 	answered, failed := 0, map[string]bool{}
+	asked, twoAsked := map[string]bool{}, make(chan struct{})
 	b.hook(func(ctx context.Context, r request) error {
 		if !r.isBlock() {
 			return nil
+		}
+		if nodes[r.key] {
+			mu.Lock()
+			if !asked[r.key] {
+				asked[r.key] = true
+				if len(asked) == 2 {
+					close(twoAsked)
+				}
+			}
+			mu.Unlock()
+			select {
+			case <-twoAsked:
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(limit / 4):
+				t.Error("the nodes of two files were not asked for at the same time, and the test needs it")
+			}
 		}
 		if r.key == chunk {
 			select {
@@ -480,17 +501,31 @@ func buildMalformedAndLong(chunks int) func(*stock) {
 // TestReportFailsAsTheStoreStops holds the first call of report until the step has ended with ErrNoAnswer. The error of
 // report goes before that one, and after it there is no last look (ADR 0070 §6).
 //
-// A worker that met a failure waits for report, and starts no further fetch. So the node of one more file is answered
-// only after the failures, and the fetch of its first chunk is the one that ends the step. The node of a last file hangs,
-// and the end of its context shows that the step has ended.
+// The node of one file hangs, and the end of its context shows that the step has ended. So no chunk fails before that node
+// was asked for and report is held.
+//
+// The step ends when a worker begins a fetch after 64 different blocks have failed. A worker that starts late with a chunk
+// of the long file can be that one. But if all chunks were asked for before, none is left: a worker that met a failure
+// waits for report, and begins no further fetch. For this case there is the late file. Its node is answered only after the
+// failures, and the fetch of its first chunk then ends the step.
+//
+// A worker that had looked at its context before the step ended can still send its get of a block after the error of report.
+// The context of that request ends too, so a get of a block counts only if its context stays alive. Every other request
+// counts, also if its context has ended: a last look begins with fsinfo. No worker of the step sends one. Nothing is listed
+// with Contents, only the last look asks with Head, and fsinfo is read before the last look only to settle a place that is
+// missing or damaged. Here there is none: the chunks fail with an error of the store, and a malformed node is not settled.
 func TestReportFailsAsTheStoreStops(t *testing.T) {
 	t.Parallel()
-	const long, late, hanging inode.Number = 3, 4, 5
+	// The files are handed out by their numbers, so the long one comes last.
+	const hanging, late, malformed, long inode.Number = 2, 3, 4, 5
 	b := plainBucket(t, func(s *stock) {
-		buildMalformedAndLong(100)(s)
+		root := s.tree(content(2, 5000))
+		root.Name = s.patchBlock(seal.KindIndirect, root.Name, offReserved, 1)
+		s.putFile(malformed, root, 1)
+		s.putFile(long, s.tree(content(1, 100*chunkSize)), 1)
 		s.putFile(late, s.tree(content(3, 5000)), 1)
 		s.putFile(hanging, s.tree(content(4, 5000)), 1)
-		s.root(file("malformed", 2), file("long", long), file("late", late), file("hanging", hanging))
+		s.root(file("malformed", malformed), file("long", long), file("late", late), file("hanging", hanging))
 	})
 	v := b.view()
 	lateNode, hangingNode := v.node(late).key(), v.node(hanging).key()
@@ -501,56 +536,87 @@ func TestReportFailsAsTheStoreStops(t *testing.T) {
 	}
 
 	f := b.open()
-	reporting, ended := make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	reporting, asked, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var onceAsked, onceEnded sync.Once
+	var isOver atomic.Bool // report is about to return its error
 	var mu sync.Mutex
-	failures, last := map[string]int{}, time.Now()
-	// hasStopped says that 64 different blocks failed twice, and that no request came for a while after that.
-	hasStopped := func() bool {
+	var after []request // those that came after the error of report, without the gets of blocks whose context ended
+	failures := map[string]int{}
+	events := 0 // the requests that came, and the failures that were given
+	// state gives how many different chunks failed twice, and the events.
+	state := func() (failed, n int) {
 		mu.Lock()
 		defer mu.Unlock()
-		failed := 0
-		for _, n := range failures {
-			if n >= 2 {
+		for _, times := range failures {
+			if times >= 2 {
 				failed++
 			}
 		}
-		return failed >= 64 && time.Since(last) > 100*time.Millisecond
+		return failed, events
 	}
 	b.hook(func(ctx context.Context, r request) error {
+		if isOver.Load() {
+			mu.Lock()
+			isFirst := len(after) == 0
+			mu.Unlock()
+			if r.isBlock() && isFirst {
+				// The context of a get that the ended step still sends can end a moment later.
+				select {
+				case <-ctx.Done():
+				case <-time.After(limit / 12):
+				}
+			}
+			if !r.isBlock() || ctx.Err() == nil {
+				mu.Lock()
+				after = append(after, r)
+				mu.Unlock()
+			}
+			return ctx.Err()
+		}
 		mu.Lock()
-		last = time.Now()
+		events++
 		mu.Unlock()
 		switch {
 		case isFailing[r.key]:
-			// No chunk fails before report is held.
-			select {
-			case <-reporting:
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(limit / 4):
+			timer := time.NewTimer(limit / 2)
+			defer timer.Stop()
+			for _, first := range []<-chan struct{}{reporting, asked} {
+				select {
+				case <-first:
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-timer.C:
+					return errStore
+				}
 			}
 			mu.Lock()
 			defer mu.Unlock()
 			failures[r.key]++
-			last = time.Now()
+			events++
 			return errStore
 		case r.key == lateNode:
-			for deadline := time.Now().Add(limit / 8); !hasStopped(); time.Sleep(time.Millisecond) {
-				if ctx.Err() != nil {
+			// The 64 failures must be counted before this answer, since an answer ends the row. No request shows that. So this
+			// waits until nothing has happened in 200 looks. It counts looks and not the time, since on a busy machine this
+			// goroutine then waits for its turn as the workers do.
+			deadline := time.Now().Add(limit / 3)
+			for quiet, before := 0, 0; quiet < 200; time.Sleep(time.Millisecond) {
+				if ctx.Err() != nil || time.Now().After(deadline) {
 					return ctx.Err()
 				}
-				if time.Now().After(deadline) {
-					t.Error("64 different chunks did not fail twice beside the call of report, and the test needs it")
-					return nil
+				failed, now := state()
+				if failed < 64 || now != before {
+					quiet, before = 0, now
+				} else {
+					quiet++
 				}
 			}
 		case r.key == hangingNode:
+			onceAsked.Do(func() { close(asked) })
 			select {
 			case <-ctx.Done():
-				once.Do(func() { close(ended) })
+				onceEnded.Do(func() { close(ended) })
 				return ctx.Err()
-			case <-time.After(limit / 4):
+			case <-time.After(limit * 3 / 4):
 				return errStore
 			}
 		}
@@ -571,12 +637,12 @@ func TestReportFailsAsTheStoreStops(t *testing.T) {
 		close(reporting)
 		select {
 		case <-ended:
-		case <-time.After(limit / 4):
-			t.Error("the step did not end while report was held. The test needs 64 failures that are counted before the late node is " +
-				"answered, a fetch after that, and the end of the context of the node that hangs")
+		case <-time.After(limit / 2):
+			failed, _ := state()
+			t.Errorf("the step did not end while report was held, and %d different chunks failed twice. The test needs 64 that are "+
+				"counted before the late node is answered, a fetch after that, and the end of the context of the node that hangs", failed)
 		}
-		// What was asked before the end of the step does not count.
-		b.seen()
+		isOver.Store(true)
 		return errReport
 	})
 	if out.err != errReport {
@@ -585,8 +651,11 @@ func TestReportFailsAsTheStoreStops(t *testing.T) {
 	if calls != 1 {
 		t.Errorf("report was called %d times, want never again after its error (ADR 0070 §3)", calls)
 	}
-	if made := b.seen(); len(made) != 0 {
-		t.Errorf("after the error of report there are the requests %v, want none (ADR 0070 §6)", made)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(after) != 0 {
+		t.Errorf("after the error of report there are the requests %v, want none but gets of blocks whose context has ended: no last "+
+			"look, and no further step (ADR 0070 §6)", after)
 	}
 }
 

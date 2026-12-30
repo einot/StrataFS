@@ -157,7 +157,8 @@ func TestMt69Flags(t *testing.T) {
 		{"async-namespace", "answer a call that creates, removes or renames a name, or changes attributes, before the change is in the bucket; " +
 			"a crash can then undo it"},
 		{"allow-unconditional-root", "if the store answers a conditional write with HTTP 501, write fsinfo without a condition; nothing else may " +
-			"then write to the bucket, and a second mount goes undetected"},
+			"then write to the bucket, and a second mount goes undetected. A write that got no reply can still land later, and can put an " +
+			"older state back"},
 	} {
 		if f := set.Lookup(tc.name); f != nil && f.Usage != tc.usage {
 			t.Errorf("--%s has the text\n  %q\nwant\n  %q\n(%s)", tc.name, f.Usage, tc.usage, mt69FlagsRef)
@@ -254,6 +255,10 @@ func TestMt69Refusals(t *testing.T) {
 			bucket := mt69TwoDirectories(t, base)
 			return []string{"--bucket", bucket, "--key-file", cr67PutKey(t, base+"/key", "dots")}, cr67TwoDirectories(bucket)
 		}},
+		{"a bucket that is two directories, without a key file", func(t *testing.T, base string) ([]string, string) {
+			bucket := mt69TwoDirectories(t, base)
+			return []string{"--bucket", bucket}, cr67TwoDirectories(bucket)
+		}},
 		{"a key file in the bucket", func(t *testing.T, base string) ([]string, string) {
 			key := cr67PutKey(t, cr67Mkdir(t, base+"/b")+"/key", "inside")
 			return []string{"--bucket", base + "/b", "--key-file", key}, cr67InBucket(key)
@@ -341,10 +346,11 @@ func TestMt69OrderOfTheRefusals(t *testing.T) {
 // nothing.
 func TestMt69Accepted(t *testing.T) {
 	base := t.TempDir()
-	dots := mt69TwoDirectories(t, base)
+	cr67Mkdir(t, base+"/b")
+	cr67Mkdir(t, base+"/real")
 	key := cr67PutKey(t, base+"/key", "beside")
 	for _, args := range [][]string{
-		{"--bucket", dots},
+		{"--bucket", cr67Dots(t, base+"/real/../b")}, // one directory for the system and as text
 		{"--bucket", base + "/b", "--cache", "0"},
 		{"--bucket", base + "/b", "--commit-interval", "0"},
 		{"--bucket", base + "/b", "--key-file", key},

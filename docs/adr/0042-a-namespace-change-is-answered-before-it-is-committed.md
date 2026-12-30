@@ -32,6 +32,13 @@ within 2 minutes gets an error and stays in memory (O2). ADR 0074 takes up the
 local disk. §4, Assumption 10, one alternative and two bullets of *What this
 does not decide* each say so now. This ADR holds for
 `internal/blobfs` until the cutover, and its decision is unchanged.
+**Revised:** 2026-12-29 — a note only, with the cutover (part K9f of ADR 0069).
+strata now mounts format 3 alone, and a namespace change and a `SETATTR` wait
+for a consistency point before they are answered (ADR 0068 §6). So the gap
+that this ADR accepts is closed, unless `--async-namespace` is given.
+`NfsDurability_AnsweredBeforeCommit` flips to `MustHold` as §5 says, and
+`NfsDurability_NoCommitBeforeReply` shows what the flag gives up. The code
+that this ADR describes stays in `internal/blobfs` until part K11 removes it.
 **Issue:** #83
 
 ## Context
