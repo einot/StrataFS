@@ -534,6 +534,35 @@ func testCreationAppliesNoTime(t *testing.T, b backend) {
 			e.wantAttr(what+": GetAttr against what the call returned", h, a)
 		}
 	}
+
+	// Without excl a call can also find the file. Then it moves none of the file's times.
+	const ref = " (ADR 0031 section 6)"
+	sa := vfs.SetAttr{ATime: vfs.SetTime{How: 3, Time: chosenATime}, MTime: vfs.SetTime{How: 7, Time: chosenMTime}}
+	h, a, err := e.fs.Create(e.ctx, callerOwner, e.root(), "unchecked", sa, false)
+	if err != nil {
+		t.Errorf("Create without excl of a new name, with times out of range%s: %v, want no error", ref, err)
+	} else {
+		if !a.ATime.Equal(a.CTime) || !a.MTime.Equal(a.CTime) {
+			t.Errorf("Create without excl of a new name: atime %v, mtime %v and ctime %v are not equal%s", a.ATime, a.MTime,
+				a.CTime, ref)
+		}
+		e.wantAttr("Create without excl of a new name: GetAttr against what the call returned"+ref, h, a)
+	}
+
+	// Its atime and its mtime differ from each other and from the server's clock.
+	existing := e.create(callerOwner, e.root(), "existing", 0o644)
+	before := e.setAttr(callerOwner, existing, vfs.SetAttr{ATime: clientTime(chosenMTime), MTime: clientTime(chosenATime)})
+	const again = "Create without excl of a file that exists, with times out of range" + ref
+	h, a, err = e.fs.Create(e.ctx, callerOwner, e.root(), "existing", sa, false)
+	if err != nil {
+		t.Errorf("%s: %v, want no error", again, err)
+	} else {
+		wantSame(t, again, h, existing)
+		if d := attrDiff(a, before); d != "" {
+			t.Errorf("%s returned other attributes than the file had: %s", again, d)
+		}
+	}
+	e.wantAttr("after "+again, existing, before)
 }
 
 // testCreationNeedsWriteAndSearch: "A call that would make an object fails if c

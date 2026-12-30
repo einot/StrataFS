@@ -25,6 +25,8 @@ import (
 // no bucket can make one.
 func TestFetchTable(t *testing.T) {
 	t.Parallel()
+	// A block that is longer than the limit of its read is damaged (ADR 0063 §2).
+	tooLarge := asError(fmt.Errorf("a store: %w", &store.TooLargeError{Size: 1 << 30, Max: 1 << 20}))
 	for _, c := range []struct {
 		name    string
 		answers []answer // the last one stays
@@ -42,6 +44,8 @@ func TestFetchTable(t *testing.T) {
 		{"an error, then missing", []answer{asError(errStore), asMissing}, inspect.KindMissing, nil, 3},
 		{"an error, then newer", []answer{asError(errStore), asNewer}, inspect.KindNewer, seal.ErrNewer, 2},
 		{"damaged twice", []answer{asDamaged}, inspect.KindDamaged, nil, 4},
+		{"too large, then sound", []answer{tooLarge, asSound}, "", nil, 2},
+		{"too large twice", []answer{tooLarge}, inspect.KindDamaged, nil, 4},
 		{"damaged, then an error", []answer{asDamaged, asError(errStore)}, inspect.KindUnchecked, errStore, 2},
 		{"an error, then damaged", []answer{asError(errStore), asDamaged}, inspect.KindUnchecked, errStore, 2},
 		{"two errors", []answer{asError(errStore), asError(errOther)}, inspect.KindUnchecked, errStore, 2},

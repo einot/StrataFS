@@ -14,6 +14,55 @@ var accessTests = []conformanceTest{
 	{"ReadOnlyMountGrantsNoChange", testAccessOnAReadOnlyMount},
 	{"Root", testAccessForRoot},
 	{"SymbolicLink", testAccessOfALink},
+	{"SymbolicLinkFollowsItsMode", testAccessOfASymlink},
+}
+
+// testAccessOfASymlink: Access of a symbolic link follows the link's own mode, as for
+// a file: the owner's bits for the owner, else the group's, else the others'. Root
+// reads and writes whatever the mode, and executes if one execute bit is set. A
+// read-only mount grants the same but for what names a change. SetAttr gives the link
+// its mode, since whether Symlink takes one is open.
+//
+// Source: the Access doc comment; ADR 0027 sections 1 and 4; ADR 0029 section 3.
+func testAccessOfASymlink(t *testing.T, b backend) {
+	const change = vfs.AccessModify | vfs.AccessExtend
+	const all = vfs.AccessRead | change | vfs.AccessExecute
+	cases := []struct {
+		mode                       uint32
+		owner, member, other, root uint32
+	}{
+		{0o700, all, 0, 0, all},
+		{0o040, 0, vfs.AccessRead, 0, vfs.AccessRead | change},
+		{0, 0, 0, 0, vfs.AccessRead | change},
+	}
+	e := newEnv(t, b)
+	name := func(mode uint32) string { return fmt.Sprintf("link-%o", mode) }
+	for _, tc := range cases {
+		e.chmod(e.symlink(callerOwner, e.root(), name(tc.mode), "target"), tc.mode)
+	}
+	check := func(when string, withheld uint32) {
+		t.Helper()
+		for _, tc := range cases {
+			h, _ := e.lookup(e.root(), name(tc.mode))
+			for _, who := range []struct {
+				name string
+				c    vfs.Caller
+				want uint32
+			}{
+				{"the owner", callerOwner, tc.owner},
+				{"a member of the group", callerMember, tc.member},
+				{"another", callerOther, tc.other},
+				{"root", callerRoot, tc.root},
+			} {
+				what := fmt.Sprintf("%s, %s, a symbolic link of mode %#o (ADR 0029 section 3)", when, who.name, tc.mode)
+				e.wantAccess(what, who.c, h, who.want&^withheld)
+			}
+		}
+	}
+	check("on a mount that takes changes", 0)
+	e.close()
+	e.openReadOnly()
+	check("on a read-only mount", change)
 }
 
 // testAccessOfALink: "On any other object, a symbolic link included, AccessRead

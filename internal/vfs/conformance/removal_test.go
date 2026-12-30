@@ -169,7 +169,9 @@ func testHandleOfARemovedObject(t *testing.T, b backend) {
 // had before it was gone, to fail with ErrStale. A Commit is tried for a regular
 // file alone: what it answers for another object's handle is open (issue #173).
 // The Renames into and out of a directory that is gone name the commit file and
-// the root directory, which must not change.
+// the root directory, which must not change. That Read, ReadLink, a Write of one byte
+// and ReadDir with plus give ErrStale for a directory, and no other refusal first, is
+// ADR 0017 section 6, L1.
 func (e *env) wantGone(what string, h vfs.Handle, typ vfs.FileType) {
 	e.t.Helper()
 	root := e.root()
@@ -247,6 +249,22 @@ func (e *env) wantGone(what string, h vfs.Handle, typ vfs.FileType) {
 			}},
 			namedCall{"Rename into it", func() error {
 				return e.fs.Rename(e.ctx, callerOwner, root, commitFileName, h, "name")
+			}},
+			namedCall{"ReadDir with plus by root (ADR 0017 section 6, L1)", func() error {
+				_, _, _, err := e.fs.ReadDir(e.ctx, callerRoot, h, 0, zeroVerf, largeMax, true)
+				return err
+			}},
+			namedCall{"Read by root (ADR 0017 section 6, L1)", func() error {
+				_, _, err := e.fs.Read(e.ctx, callerRoot, h, 0, 1)
+				return err
+			}},
+			namedCall{"ReadLink (ADR 0017 section 6, L1)", func() error {
+				_, err := e.fs.ReadLink(e.ctx, h)
+				return err
+			}},
+			namedCall{"Write by root (ADR 0017 section 6, L1)", func() error {
+				_, _, err := e.fs.Write(e.ctx, callerRoot, h, 0, []byte("x"), vfs.Unstable)
+				return err
 			}})
 	}
 	for _, nc := range calls {
