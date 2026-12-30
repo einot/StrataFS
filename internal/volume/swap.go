@@ -286,7 +286,7 @@ func (v *Volume) diverge(got *fsinfo.Info, level *fsinfo.LevelError) error {
 	case got == nil:
 		v.log.Error("fsinfo is gone; this mount stores nothing more", "our_epoch", v.base.Epoch)
 	default:
-		v.log.Error("another writer has written this bucket; mount it again to go on",
+		v.log.Error("another writer has written this bucket; copy what this mount has not stored before you stop it, and stop the other writer before you mount again",
 			"our_epoch", v.base.Epoch, "their_epoch", got.Epoch, "writer", got.Label)
 	}
 	return diverged

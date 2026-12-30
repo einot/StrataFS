@@ -57,6 +57,8 @@ size. No decision moved.
 **Revised:** 2026-12-29 — the scope of v0.3 is smaller, by the owner's decision of that day (*Context*). Compression, prefetch and the local flash cache
 move to the next release. §1, §9 and *Context* follow. The numbers 0071 and 0072 stay kept for prefetch and the flash cache. D16 and D20 to D24 stand
 for the release that brings them.
+**Revised:** 2026-12-30 — §3 records that the owner accepted the growth of the bucket again, with the calculated numbers of ADR 0068 §7. It
+also says how §6 applies to a copy between two buckets of format 3. No decision moved.
 **Issue:** #15; with #9, #14, #16, #17, #18, #54, #106, #111 and #153
 
 ## Context
@@ -308,9 +310,24 @@ The owner accepted D1 with "about 0.2 to 0.3 MiB". The derivation in §15 gives
 0.2 MiB where the new inode sits in its parent's inode-file block, and up to
 about 0.4 MiB where it does not (Assumption 2).
 
-**What a user can do before v0.4.** Copy the filesystem into a new bucket by
-§6's procedure, and delete the old bucket. A copy holds only what is live. The
-README says so beside the statement that every block is kept.
+**The owner accepted the growth again on 2026-12-30**, as the session reports it: the
+bucket only grows until the cleanup in v0.4. The numbers that the owner had seen are
+calculated, and come from the table of ADR 0068 §7:
+
+| What is copied, one file after another | Old metadata that stays |
+|---|---|
+| 1,000 small files | About 200 MiB |
+| The same in a very large filesystem | 350 to 550 MiB |
+| One file of 10 GiB | About 20 MiB |
+
+Two costs that ADR 0068 §7 also names are not in these numbers. The file of 10 GiB can
+leave up to about 85 MiB of chunks that a point caught half full. Each `SETATTR` of a
+copy that sets times or modes is one point more. The README names both.
+
+**What a user can do before v0.4.** Copy the filesystem into a new bucket, compare the
+files, and delete the old bucket. The steps are those of §6, with the same release for
+both mounts. A copy holds only what is live. The README says so in *The bucket only
+grows*, beside the statement that strata deletes no block.
 
 **The hooks that #111's fix needs.** #111 cannot happen in v0.3, because
 nothing deletes a block. Phases 1 and 4 must still keep what its fix will need,

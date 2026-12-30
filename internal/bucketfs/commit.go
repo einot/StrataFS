@@ -14,6 +14,8 @@ import (
 // Commit waits until every change that was made before it is durable, whatever the file and
 // the range: a point stores all changes together (ADR 0068, Assumption 3). It asks no policy,
 // since it changes nothing.
+//
+// TLA+: docs/tla/NfsDurability.tla OwnCommit, OwnCommitFails
 func (f *FS) Commit(ctx context.Context, h vfs.Handle, off uint64, count uint32) error {
 	at, err := decodeHandle(h)
 	if err != nil {

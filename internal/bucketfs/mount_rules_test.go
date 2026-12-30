@@ -30,7 +30,7 @@ const (
 	testRulesTarget = "a target that is not there"
 
 	// testRulesTheirsLine is the line of internal/volume for an fsinfo of another writer (ADR 0067 §9).
-	testRulesTheirsLine = "another writer has written this bucket; mount it again to go on"
+	testRulesTheirsLine = "another writer has written this bucket; copy what this mount has not stored before you stop it, and stop the other writer before you mount again"
 )
 
 // testRulesContent is the stored content of the file: three chunks, the last one short.

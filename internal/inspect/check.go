@@ -33,6 +33,11 @@ const (
 
 	// maxWanted is for how many inodes a path is looked for.
 	maxWanted = 10_000
+
+	// maxDefaultNames bounds the default of MaxNames where int has 32 bits: Memory/16 can be
+	// more than an int holds there, and more than one slice can have. It is 2^26 names there,
+	// which is the default for 1 GiB, and 2^58 where int has 64 bits, which no Memory reaches.
+	maxDefaultNames = math.MaxInt/32 + 1
 )
 
 var (
@@ -53,7 +58,7 @@ func (o CheckOptions) resolved() (CheckOptions, error) {
 	}
 	mostNames, mostTable := o.Memory/16, o.Memory/2
 	if o.MaxNames <= 0 {
-		o.MaxNames = int(mostNames)
+		o.MaxNames = int(min(mostNames, maxDefaultNames))
 	}
 	if o.MaxTable <= 0 {
 		o.MaxTable = mostTable

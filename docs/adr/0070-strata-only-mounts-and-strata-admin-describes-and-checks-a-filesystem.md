@@ -13,6 +13,10 @@ whose store is gone (§6), so the text of `ErrNoAnswer` has no number any more (
 first look of a listing always asks for 10,000 keys (§8).
 **Revised:** 2026-12-29 — for the briefs of part K8. Now said: the type in the entry decides what counts as a directory (§5), what `--check=false` and
 `-check` give (§1), and the help texts, the lists and the bucket of format 3 in K8 (§13). Assumptions 26 and 27 are new.
+**Revised:** 2026-12-30 — for the briefs of part K9, which is part K9f of ADR 0069. §13 has the help texts of K9. Assumption 28 is new. No rule changed.
+**Revised:** 2026-12-30 — after the review of part K9. One rule is new: every command and the mount refuse a local `--bucket` that leads to two directories
+(§1, §11, Assumption 30). Before, only `create` did so in every case, and the others only with `--key-file`. The default of `MaxNames` has a limit where
+`int` has 32 bits (§3, §8, Assumption 31).
 **Issue:** #123 has one of its findings. #10 asked for the first commands
 
 ## Context
@@ -69,8 +73,19 @@ strata admin COMMAND [flags]             one of: create, info, check, test-store
   `--memory 1073741824 is too large: give at most 65536, which is 64 GiB`. Each has the number that was given, and is judged with the flags.
 - **`--all` goes**, since a check looks at the active state alone. From part K9 on, it gives status 2 and
   `--all is gone: strata admin check looks at the active state alone`. The `BREAKING:` line of K9 names it.
-- **The order of the checks** is that of ADR 0046 §1. The key file is read after the flags are judged, and before the store is opened (ADR 0062 §9).
+- **The order of the checks** is that of ADR 0046 §1. After the flags for the store come `--memory` and then `--key-file`, which has the refusals and the
+  texts of the mount (ADR 0069 §17). The key file is read after the flags are judged, and before the store is opened (ADR 0062 §9). These checks judge if
+  an input is fit to run with, and not who may act, so exemption E8 covers them.
 - **No command creates a directory**, except `create`. `test-store` refuses a local directory that does not exist, with status 1. `--check` made it.
+- **Every command, and the mount, refuses a local `--bucket` that leads to two directories**, with status 2 and text 12 of ADR 0067 §6. That section has the
+  check. For `link/../b`, the store looks for the bucket where the system finds it, but reads and writes at the path that Go has shortened as text. So
+  `test-store` made a directory there and left it, and `check` compares the blocks of one directory with a listing of the other.
+  - **The place in the order:** in `test-store`, right after the flags for the store. In `info`, `check` and the mount, where it was with `--key-file`: after
+    a `--key-file` that ends in a separator, and before one inside the bucket. In `create`, as ADR 0067 §6 says.
+  - **One function has it:** `judgeBucketPath(ref bucketRef, bucket string) error`, in `cmd/strata/create.go`. It gives nil for an S3 bucket. `create`,
+    `judgeKeyFlag` and `test-store` call it.
+  - **Why the store is not changed now.** `store.Local` could join its paths without shortening them. But that would move the objects of every local bucket
+    that was made with such a path, and it changes a package that every test uses. With this refusal no command reaches the fault.
 
 **The old forms.** Each gives status 2, the text after `strata: `, and then the line `Run "strata admin --help" to list the commands.` These are
 pinned:
@@ -172,7 +187,7 @@ type CheckOptions struct {
 
 	Memory   int64 // bytes that the run plans for: 1<<30. Below 1<<29 or above 1<<36 it is ErrMemory
 	Workers  int   // requests at once: 32
-	MaxNames int   // names of chunks held at once: Memory/16. A larger one is ErrMemory
+	MaxNames int   // names of chunks at once: Memory/16, at most math.MaxInt/32+1. Above Memory/16 it is ErrMemory
 	MaxTable int64 // bytes for what is known of objects: Memory/2. A larger one is ErrMemory
 	MaxLists int   // passes of StepList: 64
 }
@@ -264,8 +279,8 @@ func (r Result) Damaged() bool
 func (f *Filesystem) Check(ctx context.Context, o CheckOptions, report func(Finding) error) (Result, error)
 
 var (
-	// ErrMemory is for a Memory that is too small or too large, and for a MaxNames or a MaxTable above
-	// its default. No request was made.
+	// ErrMemory is for a Memory that is too small or too large, for a MaxNames above Memory/16, and for a
+	// MaxTable above Memory/2. No request was made.
 	ErrMemory = errors.New("a check needs from 512 MiB to 64 GiB of memory")
 	// ErrIncomplete is returned if the run got to its end and a part was not checked.
 	ErrIncomplete = errors.New("a part of the filesystem could not be checked; the report says which")
@@ -592,7 +607,8 @@ result=damaged complete=no epoch=4182 contents=no objects=11085 chunks=29702 mis
 The example has one line of each kind. No single run gives them all.
 
 - **The pairs of a place** are `kind`, `block`, and then `inode`, `offset` and `length`. A block of the inode file has `first-inode` and `last-inode`
-  in place of these three. A hole of the inode file that is `malformed` (§5) has them too, and no `block`. A block of a directory has no `offset` and no
+  in place of these three. An `indirect` block of the inode file has them too, since the finding says inode 0. A hole of the inode file that is `malformed`
+  (§5) has them, and no `kind` and no `block`, since no block is there. A block of a directory has no `offset` and no
   `length`, because its place is a range of hashes. If what is wrong is in the record itself, as with `tree.RuleRootUsed` and an inline directory, the
   line has `inode` and no `kind` and no `block`. A finding without a place, as that on the snapshot table, has only its `epoch` and its `error`.
 - **`urgent=yes`** is only on an entry with the reason `free`.
@@ -657,6 +673,8 @@ bucket, and a chunk above 32 MiB. The shares:
   is 1 for a file without nodes, and `Size` / 4,096 + 1 for every other file, and never more than `MaxNames`. If a block of records was not read, it is
   `MaxNames`. So a small filesystem does not need 512 MiB. The `Size` counts and never the `Used`: the spans of a tree must sum to its `Size`, but a wrong
   `Used` hides nothing (§5). With `Used`, one wrong number would cost passes, and names would stay uncompared.
+- **Where `int` has 32 bits, the default of `MaxNames` is at most 2^26**, which is `math.MaxInt`/32 + 1. `Memory`/16 can be more than an `int` holds there,
+  and more than one slice can have. So more than 1 GiB of memory adds no room for names there. Where `int` has 64 bits, no `Memory` reaches the limit.
 - **What is known of objects** takes about 1 byte for each record of a block that is not a hole, 24 bytes for each directory, and 16 bytes for each
   object with more than 30 names, or with more names than its record says. If a block of 256 records has an object with 2 to 30 names, it takes 256 bytes
   more, so 1 byte more for each record. All of these count against the share, so a hostile bucket cannot pass it with directories.
@@ -676,7 +694,7 @@ bucket, and a chunk above 32 MiB. The shares:
 **The garbage collector.** By default Go lets the heap grow to about twice of what is held. So `strata admin check` calls `debug.SetMemoryLimit` with
 `--memory`. The collector then works more often, before the limit is reached. The limit is soft: Go passes it rather than fail. At least an eighth of
 `Memory` is not planned for in any step, for garbage and for listings. If the operator has set `GOMEMLIMIT`, that value stays. `internal/inspect` sets
-no limit itself, because it is a library.
+no limit itself, because it is a library. The command sets the limit once the flags are judged, and gives the old one back when it returns.
 
 **On a machine with 4 GiB** beside a live mount, the default leaves about 3 GiB for the mount and the system. A smaller machine can use
 `--memory 512`.
@@ -821,8 +839,8 @@ The README of the cutover has one procedure for each finding. These facts bind i
     from it, and no goroutine is left. If `report` or `Progress` panics, the panic comes out of `Check`, and no goroutine is left.
 11. **The bounds:** with `MaxNames` 1, 2 and 7, the findings are those of a large bound, also for a file with many equal chunks. `MaxLists` is then above
     the number of places that name a chunk, since with `MaxNames` 1 each place costs a pass. With `MaxLists` 2 and more names, and with `MaxTable` 1,
-    there is the one `unchecked` and `ErrIncomplete`. `Memory` below 512 MiB or above 64 GiB, and a `MaxNames` or `MaxTable` above its default, give
-    `ErrMemory` and make no request.
+    there is the one `unchecked` and `ErrIncomplete`. `Memory` below 512 MiB or above 64 GiB, a `MaxNames` above `Memory`/16, and a `MaxTable`
+    above `Memory`/2 give `ErrMemory` and make no request.
 12. **Requests:** without a finding, no chunk is fetched without `Contents`, and none is listed with it. No node of a file is fetched twice, however
     many passes `StepList` has, and no block of metadata twice for one object in one step. `Open` makes at most eight requests.
 13. **Nothing is written:** a `Bucket` that has only the methods of the interface is enough, and the objects are the same before and after.
@@ -842,6 +860,10 @@ The README of the cutover has one procedure for each finding. These facts bind i
 
 `cmd/strata` tests each row of §1, each line of §7, each status, and that a refused command line opens nothing. Test 47 of ADR 0067 §13 belongs to the
 cutover.
+
+**A `--bucket` that leads to two directories** (§1): the mount, `info`, `check` and `test-store` each refuse it, without `--key-file`, with status 2 and the
+exact text, and nothing is made or changed. The cases are those of `create`: both directories exist, only one of them, and none. A path such as `real/../b`,
+in which `real` is a directory, is accepted by each. `test-store` gives the refusal of a flag for the store first.
 
 ### 12. What changes in other documents
 
@@ -941,6 +963,100 @@ Exit status:
 Its `--allow-unconditional-root` has the description `test the store for a mount with the same flag: a store that answers a conditional write with HTTP 501
 then passes, with a caveat`, on one line.
 
+**The help texts of K9**, pinned. What is not named here stays as in K8.
+
+`strata --help` begins with this. The line `Run "strata admin COMMAND --help" for a command's flags.` follows it:
+
+```text
+strata - an S3-backed filesystem served over loopback NFSv3
+
+The whole filesystem lives in one bucket. File contents are stored in blocks
+named by a hash of their bytes, so identical data is stored once and a modified
+block lands at a new key instead of overwriting the old one. Exactly one object
+is ever changed: fsinfo, swapped with a conditional write, which advances the
+filesystem atomically from one consistent state to the next.
+
+Usage:
+  strata --bucket BUCKET [flags]
+  strata --version
+  strata admin COMMAND --bucket BUCKET [flags]
+
+strata only mounts. All other commands are under "strata admin":
+  create       make a filesystem in an empty bucket
+  info         show the filesystem in a bucket
+  check        check a filesystem for lost or damaged blocks
+  test-store   test whether a store supports what strata needs
+```
+
+Its examples are:
+
+```text
+Examples:
+  # A local directory, no credentials needed. Make the filesystem once.
+  strata admin create --bucket /tmp/strata --no-encryption
+  strata --bucket /tmp/strata
+
+  # AWS S3, encrypted. Keep a copy of the key file.
+  export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
+  strata admin create --bucket s3://my-filesystem --region eu-west-1 --key-file my.key --generate-key
+  strata --bucket s3://my-filesystem --region eu-west-1 --key-file my.key
+
+  # An on-premise S3-compatible cluster.
+  strata --bucket s3://my-filesystem --endpoint https://objectscale.example.net --path-style
+
+  # Test whether a store supports what strata needs, without mounting.
+  strata admin test-store --bucket s3://my-filesystem --endpoint https://objectscale.example.net --path-style
+```
+
+`strata admin --help` is the whole of:
+
+```text
+strata admin - make, describe and check a filesystem, and test a store
+
+Usage:
+  strata admin COMMAND --bucket BUCKET [flags]
+
+Commands:
+  create       make a filesystem in an empty bucket
+  info         show the filesystem in a bucket
+  check        check a filesystem for lost or damaged blocks
+  test-store   test whether a store supports what strata needs
+
+create writes a new filesystem, and refuses a bucket that already holds
+something. info and check read the bucket and write nothing. test-store writes
+probe objects under strata-check/, and deletes them at the end.
+Run "strata admin COMMAND --help" for a command's flags.
+```
+
+`strata admin info --help` and `strata admin check --help` keep the sentence `It reads the bucket and writes nothing, so it can run beside a mount.` The first
+line of `check` is `strata admin check - check a filesystem for lost or damaged blocks`. Their statuses are:
+
+```text
+Exit status:
+  0  no damage was found
+  1  strata cannot tell: no filesystem, a wrong key, an unknown format or an error
+  2  the command line is wrong
+  3  strata-config, fsinfo or the root directory is damaged or lost
+```
+
+```text
+Exit status:
+  0  everything was looked at, and no damage was found
+  1  strata cannot tell: no filesystem, a wrong key, an unknown format, an error, or a check that is not complete
+  2  the command line is wrong
+  3  something is damaged or lost
+```
+
+The descriptions of their flags:
+
+| Flag | Description |
+|---|---|
+| `--key-file` | As that of the mount (ADR 0069 §17) |
+| `--contents` | `fetch every chunk and check its contents, which downloads all the data` |
+| `--memory` | ``the most memory to plan for, in `MiB`, from 512 to 65536``, with the default 1024 |
+
+`strata admin create --help` does not change. In `cmd/strata` no other text says that something waits for the cutover.
+
 ## Assumptions
 
 Each is my judgement and not a stated requirement.
@@ -984,6 +1100,14 @@ Each is my judgement and not a stated requirement.
 26. The help texts of K8, its two lists without `create`, and the record `check is running` (§13). The text on `snapshots` in §1 says already in K8 that `info`
     lists the older roots, although that comes with K9. No release has only K8, so no user of a release reads it too early.
 27. What `--check=false` and `-check` give (§1). A script that has the first must learn of the change too, and the second was never a flag since ADR 0049.
+28. The help texts of K9 (§13). They say "a hash of their bytes" and not SHA-256, since an encrypted filesystem uses HMAC-SHA-256 (ADR 0062 §3).
+29. A malformed hole of the inode file has no `kind` in its line, and the command gives the old memory limit back (§7, §8). The second matters only to a
+    test, which runs the command in its own process. An empty `GOMEMLIMIT` counts as not set, as Go itself takes it.
+30. Every command and the mount refuse a `--bucket` that leads to two directories, and not only `test-store` (§1). `check` could call sound blocks missing
+    there, and a mount wrote where nobody had looked. The line of `CHANGES` has `BREAKING:`, since such a command line was accepted before. That
+    a `missing/../b` now gives status 2, and not "does not exist" with status 1, follows from the check of ADR 0067 §6.
+31. The limit of `math.MaxInt`/32 + 1 on the default of `MaxNames` (§8). It is the default for 1 GiB where `int` has 32 bits. A caller that gives a
+    `MaxNames` is judged against `Memory`/16 alone.
 
 ## Alternatives considered
 

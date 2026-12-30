@@ -9,21 +9,22 @@ package main
 // sections 1 to 4, and tests E6 to E11 of section 5. The function that judges an
 // endpoint is tested in internal/store/endpoint_test.go.
 //
-// The helpers flags49* are in flags_test.go, cmd46* in commands_test.go, vc46* in
-// verify_command_test.go, bs67* in bucket_scheme_test.go and cr67* in
-// create_helpers_test.go. That last file is only for unix, and so is this one.
+// The helpers flags49* are in flags_test.go, cmd46* in commands_test.go, bs67* in
+// bucket_scheme_test.go and cr67* in create_helpers_test.go. Those files but the first
+// are only for unix, and so is this one.
 //
 // No command line here may be able to serve, also with a build that does not have
 // the rules of ADR 0076: a mount carries --read-only with a directory that does not
-// exist, or --chunk-size 1, which is refused before anything is opened (ADR 0049
-// section 4). No test contacts anything: a run with an S3 bucket has no credentials.
-// ADR 0070 has the names of the commands.
+// exist, or --cache -1, which is refused before anything is opened (ADR 0069 section
+// 17). No test contacts anything: a run with an S3 bucket has no credentials. ADR 0070
+// has the names of the commands.
 
 import (
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,25 +49,25 @@ const (
 // sf76Line is a way to give strata a bucket: what stands before --bucket and the
 // flags for the store, what stands after them, and the line that follows a refusal.
 type sf76Line struct {
-	name   string
-	first  []string
-	last   []string
-	hint   string
-	create bool // it runs runCreate, which no command line reaches yet
+	name  string
+	first []string
+	last  []string
+	hint  string
 }
 
-// sf76Lines are the mount with a chunk size that is refused later, and each command.
+// sf76Lines are the mount with a cache size that is refused later, and each command.
+// create is the last one.
 func sf76Lines() []sf76Line {
-	lines := []sf76Line{{"mount", nil, []string{"--chunk-size", "1"}, flags49Hint, false}}
+	lines := []sf76Line{{"mount", nil, []string{"--cache", "-1"}, flags49Hint}}
 	for _, name := range cmd46Names {
-		lines = append(lines, sf76Line{name, []string{"admin", name}, nil, cmd46Hint(name), false})
+		lines = append(lines, sf76Line{name, []string{"admin", name}, nil, cmd46Hint(name)})
 	}
-	return append(lines, sf76Line{"create", nil, []string{"--no-encryption"}, cr67Hint, true})
+	return append(lines, sf76Line{"create", []string{"admin", "create"}, []string{"--no-encryption"}, cr67Hint})
 }
 
 // sf76ReadOnly is the mount with --read-only. Its directory must not exist.
 func sf76ReadOnly() sf76Line {
-	return sf76Line{"read-only mount", nil, []string{"--read-only"}, flags49Hint, false}
+	return sf76Line{"read-only mount", nil, []string{"--read-only"}, flags49Hint}
 }
 
 // args is the command line for the bucket spec and the flags of extra.
@@ -86,14 +87,39 @@ func sf76Workdir(t *testing.T) {
 	t.Chdir("work")
 }
 
-// sf76Filesystem makes a sound filesystem in the directory dir.
+// sf76Filesystem makes a sound filesystem of format 3 in the directory dir.
 func sf76Filesystem(t *testing.T, dir string) {
 	t.Helper()
-	key, stored := cmd46Stored(t, 7)
-	cmd46Put(t, dir, key, stored)
-	cmd46PutRoot(t, dir, 2, 7, 12345, key, "host/1")
-	cmd46Want(t, "setup: strata admin info of "+dir, cmd46Run(t, "info", dir), 0,
-		cmd46Head(dir, 2, 12345, 7, "host/1", key, "ok")+cmd46Tail(1), "")
+	cr67Make(t, dir, "")
+	sf76WantSound(t, dir)
+}
+
+// sf76WantSound runs strata admin info and strata admin check on the directory dir, and
+// requires what they say of a sound filesystem of format 3: status 0, no error, the first
+// line of info, and the beginning of the one line of check. The tests of the two commands
+// have the rest.
+func sf76WantSound(t *testing.T, dir string) {
+	t.Helper()
+	const ref = "ADR 0070, info and check of a sound filesystem"
+	first := regexp.MustCompile("^bucket=" + regexp.QuoteMeta(strconv.QuoteToASCII(dir)) + " format=3 id=[0-9a-f]{64} fsid=[0-9]+\n")
+	const intact = "result=intact complete=yes "
+	for _, name := range []string{"info", "check"} {
+		what := "strata admin " + name + " of " + strconv.QuoteToASCII(dir)
+		got := cmd46Run(t, name, dir)
+		if errs := cmd46Errors(t, what, got.stderr); got.status != 0 || len(errs) != 0 {
+			t.Errorf("%s = %d with the errors %q, want 0 and none (%s). Its stderr:\n%s", what, got.status, errs, ref, got.stderr)
+		}
+		switch name {
+		case "info":
+			if !first.MatchString(got.stdout) {
+				t.Errorf("%s: stdout does not begin with a line like %q (%s). It is:\n%s", what, first, ref, got.stdout)
+			}
+		case "check":
+			if !strings.HasPrefix(got.stdout, intact) || strings.Index(got.stdout, "\n") != len(got.stdout)-1 {
+				t.Errorf("%s: stdout = %q, want one line that begins with %q (%s)", what, got.stdout, intact, ref)
+			}
+		}
+	}
 }
 
 // sf76Text is the whole error of ADR 0076 section 1 for the bucket spec and the
@@ -117,18 +143,30 @@ func sf76Text(spec string, advice bool, names ...string) string {
 // sf76WantRefusal runs a command line in the working directory of sf76Workdir, and
 // requires what ADR 0076 section 3 says of a refusal: status 2, nothing on stdout,
 // the record "starting" first, exactly text as the only error, the hint last, and
-// nothing created or changed. It returns the outputs.
+// nothing created or changed. For create it requires the same of runCreate, with an env
+// that fails the test if the bucket is opened or a key file is written. It returns the
+// outputs, for create those of both runs together.
 func sf76WantRefusal(t *testing.T, line sf76Line, args []string, text string) flags49Result {
 	t.Helper()
-	const ref = "ADR 0076 section 3"
 	what := fmt.Sprintf("strata %s, %q", line.name, args)
-	before := cmd46Tree(t, "..")
-	var got flags49Result
-	if line.create {
-		got = cr67Run(t, t.Context(), cr67NoOpen(t, what, ref), args...)
-	} else {
-		got = flags49Run(t, args...)
+	got := sf76WantRefused(t, what, line.hint, text, func() flags49Result { return flags49Run(t, args...) })
+	if len(args) >= 2 && args[0] == "admin" && args[1] == "create" {
+		what = "runCreate for " + what
+		direct := sf76WantRefused(t, what, line.hint, text, func() flags49Result {
+			return cr67Run(t, t.Context(), cr67NoOpen(t, what, "ADR 0076 section 3"), args[2:]...)
+		})
+		got.stdout += direct.stdout
+		got.stderr += direct.stderr
 	}
+	return got
+}
+
+// sf76WantRefused is what sf76WantRefusal requires of one run. It returns the outputs.
+func sf76WantRefused(t *testing.T, what, hint, text string, run func() flags49Result) flags49Result {
+	t.Helper()
+	const ref = "ADR 0076 section 3"
+	before := cmd46Tree(t, "..")
+	got := run()
 	if after := cmd46Tree(t, ".."); !maps.Equal(after, before) {
 		t.Errorf("%s changed the files\n  from %q\n  to   %q\nwant nothing created or changed (%s)", what, before, after, ref)
 	}
@@ -136,9 +174,9 @@ func sf76WantRefusal(t *testing.T, line sf76Line, args []string, text string) fl
 		t.Errorf("%s = %d with stdout %q, want 2 and nothing (%s)", what, got.status, got.stdout, ref)
 	}
 	cmd46WantASCII(t, what+": stderr", got.stderr)
-	body, ok := strings.CutSuffix(got.stderr, line.hint)
+	body, ok := strings.CutSuffix(got.stderr, hint)
 	if !ok {
-		t.Errorf("%s: stderr = %q, want its last line to be %q (%s)", what, got.stderr, line.hint, ref)
+		t.Errorf("%s: stderr = %q, want its last line to be %q (%s)", what, got.stderr, hint, ref)
 		return got
 	}
 	if first, _, _ := strings.Cut(body, "\n"); !strings.Contains(first, "msg=starting") {
@@ -322,13 +360,15 @@ func TestStoreFlagsAfterTheBucket(t *testing.T) {
 }
 
 // TestStoreFlagsBeforeEveryOtherCheck is the second part of E10 of ADR 0076: both
-// rules win over --chunk-size 1, and in create over the case that neither --key-file
-// nor --no-encryption is given.
+// rules win over --cache -1 of the mount, over --memory 1 of check, and in create over
+// --chunk-size 1 and over the case that neither --key-file nor --no-encryption is given.
 func TestStoreFlagsBeforeEveryOtherCheck(t *testing.T) {
+	create := []string{"admin", "create"}
 	for _, line := range []sf76Line{
-		{"writable mount with a small chunk", nil, []string{"--chunk-size", "1"}, flags49Hint, false},
-		{"create with a small chunk", nil, []string{"--no-encryption", "--chunk-size", "1"}, cr67Hint, true},
-		{"create without a choice of encryption", nil, nil, cr67Hint, true},
+		{"writable mount with a negative cache", nil, []string{"--cache", "-1"}, flags49Hint},
+		{"check with little memory", []string{"admin", "check"}, []string{"--memory", "1"}, cmd46Hint("check")},
+		{"create with a small chunk", create, []string{"--no-encryption", "--chunk-size", "1"}, cr67Hint},
+		{"create without a choice of encryption", create, nil, cr67Hint},
 	} {
 		for _, tc := range []struct{ name, spec, endpoint, text string }{
 			{"a directory", "my-fs", sf76Sound, sf76Text("my-fs", true, "--endpoint")},
@@ -377,11 +417,8 @@ func TestDirectoryBesideTheEnvironment(t *testing.T) {
 		t.Setenv(name, value)
 	}
 
-	dir, keys := cmd46Bucket(t, 7)
-	cmd46Want(t, "strata admin info", cmd46Run(t, "info", dir), 0,
-		cmd46Head(dir, 2, 12345, 7, "host/1", keys[0], "ok")+cmd46Tail(1), "")
-	whole, _ := vc46Bucket(t, vc46Base())
-	cmd46Want(t, "strata admin check", cmd46Run(t, "check", whole), 0, vc46Intact.line(), "")
+	dir := filepath.Join(t.TempDir(), "sound")
+	sf76Filesystem(t, dir)
 
 	if got := flags49Run(t, "admin", "test-store", "--bucket", dir); got.status != 0 {
 		t.Errorf("strata admin test-store of a local directory = %d, want 0 (%s). Its stderr:\n%s", got.status, ref, got.stderr)
@@ -390,8 +427,9 @@ func TestDirectoryBesideTheEnvironment(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	args := []string{"--read-only", "--bucket", missing}
 	got := flags49Run(t, args...)
-	if got.status != 1 || !strings.Contains(got.stderr, "--read-only needs an existing directory") {
-		t.Errorf("runMain(%q) = %d, want 1 and that the directory must exist (%s). Its stderr:\n%s", args, got.status, ref, got.stderr)
+	if want := flags49NoDirectory(missing); got.status != 1 || !strings.HasSuffix(got.stderr, "\nstrata: "+want+"\n") {
+		t.Errorf("runMain(%q) = %d, want 1 and the error %q last (%s; ADR 0069 section 20). Its stderr:\n%s", args, got.status, want, ref,
+			got.stderr)
 	}
 	flags49WantAbsent(t, args, missing)
 

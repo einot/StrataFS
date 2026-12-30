@@ -208,6 +208,7 @@ func (w *wait) run(timer <-chan time.Time) error {
 // comes first, whatever has ended since.
 //
 // TLA+: docs/tla/ConsistencyPoint.tla Reply
+// TLA+: docs/tla/NfsDurability.tla OwnCommit, OwnCommitFails
 func (w *wait) look() (changed <-chan struct{}, isOver bool, err error) {
 	isStored, mode, changed := w.points.look(w.set)
 	if isStored {

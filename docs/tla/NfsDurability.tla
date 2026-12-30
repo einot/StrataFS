@@ -6,9 +6,11 @@
 \* that date).
 \*
 \* The second slice, the synchronous procedures, is ADR 0042's, for #83. It
-\* must show that today's design answers a call before the bucket holds its
-\* change, the gap that ADR accepts, and that a design that commits before it
-\* replies does not (SyncOpsDurable, CommitBeforeReply).
+\* must show that a design that commits before it replies answers no such call
+\* before the bucket holds its change, and that a design without that does
+\* (SyncOpsDurable, CommitBeforeReply). The mount of format 3 is the first
+\* (ADR 0068 section 6). The mount of format 2, and a mount with
+\* --async-namespace, are the second.
 \*
 \* The first slice, shutdown, is written for #82, "A clean shutdown answers
 \* calls after its last commit, and then loses them", before the lifecycle
@@ -26,10 +28,24 @@
 \* commit below, and docs/vocabulary.md, V5, gives every name. Six of the
 \* Fixes members are the fix ADR 0033, the lifecycle ADR, decides, and a
 \* configuration without them describes the code as it was at 37be4f6. The
-\* seventh, CommitBeforeReply, no code has: it is the redesign's (ADR 0042
-\* section 4).
+\* seventh, CommitBeforeReply, is the redesign's (ADR 0042 section 4), and the
+\* mount of format 3 has it (ADR 0068 section 6).
 \*
-\* Checked against 5ec6b73.
+\* Checked against 1b0cfcd and the code of part K9e of ADR 0069 on top of it,
+\* for the rows of cmd/strata, internal/bucketfs, internal/change and
+\* internal/point. The rows of internal/sunrpc stay read at the commits that
+\* the lines below name.
+\* Revised: 2026-12-29 -- comments only, but for one configuration that flips
+\*   and one that is new. Strata now mounts format 3 alone (ADR 0069, part
+\*   K9f), so the rows of trace.tsv for Init, Apply, OwnCommit,
+\*   OwnCommitFails, Tick, CommitterStop and FinalCommit name
+\*   internal/bucketfs, internal/change, internal/point and runMount, where
+\*   they named internal/blobfs and run. The code has CommitBeforeReply.
+\*   So NfsDurability_AnsweredBeforeCommit flips to MustHold with it, and
+\*   NfsDurability_NoCommitBeforeReply is new and removes it (ADR 0013
+\*   section 7). R1, R2, R6, J2, J3, J5, J7, J13 and J15 say how the new code
+\*   does what they describe. The Revised lines below speak of the code that
+\*   was mounted at their time. No action, variable or property moved.
 \* Revised: 2026-12-17 -- comments only. The trace pass for ADR 0060, made
 \*   by reading coder's commit for it, 5ec6b73. That commit changed
 \*   FS.syncCommit, which now encodes the seal's copy of the namespace after
@@ -159,32 +175,33 @@
 \*   - The drain: a connection closing once its calls are answered (Hangup),
 \*     and the drain's end, when every connection has closed (DrainCalls) or
 \*     at its bound (DrainTimeout).
-\*   - Run's committer: its periodic commits (Tick) and its stop
-\*     (CommitterStop).
+\*   - The committer, which is the driver of the consistency points: its
+\*     periodic commits (Tick) and its stop (CommitterStop).
 \*   - The final commit (FinalCommit) and the process's exit (Exit).
 \*
 \* Leaves out
 \*   - The commit protocol: how a commit reaches the bucket, its failures,
-\*     other mounts and crashes are CommitProtocol's. Here a commit is one
-\*     step that succeeds, but where a cancelled context may end it (R1,
-\*     Assumption J3).
+\*     other mounts and crashes are those of ConsistencyPoint and FsinfoSwap.
+\*     Here a commit is one step that succeeds, but where a cancelled context
+\*     may end the wait for it (R1, Assumption J3).
 \*   - A failed final commit. Go's run returns it as an error and exits with
 \*     status 1 (ADR 0016 section 3), so that shutdown is not clean, and
 \*     what it loses is what a failed commit loses (Assumption J4).
 \*   - A crash as an action, and the mount after it. A crash in any state
 \*     leaves the bucket as committed has it there, so SyncOpsDurable, which
 \*     every state must meet, speaks of a crash at each of them (J14).
-\*   - Time, and so how long a change waits for its commit. ADR 0042 section
-\*     2 derives that bound from the code; nothing here checks it.
+\*   - Time, and so how long a change waits for its commit, and that a call
+\*     waits for at most 2 minutes (ADR 0068 section 9). Such a call ends with
+\*     an error, as after a failed commit (Assumption J3).
 \*   - The write verifier, UNSTABLE writes against COMMIT, and a client's
 \*     resend: the slice of #44, with V5's FreshVerifier, ClientResend and
 \*     StableWritesDurable.
 \*   - The duplicate request cache (ADR 0002): a refused record never
 \*     reaches dispatch, so it never makes an entry.
-\*   - The budget's wait (ADR 0003 section 4): a Write it holds is a call
+\*   - The wait for room (ADR 0068 section 9): a call it holds is a call
 \*     still running, whatever it waits for (Assumption J3).
-\*   - A read-only or diverged mount: a read-only one makes no commit, and a
-\*     diverged one refuses every commit (ADR 0011, ADR 0022).
+\*   - A read-only mount, and one that is Diverged or Halted: none of them
+\*     makes a commit (ADR 0068 section 10).
 \*   - The accept loop and its retries (ADR 0016 section 1): a failed Accept
 \*     that ends serving begins shutdown as a signal does (StopDispatch).
 \*   - Delivery of a reply once it is written, and a connection closing on
@@ -197,22 +214,21 @@
 \*
 \* Reductions (ADR 0013 section 4)
 \*   R1.  A commit is one action, at its seal: Tick, OwnCommit, the commit in
-\*        CommitterStop without OneFinalCommit, and FinalCommit. FS.commitMu
-\*        serialises commits (ADR 0023 section 4), so none overlaps another.
-\*        A commit carries the changes made before its seal. A change made
-\*        during its flight (ADR 0023 section 3) touches state FS.mu
-\*        protects, which the flight's store calls do not read, since they
-\*        send bytes the seal fixed, so it moves after the whole commit, as
-\*        does its reply, which touches only its connection. A commit that
+\*        CommitterStop without OneFinalCommit, and FinalCommit. In the code
+\*        it is a consistency point. The driver starts one only after the
+\*        last one has been dealt with (the point lock, ADR 0068 section 2),
+\*        so none overlaps another. A point carries the changes made before
+\*        its seal. A change made during it goes into the live set, which the
+\*        point does not read, so it moves after the whole commit, as does
+\*        its reply, which touches only its connection. A commit that
 \*        fails takes effect nowhere, which is no step (Assumption J3), and
 \*        an exit in the middle of one leaves the bucket as an exit before or
-\*        after it would, which CommitProtocol shows for any cut commit.
-\*   R2.  Apply is one action: the change a call makes in one hold of FS.mu,
-\*        or for a WRITE in bufferWrite's hold of its openFile.mu and FS.mu
-\*        (ADR 0032 section 2), or for a SETATTR with a size in truncate's
-\*        holds, which ADR 0012 makes enter a commit whole or not at all.
-\*        mutable() is read before it holding no lock, and is not modelled
-\*        (Assumption J5).
+\*        after it would, which ConsistencyPoint shows for any cut point.
+\*   R2.  Apply is one action: every change of a call is made in one hold of
+\*        Sets.gate for writing, in Sets.Apply (ADR 0068 section 3). A step
+\*        that finds something missing has changed nothing, and its call
+\*        looks again. A WRITE and a SETATTR with a size are one such change
+\*        too.
 \*   R3.  Reply is the write of one reply record, under the connection's
 \*        write lock, writeMu in serveConn. A closed socket takes no record,
 \*        so Reply needs a connection that is not Closed, with or without
@@ -230,8 +246,11 @@
 \*        it moves before the action, and an Apply between them commutes
 \*        with every close.
 \*   R6.  FinalCommit folds, with CloseAfterFinal, the mount mode's Close
-\*        into the final commit, since the fix makes both in one hold of
-\*        FS.commitMu, which every commit takes before it reads the mode.
+\*        into the final commit. The driver makes the last point, finds no
+\*        change left, and closes the mode, and it alone starts points. So no
+\*        commit can come between the two or after them. A change that a call
+\*        makes between them is an Apply after FinalCommit here, which J5
+\*        allows.
 \*   R7.  Exit ends the process, and every goroutine with it, so no action
 \*        is enabled after it.
 \*
@@ -242,37 +261,47 @@
 \*        are read in any order, where TCP gives each connection's in order;
 \*        that only adds behaviours.
 \*   J2.  A call's kind is how strata answers it, not RFC 1813 section 1.6's
-\*        class. A memory call stands for any call answered once its change
-\*        is in memory: CREATE, MKDIR, SYMLINK, REMOVE, RMDIR, RENAME,
-\*        SETATTR and an UNSTABLE WRITE. A sync call stands for a WRITE whose
-\*        stable_how is DATA_SYNC or FILE_SYNC, which Write commits through
-\*        syncFileAndNamespace, and COMMIT, which Commit commits through
-\*        Sync. RFC 1813 section 1.6 counts the namespace procedures among
-\*        the synchronous ones; that they are memory calls here is #83's
-\*        gap, which ADR 0042 section 5 states in these terms (the owner's
-\*        decision 2 of 2026-12-06 accepted it until the redesign).
-\*   J3.  Contexts. A memory call reads no context. A sync call's own commit
-\*        under a cancelled context may fail, as every S3 call does, or
-\*        succeed, as on a Local bucket, whose methods do not read their
-\*        context; the model allows both. A periodic commit is allowed
-\*        whatever its context, for the same reason. The final commit runs
-\*        under a fresh context and succeeds (J4).
+\*        class. A sync call stands for a WRITE whose stable_how is DATA_SYNC
+\*        or FILE_SYNC, and COMMIT. They wait for a point in every mount.
+\*        CREATE, MKDIR, SYMLINK, REMOVE, RMDIR, RENAME and SETATTR are
+\*        memory calls, which are answered once their change is in memory, or
+\*        with CommitBeforeReply they wait too. The mount of format 3 has the
+\*        member unless --async-namespace is given (ADR 0068 section 6). That
+\*        a mount of format 2 had no member was #83's gap (ADR 0042 section
+\*        5; the owner's decision 2 of 2026-12-06 accepted it until the
+\*        redesign). An UNSTABLE WRITE is a memory call in every mount, and
+\*        so in no configuration with CommitBeforeReply (J13).
+\*   J3.  Contexts. A memory call reads no context once its change is made. A
+\*        call that waits for a point can fail under a cancelled context, or
+\*        succeed, since a set that was stored comes first; the model allows
+\*        both. No context of a call reaches a point, which runs under one of
+\*        its own. That such a wait also ends after 2 minutes, or in a mount
+\*        that is Diverged or Halted, is not modelled: the call then gets an
+\*        error, and no property but ShutdownFailsNoCall reads one. That one
+\*        speaks of errors that shutdown caused, and shutdown causes neither.
+\*        The final commit runs under a fresh context and succeeds (J4).
 \*   J4.  The final commit succeeds. ShutdownLosesNothing is a statement
 \*        about a clean shutdown, and one whose final commit fails is not
 \*        clean (Leaves out).
-\*   J5.  Apply does not read the mode. Go reads mutable() before the
-\*        change, holding no lock (ADR 0013 Assumption 9), so a call that
-\*        passed it can change memory after the mode is Closed. Allowing
-\*        every Apply only adds behaviours, and no property reads mem but
-\*        through a commit or a reply.
-\*   J6.  One writable mount. ReadOnly and Diverged are CommitProtocol's;
-\*        the lifecycle ADR gives each its edge to Closed.
+\*   J5.  Apply does not read the mode. Go asks the gate for changes in the
+\*        hold of Sets.gate that makes the change (ADR 0068 section 10). But
+\*        the mode is under another lock, so it can become Closed between
+\*        that question and the change. Allowing every Apply only adds
+\*        behaviours, and no property reads mem but through a commit or a
+\*        reply.
+\*   J6.  One writable mount. The other modes are left out (Leaves out).
 \*   J7.  OneFinalCommit has no MustFail configuration. With CloseAfterFinal,
 \*        a commit the committer makes after the final one is refused, and
 \*        one it makes before is harmless, so no property tells the member
 \*        apart, as CommitProtocol's J21 reads ADR 0013 section 7 for
 \*        UnlockedCommit. It is a member so that one module describes the
-\*        committer with and without the fix.
+\*        committer with and without the fix. In the mount of format 3 the
+\*        committer and what makes the final commit are one goroutine, the
+\*        driver. Its periodic work ends when it hears of Stop, which is
+\*        CommitterStop, and the last point that it makes after that is
+\*        FinalCommit. If it makes several, the ones before the last are
+\*        Ticks before CommitterStop here, since nothing reads committer in
+\*        between.
 \*   J8.  Without the members, serverState stands for whether serveCtx is
 \*        cancelled: "Serving" until the signal, and "Draining" after it.
 \*        "Stopped", DrainCalls and DrainTimeout have no Go counterpart
@@ -304,11 +333,11 @@
 \*        RPC layer's, and do not read the program.
 \*   J12. The configurations' bounds and tiers are judgement calls.
 \*   J13. SyncOpsDurable reads every call as one of the procedures RFC 1813
-\*        section 1.6 calls synchronous, so a memory call stands there for a
-\*        namespace procedure alone. An UNSTABLE WRITE and a SETATTR are
-\*        memory calls too (J2), but the RFC promises neither on stable
-\*        storage, and the property says nothing of them. No constant tells
-\*        them apart, since every configuration on main would then need it,
+\*        section 1.6 calls synchronous, or as a SETATTR, which the mount of
+\*        format 3 treats as one (ADR 0068 section 6). An UNSTABLE WRITE is a
+\*        memory call too (J2), but the RFC does not promise it on stable
+\*        storage, and the property says nothing of it. No constant tells
+\*        it apart, since every configuration on main would then need it,
 \*        and they are append-only (ADR 0013 section 7).
 \*   J14. A crash needs no action. It loses memory and keeps every store call
 \*        that took effect (ADR 0013 section 4), and one in the middle of a
@@ -316,11 +345,13 @@
 \*        after a crash in a state is that state's committed, and a call
 \*        answered by then and not in it is the change the crash undoes.
 \*   J15. CommitBeforeReply is one commit per call, OwnCommit, though the
-\*        redesign's is a group commit, in which one consistency point
+\*        code has a group commit, in which one consistency point
 \*        answers every call waiting for it. The difference changes no
 \*        property: under either, a call is answered only after a commit
 \*        sealed since its change has taken effect, and committed never
-\*        shrinks. How such a call ends when its commit fails is
+\*        shrinks. A wait that finds its set stored already is an OwnCommit
+\*        that changes nothing but callPc, or one that comes with the point.
+\*        How such a call ends when its wait fails is
 \*        OwnCommitFails's: an error, with its change still in memory.
 
 EXTENDS Naturals
@@ -332,7 +363,8 @@ CONSTANTS
   Fixes          \* the fixes a configuration includes (ADR 0013 section 7)
 
 \* What the Fixes members mean (docs/vocabulary.md, V5, gives each one's
-\* status; each but CommitBeforeReply exists since ADR 0033's code, eaad27e):
+\* status; each but CommitBeforeReply exists since ADR 0033's code, eaad27e,
+\* and the mount of format 3 has all seven):
 \*   StopAdmission: a record is admitted to execution only while the server
 \*     is Serving, decided in one hold of the lock StopDispatch holds, so
 \*     every record read is either admitted before shutdown begins or
@@ -355,20 +387,20 @@ CONSTANTS
 \*     closes only once its own calls have ended, as serveConn's deferred
 \*     Close does at 37be4f6, so a call that outlives the bound is answered
 \*     whenever it ends.
-\*   OneFinalCommit: Run's committer stops when shutdown begins without a
+\*   OneFinalCommit: the committer stops when shutdown begins without a
 \*     commit of its own, and the final commit waits until it has stopped.
+\*     The mount of format 3 has both in one goroutine (J7).
 \*     Without it the committer makes a final Sync of its own, under a fresh
 \*     30 s context, and run waits for neither it nor Run, as at 37be4f6.
-\*   CloseAfterFinal: the final commit and the mount mode's Close are made
-\*     in one hold of FS.commitMu, and a Sync refuses a Closed mount at its
-\*     top, holding FS.commitMu, as it refuses a Diverged one; so no commit
+\*   CloseAfterFinal: nothing can commit between the final commit and the
+\*     mount mode's Close, or after it (R6); so no commit
 \*     follows the final one. Without it the mode stays Writable, as at
 \*     37be4f6.
 \*   CommitBeforeReply: every call waits, between its change and its reply,
 \*     for a commit that holds the change, as only a sync call does without
-\*     it (J15). No code has it: it is the redesign's commit before the reply
-\*     (ADR 0042 section 4), and without it a memory call is answered from
-\*     memory, as at a78089a.
+\*     it (J15). The mount of format 3 has it for the calls that J13 names
+\*     (ADR 0068 section 6). Without it a memory call is answered from
+\*     memory, as at a78089a, and as with --async-namespace.
 
 AllFixes == {"StopAdmission", "CallCtxAtBound", "DrainFirst", "CloseAtBound",
              "OneFinalCommit", "CloseAfterFinal", "CommitBeforeReply"}
@@ -384,14 +416,14 @@ VARIABLES
   \* The lifecycles.
   serverState,   \* the server's machine: "Serving", "Draining", "Stopped"
   connState,     \* each connection's machine: "Open", "Draining", "Closed"
-  mode,          \* FS.mode, the mount mode: "Writable" or "Closed"
-  committer,     \* Run's committer goroutine: "Running" or "Stopped"
+  mode,          \* Points.mode, the mount mode: "Writable" or "Closed"
+  committer,     \* the periodic work of the driver: "Running" or "Stopped"
   \* The calls.
   callPc,        \* where each call has got to (CallPcs, below)
   ctxLive,       \* whether the context the calls run under is not cancelled
   mem,           \* the calls whose change is in memory
   \* The bucket.
-  committed,     \* the calls whose change the root pointer's snapshot holds
+  committed,     \* the calls whose change the root in fsinfo holds
   \* Ghosts, which trace to no Go symbol, and the end of the process.
   lateAdmits,    \* the calls admitted after shutdown began
   finalDone,     \* the final commit has been made
@@ -433,7 +465,7 @@ InFlightPcs == {"Running", "Applied", "Done", "Failed"}
 \* The calls of connection c that were admitted and are not yet answered.
 Pending(c) == {x \in Calls : ConnOf(x) = c /\ callPc[x] \in InFlightPcs}
 
-\* The namespace holds a change no commit has taken: FS.dirty.
+\* Memory holds a change that no commit has taken: a set is not empty.
 Dirty == mem # committed
 
 LifeVars  == <<serverState, connState, mode, committer, ctxLive, finalDone,
@@ -465,7 +497,7 @@ TypeOK ==
 \* Init: the server serving, its committer running, every connection open,
 \* and every call's record on its connection (J1). Nothing is in memory that
 \* the bucket does not hold.
-\* Go (trace.tsv): run.
+\* Go (trace.tsv): runMount.
 Init ==
   /\ serverState = "Serving"
   /\ connState = [c \in Conns |-> "Open"]
@@ -548,9 +580,9 @@ StopRead(c) ==
 
 \* Apply(x): x's change is made in memory (R2). The mode is not read (J5). A
 \* sync call's own commit is then due, and with CommitBeforeReply every
-\* call's is; any other call is due to be answered at once, which is #83's
-\* gap (ADR 0042 section 1).
-\* Go (trace.tsv): the changing vfs.FS methods' holds.
+\* call's is; any other call is due to be answered at once, which was #83's
+\* gap (ADR 0042 section 1), and is what --async-namespace asks for.
+\* Go (trace.tsv): Sets.Apply, Pass.try, FS.enterAndStep.
 Apply(x) ==
   /\ ~exited
   /\ callPc[x] = "Running"
@@ -563,10 +595,9 @@ Apply(x) ==
 
 \* OwnCommit(x): the commit an "Applied" call waits for takes effect,
 \* carrying every change in memory, whichever call made it (R1), whatever its
-\* context (J3); Sync refuses a Closed mount at its top. A commit after the
+\* context (J3). A Closed mount makes no commit. A commit after the
 \* final one is recorded in lateCommit.
-\* Go (trace.tsv): FS.Commit, FS.syncFileAndNamespace, FS.Sync,
-\* FS.syncCommit.
+\* Go (trace.tsv): FS.applyThen, FS.Commit, wait.look, driver.afterPoint.
 OwnCommit(x) ==
   /\ ~exited
   /\ callPc[x] = "Applied"
@@ -576,13 +607,12 @@ OwnCommit(x) ==
   /\ callPc' = [callPc EXCEPT ![x] = "Done"]
   /\ UNCHANGED <<LifeVars, mem, lateAdmits>>
 
-\* OwnCommitFails(x): the commit an "Applied" call waits for fails because
-\* shutdown cancelled its context, as on S3 (J3), or because the mount is
+\* OwnCommitFails(x): the wait of an "Applied" call fails because
+\* shutdown cancelled its context (J3), or because the mount is
 \* Closed; its change stays in memory. The
-\* call is due to be answered with an error: NFS3ERR_IO, or for a Closed
-\* mount NFS3ERR_JUKEBOX (ADR 0033 section 5).
-\* Go (trace.tsv): FS.Commit, FS.syncFileAndNamespace, FS.Sync,
-\* FS.syncCommit.
+\* call is due to be answered with an error: NFS3ERR_IO, or for a COMMIT and
+\* a stable WRITE NFS3ERR_JUKEBOX (ADR 0068 section 9).
+\* Go (trace.tsv): FS.applyThen, FS.Commit, wait.look.
 OwnCommitFails(x) ==
   /\ ~exited
   /\ callPc[x] = "Applied"
@@ -650,12 +680,11 @@ DrainTimeout ==
                  GhostVars>>
 
 -----------------------------------------------------------------------------
-\* Run's committer.
+\* The committer.
 
 \* Tick: a periodic commit takes effect, carrying every change in memory
-\* (R1), whatever its context (J3). Sync returns at once when the namespace
-\* is clean, and refuses a Closed mount.
-\* Go (trace.tsv): FS.committer.
+\* (R1). Without a change in memory the driver starts no point.
+\* Go (trace.tsv): driver.startPoint, driver.afterPoint.
 Tick ==
   /\ ~exited
   /\ committer = "Running"
@@ -665,10 +694,10 @@ Tick ==
   /\ lateCommit' = (lateCommit \/ finalDone)
   /\ UNCHANGED <<LifeVars, CallVars, lateAdmits>>
 
-\* CommitterStop: the committer sees shutdown and returns. Without
-\* OneFinalCommit it first makes a final commit of its own, which a Closed
-\* mount would refuse.
-\* Go (trace.tsv): FS.committer, stopServing.
+\* CommitterStop: the committer hears of the stop, and its periodic work
+\* ends (J7). Without OneFinalCommit it first makes a final commit of its
+\* own, which a Closed mount would refuse.
+\* Go (trace.tsv): driver.await.
 CommitterStop ==
   /\ ~exited
   /\ committer = "Running"
@@ -688,12 +717,13 @@ CommitterStop ==
 \* conjoins with CloseAfterFinal (R6).
 Close == mode' = "Closed"
 
-\* FinalCommit: run's final commit, under a fresh context (ADR 0016
+\* FinalCommit: the final commit, under a fresh context (ADR 0016
 \* section 3), carrying every change in memory. The mode is Writable here,
 \* since only this action closes it. With DrainFirst it waits for the drain
 \* to end, with OneFinalCommit for the committer to stop, and with
 \* CloseAfterFinal it closes the mount in the same step (R6).
-\* Go (trace.tsv): FS.Close, finalCommit, stopServing.
+\* Go (trace.tsv): driver.run, Points.shut, Points.stopOnce, FS.Close,
+\* finalCommit, stopServing.
 FinalCommit ==
   /\ ~exited
   /\ ~finalDone
@@ -764,9 +794,10 @@ FinalIsLast == ~lateCommit
 \* bucket, so that a crash then undoes none of them (J14): what RFC 1813
 \* section 1.6 lets a client assume of the procedures it calls synchronous,
 \* which every call stands for here (J13); SyncOps means those, not this
-\* module's sync calls (J2). Today's design violates it, through a memory
-\* call answered before any commit has taken it: #83's gap, which ADR 0042
-\* accepts until the redesign. With CommitBeforeReply it holds.
+\* module's sync calls (J2). With CommitBeforeReply, which the mount of format
+\* 3 has, it holds. Without the member a memory call answered before any
+\* commit has taken it violates it: that was #83's gap, which ADR 0042
+\* accepted until the redesign, and it is what --async-namespace gives up.
 \* ShutdownLosesNothing asks the same of one state only, after a clean exit.
 SyncOpsDurable == AnsweredCalls \subseteq committed
 

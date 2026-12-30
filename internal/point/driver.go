@@ -90,6 +90,9 @@ func (p *Points) Stop(ctx context.Context) error {
 	return d.stopErr
 }
 
+// stopOnce is Stop, for its first call.
+//
+// TLA+: docs/tla/NfsDurability.tla FinalCommit
 func (p *Points) stopOnce(ctx context.Context) error {
 	d := p.driver
 	p.store.Quiet()
@@ -179,6 +182,8 @@ type tryResult struct {
 // run is the driver. A panic here ends strata, since the sets can be half changed (§13).
 // The close of hasEnded is no defer, so that a Stop stays blocked after a panic until the
 // process has ended.
+//
+// TLA+: docs/tla/NfsDurability.tla FinalCommit
 func (d *driver) run() {
 	for !d.isDone() {
 		d.startNext()
@@ -190,6 +195,8 @@ func (d *driver) run() {
 
 // await deals with one event. Every rule that can start something is asked after each
 // event, so an event only notes what it says.
+//
+// TLA+: docs/tla/NfsDurability.tla CommitterStop
 func (d *driver) await() {
 	select {
 	case <-d.hints:
@@ -307,6 +314,7 @@ func (d *driver) isPointDue() bool {
 //
 // TLA+: docs/tla/ConsistencyPoint.tla Seal
 // TLA+: docs/tla/TreeData.tla Seal
+// TLA+: docs/tla/NfsDurability.tla Tick
 func (d *driver) startPoint() {
 	p := d.points
 	set := p.sets.Seal()
@@ -392,6 +400,7 @@ func (d *driver) afterSettle(r tryResult) {
 //
 // TLA+: docs/tla/ConsistencyPoint.tla Swap, Settle, End, GiveBack
 // TLA+: docs/tla/TreeData.tla SwapDoubt, End, GiveBack
+// TLA+: docs/tla/NfsDurability.tla OwnCommit, Tick
 func (d *driver) afterPoint(r tryResult, wasInDoubt bool) {
 	p := d.points
 	switch r.outcome {

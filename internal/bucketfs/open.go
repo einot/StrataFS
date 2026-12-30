@@ -38,6 +38,7 @@ func (o *Options) check() error {
 }
 
 // Open opens the filesystem in the bucket. After an error nothing runs, and nothing is left to close.
+// Its last act is the record "filesystem opened", which an Open that fails never logs (ADR 0069 §1).
 func Open(ctx context.Context, o Options) (*FS, error) {
 	if err := o.check(); err != nil {
 		return nil, err
@@ -76,11 +77,21 @@ func Open(ctx context.Context, o Options) (*FS, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Before the points start, since one could swap it.
+	info := v.Info()
 	f, err := mount(ctx, &o, v, layer)
 	if err != nil {
 		layer.Close()
 		return nil, err
 	}
+	// The label comes from the bucket. The decoder of fsinfo bounds it, and the handler quotes it.
+	o.Log.LogAttrs(ctx, slog.LevelInfo, "filesystem opened",
+		slog.Uint64("level", uint64(info.Level)),
+		slog.Uint64("epoch", info.Epoch),
+		slog.String("stored", time.Unix(0, info.Time).UTC().Format("2006-01-02T15:04:05Z")),
+		slog.String("writer", info.Label),
+		slog.Bool("encrypted", o.Encrypted),
+		slog.Bool("read_only", o.ReadOnly))
 	return f, nil
 }
 

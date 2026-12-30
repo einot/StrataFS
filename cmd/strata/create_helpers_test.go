@@ -12,8 +12,9 @@ package main
 // K8 of section 13 of
 // docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md.
 //
-// No command line reaches strata admin create yet, so the tests call runCreate. Every
-// bucket is a local directory of the test, and no test uses a network.
+// Most tests call runCreate, which takes an env that a test can change. That a command line
+// reaches it is in TestCreateThroughTheCommandLine. Every bucket is a local directory of the
+// test, and no test uses a network.
 
 import (
 	"bytes"
@@ -311,6 +312,11 @@ func cr67FailAt(prefix string) createEnv {
 		return nil
 	}})
 }
+
+// cr67NoWriter is a standard output whose every Write fails.
+type cr67NoWriter struct{}
+
+func (cr67NoWriter) Write([]byte) (int, error) { return 0, errors.New("injected write failure") }
 
 // cr67NoOpen is an env that fails the test if the bucket is opened, or a key file is
 // written.

@@ -1,7 +1,7 @@
 package main
 
-// The mount of a filesystem of bucket format 3. No command line reaches it yet: only tests
-// call it, and run still mounts format 2.
+// The mount of a filesystem of bucket format 3: its flags, how it starts and serves, and how
+// it stops. run calls it.
 //
 // Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §16, §17, §18, §19, §20, §25
 
@@ -45,6 +45,9 @@ type mountFlags struct {
 	asyncNamespace     *bool
 }
 
+// keyFileUsage describes the --key-file of the mount, of info and of check (ADR 0070 §1).
+const keyFileUsage = "the key of an encrypted filesystem: the file at `PATH`, which holds exactly 32 random bytes"
+
 // registerMountFlags defines the flags of the mount in fs.
 //
 // Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §17
@@ -59,11 +62,11 @@ func registerMountFlags(fs *flag.FlagSet) mountFlags {
 		readOnly:           fs.Bool("read-only", false, "refuse all modifications"),
 		verbose:            fs.Bool("verbose", false, "verbose logging"),
 		version:            fs.Bool("version", false, "print the version, commit and Go toolchain of this build, then exit"),
-		allowUnconditional: fs.Bool("allow-unconditional-root", false, "if the store answers a conditional write with HTTP 501, write fsinfo without a condition; nothing else may then write to the bucket, and a second mount goes undetected"),
+		allowUnconditional: fs.Bool("allow-unconditional-root", false, "if the store answers a conditional write with HTTP 501, write fsinfo without a condition; nothing else may then write to the bucket, and a second mount goes undetected. A write that got no reply can still land later, and can put an older state back"),
 		interval:           fs.Duration("commit-interval", 5*time.Second, "how often to store changes that no call waits for, as a `DURATION` such as 5s"),
 		cacheMiB:           fs.Int("cache", 256, "size of the block cache in `MiB`; 0 means no cache"),
 		maxDirtyMiB:        fs.Int("max-dirty", 256, "the most unsaved changes to hold, in `MiB`, before a call waits for the store; at least 10, and more for chunks above 1 MiB"),
-		keyFile:            fs.String("key-file", "", "the key of an encrypted filesystem: the file at `PATH`, which holds exactly 32 random bytes"),
+		keyFile:            fs.String("key-file", "", keyFileUsage),
 		asyncNamespace:     fs.Bool("async-namespace", false, "answer a call that creates, removes or renames a name, or changes attributes, before the change is in the bucket; a crash can then undo it"),
 	}
 }
@@ -115,23 +118,8 @@ func judgeMountFlags(given mountFlags) (mountPlan, error) {
 		return mountPlan{}, usageError{err: err}
 	}
 
-	// parseFlags refuses an empty value, so an empty one was not given.
-	if keyFile != "" {
-		if os.IsPathSeparator(keyFile[len(keyFile)-1]) {
-			return mountPlan{}, usageErrorf("--key-file %s names a directory; give the path of a file", strconv.QuoteToASCII(keyFile))
-		}
-		if ref.localDir != "" {
-			if leadsToTwoDirectories(ref.localDir) {
-				return mountPlan{}, usageErrorf(`--bucket %s has a ".." that can lead to two different directories; give the path of the directory without ".."`, strconv.QuoteToASCII(bucket))
-			}
-			inside, err := keyFileInBucket(ref.localDir, keyFile, false)
-			if err != nil {
-				return mountPlan{}, fmt.Errorf("strata cannot tell whether --key-file %s is inside the directory of the bucket: %w", strconv.QuoteToASCII(keyFile), err)
-			}
-			if inside {
-				return mountPlan{}, usageErrorf("--key-file %s is inside the directory of the bucket, so whoever can read the bucket would have the key; choose another place", strconv.QuoteToASCII(keyFile))
-			}
-		}
+	if err := judgeKeyFlag(ref, bucket, keyFile); err != nil {
+		return mountPlan{}, err
 	}
 
 	return mountPlan{
@@ -150,11 +138,48 @@ func judgeMountFlags(given mountFlags) (mountPlan, error) {
 	}, nil
 }
 
+// judgeKeyFlag judges the --key-file of the mount, of info and of check, and the path of a
+// local bucket, which it judges also without a key file. It opens nothing. ref is what
+// parseBucketSpec made of bucket, which is --bucket. An empty keyFile was not given, since
+// parseFlags refuses an empty value.
+//
+// Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §17;
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §1
+func judgeKeyFlag(ref bucketRef, bucket, keyFile string) error {
+	if keyFile != "" && os.IsPathSeparator(keyFile[len(keyFile)-1]) {
+		return usageErrorf("--key-file %s names a directory; give the path of a file", strconv.QuoteToASCII(keyFile))
+	}
+	if err := judgeBucketPath(ref, bucket); err != nil {
+		return err
+	}
+	if keyFile == "" || ref.localDir == "" {
+		return nil
+	}
+	inside, err := keyFileInBucket(ref.localDir, keyFile, false)
+	if err != nil {
+		return fmt.Errorf("strata cannot tell whether --key-file %s is inside the directory of the bucket: %w", strconv.QuoteToASCII(keyFile), err)
+	}
+	if inside {
+		return usageErrorf("--key-file %s is inside the directory of the bucket, so whoever can read the bucket would have the key; choose another place", strconv.QuoteToASCII(keyFile))
+	}
+	return nil
+}
+
+// adviseKeyFlag adds to err, with which a filesystem could not be opened, the flag that
+// gives the key, if that is what is missing. The policy does not know the flags. It returns
+// every other err as it is, and so nil for nil (ADR 0069 §20).
+func adviseKeyFlag(err error) error {
+	if errors.Is(err, policy.ErrKeyMissing) {
+		return fmt.Errorf("%w; give --key-file PATH", err)
+	}
+	return err
+}
+
 // options is what bucketfs.Open gets. key is nil without --key-file.
 //
 // Encrypted comes from the command line alone and never from the bucket, so that whoever
 // can write the bucket cannot turn encryption off (ADR 0062 §10). cacheBytes converts
-// --max-dirty too, since maxDirtyBytes takes a count that is too large for no limit.
+// --max-dirty too, since a count that is too large must not wrap there either.
 //
 // Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §16, §18
 func (p mountPlan) options(objects volume.Objects, key *seal.Key, log *slog.Logger) bucketfs.Options {
@@ -183,6 +208,8 @@ func (p mountPlan) options(objects volume.Objects, key *seal.Key, log *slog.Logg
 // for it (ADR 0069 §25, exemption E35).
 //
 // Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §16, §19, §20, §25
+//
+// TLA+: docs/tla/NfsDurability.tla Init
 func runMount(ctx context.Context, p mountPlan, stderr io.Writer, log *slog.Logger) (err error) {
 	// No signal is caught yet: no context ends the read of a file, and the key file can lie
 	// on a network disk that hangs.
@@ -232,12 +259,9 @@ func runMount(ctx context.Context, p mountPlan, stderr io.Writer, log *slog.Logg
 
 	defer func() {
 		endServing := func() {
-			// Close ends the driver of the points itself, so there is nothing to wait for.
-			ran := make(chan struct{})
-			close(ran)
 			// Only logged: the calls that were cut got no answer, and the last commit
 			// decides the exit status.
-			if e := stopServing(cancelServing, rpc.Shutdown, ran, drainTimeout); e != nil {
+			if e := stopServing(cancelServing, rpc.Shutdown, drainTimeout); e != nil {
 				log.Warn("shutdown did not drain within its bound", "err", e)
 			}
 		}
@@ -286,16 +310,13 @@ func (p mountPlan) explainStore(err error) error {
 }
 
 // explainOpen is what the operator reads of err, with which bucketfs.Open failed. That
-// package and the policy do not know the flags (ADR 0069 §17, §20).
+// package does not know the flags (ADR 0069 §17, §20).
 func (p mountPlan) explainOpen(err error) error {
 	var tooSmall *bucketfs.MaxDirtyError
-	switch {
-	case errors.As(err, &tooSmall):
+	if errors.As(err, &tooSmall) {
 		// Rounded up, since the value that the text names must be enough.
 		least := (tooSmall.Least + 1<<20 - 1) >> 20
 		return fmt.Errorf("--max-dirty %d is too small for this filesystem: give at least %d", p.maxDirtyMiB, least)
-	case errors.Is(err, policy.ErrKeyMissing):
-		return fmt.Errorf("%w; give --key-file PATH", err)
 	}
-	return err
+	return adviseKeyFlag(err)
 }

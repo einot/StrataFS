@@ -248,6 +248,7 @@ func (s *Sets) firstLook(n *Need, room int64, step func(*Step) error) ([]*copied
 //
 // TLA+: docs/tla/ConsistencyPoint.tla Apply
 // TLA+: docs/tla/TreeData.tla Write, ChangeCopy, Resize, Create, Chmod
+// TLA+: docs/tla/NfsDurability.tla Apply
 func (s *Sets) Apply(n *Need, r Room, step func(*Step) error) (set uint64, err error) {
 	s.gate.Lock()
 	defer s.gate.Unlock()

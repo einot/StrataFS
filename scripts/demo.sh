@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Runs strata over a local directory standing in for a bucket, and prints the
-# mount command. No credentials or cloud access required.
+# mount command. The first run makes the filesystem. No credentials or cloud
+# access required.
 set -euo pipefail
 
 root="${TMPDIR:-/tmp}/strata-demo"
-bucket="$root/bucket"
+bucket="$root/bucket-v3"
 mountpoint="$root/mnt"
 port="${STRATA_PORT:-20490}"
 
@@ -21,10 +22,15 @@ if [[ -z "$(find "$root" -prune -type d -user "$(id -u)")" ]]; then
 fi
 chmod 700 "$root"
 
-mkdir -p "$bucket" "$mountpoint"
+mkdir -p "$mountpoint"
 
 cd "$(dirname "$0")/.."
 go build -o "$root/strata" ./cmd/strata
+
+# A mount makes no filesystem, and create refuses a bucket that has one.
+if [[ ! -e "$bucket" || -z "$(ls -A "$bucket")" ]]; then
+  "$root/strata" admin create --bucket "$bucket" --no-encryption
+fi
 
 # The option that keeps locking local is spelled differently on each platform.
 if [[ "$(uname -s)" == "Darwin" ]]; then

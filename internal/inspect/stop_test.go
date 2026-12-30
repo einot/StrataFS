@@ -212,25 +212,41 @@ func TestStopWhileARequestHangs(t *testing.T) {
 // TestStopWhileASettlementHangs has a batch of 1,024 suspected places that is settled in the middle of StepFiles, while
 // another worker waits for a malformed node. Once a request of the settlement hangs, the node is answered, and report
 // fails for it (ADR 0070 §6).
+//
+// The requests of a settlement that hang can take every place for a fetch. So the malformed node must have its place
+// before: the node of the long file is answered only after the malformed one was asked for, and no chunk is asked for
+// earlier. To hold the chunks themselves could take every place too.
 func TestStopWhileASettlementHangs(t *testing.T) {
 	errReport := errors.New("the report of this test fails")
 	for _, isRefresh := range []bool{true, false} {
 		what := fmt.Sprintf("in Refresh %v", isRefresh)
 		b := plainBucket(t, buildMalformedAndLong(1100))
 		v := b.view()
-		malformed := refOf(seal.KindIndirect, v.record(2).Tree.Name).Key()
+		malformed, longNode := refOf(seal.KindIndirect, v.record(2).Tree.Name).Key(), v.node(3).key()
 		_, chunks := v.file(3)
 		for _, p := range chunks {
 			b.lose(p.key())
 		}
 		f := b.open()
 		before := runtime.NumGoroutine()
-		hanging := make(chan struct{})
-		var once sync.Once
+		hanging, hasBegun := make(chan struct{}), make(chan struct{})
+		var once, onceBegun sync.Once
 		var mu sync.Mutex
 		asked := map[string]int{}
 		b.hook(func(ctx context.Context, r request) error {
+			if r.key == longNode {
+				select {
+				case <-hasBegun:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(limit / 4):
+					t.Errorf("%s: the malformed node was not asked for while the node of the long file waited, and the test needs it", what)
+					return nil
+				}
+			}
 			if r.key == malformed {
+				onceBegun.Do(func() { close(hasBegun) })
 				// Until this answer the step cannot end, so a settlement can only be that of a full batch.
 				select {
 				case <-hanging:

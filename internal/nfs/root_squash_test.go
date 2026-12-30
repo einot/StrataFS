@@ -218,8 +218,8 @@ func TestNFSWhatRootOwnsAnswersToNoClaim(t *testing.T) {
 		}
 		want := cgAttr{cgReg, m, 0, 0}
 		if st, a := cgGetAttr(t, owner, h, name); st != nmfsOK || a != want {
-			t.Fatalf("setup: GETATTR of %s = status %d, %s, want NFS3_OK, %s: uid 0 is still root to blobfs (ADR 0043 "+
-				"section 2)", name, st, a, want)
+			t.Fatalf("setup: GETATTR of %s = status %d, %s, want NFS3_OK, %s: uid 0 is still root to the filesystem (ADR "+
+				"0043 section 2)", name, st, a, want)
 		}
 		return h
 	}

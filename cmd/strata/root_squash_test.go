@@ -7,7 +7,11 @@ package main
 // and capturedLog are version_test.go's. ADR 0049 writes long flags with two
 // dashes, so the two records that name the flag say --allow-root.
 //
-// That run() passes the flag on is left to review, as section 7 says.
+// That runMount passes --allow-root on is tested in mount_run_test.go: to
+// logRootSquash by TestMt69RootWarnings, and to the server by TestMt69Access.
+// Both judge the flags themselves and call runMount. That run, which judges the
+// flags of a real command line, passes --allow-root on to runMount is tested there
+// by TestMt69WholeRun, with the flag and without it.
 
 import (
 	"log/slog"

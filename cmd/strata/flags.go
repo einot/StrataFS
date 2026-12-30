@@ -86,6 +86,8 @@ func strayArgument(fs *flag.FlagSet, arg string) error {
 	if fs.Name() == mountName {
 		example := ""
 		switch arg {
+		case "create":
+			example = "create"
 		case "info", adminWord:
 			example = "info"
 		case "check", "verify":
@@ -134,12 +136,17 @@ func parseLong(fs *flag.FlagSet, arg string, rest []string) ([]string, error) {
 	return rest, setFlag(fs, f, given, value)
 }
 
-// refuseOldFlag refuses name if the mount had a flag of that name that moved or went, and
-// returns nil for any other. The caller has found that fs does not define name. Its value
-// is not looked at, so that a forgotten one does not hide what became of the flag.
+// refuseOldFlag refuses name if the mount or strata admin check had a flag of that name
+// that moved or went, and returns nil for any other. The caller has found that fs does not
+// define name. Its value is not looked at, so that a forgotten one does not hide what became
+// of the flag.
 //
-// Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §17
+// Spec: docs/adr/0069-the-new-backend-answers-each-call-from-one-view-and-a-read-waits-while-the-store-is-away.md §17;
+// docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md §1
 func refuseOldFlag(fs *flag.FlagSet, name string) error {
+	if fs.Name() == commandName("check") && name == "all" {
+		return usageErrorf("--all is gone: strata admin check looks at the active state alone")
+	}
 	if fs.Name() != mountName {
 		return nil
 	}

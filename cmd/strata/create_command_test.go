@@ -12,8 +12,8 @@ package main
 // docs/adr/0073-a-block-is-compressed-before-it-is-encrypted-and-each-body-says-how-it-is-stored.md:
 // section 19 (this release does not compress); and
 // docs/adr/0070-strata-only-mounts-and-strata-admin-describes-and-checks-a-filesystem.md:
-// part K8 of section 13 (the names). The key file itself is in keyfile_test.go, and the
-// helpers are in create_helpers_test.go.
+// section 1 and part K8 of section 13 (the names). The key file itself is in
+// keyfile_test.go, and the helpers are in create_helpers_test.go.
 //
 // Every run looks for the key in what it printed, and for the warning about compression
 // that this release does not have: see cr67Run.
@@ -1416,7 +1416,7 @@ func TestCreateWhoseResultCannotBePrinted(t *testing.T) {
 			}
 			args := cr67Args(dir, path, extra...)
 			var stderr bytes.Buffer
-			status := cr67RunTo(t, t.Context(), processCreateEnv(), cmd46NoWriter{}, &stderr, args...)
+			status := cr67RunTo(t, t.Context(), processCreateEnv(), cr67NoWriter{}, &stderr, args...)
 			got := flags49Result{status, "", stderr.String()}
 			what := "strata admin create, " + mode + ", whose result cannot be printed"
 			cr67WantStop(t, what, ref, got, 1, "local:"+dir+cr67Unprinted+"injected write failure"+said)
@@ -1536,45 +1536,41 @@ func TestCreateIntoABrokenStderr(t *testing.T) {
 	}
 }
 
-// TestCreateIsHidden is test 47 of ADR 0067 section 13: no command line reaches strata
-// create, since no release can mount what it makes, and no help names it (ADR 0070 section
-// 13, part K8). Part K9 adds create to the list of commands, and changes this test.
-func TestCreateIsHidden(t *testing.T) {
+// TestCreateThroughTheCommandLine is ADR 0070 section 1 for create: "strata admin create"
+// makes a filesystem that opens, and has its help. The old name is refused and makes
+// nothing, also after a flag of the mount.
+func TestCreateThroughTheCommandLine(t *testing.T) {
 	const (
-		strata = `unknown command "create": strata mounts a bucket, and all other commands are under "strata admin"`
-		admin  = `unknown command "admin create": the commands are info, check and test-store`
-		stray  = `unexpected argument "create": strata takes only flags`
+		ref   = "ADR 0070 section 1; ADR 0067 section 6"
+		moved = `"strata create" is now "strata admin create"`
+		stray = `unexpected argument "create": a command comes first, as in "strata admin create --bucket BUCKET"`
 	)
 	bs67Workdir(t)
 	for _, tc := range []struct {
-		args       []string
-		text, hint string
+		args []string
+		text string
 	}{
-		{[]string{"create"}, strata, ad70Hint},
-		{[]string{"create", "-h"}, strata, ad70Hint},
-		{[]string{"create", "--bucket", "bucket", "--no-encryption"}, strata, ad70Hint},
-		{[]string{"admin", "create"}, admin, ad70Hint},
-		{[]string{"admin", "create", "--help"}, admin, ad70Hint},
-		{[]string{"admin", "create", "--bucket", "bucket", "--no-encryption"}, admin, ad70Hint},
-		{[]string{"--read-only", "--bucket", "bucket", "create"}, stray, flags49Hint},
-		{[]string{"--read-only", "--bucket", "bucket", "create", "--help"}, stray, flags49Hint},
+		{[]string{"create"}, moved},
+		{[]string{"create", "-h"}, moved},
+		{[]string{"create", "--bucket", "bucket", "--no-encryption"}, moved},
+		{[]string{"--read-only", "--bucket", "bucket", "create"}, stray},
+		{[]string{"--read-only", "--bucket", "bucket", "create", "--help"}, stray},
 	} {
-		ad70WantRefusal(t, tc.args, tc.text, tc.hint)
+		ad70WantRefusal(t, tc.args, tc.text, ad70Hint)
 	}
 
-	named := regexp.MustCompile(`(?m)^.*(?:^  create\b|strata (?:admin )?create\b).*$`)
-	for _, args := range [][]string{
-		{"--help"},
-		{"admin", "--help"},
-		{"admin", "info", "--help"},
-		{"admin", "check", "--help"},
-		{"admin", "test-store", "--help"},
-	} {
-		help := cmd46WantHelp(t, args)
-		if line := named.FindString(help); line != "" {
-			t.Errorf("runMain(%q) has the line %q, want create named as a command in no help (ADR 0070 section 13, part K8)", args, line)
+	for _, flag := range []string{"--help", "-h"} {
+		args := []string{"admin", "create", flag}
+		got := flags49Run(t, args...)
+		if got.status != 0 || got.stderr != "" || !strings.HasPrefix(got.stdout, cr67Help) {
+			t.Errorf("runMain(%q) = %d with stderr %q, want 0, nothing, and a help that begins with\n%s\n(%s). It is:\n%s", args, got.status,
+				got.stderr, cr67Help, ref, got.stdout)
 		}
 	}
+
+	// cr67WantCreated opens the filesystem with cr67OpenWith.
+	args := append([]string{"admin", "create"}, cr67Args("bucket", "")...)
+	cr67WantCreated(t, fmt.Sprintf("runMain(%q)", args), ref, flags49Run(t, args...), cr67Defaults("bucket", ""))
 }
 
 // cr67Help is the help up to the list of the flags: the text of ADR 0067 section 6, and
@@ -1602,7 +1598,12 @@ Exit status:
   0  the filesystem was created
   1  the bucket was refused, or the creation failed
   2  the command line is wrong
-` + cmd46FlagsHead
+
+Flags:
+A long flag takes two dashes and a one-letter flag takes one. Give a value as
+--flag VALUE or --flag=VALUE, or as -f VALUE.
+
+`
 
 // TestCreateHelpThatCannotBePrinted is ADR 0067 section 6: a help that standard output
 // does not take is a failure, with status 1 and the error of the writer on standard
@@ -1611,7 +1612,7 @@ func TestCreateHelpThatCannotBePrinted(t *testing.T) {
 	for _, arg := range []string{"--help", "-h"} {
 		what := "strata admin create " + arg + " into a standard output that fails"
 		var stderr bytes.Buffer
-		status := cr67RunTo(t, t.Context(), cr67NoOpen(t, what, cr67HelpRef), cmd46NoWriter{}, &stderr, arg)
+		status := cr67RunTo(t, t.Context(), cr67NoOpen(t, what, cr67HelpRef), cr67NoWriter{}, &stderr, arg)
 		if status != 1 {
 			t.Errorf("%s = %d, want 1 (%s)", what, status, cr67HelpRef)
 		}

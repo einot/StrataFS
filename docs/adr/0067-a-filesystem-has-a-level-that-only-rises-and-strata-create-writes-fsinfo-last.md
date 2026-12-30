@@ -76,6 +76,8 @@ code. §2, §13 and §14 follow. The review of ADR 0073 §4, C2b and C3 no longe
 says of them. No byte of `fsinfo` changed. After a review of the same day, §13 also names test 16 among those that part K8 changes.
 **Note:** 2026-12-29 — for the briefs of part K9d of ADR 0069 §25. §13 has a row for the ending after a status 403. That ending comes with every text of
 `internal/volume` that has one of the two beginnings, also outside `Open` (ADR 0069 §20). No rule of this ADR changed.
+**Revised:** 2026-12-30 — after the review of part K9f of ADR 0069. The message for another writer (§9) no longer says only to mount again, since that loses
+changes (Assumption 52). §6 says that every command refuses a `--bucket` that leads to two directories (ADR 0070 §1). No verdict and no byte changed.
 
 ## Context
 
@@ -674,8 +676,8 @@ help there.
   upwards. If only one of a pair exists, or if they differ, it refuses. `real/../b` passes if `real` is a directory.
 - **If the system cannot look at the path for another reason** than that nothing is there, the check passes, and step 2 gives the error.
 
-It is an error of the command line, for this command only. The store itself has the fault for every command, and an issue of its own
-follows that.
+It is an error of the command line. This ADR had it for `create` only. Since 2026-12-30 every command refuses such a path, because the
+store itself has the fault for every command (ADR 0070 §1, which also says why the store is not changed now).
 
 **No question is asked.** Creation reads nothing from the terminal, so scripts can use it. An
 encrypted filesystem with `--compression deflate` needs the explicit flag, and that is the consent.
@@ -1500,7 +1502,7 @@ time that its case happens, unless the table says otherwise. If one `fsinfo` bri
 | `Unchanged` that ends a doubt | `Warn` | `fsinfo is still the one this mount holds, so the doubt is over; the next point uses the ETag just read` | `our_epoch`, `held_etag`, `etag` |
 | `Earlier` | `Warn` | `an earlier write of fsinfo by this mount was stored late; the next point follows it` | `our_epoch`, `their_epoch` |
 | `Older` | `Error` | `fsinfo is older than the one this mount holds; the mount stores nothing until a read shows something else` | `our_epoch`, `their_epoch`, `writer` |
-| `Theirs`, an `fsinfo` | `Error` | `another writer has written this bucket; mount it again to go on` | `our_epoch`, `their_epoch`, `writer` |
+| `Theirs`, an `fsinfo` | `Error` | `another writer has written this bucket; copy what this mount has not stored before you stop it, and stop the other writer before you mount again` | `our_epoch`, `their_epoch`, `writer` |
 | `Theirs`, no object | `Error` | `fsinfo is gone; this mount stores nothing more` | `our_epoch` |
 | `Theirs`, a higher level | `Error` | `the level of the filesystem was raised; this mount stores nothing more` | `our_epoch`, `err`: the `LevelError`, which has both levels and the ways on |
 | No verdict, in doubt | `Error` | `fsinfo is in doubt, and the read that would settle it decided nothing` | `our_epoch`, `err` |
@@ -2679,6 +2681,8 @@ Each is my judgement, unless it says that it is the session's. The owner's decis
 51. **The texts on compression in v0.3** (§6), that text 29 has the place of text 23, and that `CreateOptions` loses its field until the next release (§12). That
     v0.3 creates without compression, and refuses `--compression deflate` with a clear message, is what the owner was told before their decision of
     2026-12-29.
+52. **The message for another writer** (§9). The old one ended with `mount it again to go on`. Whoever did only that lost the changes that
+    this mount had not stored, and then ended the other mount with its own. The words of the new one are mine.
 
 ## Alternatives considered
 

@@ -158,6 +158,7 @@ jobs:
       STRATA_S3_BUCKET: strata-test
       STRATA_S3_FS_BUCKET: strata-test-fs
       STRATA_S3_BUCKETFS_BUCKET: strata-test-bucketfs
+      STRATA_S3_ADMIN_BUCKET: strata-test-admin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -186,10 +187,10 @@ jobs:
           echo "MinIO did not become live within 60 s"
           cat "$RUNNER_TEMP/minio.log"
           exit 1
-      - name: Create the three test buckets
+      - name: Create the four test buckets
         shell: bash
         run: |
-          for b in "$STRATA_S3_BUCKET" "$STRATA_S3_FS_BUCKET" "$STRATA_S3_BUCKETFS_BUCKET"; do
+          for b in "$STRATA_S3_BUCKET" "$STRATA_S3_FS_BUCKET" "$STRATA_S3_BUCKETFS_BUCKET" "$STRATA_S3_ADMIN_BUCKET"; do
             curl -fsS -X PUT --aws-sigv4 'aws:amz:us-east-1:s3' \
               --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
               -H 'x-amz-content-sha256: UNSIGNED-PAYLOAD' \
@@ -213,6 +214,18 @@ jobs:
             echo "a live S3 test or subtest skipped"
             exit 1
           fi
+      - name: strata admin create, info and check on an encrypted filesystem
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/strata" ./cmd/strata
+          at=(--bucket "s3://$STRATA_S3_ADMIN_BUCKET" --endpoint "$STRATA_S3_ENDPOINT" --path-style --key-file "$RUNNER_TEMP/ci.key")
+          "$RUNNER_TEMP/strata" admin create "${at[@]}" --generate-key
+          "$RUNNER_TEMP/strata" admin info "${at[@]}" | tee "$RUNNER_TEMP/info.out"
+          grep -Eq '^encryption=aes-256-gcm .* verified=key$' "$RUNNER_TEMP/info.out" \
+            || { echo "info did not say encryption=aes-256-gcm and verified=key"; exit 1; }
+          "$RUNNER_TEMP/strata" admin check "${at[@]}" --contents | tee "$RUNNER_TEMP/check.out"
+          grep -Eq '^result=intact complete=yes ' "$RUNNER_TEMP/check.out" \
+            || { echo "check did not say result=intact complete=yes"; exit 1; }
       - name: MinIO log on failure
         if: failure()
         shell: bash
@@ -221,7 +234,7 @@ jobs:
   mount:
     name: mount (linux/amd64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -242,6 +255,8 @@ jobs:
           dpkg-query -W nfs-common
       - name: go build ./cmd/strata
         run: go build -o "$RUNNER_TEMP/strata" ./cmd/strata
+      - name: Create the filesystem
+        run: '"$RUNNER_TEMP/strata" admin create --bucket "$RUNNER_TEMP/bucket" --no-encryption'
       - name: Mount strata with the command it prints
         timeout-minutes: 5
         shell: bash
@@ -310,6 +325,81 @@ jobs:
           kill -TERM "$(cat "$RUNNER_TEMP/strata.pid")"
           timeout 90 bash -c 'until grep -q "msg=\"clean shutdown\"" "$1"; do sleep 1; done' _ "$RUNNER_TEMP/strata-2.log" \
             || { echo "strata did not shut down cleanly within 90 s"; exit 1; }
+      - name: strata admin check finds nothing wrong
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/strata" admin check --bucket "$RUNNER_TEMP/bucket" --contents | tee "$RUNNER_TEMP/check.out"
+          grep -Eq '^result=intact complete=yes ' "$RUNNER_TEMP/check.out" \
+            || { echo "check did not say result=intact complete=yes"; exit 1; }
+      - name: Check out v0.2.3 for the comparison
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: v0.2.3
+          path: v0.2.3
+          persist-credentials: false
+      - name: Build v0.2.3
+        working-directory: v0.2.3
+        run: go build -o "$RUNNER_TEMP/strata-v0.2.3" ./cmd/strata
+      - name: Compare one large file with v0.2.3 (ADR 0069 §24; goes with K11)
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          big="$RUNNER_TEMP/big.bin"
+          head -c 1073741824 /dev/urandom > "$big"
+          now() { echo $(( $(date +%s%N) / 1000000 )); }
+          # start NAME BINARY BUCKET: starts strata, and mounts with the command it prints.
+          start() {
+            local line cmd
+            log="$RUNNER_TEMP/strata-compare-$1.log"
+            nohup "$2" --bucket "$3" > "$log" 2>&1 &
+            pid=$!
+            echo "$pid" > "$RUNNER_TEMP/strata.pid"
+            timeout 60 bash -c 'until grep -qs "strata is serving NFSv3" "$1"; do sleep 1; done' _ "$log" \
+              || { echo "$1: strata did not start serving within 60 s"; exit 1; }
+            line=$(grep -Ex '  sudo mount -t nfs -o [a-z0-9,=]+ 127\.0\.0\.1:/ /tmp/strata-mnt' "$log") \
+              || { echo "$1: strata did not print a mount command of the form this job expects"; exit 1; }
+            read -r -a cmd <<< "$line"
+            sudo timeout -k 10 60 "${cmd[@]:1}"
+          }
+          # stop NAME: prints the largest memory, unmounts, and stops strata.
+          stop() {
+            echo "$1: largest memory: $(grep VmHWM "/proc/$pid/status")"
+            sudo timeout -k 10 60 umount /tmp/strata-mnt
+            kill -TERM "$pid"
+            timeout 90 bash -c 'until grep -q "msg=\"clean shutdown\"" "$1"; do sleep 1; done' _ "$log" \
+              || { echo "$1: strata did not shut down cleanly within 90 s"; exit 1; }
+          }
+          # measure NAME BINARY: sets write_ms and read_ms.
+          measure() {
+            local bucket="$RUNNER_TEMP/compare-$1" t
+            # The source is in memory for both binaries, and no old write is still running.
+            cat "$big" > /dev/null
+            sync
+            start "$1-write" "$2" "$bucket"
+            t=$(now)
+            dd if="$big" of=/tmp/strata-mnt/big.bin bs=1M conv=fsync status=none
+            write_ms=$(( $(now) - t ))
+            stop "$1-write"
+            sync
+            echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+            start "$1-read" "$2" "$bucket"
+            t=$(now)
+            dd if=/tmp/strata-mnt/big.bin of=/dev/null bs=1M status=none
+            read_ms=$(( $(now) - t ))
+            cmp "$big" /tmp/strata-mnt/big.bin
+            stop "$1-read"
+            rm -rf "$bucket"
+            echo "$1: write ${write_ms} ms, read ${read_ms} ms"
+          }
+          measure old "$RUNNER_TEMP/strata-v0.2.3"
+          old_write=$write_ms
+          old_read=$read_ms
+          "$RUNNER_TEMP/strata" admin create --bucket "$RUNNER_TEMP/compare-new" --no-encryption
+          measure new "$RUNNER_TEMP/strata"
+          if (( write_ms > 3 * old_write || read_ms > 3 * old_read )); then
+            echo "the new binary took more than 3 times as long as v0.2.3"
+            exit 1
+          fi
       - name: Force the unmount if a step above failed
         if: always()
         timeout-minutes: 2
@@ -334,7 +424,7 @@ jobs:
     timeout-minutes: 50
     env:
       MOUNTTEST_MACHINE: throwaway
-      MOUNTTEST_KIND: blobfs
+      MOUNTTEST_KIND: format3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

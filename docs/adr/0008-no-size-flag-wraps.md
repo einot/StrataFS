@@ -18,6 +18,11 @@ were left to `New`. The least chunk size is one exported constant that both use,
 so the number does not stand in two places. §2, §5, §6 and Assumptions 4 and 10
 gain sentences pointing there. Every other value, and what `New` does, did not
 change.
+**Revised:** 2026-12-30 — a note only, with the cutover (part K9f of ADR 0069).
+Two rules of this ADR no longer hold for the mount. `--cache 0` means no cache
+there, and a negative `--cache` is refused, where §3 took both as the default
+(ADR 0069 §17). `--chunk-size` is a flag of `strata admin create`, with a largest
+value of its own (ADR 0067 §6). That no size flag wraps still holds.
 **Issue:** #61
 
 ## Context

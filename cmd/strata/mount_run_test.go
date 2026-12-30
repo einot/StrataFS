@@ -53,6 +53,7 @@ const (
 	mt69SquashRef = "ADR 0069 section 16, step 9; ADR 0043 section 3"
 	mt69PipeRef   = "ADR 0069 section 19, a mount takes SIGPIPE; issue 352"
 
+	mt69Opened   = "filesystem opened"
 	mt69SquashOn = "root squash is on: a client claiming uid or gid 0 acts as nobody"
 	mt69Stopping = "shutting down, committing"
 	mt69Counters = "block layer counters"
@@ -436,7 +437,7 @@ func TestMt69ServeAndStop(t *testing.T) {
 	run.address(t)
 	run.stop(t)
 
-	want := []string{"INFO " + mt69SquashOn, "printed", "INFO " + mt69Stopping, "INFO " + mt69Counters, "INFO " + mt69Clean}
+	want := []string{"INFO " + mt69Opened, "INFO " + mt69SquashOn, "printed", "INFO " + mt69Stopping, "INFO " + mt69Counters, "INFO " + mt69Clean}
 	if got := run.log.order(); !slices.Equal(got, want) {
 		t.Errorf("%s did\n  %q\nwant\n  %q\n(%s)", run.what, got, want, mt69StopRef)
 	}
@@ -812,6 +813,122 @@ func TestMt69Forbidden(t *testing.T) {
 		if !strings.Contains(err.Error(), part) {
 			t.Errorf("%s: the error %q does not contain %q (%s)", run.what, err, part, mt69TextRef)
 		}
+	}
+}
+
+// mt69MainVar is the environment variable that makes the test program a child of
+// TestMt69WholeRun. It holds the arguments of runMain as JSON.
+const mt69MainVar = "STRATA_MT69_MAIN"
+
+// mt69IfMain runs strata with the arguments that it was given and ends the process, if this
+// is the child. 10 is added to the status, so that the parent can tell a return of runMain
+// from the statuses 0, 1 and 2 of the test program itself.
+func mt69IfMain(t *testing.T) {
+	t.Helper()
+	given := os.Getenv(mt69MainVar)
+	if given == "" {
+		return
+	}
+	var args []string
+	if err := json.Unmarshal([]byte(given), &args); err != nil {
+		t.Fatalf("setup: the arguments of the child: %v", err)
+	}
+	os.Exit(10 + runMain(args, os.Stdout, os.Stderr))
+}
+
+// TestMt69WholeRun is a mount as a user runs it: the whole command line, from the record
+// "starting" to a clean stop at SIGTERM, in a process of its own. The second run shows that
+// a filesystem that was stopped opens again. It has --allow-root and the first one has not,
+// so the record about root squash shows that the flag gets from the command line to the mount.
+func TestMt69WholeRun(t *testing.T) {
+	mt69IfMain(t)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatalf("setup: os.Executable: %v", err)
+	}
+	dir := t.TempDir() + "/bucket"
+	mt69Make(t, dir, "")
+	const (
+		squashOn  = `level=INFO msg="` + mt69SquashOn + `"`
+		squashOff = `level=WARN msg="root squash is off (--allow-root)`
+	)
+	for _, tc := range []struct {
+		name   string
+		extra  []string
+		squash string // the record about root squash, and the other one must not come
+	}{
+		{"first run", nil, squashOn},
+		{"second run, --allow-root", []string{"--allow-root"}, squashOff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"--bucket", dir, "--listen", "127.0.0.1:0"}, tc.extra...)
+			given, err := json.Marshal(args)
+			if err != nil {
+				t.Fatalf("setup: the arguments of the child: %v", err)
+			}
+			log := &mt69Log{serving: make(chan struct{})}
+			cmd := exec.Command(executable, "-test.run=^TestMt69WholeRun$")
+			cmd.Env = append(os.Environ(), mt69MainVar+"="+string(given))
+			cmd.Stderr = log
+			cmd.WaitDelay = flags49Bound
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("setup: starting the child: %v", err)
+			}
+			var ended error
+			done := make(chan struct{})
+			go func() {
+				ended = cmd.Wait()
+				close(done)
+			}()
+			t.Cleanup(func() {
+				cmd.Process.Kill()
+				select {
+				case <-done:
+				case <-time.After(2 * flags49Bound):
+					t.Errorf("cleanup: the child has not ended %v after it was killed", 2*flags49Bound)
+				}
+			})
+
+			select {
+			case <-log.serving:
+			case <-done:
+				t.Fatalf("strata %q ended with %v and did not serve (%s). Its stderr:\n%s", args, ended, mt69StepsRef, log.text())
+			case <-time.After(flags49Bound):
+				t.Fatalf("strata %q has not printed that it serves within %v (%s). Its stderr:\n%s", args, flags49Bound, mt69StepsRef, log.text())
+			}
+			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatalf("sending SIGTERM to the child: %v. Its stderr:\n%s", err, log.text())
+			}
+			select {
+			case <-done:
+			case <-time.After(flags49Bound):
+				t.Fatalf("strata %q has not ended within %v after SIGTERM (%s). Its stderr:\n%s", args, flags49Bound, mt69StopRef, log.text())
+			}
+			var exit *exec.ExitError
+			if !errors.As(ended, &exit) || exit.ExitCode() != 10 {
+				t.Errorf("strata %q ended with %v after SIGTERM, want exit status 10, which is status 0 of runMain (%s). Its stderr:\n%s", args,
+					ended, mt69StopRef, log.text())
+			}
+
+			// These records, once each and in this order. Others may stand between them.
+			const (
+				starting = "msg=starting "
+				opened   = `msg="` + mt69Opened + `"`
+				stopping = `msg="` + mt69Stopping + `"`
+				clean    = `msg="` + mt69Clean + `"`
+			)
+			var found []string
+			for _, line := range strings.Split(log.text(), "\n") {
+				for _, record := range []string{starting, opened, squashOn, squashOff, stopping, clean} {
+					if strings.Contains(line+" ", record) {
+						found = append(found, record)
+					}
+				}
+			}
+			if want := []string{starting, opened, tc.squash, stopping, clean}; !slices.Equal(found, want) {
+				t.Errorf("strata %q logged\n  %q\nwant\n  %q\n(%s; %s). Its stderr:\n%s", args, found, want, mt69StopRef, mt69SquashRef, log.text())
+			}
+		})
 	}
 }
 

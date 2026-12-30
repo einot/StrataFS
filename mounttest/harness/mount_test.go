@@ -45,7 +45,10 @@ const (
 func init() { asChild = child }
 
 func configOf(binary string) harness.Config {
-	return harness.Config{Binary: binary, Flags: []string{"--chunk-size", "4"}}
+	return harness.Config{
+		Binary: binary,
+		Create: [][]string{{"admin", "create", "--bucket", "{bucket}", "--no-encryption", "--chunk-size", "4"}},
+	}
 }
 
 // child makes a run, prints its directory, and waits to be killed. It returns

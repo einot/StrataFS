@@ -37,7 +37,7 @@ import (
 
 // What internal/volume logs (ADR 0067 §9).
 const (
-	testTheirsLine  = "another writer has written this bucket; mount it again to go on"
+	testTheirsLine  = "another writer has written this bucket; copy what this mount has not stored before you stop it, and stop the other writer before you mount again"
 	testEarlierLine = "an earlier write of fsinfo by this mount was stored late; the next point follows it"
 )
 

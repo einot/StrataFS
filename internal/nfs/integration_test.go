@@ -10,13 +10,15 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
-	"strata/internal/blobfs"
+	"strata/internal/bucketfs"
 	"strata/internal/store"
 	"strata/internal/sunrpc"
 	"strata/internal/vfs"
+	"strata/internal/volume"
 	"strata/internal/xdr"
 )
 
@@ -122,47 +124,107 @@ func (c *rpcClient) readRecord() []byte {
 
 // startServer brings up the full stack on a random loopback port, with an NFS
 // server made with no option.
-func startServer(t *testing.T) (addr string, bucketDir string, fs *blobfs.FS) {
+func startServer(t *testing.T) (addr string, bucketDir string, fs *bucketfs.FS) {
 	t.Helper()
 	return startServerWith(t)
 }
 
 // startServerWith is startServer with an NFS server made with opts.
-func startServerWith(t *testing.T, opts ...Option) (addr string, bucketDir string, fs *blobfs.FS) {
+func startServerWith(t *testing.T, opts ...Option) (addr string, bucketDir string, fs *bucketfs.FS) {
 	t.Helper()
-	dir := t.TempDir()
-	bucketDir = filepath.Join(dir, "bucket")
+	bucketDir, st := createTestFilesystem(t)
+	fs = openTestFilesystem(t, st, nil)
+	return serveTestFilesystem(t, fs, false, opts...), bucketDir, fs
+}
 
+// createTestFilesystem creates a filesystem in a new local bucket under the
+// test's t.TempDir(). It is not encrypted, its largest chunk is 8192 bytes, and
+// 501:20 owns its root directory. It returns the directory of the bucket.
+func createTestFilesystem(t *testing.T) (bucketDir string, st *store.Local) {
+	t.Helper()
+	bucketDir = filepath.Join(t.TempDir(), "bucket")
 	st, err := store.NewLocal(bucketDir)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("setup: store.NewLocal: %v", err)
 	}
+	ctx := context.Background()
+	creation, err := volume.JudgeCreation(ctx, volume.CreateOptions{
+		Objects:  st,
+		MaxChunk: 8192,
+		UID:      501,
+		GID:      20,
+	}, nil)
+	if err != nil {
+		t.Fatalf("setup: volume.JudgeCreation: %v", err)
+	}
+	if _, err := creation.Run(ctx, nil); err != nil {
+		t.Fatalf("setup: creating the filesystem: %v", err)
+	}
+	return bucketDir, st
+}
+
+// openTestFilesystem opens the filesystem in st, writable unless set, which may
+// be nil, changes the options. The caller closes it, or gives it to
+// serveTestFilesystem, which does.
+func openTestFilesystem(t *testing.T, st *store.Local, set func(o *bucketfs.Options)) *bucketfs.FS {
+	t.Helper()
+	o := bucketfs.Options{
+		Objects:  st,
+		MaxDirty: 64 << 20,
+		Interval: time.Hour, // nothing is stored in these tests but by a call or by Close
+		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	if set != nil {
+		set(&o)
+	}
+	fs, err := bucketfs.Open(context.Background(), o)
+	if err != nil {
+		t.Fatalf("setup: bucketfs.Open: %v", err)
+	}
+	return fs
+}
+
+// serveTestFilesystem serves fs on a random loopback port, with an NFS server
+// made with opts, and returns the address. When the test ends, it shuts the
+// server down and only then closes fs, as ADR 0033 §3 orders the two. Close must
+// succeed, unless wantCloseErr is set: then it must fail.
+func serveTestFilesystem(t *testing.T, fs *bucketfs.FS, wantCloseErr bool, opts ...Option) (addr string) {
+	t.Helper()
+	// Cleanups run last in, first out, so this one runs after the server's.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		err := fs.Close(ctx)
+		if wantCloseErr && err == nil {
+			t.Error("closing the served filesystem = nil, want an error: it has a change that was never stored")
+		}
+		if !wantCloseErr && err != nil {
+			t.Errorf("closing the served filesystem = %v, want nil", err)
+		}
+	})
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	fs, err = blobfs.New(context.Background(), blobfs.Config{
-		Store:     st,
-		ChunkSize: 8192,
-		OwnerUID:  501, OwnerGID: 20,
-		CommitInterval: time.Hour, // commits in these tests are explicit
-		Log:            log,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	rpc := sunrpc.NewServer(log)
 	rpc.Register(ProgramNFS, VersionNFS, NewServer(fs, fs.WriteVerf(), log, opts...))
 	rpc.Register(ProgramMount, VersionMount, NewMountServer(fs, "/", log))
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("setup: listen: %v", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(func() { cancel(); ln.Close() })
-	go rpc.Serve(ctx, ln)
+	serveCtx, cancelServe := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := rpc.Shutdown(ctx); err != nil {
+			t.Logf("shutting the server down: %v", err)
+		}
+		cancelServe()
+		ln.Close()
+	})
+	go rpc.Serve(serveCtx, ln)
 
-	return ln.Addr().String(), bucketDir, fs
+	return ln.Addr().String()
 }
 
 // mountRoot performs a MOUNT MNT and returns the root file handle.
@@ -258,7 +320,7 @@ func nfsCreate(t *testing.T, c *rpcClient, dir []byte, name string) []byte {
 }
 
 // TestNFSEndToEnd drives a full create/write/commit/read cycle over the real
-// protocol and then verifies the bytes landed in the buckets.
+// protocol and then verifies the bytes landed in the bucket.
 func TestNFSEndToEnd(t *testing.T) {
 	addr, bucketDir, _ := startServer(t)
 	c := dial(t, addr)
@@ -366,27 +428,21 @@ func TestNFSEndToEnd(t *testing.T) {
 		t.Errorf("read back %d bytes, wrote %d; contents differ", len(readBack), len(payload))
 	}
 
-	// The bucket must hold chunks, snapshots and the root pointer, and nothing else.
-	entries, err := os.ReadDir(filepath.Join(bucketDir, "chunks"))
-	if err != nil {
-		t.Fatalf("bucket has no chunks directory: %v", err)
-	}
-	if len(entries) == 0 {
-		t.Error("no chunks were written")
-	}
-	if _, err := os.Stat(filepath.Join(bucketDir, "root")); err != nil {
-		t.Errorf("bucket has no root pointer: %v", err)
-	}
+	// The bucket must hold the configuration object, fsinfo, the data blocks under
+	// b and the metadata blocks under m, and nothing else. ReadDir sorts by name.
 	top, err := os.ReadDir(bucketDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range top {
-		switch e.Name() {
-		case "chunks", "snapshots", "root":
-		default:
-			t.Errorf("unexpected object in bucket: %q (all: %v)", e.Name(), names(top))
-		}
+	if got, want := names(top), []string{"b", "fsinfo", "m", "strata-config"}; !slices.Equal(got, want) {
+		t.Errorf("the top of the bucket has %q, want exactly %q", got, want)
+	}
+	blocks, err := os.ReadDir(filepath.Join(bucketDir, "b"))
+	if err != nil {
+		t.Fatalf("bucket has no data blocks: %v", err)
+	}
+	if len(blocks) == 0 {
+		t.Error("no data blocks were written")
 	}
 }
 

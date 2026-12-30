@@ -1,14 +1,9 @@
 package main
 
-// Clean-room tests for cmd/strata's conversion of --max-dirty to
-// Config.MaxDirtyBytes, written from docs/adr/0003-write-backpressure.md as
-// revised through 2026-09-24: §1 (maxDirtyBytes and its overflow rule) and
-// Assumptions 16 and 17.
-//
-// This file also holds clean-room tests of cmd/strata's conversion of
-// --chunk-size to Config.ChunkSize and of --cache to Config.CacheBytes, written
-// from docs/adr/0008-no-size-flag-wraps.md: §2 (chunkSizeBytes), §3
-// (cacheBytes) and §6 (the test surface).
+// Clean-room tests of cmd/strata's conversion of --chunk-size and of --cache to
+// bytes, written from docs/adr/0008-no-size-flag-wraps.md: §2 (chunkSizeBytes),
+// §3 (cacheBytes) and §6 (the test surface). What --max-dirty and --cache give the
+// mount is in mount_flags_test.go.
 //
 // It also holds clean-room tests of cmd/strata's check of --commit-interval,
 // written from docs/adr/0009-a-negative-commit-interval-is-refused.md: §3
@@ -28,49 +23,7 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"strata/internal/blobfs"
 )
-
-// TestMaxDirtyBytesConversion (M1) pins ADR 0003 §1: "maxDirtyBytes returns -1
-// for mib <= 0; -1 for int64(mib) > math.MaxInt64>>20, a limit too large to
-// express in bytes and so one no workload could reach; and int64(mib) << 20
-// otherwise." Assumption 16: a --max-dirty above math.MaxInt64>>20 MiB "maps to
-// -1, no limit, rather than wrapping, as the first version's shift did, or
-// clamping to math.MaxInt64". Assumption 17: "-max-dirty 0 means no limit".
-//
-// The cases past 32 bits are built at run time from int64 values, never from
-// untyped constants, so that this file still compiles where int is 32 bits.
-func TestMaxDirtyBytesConversion(t *testing.T) {
-	type testCase struct {
-		mib  int
-		want int64
-		why  string
-	}
-	cases := []testCase{
-		{256, 256 << 20, "the default, 256 MiB, in bytes"},
-		{1, 1 << 20, "1 MiB in bytes"},
-		{0, -1, "--max-dirty 0 means no limit (Assumption 17)"},
-		{-5, -1, "a negative --max-dirty means no limit"},
-		{math.MinInt, -1, "the most negative int means no limit"},
-	}
-	if strconv.IntSize == 64 {
-		var top int64 = math.MaxInt64 >> 20
-		var maxInt64 int64 = math.MaxInt64
-		cases = append(cases,
-			testCase{int(top), top << 20, "the largest MiB count expressible in bytes"},
-			testCase{int(top + 1), -1, "one MiB more is too large to express in bytes, and maps to no limit rather than wrapping (Assumption 16)"},
-			testCase{int(maxInt64), -1, "math.MaxInt is too large to express in bytes, and maps to no limit rather than wrapping (Assumption 16)"},
-		)
-	} else {
-		t.Logf("int is %d bits, so the cases past 32 bits are not run", strconv.IntSize)
-	}
-	for _, tc := range cases {
-		if got := maxDirtyBytes(tc.mib); got != tc.want {
-			t.Errorf("maxDirtyBytes(%d) = %d, want %d: %s (ADR 0003 §1)", tc.mib, got, tc.want, tc.why)
-		}
-	}
-}
 
 // TestChunkSizeBytesConversion pins ADR 0008 §2: "For `0 <= kib <=
 // math.MaxUint32>>10`, which is 4194303, or 2^22 − 1, it returns
@@ -99,7 +52,7 @@ func TestChunkSizeBytesConversion(t *testing.T) {
 		why     string
 	}
 	cases := []testCase{
-		{0, 0, false, "--chunk-size 0 is 0, which New takes as the default, 1 MiB (row 0)"},
+		{0, 0, false, "--chunk-size 0 is 0, which strata admin create takes as the default, 1 MiB (row 0)"},
 		{1, 0, true, "1 KiB is below the least chunk size, and is refused (ADR 0049 section 4)"},
 		{2, 0, true, "2 KiB is below the least chunk size, and is refused (ADR 0049 section 4)"},
 		{3, 0, true, "3 KiB is below the least chunk size, and is refused (ADR 0049 section 4)"},
@@ -155,19 +108,14 @@ func TestChunkSizeBytesConversion(t *testing.T) {
 	}
 }
 
-// TestChunkSizeBytesAgreesWithBlobfs pins that the least --chunk-size is the
-// least chunk size that blobfs takes: blobfs.MinChunkSize is accepted, and one
-// KiB less is refused (ADR 0049 section 4).
-func TestChunkSizeBytesAgreesWithBlobfs(t *testing.T) {
-	least := int(blobfs.MinChunkSize) / 1024
-	got, err := chunkSizeBytes(least)
-	if err != nil {
-		t.Errorf("chunkSizeBytes(%d) error %q, want nil for blobfs.MinChunkSize (ADR 0049 section 4)", least, err.Error())
-	} else if got != uint32(blobfs.MinChunkSize) {
-		t.Errorf("chunkSizeBytes(%d) = %d, want blobfs.MinChunkSize, %d (ADR 0049 section 4)", least, got, uint32(blobfs.MinChunkSize))
+// TestChunkSizeBytesHasALeastSize pins the least --chunk-size: 4 KiB is accepted,
+// and one KiB less is refused (ADR 0049 section 4).
+func TestChunkSizeBytesHasALeastSize(t *testing.T) {
+	if got, err := chunkSizeBytes(4); err != nil || got != 4096 {
+		t.Errorf("chunkSizeBytes(4) = %d, error %v; want 4096 and nil (ADR 0049 section 4)", got, err)
 	}
-	if got, err := chunkSizeBytes(least - 1); err == nil || got != 0 {
-		t.Errorf("chunkSizeBytes(%d) = %d, error %v; want 0 and an error, one KiB below blobfs.MinChunkSize (ADR 0049 section 4)", least-1, got, err)
+	if got, err := chunkSizeBytes(3); err == nil || got != 0 {
+		t.Errorf("chunkSizeBytes(3) = %d, error %v; want 0 and an error (ADR 0049 section 4)", got, err)
 	}
 }
 
