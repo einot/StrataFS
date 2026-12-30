@@ -421,7 +421,7 @@ jobs:
   mounttest:
     name: mounttest (linux/amd64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 70
     env:
       MOUNTTEST_MACHINE: throwaway
       MOUNTTEST_KIND: format3
@@ -456,7 +456,7 @@ jobs:
           MOUNTTEST_DIR: ${{ runner.temp }}
         run: |
           go test -race -count=1 -v -timeout 14m ./harness | tee "$RUNNER_TEMP/harness.out"
-          for t in TestCleanAfterKill TestHangUnderMount TestEndedUnderMount; do
+          for t in TestCleanAfterKill TestHangUnderMount TestEndedUnderMount TestACallOverACrash TestTheClientIsLost; do
             if ! grep -Eq "^--- PASS: $t \(" "$RUNNER_TEMP/harness.out"; then
               echo "$t did not report PASS"
               exit 1
@@ -476,13 +476,34 @@ jobs:
           MOUNTTEST_DIR: ${{ runner.temp }}
         run: |
           go test -race -count=1 -v -timeout 14m . | tee "$RUNNER_TEMP/mounttest.out"
-          for t in TestLocalDirectory TestMount; do
+          for t in TestLocalDirectory TestMount TestCrash TestFaults TestOpenByCreate; do
             if ! grep -Eq "^--- PASS: $t \(" "$RUNNER_TEMP/mounttest.out"; then
               echo "$t did not report PASS"
               exit 1
             fi
           done
           if grep -q -- '--- SKIP' "$RUNNER_TEMP/mounttest.out"; then
+            echo "a test of the suite skipped"
+            exit 1
+          fi
+      - name: The suite with --async-namespace (must run, not skip)
+        working-directory: mounttest
+        # Above the 14 minutes of go test, so that the suite itself reports.
+        timeout-minutes: 16
+        shell: bash
+        env:
+          MOUNTTEST_KIND: format3-async
+          MOUNTTEST_STRATA: ${{ runner.temp }}/strata
+          MOUNTTEST_DIR: ${{ runner.temp }}
+        run: |
+          go test -race -count=1 -v -timeout 14m -run '^(TestLocalDirectory|TestMount|TestCrash)$' . | tee "$RUNNER_TEMP/mounttest-async.out"
+          for t in TestLocalDirectory TestMount TestCrash; do
+            if ! grep -Eq "^--- PASS: $t \(" "$RUNNER_TEMP/mounttest-async.out"; then
+              echo "$t did not report PASS"
+              exit 1
+            fi
+          done
+          if grep -q -- '--- SKIP' "$RUNNER_TEMP/mounttest-async.out"; then
             echo "a test of the suite skipped"
             exit 1
           fi

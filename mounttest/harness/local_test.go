@@ -27,19 +27,6 @@ import (
 	"stratafs.test/mounttest/harness"
 )
 
-// failureOf gives the failure in err, which must be of the given class.
-func failureOf(t *testing.T, err error, class harness.Class) *harness.Failure {
-	t.Helper()
-	var f *harness.Failure
-	if !errors.As(err, &f) || f == nil {
-		t.Fatalf("got %v, want a failure of the class %s", err, class)
-	}
-	if f.Class != class {
-		t.Fatalf("got a failure of the class %s, want %s: %s", f.Class, class, f.Text)
-	}
-	return f
-}
-
 func TestACallThatHangs(t *testing.T) {
 	dir := t.TempDir()
 	if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600); err != nil {
@@ -91,13 +78,6 @@ func makeRun(t *testing.T, dir, mark string) {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-}
-
-func must(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
 	}
 }
 

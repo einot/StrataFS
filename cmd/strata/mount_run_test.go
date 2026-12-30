@@ -338,11 +338,16 @@ func mt69Dial(t *testing.T, addr string) net.Conn {
 	return conn
 }
 
+// mt69XID is the transaction id of the last call.
+var mt69XID atomic.Uint32
+
 // mt69Call sends one call of version 3 of a program, and returns the reader at the result of
-// its accepted reply (RFC 5531 sections 9 and 11).
+// its accepted reply (RFC 5531 sections 9 and 11). Each call has an xid of its own: a second
+// CREATE with the same xid on one connection is a retransmission, which gets the remembered
+// reply of the first one and does nothing (ADR 0002 section 2).
 func mt69Call(t *testing.T, conn net.Conn, uid, gid, program, procedure uint32, args func(w *xdr.Writer)) *xdr.Reader {
 	t.Helper()
-	const xid = 0x6d743639
+	xid := mt69XID.Add(1)
 	cred := xdr.NewWriter()
 	cred.Uint32(0)
 	cred.String("mt69")
@@ -797,6 +802,226 @@ func TestMt69Signals(t *testing.T) {
 			run.wantClean(t, mt69SignalRef)
 		})
 	}
+}
+
+// mt69HoldS3 is an ad70S3 that can do conditional writes, and that holds each GET between
+// hold and release.
+type mt69HoldS3 struct {
+	inner   *ad70S3
+	writes  sync.Mutex // held over the check of a condition and its write
+	holding atomic.Bool
+
+	heldOnce    sync.Once
+	held        chan struct{} // closed when a GET is held
+	releaseOnce sync.Once
+	released    chan struct{} // closed by release
+}
+
+func (s *mt69HoldS3) hold() { s.holding.Store(true) }
+
+func (s *mt69HoldS3) release() { s.releaseOnce.Do(func() { close(s.released) }) }
+
+func (s *mt69HoldS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && s.holding.Load() {
+		s.heldOnce.Do(func() { close(s.held) })
+		select {
+		case <-s.released:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		s.inner.ServeHTTP(w, r)
+		return
+	}
+	s.writes.Lock()
+	defer s.writes.Unlock()
+	if r.Method == http.MethodPut && !s.permits(r) {
+		io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusPreconditionFailed)
+		io.WriteString(w, "<Error><Code>PreconditionFailed</Code></Error>")
+		return
+	}
+	r.Header.Del("If-Match")
+	r.Header.Del("If-None-Match")
+	s.inner.ServeHTTP(w, r)
+}
+
+// permits says whether the object is as the condition of a PUT wants it. The caller holds
+// writes.
+func (s *mt69HoldS3) permits(r *http.Request) bool {
+	key := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/strata-test"), "/")
+	s.inner.mu.Lock()
+	defer s.inner.mu.Unlock()
+	b, there := s.inner.objects[key]
+	if r.Header.Get("If-None-Match") != "" && there {
+		return false
+	}
+	match := r.Header.Get("If-Match")
+	return match == "" || there && strings.Trim(match, `"`) == strings.Trim(ad70ETag(b), `"`)
+}
+
+// mt69Create sends an UNCHECKED CREATE with a mode and nothing else, and returns the status
+// (RFC 1813 section 3.3.8).
+func mt69Create(t *testing.T, conn net.Conn, dir []byte, name string) uint32 {
+	t.Helper()
+	r := mt69Call(t, conn, 501, 20, mt69NFS, 8, func(w *xdr.Writer) {
+		w.Opaque(dir)
+		w.String(name)
+		// UNCHECKED, a mode, no uid, no gid, no size, and both times left alone.
+		for _, v := range []uint32{0, 1, 0o644, 0, 0, 0, 0, 0} {
+			w.Uint32(v)
+		}
+	})
+	status := r.Uint32()
+	if r.Err() != nil {
+		t.Fatalf("the reply of CREATE of %q: %v", name, r.Err())
+	}
+	return status
+}
+
+// mt69Lookup asks for a name in a directory, and returns the status and the handle (RFC 1813
+// section 3.3.3).
+func mt69Lookup(t *testing.T, conn net.Conn, dir []byte, name string) (uint32, []byte) {
+	t.Helper()
+	r := mt69Call(t, conn, 501, 20, mt69NFS, 3, func(w *xdr.Writer) {
+		w.Opaque(dir)
+		w.String(name)
+	})
+	status := r.Uint32()
+	if r.Err() != nil {
+		t.Fatalf("the reply of LOOKUP of %q: %v", name, r.Err())
+	}
+	if status != 0 {
+		return status, nil
+	}
+	handle := bytes.Clone(r.Opaque())
+	if r.Err() != nil || len(handle) == 0 {
+		t.Fatalf("the reply of LOOKUP of %q has a handle of %d bytes, and reading it gives %v", name, len(handle), r.Err())
+	}
+	return status, handle
+}
+
+// mt69Root connects to a run that serves, and returns the connection and the handle of the
+// root directory.
+func mt69Root(t *testing.T, run *mt69Run) (net.Conn, []byte) {
+	t.Helper()
+	conn := mt69Dial(t, run.address(t))
+	status, handle := mt69MNT(t, conn, "/")
+	if status != 0 {
+		t.Fatalf("setup: %s: MNT of / has the status %d, want 0", run.what, status)
+	}
+	return conn, handle
+}
+
+// TestMt69StopWithACallInFlight: a call that runs when the stop begins gets its real answer,
+// since the mount is closed only after the calls have ended.
+//
+// The store holds a GET that the call needs, and not a PUT. While a PUT is held, the change
+// is made already. A mount that closes too early would still store it and answer, so the test
+// would not notice. While a GET is held, the change is not made yet, and a mount that is
+// closed then can only refuse it.
+func TestMt69StopWithACallInFlight(t *testing.T) {
+	const undrained = "shutdown did not drain within its bound"
+	s3 := &mt69HoldS3{inner: &ad70S3{objects: map[string][]byte{}}, held: make(chan struct{}), released: make(chan struct{})}
+	args := mt69S3(t, s3.ServeHTTP)
+	args[1] = "s3://strata-test" // the bucket of ad70S3
+	mt69Make(t, args[1], "", args[2:]...)
+
+	// Three names of 60 bytes are more than the 96 bytes that the record of a directory
+	// holds, so the next mount must fetch a block to look for a name.
+	name := func(i int) string { return fmt.Sprintf("%060d", i) }
+	run := mt69Start(t, args...)
+	conn, root := mt69Root(t, run)
+	for i := range 3 {
+		if status := mt69Create(t, conn, root, name(i)); status != 0 {
+			t.Fatalf("setup: CREATE of %q has the status %d, want 0", name(i), status)
+		}
+	}
+	// The status alone does not show that there are three files: a CREATE that is taken for a
+	// retransmission has the status 0 too.
+	made := map[string]string{}
+	for i := range 3 {
+		status, handle := mt69Lookup(t, conn, root, name(i))
+		if status != 0 {
+			t.Fatalf("setup: LOOKUP of %q after its CREATE has the status %d, want 0", name(i), status)
+		}
+		if other, ok := made[string(handle)]; ok {
+			t.Fatalf("setup: %q and %q have the same handle %x, want three files", other, name(i), handle)
+		}
+		made[string(handle)] = name(i)
+	}
+	conn.Close()
+	run.stop(t)
+
+	run = mt69Start(t, args...)
+	conn, root = mt69Root(t, run)
+	answered, stopped := make(chan struct{}), make(chan struct{})
+	s3.hold()
+	go func() {
+		defer close(stopped)
+		defer s3.release()
+		defer run.cancel()
+		select {
+		case <-s3.held:
+		case <-s3.released: // the test has failed already
+			return
+		case <-answered:
+			t.Error("setup: CREATE was answered and no GET was held, so no call ran at the stop")
+			return
+		case <-time.After(flags49Bound):
+			t.Errorf("setup: no GET was held within %v", flags49Bound)
+			return
+		}
+		run.cancel()
+		bound := time.After(flags49Bound)
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		for len(run.log.records(mt69Stopping)) == 0 {
+			select {
+			case <-tick.C:
+			case <-bound:
+				t.Errorf("%s has not logged %q within %v (%s)", run.what, mt69Stopping, flags49Bound, mt69StopRef)
+				return
+			}
+		}
+		// Time for a mount that closes too early to do so.
+		time.Sleep(500 * time.Millisecond)
+	}()
+	// This runs before the cleanup of the run, which waits for its end.
+	t.Cleanup(func() {
+		s3.release()
+		<-stopped
+	})
+
+	status := mt69Create(t, conn, root, name(3))
+	early := false
+	select {
+	case <-s3.released:
+	default:
+		early = true
+	}
+	close(answered)
+	conn.Close()
+	<-stopped
+	if status != 0 {
+		t.Errorf("CREATE that ran when the stop began has the status %d, want 0, since the calls that run get up to 10 s before the mount is "+
+			"closed (%s)", status, mt69StopRef)
+	} else if early {
+		t.Error("setup: CREATE was answered before the GET was released, so it did not wait for that GET")
+	}
+	run.wantClean(t, mt69StopRef)
+	if n := len(run.log.records(undrained)); n != 0 {
+		t.Errorf("%s logged %q %d times, want never (%s). Its events: %q", run.what, undrained, n, mt69StopRef, run.log.order())
+	}
+
+	run = mt69Start(t, args...)
+	conn, root = mt69Root(t, run)
+	if status, _ := mt69Lookup(t, conn, root, name(3)); status != 0 {
+		t.Errorf("after the next start, LOOKUP of the name that CREATE made during the stop has the status %d, want 0 (%s)", status, mt69StopRef)
+	}
+	conn.Close()
+	run.stop(t)
 }
 
 // TestMt69Forbidden is test 20: a store that refuses every request. What follows the error

@@ -100,11 +100,11 @@ func (c *caller) do(op Op) answer {
 // check refuses a call that the worker cannot make as it is written.
 func (c *caller) check(op Op) error {
 	switch op.Kind {
-	case OpCreate, OpOpen, OpOpenTrunc, OpClose, OpWrite, OpRead, OpFsync, OpFtruncate:
+	case OpCreate, OpOpen, OpOpenTrunc, OpOpenCreate, OpClose, OpWrite, OpRead, OpFsync, OpFtruncate:
 		if op.Slot < 0 || op.Slot >= Slots {
 			return refusal(fmt.Sprintf("there is no slot %d", op.Slot))
 		}
-		opens := op.Kind == OpCreate || op.Kind == OpOpen || op.Kind == OpOpenTrunc
+		opens := op.Kind == OpCreate || op.Kind == OpOpen || op.Kind == OpOpenTrunc || op.Kind == OpOpenCreate
 		if taken := c.slots[op.Slot] >= 0; opens && taken {
 			return refusal(fmt.Sprintf("slot %d is taken", op.Slot))
 		} else if !opens && !taken {
@@ -169,6 +169,8 @@ func (c *caller) call(op Op, data []byte) (Result, error) {
 		return Result{}, c.open(op.Slot, path, syscall.O_RDWR, 0)
 	case OpOpenTrunc:
 		return Result{}, c.open(op.Slot, path, syscall.O_RDWR|syscall.O_CREAT|syscall.O_TRUNC, op.Mode)
+	case OpOpenCreate:
+		return Result{}, c.open(op.Slot, path, syscall.O_RDWR|syscall.O_CREAT, op.Mode)
 	case OpClose:
 		fd := c.slots[op.Slot]
 		// Linux gives the descriptor back also if close fails.
