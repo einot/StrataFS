@@ -21,7 +21,7 @@ Without `MOUNTTEST_MACHINE`, `go test ./...` runs only the tests that need no mo
 
 Do not give a shorter `-timeout`. The suite starts no step in the last 7 minutes, so that it can always clean up and report.
 
-The suite also builds strata with a fault on purpose, from the patches in `faults/`. It needs `git` and `go` for that. If you change the code under a patch, renew the patch in the same pull request.
+The suite also builds strata with a fault on purpose, from the patches in `faults/`. One patch, `late-answer`, makes no fault: its strata only answers late, so that a crash can come between the storing and the answer. The suite needs `git` and `go` for these builds. If you change the code under a patch, renew the patch in the same pull request.
 
 ## If a test fails
 

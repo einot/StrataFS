@@ -146,6 +146,9 @@ func needRightModel(t *testing.T) {
 type mountDevice struct {
 	run    *harness.Run
 	worker *harness.Worker
+	logf   func(format string, args ...any)
+	// hasCut says that the crash cut off the call that was in flight.
+	hasCut bool
 }
 
 func (d *mountDevice) Do(op harness.Op) (harness.Result, error) { return d.worker.Do(op) }
@@ -175,7 +178,8 @@ func (d *mountDevice) Remount() error {
 }
 
 // Crash follows ADR 0075 §8. If the client stays, it waits for the call in
-// flight only once strata serves again.
+// flight only once strata serves again. Whether the call was cut off is only
+// logged and counted. The judgement always takes it as in flight.
 func (d *mountDevice) Crash(op harness.Op, call *harness.Op) (harness.Result, error) {
 	var none harness.Result
 	if err := d.run.Note(op); err != nil {
@@ -185,14 +189,24 @@ func (d *mountDevice) Crash(op harness.Op, call *harness.Op) (harness.Result, er
 		if err := d.worker.Send(*call); err != nil {
 			return none, err
 		}
-		time.Sleep(time.Duration(op.Delay) * time.Microsecond)
+		pause(time.Duration(op.Delay) * time.Microsecond)
 	}
 	if err := d.run.End(op.Signal); err != nil {
 		return none, err
 	}
+	if call != nil {
+		if d.hasCut = !d.worker.HasAnswer(); d.hasCut {
+			d.logf("the crash cut off %s", show(*call))
+		} else {
+			d.logf("the answer to %s came before the crash", show(*call))
+		}
+	}
 	if op.Lost {
 		if err := d.run.LoseClient(); err != nil {
 			return none, err
+		}
+		for _, text := range d.run.Left() {
+			d.logf("after the lost client: %s", text)
 		}
 	}
 	if err := d.run.Start(); err != nil {
@@ -258,7 +272,7 @@ func withMount(t *testing.T, tg target, isLate func() bool, use func(d *mountDev
 	}
 	// A second Close does nothing.
 	t.Cleanup(func() { run.Close(true) })
-	d := &mountDevice{run: run}
+	d := &mountDevice{run: run, logf: t.Logf}
 	if err := run.Start(); err != nil {
 		return run, attempt{Failure: asFailure(err), Steps: run.Steps()}
 	}
@@ -266,6 +280,7 @@ func withMount(t *testing.T, tg target, isLate func() bool, use func(d *mountDev
 		return run, attempt{Failure: asFailure(err), Steps: run.Steps()}
 	}
 	a := use(d)
+	a.HasCut = d.hasCut
 	a.Steps = run.Steps()
 	a = endRun(d, a, isLate, t.Logf)
 	// The closes of the end are steps too, and Second can name one of them.
@@ -297,8 +312,9 @@ func report(t *testing.T, run *harness.Run, r harness.Report) {
 }
 
 // judgeOnMount runs a history on a mount. After a failure it reports, closes
-// the run, and only then repeats and shrinks, in new runs.
-func judgeOnMount(t *testing.T, tg target, seed uint64, ops []harness.Op, b budget, hasRepeats bool) {
+// the run, and only then repeats and shrinks, in new runs. It says whether the
+// crash of the first run cut off a call.
+func judgeOnMount(t *testing.T, tg target, seed uint64, ops []harness.Op, b budget, hasRepeats bool) (hasCut bool) {
 	t.Helper()
 	run, first := onMount(t, tg, ops, b.isLate)
 	if run == nil {
@@ -308,7 +324,7 @@ func judgeOnMount(t *testing.T, tg target, seed uint64, ops []harness.Op, b budg
 		if err := run.Close(false); err != nil {
 			t.Fatalf("the end of a run without a failure: %v", err)
 		}
-		return
+		return first.HasCut
 	}
 
 	t.Errorf("%s at step %d, %s: %s", first.Failure.Class, first.Failure.Step, first.Failure.Rule, first.Failure.Text)
@@ -321,7 +337,7 @@ func judgeOnMount(t *testing.T, tg target, seed uint64, ops []harness.Op, b budg
 		t.Errorf("the end of the run that failed: %v", err)
 	}
 	if !hasRepeats || !first.isWrong() || first.other() != nil {
-		return
+		return first.HasCut
 	}
 	otherDir := ""
 	sh := shrink(first, func(part []harness.Op, isLate func() bool) attempt {
@@ -347,6 +363,7 @@ func judgeOnMount(t *testing.T, tg target, seed uint64, ops []harness.Op, b budg
 	}
 	r.Other, r.OtherDir = sh.Other, otherDir
 	report(t, run, r)
+	return first.HasCut
 }
 
 func TestMount(t *testing.T) {
@@ -385,7 +402,8 @@ func freshSeed(s harness.Settings) uint64 {
 }
 
 // TestCrash runs a history with a crash for each row, and then one with the new
-// seed, which also picks the row (ADR 0075 §8, §12).
+// seed, which also picks the row (ADR 0075 §8, §12). If no crash cut off a call,
+// the crashes during a call came after the answer, and tested nothing new.
 func TestCrash(t *testing.T) {
 	s := settings(t)
 	if err := harness.Clean(s.Dir); err != nil {
@@ -399,11 +417,21 @@ func TestCrash(t *testing.T) {
 		t.Fatalf("there is no crash for the kind %s", tg.kind.name)
 	}
 
+	during, cut := 0, 0
+	printCut := func() {
+		fmt.Printf("mounttest: %d of %d crashes during a call cut it off\n", cut, during)
+	}
 	run := func(name string, seed uint64, row crashRow) {
+		if row.isDuring {
+			during++
+		}
 		isGood := t.Run(name, func(t *testing.T) {
-			judgeOnMount(t, tg, seed, drawCrash(seed, row), b, true)
+			if judgeOnMount(t, tg, seed, drawCrash(seed, row), b, true) {
+				cut++
+			}
 		})
 		if !isGood {
+			printCut()
 			t.Fatal("no further crash starts after the first failure")
 		}
 	}
@@ -414,6 +442,10 @@ func TestCrash(t *testing.T) {
 	row := rows[fresh%uint64(len(rows))]
 	fmt.Printf("mounttest: the new seed is %d, and its crash is %s\n", fresh, row.name())
 	run("seed=new", fresh, row)
+	if cut == 0 {
+		t.Fatal(`no crash cut off a call, so the rows "during a call" showed nothing`)
+	}
+	printCut()
 }
 
 // needFault runs the histories until one has a wrong result, which must be by
@@ -496,6 +528,82 @@ func TestFaults(t *testing.T) {
 				t.Run(one.name, func(t *testing.T) { needFault(t, tg, one.histories, one.rule, b) })
 			}
 		})
+	}
+}
+
+// needStored runs the history of a case until a crash cut off a call that strata
+// had stored, up to 3 times. It gives false if a run failed.
+func needStored(t *testing.T, tg target, c storedCase, b budget) bool {
+	t.Helper()
+	const tries = 3
+	missing := ""
+	for i := range tries {
+		run, a := onMount(t, tg, c.history(), b.isLate)
+		if a.CutOff {
+			if run != nil {
+				if err := run.Close(false); err != nil {
+					t.Errorf("the end of the run: %v", err)
+				}
+			}
+			t.Error(timeIsOver)
+			return false
+		}
+		if a.Failure != nil {
+			t.Errorf("run %d: %s at step %d, %s: %s", i+1, a.Failure.Class, a.Failure.Step, a.Failure.Rule, a.Failure.Text)
+			if a.Second != nil {
+				t.Errorf("the end of this run failed too: %v", a.Second)
+			}
+			if run != nil {
+				report(t, run, reportOf(0, tg.kind.name, a))
+				if err := run.Close(true); err != nil {
+					t.Errorf("the end of the run that failed: %v", err)
+				}
+			}
+			return false
+		}
+		if err := run.Close(false); err != nil {
+			t.Errorf("run %d: the end of the run: %v", i+1, err)
+			return false
+		}
+		switch {
+		case !a.HasCut:
+			missing = "the crash did not cut off the call"
+		case !c.isStored(a.Steps):
+			missing = "nothing shows that the call was stored"
+		default:
+			return true
+		}
+		t.Logf("run %d: %s", i+1, missing)
+	}
+	t.Errorf("after %d runs: %s", tries, missing)
+	return true
+}
+
+// TestACallStoredAndNotAnswered has a strata that is right, but answers each
+// change 1 s after it is stored. So a crash in that second surely comes between
+// the two, and the usual rules must accept what the client then gets (ADR 0075
+// §8, §9). That strata is one of format3, so it does not go by MOUNTTEST_KIND.
+func TestACallStoredAndNotAnswered(t *testing.T) {
+	s := settings(t)
+	if err := harness.Clean(s.Dir); err != nil {
+		t.Fatal(err)
+	}
+	needRightModel(t)
+	b := budgetOf(t)
+	k, err := kindOf("format3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.isLate() {
+		t.Fatal(timeIsOver)
+	}
+	tg := target{dir: s.Dir, binary: buildFault(t, lateAnswer), kind: k}
+	for _, c := range storedCases {
+		goesOn := false
+		t.Run(c.name, func(t *testing.T) { goesOn = needStored(t, tg, c, b) })
+		if !goesOn {
+			t.Fatal("no further case starts after a run that failed")
+		}
 	}
 }
 

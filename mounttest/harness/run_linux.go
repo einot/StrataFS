@@ -310,6 +310,14 @@ func (r *Run) leave(p *proc) {
 	}
 }
 
+// Left names each process of the run that was still there after SIGKILL, with
+// the words of the report.
+func (r *Run) Left() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.left)
+}
+
 // hang makes the failure of a step that passed its limit. If there is a
 // strata, it collects the facts first and then ends it, so that its log shows
 // what each goroutine waits for.

@@ -53,7 +53,7 @@ func ruleKnown(entry *knownDifference, f *harness.Failure) ruling {
 }
 
 func TestKnownDifferences(t *testing.T) {
-	entry := &knownDifference{Test: "TestSomething", Kind: "blobfs", Issue: 4711}
+	entry := &knownDifference{Test: "TestSomething", Kind: "made-up", Issue: 4711}
 	classes := []harness.Class{harness.ClassWrong, harness.ClassHang, harness.ClassEnded, harness.ClassHarness}
 
 	if r := ruleKnown(nil, nil); r.Fails {
@@ -81,14 +81,14 @@ func TestKnownDifferences(t *testing.T) {
 }
 
 func TestKnownDifferencesAreFoundByTestAndKind(t *testing.T) {
-	list := []knownDifference{{Test: "TestA", Kind: "blobfs", Issue: 1}, {Test: "TestB", Kind: "blobfs", Issue: 2}}
-	if e := findKnown(list, "TestB", "blobfs"); e == nil || e.Issue != 2 {
+	list := []knownDifference{{Test: "TestA", Kind: "made-up", Issue: 1}, {Test: "TestB", Kind: "made-up", Issue: 2}}
+	if e := findKnown(list, "TestB", "made-up"); e == nil || e.Issue != 2 {
 		t.Errorf("the entry of TestB is %+v", e)
 	}
 	if e := findKnown(list, "TestB", "format3"); e != nil {
 		t.Errorf("an entry of another kind was found: %+v", e)
 	}
-	if e := findKnown(knownDifferences, "TestC", "blobfs"); e != nil {
+	if e := findKnown(knownDifferences, "TestC", "made-up"); e != nil {
 		t.Errorf("an entry of another test was found: %+v", e)
 	}
 }

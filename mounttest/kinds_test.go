@@ -65,7 +65,7 @@ func TestKinds(t *testing.T) {
 			t.Errorf("%s stores the namespace later: %v, want %v", name, k.isAsync(), want)
 		}
 	}
-	for _, name := range []string{"", "format", "FORMAT3", "blobfs"} {
+	for _, name := range []string{"", "format", "FORMAT3", "format2"} {
 		if _, err := kindOf(name); err == nil {
 			t.Errorf("the kind %q is not in the table, and gave no error", name)
 		}

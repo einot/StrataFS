@@ -2,10 +2,12 @@
 
 package harness_test
 
-// A call that hangs, and Clean on plain directories. Nothing is mounted here.
+// A call that hangs, whether an answer is there, and Clean on plain directories.
+// Nothing is mounted here.
 //
 // Spec: ADR 0075 §3 (the mark, what Clean takes and what it leaves), §4 (a call
-// that passes its limit), §11 (what the report says of the repeats)
+// that passes its limit), §8 (was the call in flight cut off), §11 (what the
+// report says of the repeats)
 
 import (
 	"bufio"
@@ -55,6 +57,52 @@ func TestACallThatHangs(t *testing.T) {
 	if took < time.Second || took > 30*time.Second {
 		t.Errorf("the failure came after %s, want 1 s to 30 s", took)
 	}
+}
+
+func TestHasAnswer(t *testing.T) {
+	dir := t.TempDir()
+	must(t, syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600))
+	w, err := harness.NewLocalWorker(dir)
+	must(t, err)
+	defer w.Close()
+
+	// The second call shows that the first one left nothing behind.
+	for _, want := range []string{"", "EEXIST"} {
+		if w.HasAnswer() {
+			t.Fatal("no call was sent, and there is an answer")
+		}
+		must(t, w.Send(harness.Op{Kind: harness.OpMkdir, Path: "d", Mode: 0o755}))
+		for start := time.Now(); !w.HasAnswer(); time.Sleep(time.Millisecond) {
+			if time.Since(start) > 10*time.Second {
+				t.Fatal("mkdir has no answer after 10 s")
+			}
+		}
+		if !w.HasAnswer() {
+			t.Error("the first question took the answer away")
+		}
+		if res, err := w.Wait(); err != nil || res.Errno != want {
+			t.Fatalf("mkdir: got %q and %v, want %q and no error", res.Errno, err, want)
+		}
+		if w.HasAnswer() {
+			t.Error("Wait has taken the answer, and it is still there")
+		}
+	}
+
+	// Nobody reads the fifo, so this call waits.
+	w.Limit = 5 * time.Second
+	start := time.Now()
+	must(t, w.Send(harness.Op{Kind: harness.OpAppend, Path: "fifo", Len: 1, Fill: 1}))
+	for range 20 {
+		if w.HasAnswer() {
+			t.Fatal("the call hangs, and its answer is there")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if took := time.Since(start); took >= w.Limit {
+		t.Errorf("20 questions took %s, so HasAnswer waits", took)
+	}
+	_, err = w.Wait()
+	failureOf(t, err, harness.ClassHang)
 }
 
 const (
@@ -297,7 +345,7 @@ func TestTheReportSaysWhatCameOfTheRepeats(t *testing.T) {
 			[]string{firstLine, logsLine, otherLine, dirLine}},
 	}
 	for _, c := range cases {
-		c.rep.Seed, c.rep.Kind, c.rep.Failure = 1, "blobfs", failed
+		c.rep.Seed, c.rep.Kind, c.rep.Failure = 1, "made-up", failed
 		var out bytes.Buffer
 		if err := r.WriteReport(&out, c.rep); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
@@ -331,7 +379,7 @@ func TestTheReportSaysWhatCameOfTheRepeats(t *testing.T) {
 func keepRun(t *testing.T, dir string) string {
 	t.Helper()
 	r := plainRun(t, dir)
-	rep := harness.Report{Seed: 1, Kind: "blobfs", Failure: &harness.Failure{Class: harness.ClassWrong, Rule: "M2", Text: "made up"}}
+	rep := harness.Report{Seed: 1, Kind: "made-up", Failure: &harness.Failure{Class: harness.ClassWrong, Rule: "M2", Text: "made up"}}
 	if err := r.WriteReport(io.Discard, rep); err != nil {
 		t.Fatal(err)
 	}

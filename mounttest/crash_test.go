@@ -8,11 +8,13 @@ package mounttest
 // of a history is a history), §12 (the budget of time)
 
 import (
+	"fmt"
 	"hash/fnv"
 	"math/rand/v2"
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"stratafs.test/mounttest/harness"
 )
@@ -21,8 +23,6 @@ const (
 	// The first and the last place of a crash in a history.
 	firstCrash = 100
 	lastCrash  = 350
-	// maxDelay is the longest wait between a call and the signal, in µs.
-	maxDelay = 3000
 )
 
 // crashRow is one crash that TestCrash makes, with a seed of its own.
@@ -30,7 +30,9 @@ type crashRow struct {
 	signal   string
 	isLost   bool
 	isDuring bool
-	seed     uint64
+	// longest is the longest wait between a call and the signal, in µs.
+	longest int64
+	seed    uint64
 }
 
 func (row crashRow) name() string {
@@ -39,36 +41,91 @@ func (row crashRow) name() string {
 		name = row.signal + " lost"
 	}
 	if row.isDuring {
-		name += " during a call"
+		name += fmt.Sprintf(" during a call, at most %d us", row.longest)
 	}
 	return name
 }
 
 // crashRows has the crashes of each kind of mount. For format3-async the client
-// stays only over a clean stop (ADR 0075 §5, §8).
+// stays only over a clean stop (ADR 0075 §5, §8). A crash during a call has
+// three rows, since nobody knows how long a call takes.
 var crashRows = map[string][]crashRow{
 	"format3": {
-		{"KILL", false, false, 11},
-		{"KILL", false, true, 12},
-		{"KILL", true, false, 13},
-		{"KILL", true, true, 14},
-		{"HUP", false, true, 15},
-		{"QUIT", true, true, 16},
-		{"ABRT", false, false, 17},
-		{"TERM", false, true, 18},
-		{"TERM", true, false, 19},
-		{"INT", false, false, 20},
+		{"KILL", false, false, 0, 11},
+		{"KILL", false, true, 0, 12},
+		{"KILL", false, true, 300, 13},
+		{"KILL", false, true, 1000, 14},
+		{"KILL", true, false, 0, 15},
+		{"KILL", true, true, 0, 16},
+		{"KILL", true, true, 300, 17},
+		{"KILL", true, true, 1000, 18},
+		{"HUP", false, true, 0, 19},
+		{"HUP", false, true, 300, 20},
+		{"HUP", false, true, 1000, 21},
+		{"QUIT", true, true, 0, 22},
+		{"QUIT", true, true, 300, 23},
+		{"QUIT", true, true, 1000, 24},
+		{"ABRT", false, false, 0, 25},
+		{"TERM", false, true, 0, 26},
+		{"TERM", false, true, 300, 27},
+		{"TERM", false, true, 1000, 28},
+		{"TERM", true, false, 0, 29},
+		{"INT", false, false, 0, 30},
 	},
 	"format3-async": {
-		{"KILL", true, false, 31},
-		{"KILL", true, true, 32},
-		{"HUP", true, false, 33},
-		{"QUIT", true, true, 34},
-		{"ABRT", true, false, 35},
-		{"TERM", false, true, 36},
-		{"TERM", true, false, 37},
-		{"INT", false, false, 38},
+		{"KILL", true, false, 0, 31},
+		{"KILL", true, true, 0, 32},
+		{"KILL", true, true, 300, 33},
+		{"KILL", true, true, 1000, 34},
+		{"HUP", true, false, 0, 35},
+		{"QUIT", true, true, 0, 36},
+		{"QUIT", true, true, 300, 37},
+		{"QUIT", true, true, 1000, 38},
+		{"ABRT", true, false, 0, 39},
+		{"TERM", false, true, 0, 40},
+		{"TERM", false, true, 300, 41},
+		{"TERM", false, true, 1000, 42},
+		{"TERM", true, false, 0, 43},
+		{"INT", false, false, 0, 44},
 	},
+}
+
+// pause returns not before d is over. On Linux a time.Sleep below 1 ms lasts
+// about 1 ms, and by then the answer to a call is there. So the end of the wait
+// asks the clock again and again.
+func pause(d time.Duration) {
+	const awake = 2 * time.Millisecond
+	start := time.Now()
+	if d > awake {
+		time.Sleep(d - awake)
+	}
+	for time.Since(start) < d {
+	}
+}
+
+func TestAPauseIsNotLongerThanItMustBe(t *testing.T) {
+	const short = 200 * time.Microsecond
+	shortest := time.Hour
+	for range 20 {
+		start := time.Now()
+		pause(short)
+		took := time.Since(start)
+		if took < short {
+			t.Errorf("a pause of %s took %s", short, took)
+		}
+		shortest = min(shortest, took)
+	}
+	// Another process can make one of them longer, but hardly all.
+	if shortest >= 900*time.Microsecond {
+		t.Errorf("the shortest of 20 pauses of %s took %s, want less than 900 µs", short, shortest)
+	}
+
+	const long = 5 * time.Millisecond
+	start := time.Now()
+	pause(long)
+	if took := time.Since(start); took < long {
+		t.Errorf("a pause of %s took %s", long, took)
+	}
 }
 
 func doCrash(signal string, isLost, isDuring bool) harness.Op {
@@ -230,27 +287,68 @@ func drawCrash(seed uint64, row crashRow) []harness.Op {
 	crash := doCrash(row.signal, row.isLost, row.isDuring)
 	place := places[d.n(len(places))]
 	if row.isDuring {
-		crash.Delay = int64(d.n(maxDelay + 1))
+		crash.Delay = int64(d.n(int(row.longest) + 1))
 	}
 	return slices.Insert(ops, place, crash)
 }
 
 func TestTheRowsOfTheCrashes(t *testing.T) {
 	want := map[string][]string{
-		"format3": {"KILL stays", "KILL stays during a call", "KILL lost", "KILL lost during a call", "HUP stays during a call",
-			"QUIT lost during a call", "ABRT stays", "TERM stays during a call", "TERM lost", "INT stays"},
-		"format3-async": {"KILL lost", "KILL lost during a call", "HUP lost", "QUIT lost during a call", "ABRT lost",
-			"TERM stays during a call", "TERM lost", "INT stays"},
+		"format3": {
+			"KILL stays",
+			"KILL stays during a call, at most 0 us",
+			"KILL stays during a call, at most 300 us",
+			"KILL stays during a call, at most 1000 us",
+			"KILL lost",
+			"KILL lost during a call, at most 0 us",
+			"KILL lost during a call, at most 300 us",
+			"KILL lost during a call, at most 1000 us",
+			"HUP stays during a call, at most 0 us",
+			"HUP stays during a call, at most 300 us",
+			"HUP stays during a call, at most 1000 us",
+			"QUIT lost during a call, at most 0 us",
+			"QUIT lost during a call, at most 300 us",
+			"QUIT lost during a call, at most 1000 us",
+			"ABRT stays",
+			"TERM stays during a call, at most 0 us",
+			"TERM stays during a call, at most 300 us",
+			"TERM stays during a call, at most 1000 us",
+			"TERM lost",
+			"INT stays",
+		},
+		"format3-async": {
+			"KILL lost",
+			"KILL lost during a call, at most 0 us",
+			"KILL lost during a call, at most 300 us",
+			"KILL lost during a call, at most 1000 us",
+			"HUP lost",
+			"QUIT lost during a call, at most 0 us",
+			"QUIT lost during a call, at most 300 us",
+			"QUIT lost during a call, at most 1000 us",
+			"ABRT lost",
+			"TERM stays during a call, at most 0 us",
+			"TERM stays during a call, at most 300 us",
+			"TERM stays during a call, at most 1000 us",
+			"TERM lost",
+			"INT stays",
+		},
 	}
+	firstSeed := map[string]uint64{"format3": 11, "format3-async": 31}
 	seeds := map[uint64]bool{}
 	for _, k := range kinds {
 		var names []string
-		for _, row := range crashRows[k.name] {
+		for i, row := range crashRows[k.name] {
 			names = append(names, row.name())
 			if seeds[row.seed] {
 				t.Errorf("%s, %s: the seed %d is taken", k.name, row.name(), row.seed)
 			}
 			seeds[row.seed] = true
+			if want := firstSeed[k.name] + uint64(i); row.seed != want {
+				t.Errorf("%s, %s: the seed is %d, want %d", k.name, row.name(), row.seed, want)
+			}
+			if !row.isDuring && row.longest != 0 {
+				t.Errorf("%s, %s: no call is in flight, and the longest delay is %d", k.name, row.name(), row.longest)
+			}
 			if k.isAsync() && !row.isLost && !isCleanStop(row.signal) {
 				t.Errorf("%s, %s: that kind does not promise this", k.name, row.name())
 			}
@@ -283,10 +381,15 @@ func TestTheDrawOfACrash(t *testing.T) {
 	const seeds = 5
 	total, mostly := 0, 0
 	delays := map[int64]bool{}
+	var wholes [][]harness.Op
+	for seed := uint64(1); seed <= seeds; seed++ {
+		wholes = append(wholes, draw(seed))
+	}
 	for _, k := range kinds {
 		for _, row := range crashRows[k.name] {
 			places := map[int]bool{}
 			movers := 0
+			var longest int64
 			for seed := uint64(1); seed <= seeds; seed++ {
 				ops := drawCrash(seed, row)
 				if !reflect.DeepEqual(ops, drawCrash(seed, row)) {
@@ -301,14 +404,15 @@ func TestTheDrawOfACrash(t *testing.T) {
 				if crash.Signal != row.signal || crash.Lost != row.isLost || crash.During != row.isDuring {
 					t.Errorf("%s, seed %d: got the crash %s", row.name(), seed, show(crash))
 				}
-				if crash.Delay < 0 || crash.Delay > 3000 || (!row.isDuring && crash.Delay != 0) {
+				if crash.Delay < 0 || crash.Delay > row.longest || (!row.isDuring && crash.Delay != 0) {
 					t.Errorf("%s, seed %d: the delay is %d", row.name(), seed, crash.Delay)
 				}
 				if row.isDuring {
 					delays[crash.Delay] = true
 				}
+				longest = max(longest, crash.Delay)
 
-				whole := draw(seed)
+				whole := wholes[seed-1]
 				rest := concat(ops[:at], ops[at+1:])
 				if !equal(rest, concat(whole[:restartStep], whole[restartStep+1:])) {
 					t.Errorf("%s, seed %d: without the crash it is not the history of the seed without its restart", row.name(), seed)
@@ -343,6 +447,9 @@ func TestTheDrawOfACrash(t *testing.T) {
 			}
 			if len(places) < 2 {
 				t.Errorf("%s: %d seeds give one place", row.name(), seeds)
+			}
+			if row.longest == 1000 && longest <= 300 {
+				t.Errorf("%s: the longest delay of %d seeds is %d, want one above 300", row.name(), seeds, longest)
 			}
 			// The rows with a lost client show that the histories have such calls.
 			if row.isDuring && (movers > 0) != row.isLost {

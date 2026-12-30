@@ -58,6 +58,9 @@ func (r *Run) Steps() []Step { return nil }
 // Close gives an error.
 func (r *Run) Close(keep bool) error { return broken(onlyLinux) }
 
+// Left gives nothing.
+func (r *Run) Left() []string { return nil }
+
 // WriteReport gives an error.
 func (r *Run) WriteReport(w io.Writer, rep Report) error { return broken(onlyLinux) }
 
@@ -77,6 +80,9 @@ func (w *Worker) Send(op Op) error { return broken(onlyLinux) }
 
 // Wait gives an error.
 func (w *Worker) Wait() (Result, error) { return Result{}, broken(onlyLinux) }
+
+// HasAnswer gives false.
+func (w *Worker) HasAnswer() bool { return false }
 
 // Close gives an error.
 func (w *Worker) Close() error { return broken(onlyLinux) }
